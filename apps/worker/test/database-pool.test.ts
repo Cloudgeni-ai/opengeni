@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseSync } from "oxc-parser";
+import { createObservability } from "@opengeni/observability";
+import { testSettings } from "@opengeni/testing";
 import {
+  countUnansweredQueries,
   observeDatabasePool,
   TURN_WORKER_DATABASE_WARM_CONNECTIONS,
   workerDatabaseWarmConnections,
@@ -102,4 +105,35 @@ test("the waiting gauge rises per queued transaction and falls on its admission"
   expect(gauge.reduce((sum, amount) => sum + amount, 0)).toBe(1);
   observe({ kind: "transaction_admission", outcome: "failed", durationMs: 1_500 });
   expect(gauge.reduce((sum, amount) => sum + amount, 0)).toBe(0);
+});
+
+test("queries without an answer are counted only when that is turned on", async () => {
+  const on = { databaseUnansweredQueryCheckEnabled: true };
+  const observability = createObservability(testSettings(), { component: "worker" });
+  const series = async () =>
+    (await observability.prometheusMetrics())
+      .split("\n")
+      .filter((line) => line.startsWith("opengeni_database_unanswered_queries_total{"))
+      .map((line) => [line.match(/outcome="(\w+)"/)?.[1], Number(line.split(" ").at(-1))]);
+
+  expect(countUnansweredQueries(testSettings(), observability, "worker")).toEqual({});
+  expect(countUnansweredQueries(on, undefined, "worker")).toEqual({});
+  expect(countUnansweredQueries(on, {}, "worker")).toEqual({});
+  expect(await series()).toEqual([]);
+
+  const { unansweredQueries } = countUnansweredQueries(on, observability, "worker");
+  expect(Object.fromEntries(await series())).toEqual({ still_running: 0, gone: 0, unknown: 0 });
+  unansweredQueries!.counted("gone");
+  expect(Object.fromEntries(await series())).toEqual({ still_running: 0, gone: 1, unknown: 0 });
+});
+
+test("a check that stops says why", () => {
+  const warnings: string[] = [];
+  const { unansweredQueries } = countUnansweredQueries(
+    { databaseUnansweredQueryCheckEnabled: true },
+    { incrementCounter: () => {}, warn: (message) => warnings.push(message) },
+    "worker",
+  );
+  unansweredQueries!.stopped!("pooler");
+  expect(warnings).toEqual([expect.stringContaining("connections go through a pooler")]);
 });

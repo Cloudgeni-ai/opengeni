@@ -126,15 +126,24 @@ export function useTimelineScroll({
       const previousClient = followRef.current.lastClientHeight;
       const viewportShrunk =
         previousClient > 0 && node.clientHeight < previousClient - TIP_FOLLOW_SHRINK_EPS_PX;
+      const nearBottomPinned = isNearBottom(node);
+      // Movement up that neither a shrinking range nor the camera explains.
+      const readerLeaving =
+        !nearBottomPinned &&
+        (pendingReaderLeaveRef.current || readerUp > TIP_FOLLOW_READER_UP_EPS_PX);
       // Fold / composer content shrink: compensate before baseline sync so
       // driveFollow still sees the pre-shrink scrollTop (avoid double-subtract).
-      if (heightShrunk || maxFell || viewportShrunk) {
+      // A reader who leaves while the content gets shorter (a wider chat) is
+      // still a reader who leaves.
+      if ((heightShrunk || maxFell || viewportShrunk) && !readerLeaving) {
         clearReaderIntent();
         clearPendingReaderLeave();
         driveFollow(node);
         return;
       }
-      if (programmatic) {
+      // The browser reports the camera's write and a reader's movement right
+      // after it as one scroll. What the write doesn't explain is the reader.
+      if (programmatic && (nearBottomPinned || readerUp <= TIP_FOLLOW_READER_UP_EPS_PX)) {
         // Camera-write echo: consume it, sync the SHELL baselines only. The
         // camera's growth baselines (lastHeight / lastClientHeight) belong to
         // tipFollowStep — adopting them here made every echo "consume" growth
@@ -146,7 +155,6 @@ export function useTimelineScroll({
         return;
       }
       syncScrollBaseline(node);
-      const nearBottomPinned = isNearBottom(node);
       if (nearBottomPinned) {
         clearPendingReaderLeave();
       }

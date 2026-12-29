@@ -188,7 +188,7 @@ test.each([
         integrationsStateSecret: "broker-secret",
       }),
     )!;
-    const error = await mint({
+    const request: Parameters<typeof mint>[0] = {
       ...scope,
       sessionId: child.id,
       rootSessionId: source.id,
@@ -209,12 +209,25 @@ test.each([
           repositoryId: "101",
         },
       ],
-    }).then(
-      () => null,
-      (reason: unknown) => reason,
+    };
+    const refusal = async () =>
+      await mint(request).then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+    const lapsed = await refusal();
+    expect(lapsed).toBeInstanceOf(PersonalGitHubUnavailableError);
+    expect((lapsed as Error).message).toContain("connection authority is no longer current");
+
+    // A limited credential answering the turn leaves its accounts as they were.
+    await sql`update session_turns
+      set initiator_context = initiator_context || '{"opengeniLimitedCredential":true}'::jsonb
+      where id = ${turn.id}`;
+    expect(await refusal()).toBeInstanceOf(PersonalGitHubUnavailableError);
+    request.initiatorContext = { ...turn.initiatorContext, requestId: "another" };
+    expect(((await refusal()) as Error).message).toContain(
+      "Git credential authority is no longer current",
     );
-    expect(error).toBeInstanceOf(PersonalGitHubUnavailableError);
-    expect((error as Error).message).toContain("connection authority is no longer current");
   },
   180_000,
 );

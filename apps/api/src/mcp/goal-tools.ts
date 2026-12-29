@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   type AccessGrant,
   GOAL_SESSION_FAILED_RATIONALE,
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
   SESSION_GOAL_PROGRESS_MAX_BYTES,
   SESSION_GOAL_RATIONALE_MAX_BYTES,
   SESSION_GOAL_SUCCESS_CRITERIA_MAX_BYTES,
@@ -27,10 +28,18 @@ import {
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { createHash } from "node:crypto";
+import { goalLimitedByCaller } from "../goal-caller";
 import { editableArtifactActorForGrant } from "../routes/editable-artifacts";
 import { mcpMutationReceipt } from "./receipts";
 import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
 import { authorizeFirstPartySession, exactAgentCommandContext } from "./tool-support";
+
+/** The server reads the limited-credential marker itself; the model has no use for it. */
+function goalForModel<Goal extends { metadata: Record<string, unknown> }>(goal: Goal): Goal {
+  if (!Object.hasOwn(goal.metadata, LIMITED_CREDENTIAL_CONTEXT_KEY)) return goal;
+  const { [LIMITED_CREDENTIAL_CONTEXT_KEY]: _limited, ...metadata } = goal.metadata;
+  return { ...goal, metadata };
+}
 
 /** Only a prompt explicitly supplied through the human/API channel may redirect a user-paused goal. */
 export function isHumanDirectedTurn(turn: { source: string }): boolean {
@@ -295,7 +304,7 @@ export function registerGoalTools(
       });
       await publishDurableSessionEvents(deps.bus, grant.workspaceId, sessionId, semantic.events);
       return json({
-        ...semantic.goal,
+        ...goalForModel(semantic.goal),
         operationId: semantic.operationId,
         replay: semantic.replay,
         outcome: semantic.outcome,
@@ -340,7 +349,7 @@ export function registerGoalTools(
         },
       );
       await publishDurableSessionEvents(deps.bus, grant.workspaceId, sessionId, events);
-      return json({ ...goal, operationId, replay });
+      return json({ ...goalForModel(goal), operationId, replay });
     },
   );
 
@@ -548,6 +557,7 @@ export function registerGoalTools(
           status: "active",
           beforeResume: (tx, session, causalTurn) =>
             assertGoalResumeAllowed({ ...deps, db: tx }, session, causalTurn),
+          limitedCredential: await goalLimitedByCaller(deps.db, grant),
           event: { type: "goal.resumed", actor: "agent" },
         },
       );

@@ -489,8 +489,15 @@ export { isCodexBilledModel } from "@opengeni/codex";
 export {
   frozenInitiatorForCommandActor,
   sameTurnSender,
+  scheduledRunHasLimitedCredential,
+  sentWithLimitedCredentialContext,
+  turnHasLimitedCredential,
   type FrozenTurnInitiator,
 } from "./turn-initiator";
+export {
+  markScheduledTaskLimited,
+  readScheduledTaskLimited,
+} from "./scheduled-tasks/limited-credential";
 export {
   isStoredVerbatimAsLosslessJsonString,
   LOSSLESS_TEXT_PREFIX,

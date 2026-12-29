@@ -117,7 +117,13 @@ test("each exclusion list gains the column and keeps the rest, and rerunning cha
   for (const routine of ROUTINES) {
     expect(before.get(routine)).not.toContain("'steers_any_turn'");
     expect(after.get(routine)).toContain("'steers_any_turn'");
-    expect(after.get(routine)!.replaceAll(", 'steers_any_turn'", "")).toBe(before.get(routine)!);
+    // 2311 adds its own column after it.
+    expect(
+      after
+        .get(routine)!
+        .replaceAll(", 'limited_credential'", "")
+        .replaceAll(", 'steers_any_turn'", ""),
+    ).toBe(before.get(routine)!);
   }
   await owned.admin.unsafe(await readFile(join(SHIPPED, ours), "utf8"));
   expect(await definitions()).toEqual(after);

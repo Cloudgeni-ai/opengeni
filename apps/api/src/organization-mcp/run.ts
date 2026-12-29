@@ -178,6 +178,7 @@ export async function runOrganizationAction(
         {
           ...(context.outsideAgent ? { outsideAgent: context.outsideAgent } : {}),
           ...(context.personInChat ? { personInChat: true } : {}),
+          ...(context.ownChat ? { ownChat: true } : {}),
         },
       );
     }

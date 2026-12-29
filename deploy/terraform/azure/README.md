@@ -709,6 +709,70 @@ virtual network and subnet IDs, the private DNS zone and private endpoint IDs
 per service, whether each public endpoint is still open, the registry SKU, and
 the private API server name.
 
+## Old file versions
+
+Versioning is on, so a file that Opengeni deletes or replaces leaves its old
+version behind. By default those versions stay until someone removes them: they
+make recovery possible, but they also keep deleted content and cost storage.
+`object_storage.old_version_retention_days` (7 to 365 days) removes them after a
+recovery window. It never touches current files, and needs managed storage with
+`versioning_enabled = true`.
+
+```hcl
+object_storage = {
+  mode                       = "managed"
+  old_version_retention_days = 14
+}
+```
+
+Choose a window at least as long as the oldest database copy you may restore,
+because a restored database names files that existed then. The plan refuses a
+window shorter than the managed database's own backup retention. It can't see
+an external database, long-term backups or on-demand backups, or copies the
+[backup runner](../../../docs/backups.md) keeps, so check those yourself. Allow
+extra days for the recovery itself.
+
+Azure measures a version's age from when it was written, not from when it was
+deleted, so a rule set to the whole window could remove an old file a day after
+its deletion. This module therefore sets two things:
+
+- a management policy that moves old versions into soft delete once they are a
+  day old, and
+- blob soft delete equal to the window, in place of `delete_retention_days`.
+  Container soft delete keeps `delete_retention_days`.
+
+A deleted or replaced file stays recoverable for at least the window, usually a
+day or two longer, because Azure runs the policy about once a day. Versions
+that already exist when you turn this on get the full window too, so storage
+use falls only after it. Soft-deleted data is billed like other data.
+
+The window may not be shorter than `delete_retention_days`. A storage account
+holds a single management policy: if yours already has one, import it as
+`azurerm_storage_management_policy.old_versions[0]` and add its rules to this
+module, or the apply fails.
+
+A version keeps the soft-delete expiry it got when it was removed. To lengthen
+the window, raise it first, and raise database retention only once the added
+days have passed.
+
+Clearing the setting removes the policy and returns soft delete to
+`delete_retention_days`. Deleting a policy doesn't stop a run that has already
+started, and what that run removes then gets only the shorter time. To keep the
+full window, first disable the policy's `expire-old-versions` rule in the Azure
+portal or CLI and wait 24 hours, which is how long Azure may take to stop a run.
+Then clear the setting and apply. Don't apply in between: that enables the rule
+again.
+
+Clearing the setting also removes any rules you added to that policy, so
+recreate those separately afterwards. Going back to an older module version acts
+like clearing it, even if your inputs still set it, and removal starts again when
+you upgrade. Disable the rule and wait in the same way before you go back.
+
+Content that must be gone within a promised time, such as after an account
+deletion, needs a window that fits the promise. See
+[recovering a file](../../../docs/backups.md#old-file-versions) and
+[removing old copies now](../../../docs/backups.md#remove-old-copies-now).
+
 ## Resource Records
 
 Before applying this module, decide where the operator will keep exact resource
@@ -743,7 +807,7 @@ tfvars.
   DNS RBAC after a failed deploy and then claim the environment is reproducible;
   if the private ops workflow cannot set the configured app A record, the
   deployment is not ready.
-- Object storage defaults to managed Azure Blob for Azure reference deployments with private container access, nested public blob access disabled, blob versioning enabled, and seven-day blob/container delete retention. The sensitive connection string is exposed only as a sensitive Terraform output and should be written to Key Vault or a Kubernetes Secret, not source control.
+- Object storage defaults to managed Azure Blob for Azure reference deployments with private container access, nested public blob access disabled, blob versioning enabled, and seven-day blob/container delete retention. Old versions are kept until you set a [recovery window](#old-file-versions). The sensitive connection string is exposed only as a sensitive Terraform output and should be written to Key Vault or a Kubernetes Secret, not source control.
 - Temporal can be `external` for Temporal Cloud/customer endpoints or `officialChart` for the stack-wrapper managed upstream Temporal chart. The chart still needs durable Postgres persistence prepared outside the Opengeni app chart.
 - With `orchestrator = { backend = "postgres" }`, Temporal can also be `none`: Terraform emits no Temporal host, namespace or task-queue outputs and no Temporal Helm values, and `helm_set_values` carries `orchestrator.backend`. The defaults keep the Temporal orchestrator and today's plan and outputs. See the Postgres orchestrator section in `docs/deployment.md` for cutover and rollback.
 - For temporary AKS/Flexible Server smoke tests, `postgres.allow_azure_services = true` can unblock Azure-internal access. Prefer [private networking](#private-networking) or tightly scoped `postgres.firewall_rules` for long-lived deployments.

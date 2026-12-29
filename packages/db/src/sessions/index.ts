@@ -293,7 +293,7 @@ export {
   appendSessionHistoryItemsInTransaction,
   getSessionHistoryItems,
   getActiveSessionHistoryItems,
-  getSessionRealtimeContinuityEntries,
+  getSessionRealtimeContinuity,
   getSessionRealtimeAgentText,
   isSessionStoppedSinceLastTurn,
   countActiveSessionHistoryItems,

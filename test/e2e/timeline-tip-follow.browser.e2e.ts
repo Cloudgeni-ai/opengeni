@@ -18,7 +18,22 @@ import { chromium, type Browser, type BrowserContext, type Page } from "playwrig
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const demoRoot = `${repoRoot}/packages/react/demo`;
 
+function launchChromium(options: { ignoreDefaultArgs?: string[] } = {}): Promise<Browser> {
+  const executablePath = [
+    process.env.CHROMIUM_EXECUTABLE_PATH,
+    "/opt/google/chrome/chrome",
+    "/usr/local/bin/chromium",
+  ].find((candidate): candidate is string => Boolean(candidate && existsSync(candidate)));
+  return chromium.launch({
+    ...options,
+    ...(executablePath ? { executablePath } : {}),
+    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+  });
+}
+
 async function waitForTip(page: Page): Promise<number> {
+  // Two frames first: a change just made may not have moved the end yet.
+  await nextPaint(page);
   await page.waitForFunction(
     () => window.tipFollowHarness!.metrics().distanceFromTip <= 1,
     undefined,
@@ -77,6 +92,154 @@ type HarnessOptions = {
   deviceScaleFactor?: number;
   reducedMotion?: "no-preference" | "reduce";
   followOwnSend?: false | undefined;
+  hasTouch?: boolean;
+  /** Another browser than the shared one, which hides its scrollbars. */
+  browser?: Browser;
+};
+
+const WIDE_PX = 1000;
+const NARROW_PX = 390;
+/** What happens in the chat while the reader does something. */
+type Activity = "nothing" | "narrower" | "wider" | "answer";
+
+/** An answer long enough to be a different height at another width. */
+async function writeLongAnswer(page: Page, width: number): Promise<void> {
+  await page.evaluate((px) => {
+    document.querySelector<HTMLElement>("[data-tip-follow]")!.style.width = `${px}px`;
+    window.tipFollowHarness!.appendStreamText(" This is what the answer says.".repeat(160));
+  }, width);
+  await waitForTip(page);
+  // Let the camera's last scroll settle, so that each test starts at rest.
+  await page.waitForTimeout(400);
+}
+
+/**
+ * Changes the width a step at a time, as when a side panel slides open. It
+ * writes the style and not the harness state: a React commit would bring the
+ * reader back to the newest message by itself and hide a lost place.
+ */
+async function changeWidth(
+  page: Page,
+  to: number,
+  options: { steps?: number; textWhileMoving?: boolean } = {},
+): Promise<void> {
+  await page.evaluate(
+    async ({ target, steps, textWhileMoving }) => {
+      const app = document.querySelector<HTMLElement>("[data-tip-follow]")!;
+      const from = app.offsetWidth;
+      for (let step = 1; step <= steps; step += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 16));
+        app.style.width = `${from + ((target - from) * step) / steps}px`;
+        if (textWhileMoving && step % 5 === 0) {
+          window.tipFollowHarness!.appendStreamText(" More of the answer arrives.".repeat(6));
+        }
+      }
+    },
+    {
+      target: to,
+      steps: options.steps ?? 30,
+      textWhileMoving: options.textWhileMoving ?? false,
+    },
+  );
+}
+
+/** Starts the activity and returns once it is under way. */
+async function startActivity(page: Page, activity: Activity): Promise<{ done: Promise<void> }> {
+  const done =
+    activity === "nothing"
+      ? Promise.resolve()
+      : activity === "answer"
+        ? page.evaluate(async () => {
+            for (let step = 0; step < 60; step += 1) {
+              window.tipFollowHarness!.appendStreamText(" More of the answer arrives.".repeat(4));
+              await new Promise((resolve) => setTimeout(resolve, 30));
+            }
+          })
+        : changeWidth(page, activity === "wider" ? WIDE_PX : NARROW_PX, { steps: 120 });
+  await page.waitForTimeout(150);
+  return { done };
+}
+
+/** Once a flick has stopped gliding and the browser's own easing is over. */
+async function waitForStillness(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const node = window.tipFollowHarness!.scroller();
+    let last = node.scrollTop;
+    let still = performance.now();
+    while (performance.now() - still < 400) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      if (node.scrollTop === last) continue;
+      last = node.scrollTop;
+      still = performance.now();
+    }
+  });
+}
+
+type PressScrollbar = { x: number; y: number };
+
+/** Ways a person moves up, each through the browser's own input. */
+const READER_MOVES: Record<
+  "wheel" | "touch" | "keyboard" | "scrollbar",
+  {
+    before?: (page: Page) => Promise<PressScrollbar>;
+    move: (page: Page, pressed: PressScrollbar | undefined) => Promise<void>;
+  }
+> = {
+  wheel: {
+    move: async (page) => {
+      await page.locator("[data-og-timeline-scroller]").hover({ position: { x: 100, y: 200 } });
+      await page.mouse.wheel(0, -500);
+    },
+  },
+  keyboard: {
+    move: async (page) => {
+      await page.locator("[data-og-timeline-scroller]").focus();
+      await page.keyboard.press("PageUp");
+    },
+  },
+  touch: {
+    move: async (page) => {
+      const box = (await page.locator("[data-og-timeline-scroller]").boundingBox())!;
+      const input = await page.context().newCDPSession(page);
+      const x = box.x + 100;
+      let y = box.y + 120;
+      await input.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x, y }],
+      });
+      for (let step = 0; step < 15; step += 1) {
+        y += 25;
+        await input.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x, y }],
+        });
+      }
+      await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    },
+  },
+  scrollbar: {
+    // Held before anything moves: the bar itself slides away with the width.
+    before: async (page) => {
+      const thumb = await page.evaluate(() => {
+        const node = window.tipFollowHarness!.scroller();
+        const box = node.getBoundingClientRect();
+        const bar = node.offsetWidth - node.clientWidth;
+        if (bar === 0) throw new Error("this browser hides its scrollbars");
+        const length = (node.clientHeight * node.clientHeight) / node.scrollHeight;
+        return { x: box.right - bar / 2, y: box.bottom - length / 2 };
+      });
+      await page.mouse.move(thumb.x, thumb.y);
+      await page.mouse.down();
+      return thumb;
+    },
+    move: async (page, pressed) => {
+      for (let step = 1; step <= 12; step += 1) {
+        await page.mouse.move(pressed!.x, pressed!.y - step * 10);
+      }
+      await nextPaint(page);
+      await page.mouse.up();
+    },
+  },
 };
 
 describe("timeline tip-follow browser regression", () => {
@@ -98,15 +261,7 @@ describe("timeline tip-follow browser regression", () => {
         timeoutMs: 45_000,
       },
     );
-    const executablePath = [
-      process.env.CHROMIUM_EXECUTABLE_PATH,
-      "/opt/google/chrome/chrome",
-      "/usr/local/bin/chromium",
-    ].find((candidate): candidate is string => Boolean(candidate && existsSync(candidate)));
-    browser = await chromium.launch({
-      ...(executablePath ? { executablePath } : {}),
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    });
+    browser = await launchChromium();
   }, 60_000);
 
   afterAll(async () => {
@@ -121,10 +276,11 @@ describe("timeline tip-follow browser regression", () => {
     context: BrowserContext;
     page: Page;
   }> {
-    const context = await browser.newContext({
+    const context = await (options.browser ?? browser).newContext({
       viewport: options.viewport ?? { width: 1280, height: 900 },
       deviceScaleFactor: options.deviceScaleFactor ?? 1,
       reducedMotion: options.reducedMotion ?? "no-preference",
+      hasTouch: options.hasTouch ?? false,
     });
     const page = await context.newPage();
     page.on("pageerror", (error) => browserErrors.push(`pageerror: ${error.message}`));
@@ -742,6 +898,118 @@ describe("timeline tip-follow browser regression", () => {
       await context.close();
     }
   }, 60_000);
+
+  for (const [name, from, to] of [
+    ["narrower", WIDE_PX, NARROW_PX],
+    ["wider", NARROW_PX, WIDE_PX],
+  ] as const) {
+    test(`a chat that gets ${name} step by step stays at the newest message`, async () => {
+      const { context, page } = await openHarness();
+      try {
+        await writeLongAnswer(page, from);
+        await changeWidth(page, to);
+        await waitForTip(page);
+        expect((await page.evaluate(() => window.tipFollowHarness!.metrics())).pinned).toBe(true);
+
+        await page.evaluate(() =>
+          window.tipFollowHarness!.appendStreamText(" This came afterwards.".repeat(60)),
+        );
+        await waitForTip(page);
+        expect((await page.evaluate(() => window.tipFollowHarness!.metrics())).pinned).toBe(true);
+      } finally {
+        await context.close();
+      }
+    }, 60_000);
+
+    test(`text written while a chat gets ${name} is followed, and so is the text after`, async () => {
+      const { context, page } = await openHarness();
+      try {
+        await writeLongAnswer(page, from);
+        await changeWidth(page, to, { textWhileMoving: true });
+        await waitForTip(page);
+        await page.evaluate(() =>
+          window.tipFollowHarness!.appendStreamText(" This came afterwards.".repeat(60)),
+        );
+        await waitForTip(page);
+        expect((await page.evaluate(() => window.tipFollowHarness!.metrics())).pinned).toBe(true);
+      } finally {
+        await context.close();
+      }
+    }, 60_000);
+
+    test(`someone reading further up keeps their place while the chat gets ${name}`, async () => {
+      const { context, page } = await openHarness();
+      try {
+        await writeLongAnswer(page, from);
+        await READER_MOVES.wheel.move(page, undefined);
+        await page.waitForFunction(() => !window.tipFollowHarness!.metrics().pinned);
+        // Up to the short messages above the long answer, clear of the top.
+        await page.evaluate(() => {
+          const node = window.tipFollowHarness!.scroller();
+          const row = node.querySelector<HTMLElement>('[data-timeline-row="row-15"]')!;
+          node.scrollTop += row.getBoundingClientRect().top - node.getBoundingClientRect().top;
+        });
+        await page.waitForTimeout(300);
+        const before = await page.evaluate(() => window.tipFollowHarness!.metrics());
+        expect(before.pinned).toBe(false);
+
+        await changeWidth(page, to, { textWhileMoving: true });
+        await page.waitForTimeout(400);
+        const after = await page.evaluate(() => window.tipFollowHarness!.metrics());
+        expect(after.pinned).toBe(false);
+        expect(after.visible.id).toBe(before.visible.id);
+        expect(after.visible.top).toBeCloseTo(before.visible.top ?? 0, 0);
+      } finally {
+        await context.close();
+      }
+    }, 60_000);
+  }
+
+  for (const [name, reader] of Object.entries(READER_MOVES)) {
+    test(`someone who moves up by ${name} is left alone, whatever the chat is doing`, async () => {
+      // Only the scrollbar needs a browser that shows it.
+      const withScrollbars =
+        name === "scrollbar"
+          ? await launchChromium({ ignoreDefaultArgs: ["--hide-scrollbars"] })
+          : undefined;
+      try {
+        for (const activity of ["nothing", "narrower", "wider", "answer"] as const) {
+          const { context, page } = await openHarness({
+            hasTouch: name === "touch",
+            ...(withScrollbars ? { browser: withScrollbars } : {}),
+          });
+          try {
+            await writeLongAnswer(page, activity === "wider" ? NARROW_PX : WIDE_PX);
+            const pressed = await reader.before?.(page);
+            const { done } = await startActivity(page, activity);
+            await reader.move(page, pressed);
+            await done;
+            await waitForStillness(page);
+            const left = await page.evaluate(() => window.tipFollowHarness!.metrics());
+            expect({ activity, pinned: left.pinned }).toEqual({ activity, pinned: false });
+            // In a much wider chat, all the text below them can come to fit. Then
+            // they stand at the very end, where the browser itself keeps them.
+            if (activity !== "wider") expect(left.distanceFromTip).toBeGreaterThan(100);
+
+            await page.evaluate(() =>
+              window.tipFollowHarness!.appendStreamText(" This came afterwards.".repeat(60)),
+            );
+            await page.waitForTimeout(300);
+            const later = await page.evaluate(() => window.tipFollowHarness!.metrics());
+            expect({ activity, pinned: later.pinned }).toEqual({ activity, pinned: false });
+            if (left.distanceFromTip > 1) {
+              expect({ activity, id: later.visible.id }).toEqual({ activity, id: left.visible.id });
+              expect(later.visible.top).toBeCloseTo(left.visible.top ?? 0, 0);
+            }
+          } finally {
+            await context.close();
+          }
+        }
+      } finally {
+        await withScrollbars?.close();
+      }
+    }, 120_000);
+  }
 });
 
 declare global {

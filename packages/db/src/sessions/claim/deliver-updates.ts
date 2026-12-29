@@ -62,6 +62,8 @@ export async function deliverPendingUpdates(
 ): Promise<{
   receiverContext: typeof schema.sessionTurns.$inferSelect | null;
   selectionNotes: Record<string, string>;
+  /** Some of this input came from a credential limited to selected workspaces. */
+  limitedCredential: boolean;
   count: number;
   lastSequence: number;
   triggerEventId: string | null;
@@ -219,6 +221,7 @@ export async function deliverPendingUpdates(
     return {
       receiverContext: null,
       selectionNotes: {},
+      limitedCredential: false,
       count: 0,
       lastSequence: nextSequence - 1,
       triggerEventId: null,
@@ -477,6 +480,7 @@ export async function deliverPendingUpdates(
     return {
       receiverContext: null,
       selectionNotes: {},
+      limitedCredential: false,
       count: 0,
       lastSequence: sequence,
       triggerEventId: null,
@@ -680,6 +684,7 @@ export async function deliverPendingUpdates(
   return {
     receiverContext: planned.receiverContext,
     selectionNotes: planned.selectionNotes,
+    limitedCredential: planned.limitedCredential,
     count: deliverable.length,
     lastSequence: sequence,
     triggerEventId: eventId,

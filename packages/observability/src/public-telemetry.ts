@@ -47,6 +47,7 @@ export function projectPublicTelemetryAttributes(attributes: Attributes): Attrib
       ...projectTemporalSdkDiagnosticAttributes(attributes),
       ...projectContextCompactionAttributes(attributes),
       ...projectManagedEmailDeliveryDiagnosticAttributes(attributes),
+      ...projectNatsMessageDropAttributes(attributes),
       ...projectPublicDiagnosticAttributes(attributes),
     };
   }
@@ -81,6 +82,20 @@ export function projectPublicTelemetryAttributes(attributes: Attributes): Attrib
         return typeof value === "string" && pattern?.test(value) === true;
       }),
     ),
+  };
+}
+
+/**
+ * A dropped live NATS message keeps its closed role and failed step
+ * (packages/events) when the cause carries an error code.
+ */
+function projectNatsMessageDropAttributes(attributes: Attributes): Attributes {
+  const { subscriptionKind, reason } = attributes;
+  const pattern = PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS.get("subscriptionKind")!;
+  if (typeof subscriptionKind !== "string" || !pattern.test(subscriptionKind)) return {};
+  return {
+    subscriptionKind,
+    ...(reason === "decode" || reason === "size_limit" || reason === "consumer" ? { reason } : {}),
   };
 }
 

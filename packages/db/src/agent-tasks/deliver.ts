@@ -2,7 +2,7 @@
 // long before the chat reads it, so the turn that starts looks at the news again
 // and replaces what has changed. Only then is it written down as told.
 import { createHash } from "node:crypto";
-import { stableJson } from "@opengeni/contracts";
+import { LIMITED_CREDENTIAL_CONTEXT_KEY, stableJson } from "@opengeni/contracts";
 import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import {
   type Database,
@@ -38,6 +38,7 @@ import {
 import type { SessionEventInsertWithPayload } from "../sessions/row-types";
 import { anyOf } from "../sql-arrays";
 import { peopleWhoLeft } from "../sessions/system-update-batches";
+import { sentWithLimitedCredentialContext } from "../turn-initiator";
 import { AGENT_TASK_CHAT_FACTS, agentTaskChatFactsAsWaitEnds } from "./chat-facts";
 import { type AgentTaskChatFacts, type AgentTaskScope, idList, toldCounts } from "./facts";
 import { resumeAgentTasksGoal } from "./goal";
@@ -152,9 +153,37 @@ async function readActors(
   );
 }
 
+/** Of the results in this news, the tasks that a turn with a limited credential settled. */
+async function readLimitedResults(
+  tx: Database,
+  scope: AgentTaskScope,
+  news: AgentTaskNews,
+): Promise<Set<string>> {
+  const ids = news.groups.flatMap((group) =>
+    group.items.flatMap((item) => (item.kind === "result" ? [item.taskId] : [])),
+  );
+  if (ids.length === 0) return new Set();
+  const rows = await rawRows<{ id: string; context: Record<string, unknown> | null }>(
+    tx,
+    sql`select t.id, turn.initiator_context as context
+      from ${idList(ids)} asked (id)
+      join agent_tasks t on t.workspace_id = ${scope.workspaceId} and t.id = asked.id
+      cross join lateral (
+        select l.turn_id from agent_task_log l
+        where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = t.state
+        order by l.id desc limit 1) settled
+      join session_turns turn on turn.workspace_id = t.workspace_id and turn.id = settled.turn_id`,
+  );
+  return new Set(
+    rows.flatMap((row) => (sentWithLimitedCredentialContext(row.context) ? [row.id] : [])),
+  );
+}
+
 type Message = {
   mark: string;
   actor: Actor | null;
+  /** It brings a result of work done with a limited credential, so its turn keeps the limit. */
+  limited: boolean;
   summary: string;
   text: string;
   news: AgentTaskNews;
@@ -221,6 +250,7 @@ async function writeMessages(
   const withLoss =
     loss.tasks.length > 0 ? (reader ?? byWriter.values().next().value ?? from(undefined)) : null;
 
+  const limitedResults = await readLimitedResults(tx, scope, news);
   const messages: Message[] = [];
   let room = AGENT_TASK_NEWS_ROOM;
   for (const [turnId, part] of byWriter) {
@@ -238,11 +268,22 @@ async function writeMessages(
     );
     if (!words) continue;
     room = Math.max(0, room - words.text.length);
+    const limited = words.news.groups.some((group) =>
+      group.items.some((item) => item.kind === "result" && limitedResults.has(item.taskId)),
+    );
     const mark = createHash("sha256")
-      .update(stableJson({ from: turnId, news: words.news, text: words.text }))
+      .update(
+        stableJson({
+          from: turnId,
+          news: words.news,
+          text: words.text,
+          ...(limited ? { limited } : {}),
+        }),
+      )
       .digest("hex")
       .slice(0, 16);
-    messages.push({ mark, actor, lead: actor && part === reader ? loss.lead : null, ...words });
+    const lead = actor && part === reader ? loss.lead : null;
+    messages.push({ mark, actor, limited, lead, ...words });
   }
   return { messages, refused };
 }
@@ -255,6 +296,7 @@ function withAccountsOf(lead: Lead | null, own: AgentMessageAuthority): AgentMes
     "connectionAuthoritySubjectId",
     "xaiAuthoritySubjectId",
     "claudeAuthoritySubjectId",
+    LIMITED_CREDENTIAL_CONTEXT_KEY,
   ].flatMap((key) => (key in lineage ? [[key, lineage[key]]] : []));
   return { ...own, ...accounts, lineage: { ...own.lineage, ...Object.fromEntries(subjects) } };
 }
@@ -278,6 +320,11 @@ async function insertMessage(
     actor = null;
     authority = await agentMessageAuthorityInTransaction(tx, { ...chat, actor });
   }
+  if (message.limited)
+    authority = {
+      ...authority,
+      lineage: { ...authority.lineage, [LIMITED_CREDENTIAL_CONTEXT_KEY]: true },
+    };
   const sourceId = actor?.sessionId ?? targetSessionId;
   const { id, state } = await insertAgentMessageInTransaction(tx, {
     ...chat,

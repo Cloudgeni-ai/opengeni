@@ -158,6 +158,7 @@ for (const [path, stand] of [
   ],
   ["../src/timeline/composer.tsx", { SessionComposer: () => null, composerRestingBottom: () => 0 }],
   ["../src/timeline/message-attachments.tsx", { NativeMessageAttachments: () => null }],
+  ["../src/timeline/tool-pictures.tsx", { createToolPicturesRenderer: () => () => null }],
 ] as const) {
   mock.module(new URL(path, import.meta.url).pathname, () => stand);
 }

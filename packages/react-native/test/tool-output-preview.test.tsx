@@ -149,6 +149,7 @@ const { ActivityRow, NativeActivityOptionsProvider } =
   };
 
 const LONG = Array.from({ length: 500 }, (_, index) => `line ${index}`).join("\n");
+const { OutputCopyProvider, outputPieces } = await import("../src/timeline/output-text");
 
 function previewItem(name: string, state: "preview" | "loading" | "error" = "preview") {
   let loads = 0;
@@ -206,6 +207,64 @@ test("a failed read says the body is a preview and retries on request", async ()
   await act(async () => retry.click());
   expect(loads()).toBe(1);
   await view.unmount();
+});
+
+test("a long output is drawn in pieces that hold all of it, a short one in one", async () => {
+  const output = Array.from({ length: 3_000 }, (_, index) => `line ${index}`).join("\n");
+  const item = {
+    ...previewItem("exec_command").item,
+    output,
+    outputPreview: null,
+  } as ToolCallItem;
+  const copied: string[] = [];
+  const view = await renderComponent(
+    <OutputCopyProvider value={(text: string) => void copied.push(text)}>
+      <ActivityRow item={item} />
+    </OutputCopyProvider>,
+  );
+  const copy = () =>
+    [...view.container.querySelectorAll("button")].find((button) => button.textContent === "Copy");
+  // Only the texts that hold the output's lines, in the order they are drawn.
+  const texts = () =>
+    [...view.container.querySelectorAll("span")]
+      .filter((span) => span.children.length === 0 && /^line \d+(\n|$)/.test(span.textContent!))
+      .map((span) => span.textContent!);
+  await press(view.container);
+  expect(texts()).toHaveLength(1);
+  expect(copy()).toBeUndefined();
+  const showAll = [...view.container.querySelectorAll("button")].find((button) =>
+    button.textContent!.includes("full output"),
+  )!;
+  await act(async () => showAll.click());
+  expect(texts().length).toBeGreaterThan(1);
+  expect(texts().join("\n")).toBe(output);
+  // A long press reaches one piece, so Copy gives the whole output.
+  const button = copy()!;
+  await act(async () => button.click());
+  expect(copied).toEqual([output]);
+  expect(button.textContent).toBe("Copied");
+  await view.unmount();
+});
+
+test("pieces keep every character, also of one very long line and of empty lines", () => {
+  expect(outputPieces("one\n\ntwo\n")).toEqual(["one\n\ntwo\n"]);
+  expect(outputPieces("")).toEqual([""]);
+  // An ordinary output stays one text, so it is selected and copied as one.
+  expect(outputPieces(LONG)).toEqual([LONG]);
+  const blank = "\n".repeat(3_000);
+  expect(outputPieces(blank).join("\n")).toBe(blank);
+  const long = "x".repeat(100_000);
+  const cut = outputPieces(long);
+  expect(cut.length).toBeGreaterThan(1);
+  expect(cut.join("")).toBe(long);
+  // A cut never falls inside an emoji, wherever the emoji stand.
+  for (const start of ["", "x"]) {
+    const emoji = start + "😀".repeat(10_000);
+    const parts = outputPieces(emoji);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.join("")).toBe(emoji);
+    expect(parts.some((part) => /\p{Surrogate}/u.test(part))).toBe(false);
+  }
 });
 
 test("a custom renderer and a parsed presentation read the exact output first", async () => {

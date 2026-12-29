@@ -54,6 +54,7 @@ import {
   type InteractionResourceRef,
 } from "@opengeni/db";
 import {
+  callerHasLimitedCredential,
   getManagedAuthRequestActorEpoch,
   hasPermission,
   siteViewerForGrant,
@@ -516,6 +517,7 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
           workspaceId,
           sessionId: approvalTarget.sessionId,
           subjectId: grant.subjectId,
+          limitedCredential: await callerHasLimitedCredential(deps.db, grant),
           payload: {
             approvalId: approvalTarget.toolCallId,
             decision,

@@ -62,6 +62,43 @@ binding. IAM changes can take a few minutes to propagate, so an External Secrets
 refresh during the apply may fail once; synced Kubernetes Secrets and running
 pods are unaffected.
 
+### Old file versions
+
+Versioning is on, so a file that Opengeni deletes or replaces leaves its old
+version behind. By default those versions stay until someone removes them: they
+make recovery possible, but they also keep deleted content and cost storage.
+`object_storage.old_version_retention_days` (7 to 365 days) removes them after a
+recovery window. It never touches current files, and needs managed storage with
+`versioning_enabled = true`.
+
+```hcl
+object_storage = {
+  mode                       = "managed"
+  old_version_retention_days = 14
+}
+```
+
+Choose a window at least as long as the oldest database copy you may restore,
+because a restored database names files that existed then. The plan refuses a
+window shorter than the managed database's own backup retention. It can't see
+an external database, on-demand or final backups, or copies the
+[backup runner](../../../docs/backups.md) keeps, so check those yourself. Allow
+extra days for the recovery itself.
+
+Cloud Storage counts from when a version was deleted or replaced. A removed
+version then stays in the bucket's soft delete, seven days unless you changed
+it, so with a window of 14 days a file is really gone after about 21. On the
+first run the rule also removes every version already older than the window.
+Clearing the setting stops further removal, which can take up to a day; versions
+already removed can only be restored while soft delete keeps them. Going back to
+an older module version acts like clearing it, even if your inputs still set it,
+and removal starts again when you upgrade.
+
+Content that must be gone within a promised time, such as after an account
+deletion, needs a window that fits the promise. See
+[recovering a file](../../../docs/backups.md#old-file-versions) and
+[removing old copies now](../../../docs/backups.md#remove-old-copies-now).
+
 ## Validate
 
 ```bash

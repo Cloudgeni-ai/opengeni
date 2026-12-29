@@ -23,6 +23,7 @@ import { useOpenGeniText } from "@opengeni/react/messages";
 import type { ToolOutputPreview } from "@opengeni/react/session";
 import { useNativeToolRowsHere } from "./tool-rows";
 import { LabelText } from "./label-text";
+import { OutputText } from "./output-text";
 import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /**
@@ -683,11 +684,11 @@ export function TermBlock({
           {t("native.timeline.primitives.noOutput")}
         </Text>
       ) : (
-        <ScrollView style={{ maxHeight: 288 }} nestedScrollEnabled>
-          <Text selectable style={[mono, { color: theme.colors["fg-muted"] }]}>
-            {shown}
-          </Text>
-        </ScrollView>
+        <OutputText
+          text={shown}
+          style={[mono, { color: theme.colors["fg-muted"] }]}
+          maxHeight={288}
+        />
       )}
       {big && !full ? (
         <Pressable
@@ -739,19 +740,16 @@ export function PayloadBlock({
       >
         {label}
       </Text>
-      <ScrollView style={{ maxHeight: 256 }} nestedScrollEnabled>
-        <Text
-          selectable
-          style={{
-            ...fontStyle(theme, 400, "mono"),
-            fontSize: theme.size.xs,
-            lineHeight: 20,
-            color: failed ? theme.colors["status-failed"] : theme.colors["fg-muted"],
-          }}
-        >
-          {text}
-        </Text>
-      </ScrollView>
+      <OutputText
+        text={text}
+        style={{
+          ...fontStyle(theme, 400, "mono"),
+          fontSize: theme.size.xs,
+          lineHeight: 20,
+          color: failed ? theme.colors["status-failed"] : theme.colors["fg-muted"],
+        }}
+        maxHeight={256}
+      />
     </RuledBlock>
   );
 }

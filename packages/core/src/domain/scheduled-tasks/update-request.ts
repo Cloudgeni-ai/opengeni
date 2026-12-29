@@ -9,11 +9,12 @@ import {
   dbSql,
   getAgentLearningSettings,
   markScheduledTaskApiBilled,
+  markScheduledTaskLimited,
   saveAgentLearningSettings,
   updateScheduledTask,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import type { AccessGrantAuthorization } from "../../access";
+import { type AccessGrantAuthorization, callerHasLimitedCredential } from "../../access";
 import { resolveTurnBillingOrigin } from "../../billing-origin";
 import { knowledgeContextForAccess } from "../knowledge";
 import { noteSecretReferencesSaved } from "../vaults/saved-references";
@@ -34,6 +35,8 @@ export async function updateScheduledTaskForApi(
     request: NonNullable<UpdateScheduledTaskPayload["agentLearning"]>;
     restoreState: ScheduledTaskRestoreState;
   },
+  /** What the caller asked for. A validated update hides event edits in its commit hook. */
+  requested: object = update,
 ): Promise<ScheduledTask> {
   const workspaceId = grant.workspaceId;
   const beforeUpdateCommit = update.beforeUpdateCommit;
@@ -46,8 +49,12 @@ export async function updateScheduledTaskForApi(
   });
   // An API caller's edit makes every later run API use (credits only).
   // Pausing spends nothing, so it leaves the origin alone.
-  const pauseOnly = Object.keys(update).length === 1 && update.status === "paused";
+  const pauseOnly =
+    update.status === "paused" &&
+    Object.entries(requested).every(([key, value]) => key === "status" || value === undefined);
   const callerOrigin = pauseOnly ? null : await resolveTurnBillingOrigin(db, { grant });
+  // An edit with a limited credential limits every later run, except pausing.
+  const limited = !pauseOnly && (await callerHasLimitedCredential(db, grant));
   update = {
     ...update,
     beforeUpdateCommit: async (tx) => {
@@ -58,6 +65,8 @@ export async function updateScheduledTaskForApi(
           workspaceId,
           taskId,
         });
+      if (limited)
+        await markScheduledTaskLimited(tx, { accountId: grant.accountId, workspaceId, taskId });
       await beforeUpdateCommit?.(tx);
     },
   };

@@ -43,6 +43,10 @@ object_storage = {
   # an additional product front-end sharing the same storage account:
   #   cors_allowed_origins = ["https://staging.app.opengeni.ai", "https://geni-staging.app.opengeni.ai"]
   cors_allowed_origins = ["https://opengeni.example.com"]
+
+  # Remove old versions of deleted and replaced files after this many days.
+  # Unset keeps them; read "Old file versions" in the README first.
+  # old_version_retention_days = 14
 }
 
 # Without a network policy engine AKS ignores every Kubernetes NetworkPolicy.

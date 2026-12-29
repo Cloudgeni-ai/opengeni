@@ -497,6 +497,24 @@ or admin manages.
   actions run exactly as if the session had no full access, as that sender
   with their own confirmations, and session tools given another workspace's
   `workspaceId` are refused.
+- A credential limited to selected workspaces (a personal key or a connected
+  agent) never uses the session's full access, of either kind, even the
+  granter's own. The turn its message starts runs as if the session had none,
+  and so does what follows from that turn: goals and wake-ups, schedules it
+  makes, edits or runs, messages to other sessions and their results, and turns
+  after a compaction. The same goes for a call it starts or adds to, and for a
+  run started by an event it sends as a test, replays, or signs with a webhook
+  secret it set or received. Answering a question or deciding an approval with
+  one limits the rest of that turn. The turn records this in its initiator
+  context (`opengeniLimitedCredential`), which only ever takes access away and
+  can be added but not removed; a turn without it runs as before. The granter's next message sent signed in, or with
+  a credential for every workspace, uses full access again. Until then, other
+  sessions' messages and child results that arrive in the session run in the
+  context of its latest turn, as before, and so keep that turn's limit; a steer
+  runs in its sender's. A goal that was set
+  or resumed with a limited credential keeps the limit until someone without
+  one sets or resumes it. A schedule made or edited with one keeps it for every
+  later run, also after an edit without one; pausing a schedule doesn't count.
 - They cover exactly the organization MCP server's catalog and run each
   action in process as the granter, capped by the granter's own live access
   (a member's 403s stay 403s), under the same rules (`browserOnly` actions and browser-bound provider OAuth

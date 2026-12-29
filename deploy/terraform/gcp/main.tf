@@ -204,6 +204,24 @@ resource "google_storage_bucket" "files" {
   versioning {
     enabled = var.object_storage.versioning_enabled
   }
+
+  # Opt-in. Counts from when a version stopped being the current one. Live
+  # objects are never matched. The bucket's soft delete then keeps a removed
+  # version for its own period (seven days unless changed).
+  dynamic "lifecycle_rule" {
+    for_each = var.object_storage.old_version_retention_days == null ? [] : [var.object_storage.old_version_retention_days]
+
+    content {
+      action {
+        type = "Delete"
+      }
+
+      condition {
+        days_since_noncurrent_time = lifecycle_rule.value
+        with_state                 = "ARCHIVED"
+      }
+    }
+  }
 }
 
 resource "google_secret_manager_secret" "runtime" {
@@ -287,6 +305,22 @@ resource "google_sql_database_instance" "postgres" {
         ipv4_enabled    = false
         private_network = google_compute_network.this[0].id
       }
+    }
+  }
+
+  lifecycle {
+    postcondition {
+      condition = var.object_storage.old_version_retention_days == null || alltrue([
+        for days in [
+          try(self.settings[0].backup_configuration[0].transaction_log_retention_days, null),
+          # Automated backups are taken daily, so a count is a number of days.
+          try([
+            for kept in self.settings[0].backup_configuration[0].backup_retention_settings :
+            kept.retained_backups if kept.retention_unit == "COUNT"
+          ][0], null),
+        ] : try(var.object_storage.old_version_retention_days >= days, true)
+      ])
+      error_message = "object_storage.old_version_retention_days is shorter than this database's backup retention. A database restored to its oldest point would name files that are already gone."
     }
   }
 

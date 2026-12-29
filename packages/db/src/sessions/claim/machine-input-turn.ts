@@ -3,6 +3,7 @@ import { refreshAgentTaskNews } from "../../agent-tasks/deliver";
 import {
   type ConnectionAccountIntent,
   type FirstPartyMcpToolName,
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
   type LatencyMode,
   type ReasoningEffort,
   ScheduledTaskRunAcceptedExecution,
@@ -1280,6 +1281,12 @@ export async function claimMachineInputTurn(
       : undefined,
     scheduledCredentialRestriction ? { credentialRestriction: "developer_setup" } : undefined,
   ]);
+  if (delivered.limitedCredential) {
+    internalInitiator.context = {
+      ...internalInitiator.context,
+      [LIMITED_CREDENTIAL_CONTEXT_KEY]: true,
+    };
+  }
   if (
     internalInitiator.context.credentialRestriction === "developer_setup" &&
     frozenTurnExecutionPolicy

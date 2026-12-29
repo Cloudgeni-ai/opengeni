@@ -11,6 +11,7 @@ import { and, desc, eq, gt, isNull, lte, or, sql } from "drizzle-orm";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import { type Database, setSubjectRlsContext, withRlsContext } from "./database";
 import * as schema from "./schema";
+import { sentWithLimitedCredentialContext } from "./turn-initiator";
 import { subjectHasLiveWorkspaceAuthorityInScope } from "./workspace-authority";
 
 /**
@@ -634,6 +635,7 @@ type TurnCause = {
   source: string;
   initiatorKind: string;
   initiatorSubjectId: string;
+  initiatorContext: Record<string, unknown>;
   initiatingHumanSubjectId: string | null;
   /** A schedule's run, or a session set to work without a person: nobody is asked there. */
   nobodyAnswers: boolean;
@@ -656,6 +658,7 @@ async function readTurnCause(
       source: schema.sessionTurns.source,
       initiatorKind: schema.sessionTurns.initiatorKind,
       initiatorSubjectId: schema.sessionTurns.initiatorSubjectId,
+      initiatorContext: schema.sessionTurns.initiatorContext,
       initiatingHumanSubjectId: schema.sessionTurns.initiatingHumanSubjectId,
       // As scheduledTurnMcpServerIds reads it (core).
       scheduled: sql<boolean>`coalesce(jsonb_typeof(${schema.sessionTurns.metadata} -> 'scheduledEffectiveMcpServerIds') = 'array', false)`,
@@ -709,9 +712,12 @@ function sentByPerson(turn: TurnCause): boolean {
  * person's message, its sender, when the grant frozen with it is theirs; for
  * any other turn (a schedule, a goal, an inbox delivery, another agent's
  * message), the causal person recorded when it was accepted. Null when nobody
- * is recorded (a workspace key, a service, pure service work).
+ * is recorded (a workspace key, a service, pure service work), and when the
+ * work came from a credential limited to selected workspaces: full access
+ * reaches further than that credential was given.
  */
 function turnCausalPerson(turn: TurnCause): string | null {
+  if (sentWithLimitedCredentialContext(turn.initiatorContext)) return null;
   if (sentByPerson(turn)) {
     return turn.frozen?.subjectId === turn.initiatorSubjectId ? turn.initiatorSubjectId : null;
   }

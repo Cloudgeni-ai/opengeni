@@ -6,7 +6,7 @@ import { createContext, useContext } from "react";
  */
 
 export type NativeAgentCallContextValue = {
-  /** The session on a call, if any. */
+  /** The session on a call, if any. A call that failed is over and names none. */
   sessionId: string | null;
   /**
    * That call is live or reconnecting (not still connecting, ending or
@@ -14,7 +14,8 @@ export type NativeAgentCallContextValue = {
    */
   live?: boolean | undefined;
   /**
-   * Call the agent in this session (or bring its call back to the front).
+   * Call the agent in this session (or bring its call back to the front; for
+   * a call that failed while hidden, that shows why).
    * `workspaceId` names the session's workspace when it is not the provider's
    * current one, for example a session opened from a link.
    */

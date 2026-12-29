@@ -86,6 +86,18 @@ describe("database prepared statements", () => {
   });
 });
 
+describe("counting unanswered database queries", () => {
+  const enabled = (value?: string) =>
+    getSettings({ OPENGENI_DATABASE_UNANSWERED_QUERY_CHECK_ENABLED: value })
+      .databaseUnansweredQueryCheckEnabled;
+
+  test("is off unless it is turned on", () => {
+    expect([undefined, "", " ", "false", "0"].map(enabled)).toEqual(Array(5).fill(false));
+    expect(["true", "1", "on"].map(enabled)).toEqual(Array(3).fill(true));
+    expect(() => enabled("sometimes")).toThrow();
+  });
+});
+
 describe("database pool recycling", () => {
   const names = {
     idle: "OPENGENI_DATABASE_POOL_IDLE_TIMEOUT_SECONDS",
