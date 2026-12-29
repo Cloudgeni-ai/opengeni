@@ -243,7 +243,8 @@ wrote the data (`limited_credential`). A run the event starts
 then has the same limit as a run such a credential starts itself: it doesn't
 use a chat's full access ([mcp-surfaces.md](mcp-surfaces.md)). App server code
 and data syncs a limited credential starts, and webhooks and syncs it makes or
-changes, pass the limit on to what they write. Neither the event nor a webhook
+changes, pass the limit on to what they write. A personal sync someone opted in
+to with one does so for that person's part. Neither the event nor a webhook
 delivery shows it. A fact without it, such as one an older release wrote,
 starts runs as before.
 

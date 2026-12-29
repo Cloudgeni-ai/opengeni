@@ -16,7 +16,6 @@ import {
   isAppSyncServerCodeTool,
 } from "@opengeni/contracts";
 import {
-  callerHasLimitedCredential,
   deleteScheduledTaskLifecycle,
   noteSecretReferencesSaved,
   scheduledTaskTemporalScheduleId,
@@ -304,6 +303,7 @@ async function insertSync(
   siteId: string,
   request: ReturnType<typeof AppSyncCreateRequest.parse>,
   ownerSubjectId: string,
+  limited: boolean,
 ): Promise<ScheduledTask> {
   validateSchedule(request.schedule);
   const routed = await routeToolForOwner(
@@ -353,7 +353,6 @@ async function insertSync(
     subjectId: grant.subjectId,
     value: { action, events: request.events },
   });
-  const limited = await callerHasLimitedCredential(deps.db, grant);
   const task = await deps.db.transaction(async (tx) => {
     const created = await createScheduledTask(tx, {
       id,
@@ -409,7 +408,14 @@ export async function createAppSync(
     request.mode,
     request.tool,
   );
-  const task = await insertSync(deps, grant, siteId, request, access.subjectId);
+  const task = await insertSync(
+    deps,
+    grant,
+    siteId,
+    request,
+    access.subjectId,
+    access.caller.limitedCredential === true,
+  );
   const [view] = await syncViews(deps, [task]);
   return view!;
 }
@@ -539,8 +545,9 @@ export async function updateAppSync(
     stableJson(action.paging ?? null) !== stableJson(nextAction.paging ?? null) ||
     action.collection !== nextAction.collection ||
     action.mode !== nextAction.mode;
-  // An edit with a limited credential limits every later run, except pausing.
+  // An edit with a limited credential limits every later run, except its owner pausing it.
   const pauseOnly =
+    !ownerChanged &&
     patch.status === "paused" &&
     Object.entries(patch).every(([key, value]) => key === "status" || value === undefined);
   const limited = !pauseOnly && access.caller.limitedCredential === true;

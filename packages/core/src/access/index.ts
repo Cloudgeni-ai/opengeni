@@ -79,7 +79,11 @@ export {
   requireReachWithinLimit,
   requireWorkspaceWithinLimit,
 } from "./workspace-limit";
-export { callerHasLimitedCredential, grantFromLimitedCredential } from "./limited-credential";
+export {
+  asLimitedCredentialGrant,
+  callerHasLimitedCredential,
+  grantFromLimitedCredential,
+} from "./limited-credential";
 export {
   type OutsideAgentReach,
   OUTSIDE_AGENT_GRANT_METADATA_KEY,

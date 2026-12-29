@@ -12,7 +12,7 @@ import {
   type ToolGatewayResult,
   isAppSyncServerCodeTool,
 } from "@opengeni/contracts";
-import { hasPermission } from "@opengeni/core";
+import { asLimitedCredentialGrant, hasPermission } from "@opengeni/core";
 import {
   APP_SYNC_SHARED_KEYS,
   DatabaseTransactionError,
@@ -215,13 +215,15 @@ async function runForPerson(
 ): Promise<PersonRun> {
   const summary = emptySummary();
   try {
-    const grant = await personGrant(deps, task, subjectId);
-    if (!grant)
+    const person = await personGrant(deps, task, subjectId);
+    if (!person)
       throw forbidden(
         action.mode === "shared"
           ? "The sync's owner is no longer in this workspace. Someone who manages the app should save the sync again."
           : "This person is no longer in the workspace.",
       );
+    // The tool may be one of Opengeni's own, so what it starts keeps the limit too.
+    const grant = context.limitedCredential ? asLimitedCredentialGrant(person) : person;
     // A sync of the app's own server code calls no connected tool. Its
     // answer is stored like the code's own writes: when the version may reach
     // the workspace's shared accounts (tools or vault secrets), only into a
@@ -489,7 +491,8 @@ export async function executeAppSync(
         task,
         action,
         person.subjectId,
-        context,
+        // Opted in with a limited credential: that limits this person's part only.
+        person.limitedCredential ? { ...context, limitedCredential: true } : context,
         person.account,
       );
       total.received += run.summary.received;

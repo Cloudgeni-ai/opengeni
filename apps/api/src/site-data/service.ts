@@ -848,6 +848,8 @@ export type PublishedSiteDataViewer = {
   access?: "member" | "invited" | "user" | "guest";
   /** The viewer's verified email address in lowercase (Site SQL's `:viewer_email`), when known. */
   email?: string | null;
+  /** The app's assistant acts in a turn sent with a limited credential. */
+  limitedCredential?: boolean;
 };
 
 /** Who is calling Site Data: an access grant, or a published Site viewer. */
@@ -879,6 +881,7 @@ function publishedViewerAccess(
     actor: viewer.principal,
     framed: true,
     ...(viewer.guest ? { guest: true } : {}),
+    ...(viewer.limitedCredential ? { limitedCredential: true } : {}),
   };
   const subjectId = viewer.principal.startsWith("user:")
     ? viewer.principal.slice("user:".length)

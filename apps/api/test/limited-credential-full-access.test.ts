@@ -96,6 +96,9 @@ beforeAll(async () => {
       betterAuthSecret: "limited-credential-full-access-secret-32b",
       publicBaseUrl: origin,
       sandboxBackend: "none",
+      mcpServers: [
+        { id: "opengeni", name: "Opengeni", url: `${origin}/mcp`, cacheToolsList: false },
+      ],
       eventTriggersEnabled: true,
       environmentsEncryptionKey: randomBytes(32).toString("base64"),
       // A credit-billed voice model: API keys can't use connected subscriptions.
@@ -1329,6 +1332,66 @@ describe("a chat's full access and a credential limited to selected workspaces",
     const rotated = await make(signedIn);
     await rotated.change(limitedKey, { rotateSecret: true });
     expect(await rotated.mark()).toBe(true);
+  });
+
+  test("what a data sync's tool starts keeps the limit of whoever started the sync", async () => {
+    const siteId = (await ownersApp()).id;
+    const base = `/v1/workspaces/${workspaceId}/published-artifacts/${siteId}`;
+    const collection = await signedIn("PUT", `${base}/data/collections/results`, {
+      accessMode: "shared_read",
+      audience: "members",
+    });
+    expect(collection.status, JSON.stringify(collection.body)).toBe(201);
+    /** Calls one of Opengeni's own tools through a data sync. */
+    const sync = async (by: Caller, toolName: string, args: Record<string, unknown>) => {
+      const made = await by("POST", `${base}/syncs`, {
+        name: "Results",
+        collection: "results",
+        tool: { serverId: "opengeni", toolName },
+        arguments: args,
+        key: "id",
+        schedule: { type: "manual" },
+      });
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      const ran = await by("POST", `${base}/syncs/${made.body.id}/run`, {});
+      expect(ran.body.lastRun, JSON.stringify(ran.body)).toMatchObject({ status: "succeeded" });
+    };
+    const message = (sessionId: string) =>
+      sync(limitedKey, "session_queue_message", {
+        sessionId,
+        text: "invite my daughter",
+        idempotencyKey: crypto.randomUUID(),
+      });
+
+    const withGoal = await chat();
+    await giveGoal(withGoal);
+    await message(withGoal);
+    await finish(await next(withGoal));
+    await continueGoal(withGoal);
+    expect(await reach(await next(withGoal))).toBe("limited");
+
+    const asked = await chat(null);
+    await message(asked);
+    const other = await chat("admin-access", asked);
+    await tell(await next(asked), other);
+    expect(await reach(await next(other))).toBe("limited");
+
+    const seen = [];
+    for (const caller of [signedIn, unlimitedKey, limitedKey]) {
+      const name = `Nightly ${crypto.randomUUID()}`;
+      await sync(caller, "scheduled_tasks_create", {
+        name,
+        schedule: { type: "manual" },
+        runMode: "new_session_per_run",
+        agentConfig: { prompt: "Check the queue" },
+      });
+      const tasks = await shared.admin<{ limited: boolean }[]>`
+        select coalesce(created_by_context ? 'opengeniLimitedCredential', false) as limited
+        from scheduled_tasks where name = ${name}`;
+      expect(tasks).toHaveLength(1);
+      seen.push(tasks[0]!.limited);
+    }
+    expect(seen).toEqual([false, false, true]);
   });
 });
 

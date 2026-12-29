@@ -18,6 +18,7 @@ const SHIPPED = join(dirname(fileURLToPath(import.meta.url)), "../drizzle");
 const TABLES = [
   "app_server_runs",
   "app_sync_queue",
+  "app_sync_subscriptions",
   "app_webhooks",
   "inbound_events",
   "workspace_activity_events",

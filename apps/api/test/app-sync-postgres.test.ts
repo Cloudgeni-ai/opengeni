@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { ScheduledTaskAgentConfig, type AccessGrant } from "@opengeni/contracts";
 import {
   eventMatchesTrigger,
+  grantFromLimitedCredential,
   ScheduledTaskScheduleRefusedError,
   ScheduledTaskScheduleUnavailableError,
   workspaceActivityEvent,
@@ -34,6 +35,7 @@ import {
   markEventOccurrenceStarted,
   markSiteToolData,
   recordEventDelivery,
+  updateScheduledTask,
   withWorkspaceRls,
   type DbClient,
 } from "@opengeni/db";
@@ -58,6 +60,7 @@ import {
 } from "../src/app-sync/manage";
 import { drainAppSyncRuns, runAppSyncNow } from "../src/app-sync/run";
 import { type AppSyncDeps, type AppSyncToolCaller } from "../src/app-sync/context";
+import { setAppSyncOptIn } from "../src/app-sync/opt-in";
 import { readSiteSharedSyncTools } from "../src/workspace-tool-target";
 import {
   keepSyncToolDataMarked,
@@ -454,7 +457,68 @@ test("a sync a limited credential made, changed or started keeps that limit on w
   await change(signedIn, plain, { name: "Orders" });
   expect(await onTime(plain)).toBe(true);
   expect(await onTime(await make(limited))).toBe(true);
-});
+
+  // Someone else pausing it takes it over, so later runs use their accounts.
+  const taken = await make(signedIn);
+  await change({ ...f.teammate.grant, metadata: { limitedCredential: true } }, taken, {
+    status: "paused",
+  });
+  await updateScheduledTask(f.deps.db, f.workspace.id, taken, { status: "active" });
+  expect(await onTime(taken)).toBe(true);
+}, 60_000);
+
+test("opting in to a personal sync with a limited credential limits only that person's part", async () => {
+  const f = await fixture();
+  const limited: AccessGrant = { ...f.alice.grant, metadata: { limitedCredential: true } };
+  const defined = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/my-tasks`, {
+    accessMode: "per_viewer",
+  });
+  expect(defined.status, JSON.stringify(defined.json)).toBe(201);
+  await shared.admin`insert into workspace_webhooks (account_id, workspace_id, url, secret_encrypted, event_types)
+    values (${f.accountId}, ${f.workspace.id}, 'https://example.test', 'sealed', array['app.record.added'])`;
+  const { id: syncId } = await createAppSync(f.deps, f.owner.grant, f.siteId, {
+    name: "My tasks",
+    collection: "my-tasks",
+    mode: "personal",
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  });
+  const opt = (grant: AccessGrant, optedIn: boolean) =>
+    setAppSyncOptIn(f.deps, grant, f.siteId, syncId, optedIn);
+  /** Each person's part of one run: the tool call's limit and the mark on the event of its record. */
+  const marks = async () => {
+    const keys = new Map<string, string>();
+    const calls = new Map<string, boolean>();
+    const ran = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, async ({ grant }) => {
+      const key = crypto.randomUUID();
+      keys.set(grant.subjectId, key);
+      calls.set(grant.subjectId, grantFromLimitedCredential(grant));
+      return { content: [{ type: "text", text: JSON.stringify([{ id: key }]) }] } as never;
+    });
+    expect(ran.lastRun).toMatchObject({ status: "succeeded" });
+    const of = async (who: Who) => {
+      const facts = await shared.admin<{ limited_credential: boolean | null }[]>`
+        select limited_credential from workspace_activity_events
+        where workspace_id = ${f.workspace.id} and data->>'recordKey' = ${keys.get(who.subjectId)!}`;
+      expect(facts).toHaveLength(1);
+      const event = facts[0]!.limited_credential;
+      expect(calls.get(who.subjectId)).toBe(event === true);
+      return event;
+    };
+    return { alice: await of(f.alice), bob: await of(f.bob) };
+  };
+
+  await opt(limited, true);
+  await opt(f.bob.grant, true);
+  expect(await marks()).toEqual({ alice: true, bob: null });
+  // It stays until they opt out.
+  await opt(f.alice.grant, true);
+  expect(await marks()).toEqual({ alice: true, bob: null });
+  await opt(f.alice.grant, false);
+  await opt(f.alice.grant, true);
+  expect(await marks()).toEqual({ alice: null, bob: null });
+}, 60_000);
 
 test("a failing tool fails the run in history and shows as the App's last sync error", async () => {
   const f = await fixture();

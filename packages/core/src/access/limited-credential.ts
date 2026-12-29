@@ -40,14 +40,22 @@ export async function callerHasLimitedCredential(
   );
 }
 
-export function withLimitedCredentialMetadata<
-  T extends { metadata?: Record<string, unknown> | undefined },
->(grant: T, proof: DelegatedHumanAuthorization): T {
-  if (proof.workspaceScope.kind !== "selected" || limitedCredentialExemptProofs.has(proof)) {
-    return grant;
-  }
+type WithMetadata = { metadata?: Record<string, unknown> | undefined };
+
+/** The grant, marked as acting for a limited credential. */
+export function asLimitedCredentialGrant<T extends WithMetadata>(grant: T): T {
   return {
     ...grant,
     metadata: { ...grant.metadata, [LIMITED_CREDENTIAL_GRANT_METADATA_KEY]: true },
   };
+}
+
+export function withLimitedCredentialMetadata<T extends WithMetadata>(
+  grant: T,
+  proof: DelegatedHumanAuthorization,
+): T {
+  if (proof.workspaceScope.kind !== "selected" || limitedCredentialExemptProofs.has(proof)) {
+    return grant;
+  }
+  return asLimitedCredentialGrant(grant);
 }

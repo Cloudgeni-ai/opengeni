@@ -13,6 +13,7 @@ import {
 } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
+  callerHasLimitedCredential,
   hasPermission,
   privateSubjectForGrant,
   siteViewerForGrant,
@@ -441,12 +442,16 @@ export function buildOpenGeniMcpServer(
     // A published Site's own agent: its Site Data and Site SQL tools are
     // pinned to that Site and act as the conversation's viewer. Resolve on
     // every call: a long-lived MCP server must observe audience revocations.
-    const siteAgent = () =>
-      resolveSiteAgentDataContext(
+    const siteAgent = async () => {
+      const resolved = await resolveSiteAgentDataContext(
         deps,
         { accountId: grant.accountId, workspaceId: grant.workspaceId },
         sessionId,
       );
+      if (resolved.kind !== "site" || !(await callerHasLimitedCredential(deps.db, grant)))
+        return resolved;
+      return { ...resolved, viewer: { ...resolved.viewer, limitedCredential: true } };
+    };
     registerSiteDataTools(
       server,
       deps,

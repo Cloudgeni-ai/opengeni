@@ -343,12 +343,15 @@ export type AppSyncSubscription = {
   lastRun: AppSyncLastRun | null;
   /** The account (route server id) the person chose; null when they didn't. */
   account: string | null;
+  /** They opted in, or chose the account, with a credential limited to selected workspaces. */
+  limitedCredential: boolean;
 };
 
 type SubscriptionRow = {
   task_id: string;
   subject_id: string;
   account_server_id: string | null;
+  limited_credential: boolean | null;
   created_at: Date | string;
   last_run_at: Date | string | null;
   last_status: string | null;
@@ -361,6 +364,7 @@ function mapSubscription(row: SubscriptionRow): AppSyncSubscription {
     taskId: row.task_id,
     subjectId: row.subject_id,
     account: row.account_server_id ?? null,
+    limitedCredential: row.limited_credential === true,
     createdAt: iso(row.created_at),
     lastRun:
       row.last_run_at && row.last_status
@@ -377,7 +381,8 @@ function mapSubscription(row: SubscriptionRow): AppSyncSubscription {
 
 /**
  * Opt a person in to (or out of) a personal sync, on the account they chose
- * (kept as it is when `account` is omitted). Returns whether they are opted in.
+ * (kept as it is when `account` is omitted). A limited credential's mark stays
+ * until they opt out. Returns whether they are opted in.
  */
 export async function setAppSyncSubscription(
   db: Database,
@@ -386,15 +391,17 @@ export async function setAppSyncSubscription(
     subjectId: string;
     optedIn: boolean;
     account?: string | null;
+    limitedCredential?: boolean;
   },
 ): Promise<boolean> {
   await withWorkspaceRls(db, input.workspaceId, async (tx) => {
     if (input.optedIn) {
-      await tx.execute(sql`insert into app_sync_subscriptions (account_id, workspace_id, task_id, subject_id, account_server_id)
-        values (${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.taskId}::uuid, ${input.subjectId}, ${input.account ?? null})
+      await tx.execute(sql`insert into app_sync_subscriptions (account_id, workspace_id, task_id, subject_id, account_server_id, limited_credential)
+        values (${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.taskId}::uuid, ${input.subjectId}, ${input.account ?? null}, ${input.limitedCredential ? true : null}::boolean)
         on conflict (workspace_id, task_id, subject_id) do update
           set account_server_id = case when ${input.account === undefined} then app_sync_subscriptions.account_server_id
-            else excluded.account_server_id end`);
+            else excluded.account_server_id end,
+            limited_credential = coalesce(excluded.limited_credential, app_sync_subscriptions.limited_credential)`);
       // The person's own sources of a kind the sync's triggers listen to now
       // fire it for them (triggerHearsSource): read them now, not at their
       // next idle check.
@@ -450,7 +457,7 @@ export async function listAppSyncSubscriptions(
   const rows = await withWorkspaceRls(db, workspaceId, (tx) =>
     rawRows<SubscriptionRow>(
       tx,
-      sql`select task_id, subject_id, account_server_id, created_at, last_run_at, last_status, last_error, last_summary
+      sql`select task_id, subject_id, account_server_id, limited_credential, created_at, last_run_at, last_status, last_error, last_summary
           from app_sync_subscriptions
           where workspace_id = ${workspaceId}::uuid and task_id = ${taskId}::uuid
           order by created_at, subject_id
@@ -472,7 +479,7 @@ export async function getAppSyncSubscriptionsForSubject(
   const rows = await withWorkspaceRls(db, workspaceId, (tx) =>
     rawRows<SubscriptionRow>(
       tx,
-      sql`select task_id, subject_id, account_server_id, created_at, last_run_at, last_status, last_error, last_summary
+      sql`select task_id, subject_id, account_server_id, limited_credential, created_at, last_run_at, last_status, last_error, last_summary
           from app_sync_subscriptions
           where workspace_id = ${workspaceId}::uuid and subject_id = ${subjectId}
             and task_id in (${sql.join(

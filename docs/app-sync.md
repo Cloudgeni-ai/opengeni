@@ -252,8 +252,10 @@ must start with a letter and be at most 64 characters. Saving may leave
 - A sync made or changed with a credential limited to selected workspaces (a
   personal key or a connected agent) keeps that limit on every run, like any
   schedule: automations started by what it writes don't use a chat's full
-  access. Starting a run with one limits that run only. Only pausing a sync
-  doesn't count.
+  access, and neither does work its tool call starts, such as a message to a
+  chat. Starting a run with one limits that run only. Opting in to a personal
+  sync with one limits that person's part of each run until they opt out. The
+  sync's owner only pausing it doesn't count.
 
 ## Surfaces
 
