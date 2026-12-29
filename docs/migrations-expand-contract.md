@@ -247,8 +247,8 @@ one index, without a schema, under the same directive. An ordinary `DROP INDEX`
 takes `ACCESS EXCLUSIVE` on the table, so traffic queues behind it while it waits
 for open transactions.
 
-**Concurrent-index settings.** Two more settings apply to the concurrent
-statement only, and the runner restores both, with `lock_timeout`, before the
+**Concurrent-index settings.** More settings apply to the concurrent
+statement only, and the runner restores them, with `lock_timeout`, before the
 next file:
 
 - `search_path`: an index statement may name pgvector's types and operator
@@ -264,6 +264,14 @@ next file:
   through the connection's startup options. An HNSW build is fast only while
   its graph fits in this memory, and pgvector's parallel build allocates it as
   shared memory.
+- `max_parallel_maintenance_workers`: unchanged for the first try. If PostgreSQL
+  can't get shared memory for the parallel build (`could not resize shared
+  memory segment`, common in a container with the default 64 MB `/dev/shm`), the
+  runner drops the invalid index and builds it once more with `0`, which needs no
+  shared memory but can take longer. It logs this to stderr. Any other error
+  fails the file, also a full disk, which has the same code (`53100`). To keep a
+  large build parallel, give the database a `/dev/shm` larger than
+  `maintenance_work_mem`.
 
 **Ordinary migrations retry short lock waits.** An ordinary file runs as one
 transaction with its ledger row. Each lock waits at most 300 ms; a file that
