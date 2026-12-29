@@ -70,6 +70,48 @@ to what the stack runs now (`aws eks describe-cluster`, and the RDS
 instance's `engine_version_actual`), then raise the Kubernetes version one
 minor version per apply when you choose to.
 
+### Old file versions
+
+Versioning is on, so a file that Opengeni deletes or replaces leaves its old
+version behind. By default those versions stay until someone removes them: they
+make recovery possible, but they also keep deleted content and cost storage.
+`object_storage.old_version_retention_days` (7 to 365 days) removes them after a
+recovery window. It never touches current files, and needs managed storage with
+`versioning_enabled = true`.
+
+```hcl
+object_storage = {
+  mode                       = "managed"
+  old_version_retention_days = 14
+}
+```
+
+Choose a window at least as long as the oldest database copy you may restore,
+because a restored database names files that existed then. The plan refuses a
+window shorter than the managed database's own backup retention. It can't see
+an external database, manual or final snapshots, or copies the
+[backup runner](../../../docs/backups.md) keeps, so check those yourself. Allow
+extra days for the recovery itself.
+
+S3 counts from when a version was deleted or replaced, and its removal is
+permanent. On the first run it also removes every version already older than
+the window. Clearing the setting stops further removal after a short delay; it
+doesn't bring versions back. Going back to an older module version acts like
+clearing it, even if your inputs still set it, and removal starts again when you
+upgrade.
+
+`object_storage.noncurrent_expiration_days` was accepted before but never
+created a rule. It still has no effect. An existing stack that sets it gets a
+warning at the next plan and no change; use the setting above to opt in. If the
+bucket already has lifecycle rules made outside Terraform, add them to this
+module first: applying a lifecycle configuration replaces all of a bucket's
+rules.
+
+Content that must be gone within a promised time, such as after an account
+deletion, needs a window that fits the promise. See
+[recovering a file](../../../docs/backups.md#old-file-versions) and
+[removing old copies now](../../../docs/backups.md#remove-old-copies-now).
+
 ## Opengeni with sandbox hosts on EKS
 
 Tested end to end in eu-north-1 on EKS 1.36: the chart's small profile

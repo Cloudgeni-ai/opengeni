@@ -1193,6 +1193,9 @@ a Personal workspace, removes it with
   is rewritten the same way, and counted as `model_history_files`.
 - [Old tool calls](session-storage-lifecycle.md#old-tool-calls) in object storage
   are rewritten the same way, and counted as `tool_call_files`.
+- With versioning or soft delete on, object storage keeps the old copy of every
+  file the scrub rewrites. Rotate the credential, then
+  [remove the old copies](backups.md#remove-old-copies-now).
 - An audit event (`session.secret_history.redacted`, or
   `session.secret_history.counted` for a dry run) records the match label,
   sessions and totals, and is written even when the run stops part way

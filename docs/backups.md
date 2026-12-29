@@ -374,6 +374,106 @@ durable conversation truth. Independently captured live PostgreSQL databases
 are not a cross-database atomic snapshot. For a coordinated full-system recovery
 point, explicitly quiesce writers and use the deployment's recovery procedure.
 
+### Old file versions
+
+With versioning on, a file that Opengeni deletes or replaces leaves an old
+version in the bucket. That is what lets a restored database find its files
+again. It also means the content of deleted files can still be recovered by
+storage administrators, and by anyone holding the app's own storage credential
+on Azure and Google Cloud, or on S3 and MinIO if that credential may read object
+versions, until the version and any soft-deleted copy of it are gone. Without
+versioning, and without the provider's soft delete, a deleted file is gone at
+once.
+
+The [AWS](../deploy/terraform/aws/README.md#old-file-versions),
+[Azure](../deploy/terraform/azure/README.md#old-file-versions) and
+[Google Cloud](../deploy/terraform/gcp/README.md#old-file-versions) Terraform
+modules can remove old versions after a recovery window
+(`object_storage.old_version_retention_days`). It is unset by default, which
+keeps every version. For storage you manage yourself, set the rule on the
+bucket. Make the window at least as long as the oldest database copy you may
+restore, including manual database snapshots and those this backup runner keeps,
+plus the time a recovery takes. On S3, Google Cloud and MinIO the first run
+removes every version that is already past it; on Azure existing versions get
+the full window.
+
+| Storage | Rule |
+| --- | --- |
+| Amazon S3 | A lifecycle rule with `NoncurrentVersionExpiration.NoncurrentDays` set to the window, and `Expiration.ExpiredObjectDeleteMarker` |
+| Google Cloud Storage | A `Delete` lifecycle rule with `daysSinceNoncurrentTime` set to the window and `isLive: false` |
+| Azure Blob | Blob soft delete set to the window, and a management policy that deletes versions one day after creation. Don't put the window in the policy: Azure counts from when the version was written, not from the deletion |
+| MinIO | `mc ilm rule add --noncurrent-expire-days 14 --expire-delete-marker <alias>/<bucket>` |
+
+`aws s3api put-bucket-lifecycle-configuration`, `gcloud storage buckets update
+--lifecycle-file` and `az storage account management-policy create` replace all
+existing rules, so start from the current ones. Limit the rule to Opengeni's
+files if the bucket or account holds anything else. The AWS and Google Cloud
+modules' rules cover the whole bucket. If you must keep some files for longer,
+set a hold or immutability policy on them first.
+
+To recover a file, make its old version the current one again:
+
+```sh
+# Amazon S3 and MinIO (add --endpoint-url for MinIO). Lists versions and
+# delete markers.
+aws s3api list-object-versions --bucket "$BUCKET" --prefix "$KEY"
+# Deleted file: remove its latest delete marker, and repeat until a file version
+# is the latest. Check the ID: with a version's ID, this command permanently
+# deletes that version.
+aws s3api delete-object --bucket "$BUCKET" --key "$KEY" --version-id "$DELETE_MARKER_ID"
+# Replaced file, up to 5 GB. URL-encode special characters in --copy-source.
+aws s3api copy-object --bucket "$BUCKET" --key "$KEY" \
+  --copy-source "$BUCKET/$KEY?versionId=$VERSION_ID"
+# Replaced file over 5 GB: download the version and upload it again.
+aws s3api get-object --bucket "$BUCKET" --key "$KEY" --version-id "$VERSION_ID" ./recovered
+aws s3 cp ./recovered "s3://$BUCKET/$KEY"
+
+# Google Cloud Storage. Once the rule has removed the version, find it with
+# `ls --soft-deleted` and bring it back with `gcloud storage restore`.
+gcloud storage ls --all-versions "gs://$BUCKET/$KEY"
+gcloud storage cp "gs://$BUCKET/$KEY#$GENERATION" "gs://$BUCKET/$KEY"
+
+# Azure Blob. Undelete returns the soft-deleted versions; copy the one you need
+# the same day, before the policy moves it back.
+az storage blob undelete --account-name "$ACCOUNT" --container-name "$CONTAINER" --name "$KEY"
+az storage blob list --account-name "$ACCOUNT" --container-name "$CONTAINER" --prefix "$KEY" --include v
+az storage blob copy start --account-name "$ACCOUNT" \
+  --destination-container "$CONTAINER" --destination-blob "$KEY" \
+  --source-uri "https://$ACCOUNT.blob.core.windows.net/$CONTAINER/$KEY?versionid=$VERSION_ID&$READ_SAS"
+```
+
+Don't bring back files that were deleted on purpose or had a secret removed.
+
+#### Remove old copies now
+
+A [secret scrub](secrets.md#removing-secrets-from-stored-history) or an urgent deletion removes the current file but
+leaves its old versions. Rotate an exposed credential first; that is what makes
+the copies harmless. Then remove every old version of the file, but not its
+current version if the file still exists:
+
+- **Amazon S3 and MinIO:** delete each old version by its version ID. That is
+  permanent.
+- **Google Cloud Storage:** a deleted version goes to the bucket's soft delete.
+  Set the bucket's soft-delete duration to zero, wait at least 30 seconds,
+  delete each old generation, then restore the duration. A copy that is already
+  soft-deleted can't be removed early; it goes when its own time runs out.
+- **Azure Blob:** a deleted version goes to blob soft delete, for the whole
+  window if you set one. Disable the management policy's rule and wait 24 hours
+  for any current run to stop, or that run permanently deletes old versions of
+  other files too. Undelete the blob if its versions are already soft-deleted,
+  turn blob soft delete off, delete each old version by its version ID, then
+  turn both settings back on. Don't apply Terraform until you finish: it turns
+  them back on. Accounts that allow permanent delete can remove soft-deleted
+  versions directly instead.
+
+Then list the file's versions again, including soft-deleted ones, to confirm
+what is left.
+
+While soft delete is off, anything else that removes an old version removes it
+for good. The Azure module puts both settings back at its next apply. On Google
+Cloud, and on storage you manage yourself, restore them by hand: the Google Cloud
+module doesn't manage soft delete, so its plan won't show that it is off.
+
 ### Archived chats need object storage
 
 An archived chat's database row can point to a bundle and transcript in
