@@ -49,6 +49,21 @@ test("session events refresh statistics after 1% of the rows have changed", asyn
   `)) as unknown as Array<{ options: string[] | null }>;
 
   expect(row?.options).toContain("autovacuum_analyze_scale_factor=0.01");
-  // Vacuum cadence keeps its defaults.
-  expect(row?.options?.some((option) => option.startsWith("autovacuum_vacuum_"))).toBe(false);
+});
+
+test("the largest chat tables are vacuumed long before a fifth of their rows are dead", async () => {
+  const rows = (await pool.db.execute(sql`
+    SELECT c.relname AS "table", c.reloptions AS options, t.reloptions AS "largeValues"
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_class t ON t.oid = c.reltoastrelid
+    WHERE c.oid IN ('public.session_events'::pg_catalog.regclass,
+      'public.session_history_items'::pg_catalog.regclass)
+    ORDER BY c.relname
+  `)) as unknown as Array<{ table: string; options: string[]; largeValues: string[] }>;
+
+  expect(rows.map((row) => row.table)).toEqual(["session_events", "session_history_items"]);
+  for (const row of rows) {
+    expect(row.options).toContain("autovacuum_vacuum_scale_factor=0.05");
+    expect(row.largeValues).toEqual(["autovacuum_vacuum_scale_factor=0.05"]);
+  }
 });
