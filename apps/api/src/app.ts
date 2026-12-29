@@ -2,6 +2,7 @@ import {
   codeSearchDeploymentPolicy,
   environmentsEncryptionKeyBytes,
   resolveBetterAuthVerificationSecrets,
+  voiceSpokenStopDecisionModelSettings,
 } from "@opengeni/config";
 import { type ErrorCode, OPENGENI_CORRELATION_HEADER } from "@opengeni/contracts";
 import {
@@ -617,6 +618,15 @@ export function createAppComposition(
             log: (message, attributes) => observability.error(message, attributes),
           })
         : deps.decisions,
+    spokenStopDecisions:
+      deps.spokenStopDecisions === undefined
+        ? createDecisionCallService({
+            db: deps.db,
+            settings: deps.settings,
+            selectModel: voiceSpokenStopDecisionModelSettings,
+            log: (message, attributes) => observability.error(message, attributes),
+          })
+        : deps.spokenStopDecisions,
     ...(sandboxClient ? { sandboxClient } : {}),
     resumeBoxById,
     // Repositories a person's message names are attached with it.

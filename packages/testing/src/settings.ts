@@ -44,6 +44,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     adminPasskeyStepUp: "off",
     aiProcessingConsentProviders: [],
     decisionModelAuth: "api_key",
+    voiceSpokenStopMode: "off",
     serviceName: "opengeni",
     officeAddinName: "Opengeni",
     browserExtensionName: "Opengeni Browser",

@@ -27,6 +27,8 @@ export function createDecisionCallService(deps: {
   db: Database;
   settings: Settings;
   fetch?: typeof fetch;
+  /** Which configured model answers; the public decisions model unless given. */
+  selectModel?: (settings: Settings) => Settings;
   log?: (message: string, attributes: Record<string, string | number>) => void;
 }): DecisionCallService {
   // Content-free receipts only. Writes and DB-only retries never delay a provider answer.
@@ -73,7 +75,7 @@ export function createDecisionCallService(deps: {
     flushUsage,
     async decide(input: DecisionCallInput) {
       input.signal?.throwIfAborted();
-      const settings = publicDecisionModelSettings(
+      const settings = (deps.selectModel ?? publicDecisionModelSettings)(
         await withAccessGrantSessionRlsContext(deps, input.grant, () =>
           settingsWithInferenceResidency(deps.db, {
             accountId: input.accountId,

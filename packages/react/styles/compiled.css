@@ -10899,6 +10899,11 @@
       max-width: var(--container-5xl);
     }
   }
+:where(.og-root).sm\:max-w-36,:where(.og-root) .sm\:max-w-36 {
+    @media (width >= 40rem) {
+      max-width: calc(var(--spacing) * 36);
+    }
+  }
 :where(.og-root).sm\:max-w-80,:where(.og-root) .sm\:max-w-80 {
     @media (width >= 40rem) {
       max-width: calc(var(--spacing) * 80);

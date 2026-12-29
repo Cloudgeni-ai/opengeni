@@ -98,11 +98,78 @@ export const CodexRealtimeWebrtcResponse = /* @__PURE__ */ defineSchema(() =>
       replay: primitives.boolean,
       /** True when the answer came from a connection prepared before the call started. */
       preparedConnection: primitives.optionalBoolean,
+      /**
+       * Present and true when the workspace has the spoken stop: the client asks
+       * `…/realtime/{realtimeId}/spoken-stop` whether words spoken over the voice
+       * ask it to be quiet, and mutes the voice itself. Absent when it is off.
+       */
+      spokenStop: primitives.optionalBoolean,
     })
     .strict(),
 );
 
 export type CodexRealtimeWebrtcResponse = z.infer<typeof CodexRealtimeWebrtcResponse>;
+
+/** Whether what the caller just said over the voice only asks it to be quiet. */
+export const CheckSessionRealtimeSpokenStopRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** The caller's words since they started speaking over the voice. */
+      said: primitives.nonEmptyString.max(400),
+      /** The last words of the voice, for context. */
+      saying: z.string().max(400),
+    })
+    .strict(),
+);
+
+export type CheckSessionRealtimeSpokenStopRequest = z.infer<
+  typeof CheckSessionRealtimeSpokenStopRequest
+>;
+
+export const CheckSessionRealtimeSpokenStopResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ stop: z.boolean() }).strict(),
+);
+
+export type CheckSessionRealtimeSpokenStopResponse = z.infer<
+  typeof CheckSessionRealtimeSpokenStopResponse
+>;
+
+/** What let the voice be heard again after a spoken stop. */
+export const SessionRealtimeSpokenStopEnd = /* @__PURE__ */ defineSchema(() =>
+  z.enum([
+    // The caller pressed the button.
+    "button",
+    // More of the same words showed that they did not ask it to be quiet.
+    "same_words",
+    // They said something else.
+    "new_words",
+    // An answer, question or approval was waiting to be said.
+    "answer",
+    // The caller muted the voice themselves.
+    "own_mute",
+    // Another connection took over.
+    "connection",
+    // It lasted as long as it may.
+    "timeout",
+    "call_ended",
+  ]),
+);
+
+export type SessionRealtimeSpokenStopEnd = z.infer<typeof SessionRealtimeSpokenStopEnd>;
+
+/** One finished mute after a spoken stop, for counting. Carries no words. */
+export const ReportSessionRealtimeSpokenStopRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      durationMs: primitives.nonnegativeInteger.max(24 * 60 * 60 * 1000),
+      endedBy: SessionRealtimeSpokenStopEnd,
+    })
+    .strict(),
+);
+
+export type ReportSessionRealtimeSpokenStopRequest = z.infer<
+  typeof ReportSessionRealtimeSpokenStopRequest
+>;
 
 /**
  * Prepare a WebRTC connection for a call the caller is likely to start

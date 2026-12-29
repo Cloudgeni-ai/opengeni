@@ -74,6 +74,35 @@ export function publicDecisionModelSettings(settings: Settings): Settings {
   };
 }
 
+/** The spoken stop's own model, never another category's: unset means unconfigured. */
+export function voiceSpokenStopDecisionModelSettings(settings: Settings): Settings {
+  return {
+    ...settings,
+    decisionModelProvider: settings.voiceSpokenStopModelProvider,
+    decisionModelId: settings.voiceSpokenStopModelId,
+    decisionModelApiKey: settings.voiceSpokenStopModelApiKey,
+    decisionModelBaseUrl: settings.voiceSpokenStopModelBaseUrl,
+    decisionModelEndpoint: settings.voiceSpokenStopModelEndpoint,
+    decisionModelAuth: settings.voiceSpokenStopModelAuth ?? "api_key",
+  };
+}
+
+/**
+ * Whether a live voice in this workspace is muted when the caller asks it to be
+ * quiet. The deployment decides first (mode off, no model of its own, or a
+ * model that may not run under the residency requirement on `settings`); then an
+ * explicit workspace choice wins over the deployment default.
+ */
+export function voiceSpokenStopEnabled(settings: Settings, workspaceSettings: unknown): boolean {
+  if (settings.voiceSpokenStopMode === "off") return false;
+  if (!decisionModelConfiguration(voiceSpokenStopDecisionModelSettings(settings))) return false;
+  const explicit =
+    typeof workspaceSettings === "object" && workspaceSettings !== null
+      ? (workspaceSettings as { voiceSpokenStopEnabled?: unknown }).voiceSpokenStopEnabled
+      : undefined;
+  return typeof explicit === "boolean" ? explicit : settings.voiceSpokenStopMode === "default_on";
+}
+
 /**
  * Explicit deployment credentials only. Compatibility is code-search-only.
  * Under EU-only inference a decision model whose route is not EU is not

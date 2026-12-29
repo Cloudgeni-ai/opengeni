@@ -4,6 +4,12 @@ import type {
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
 } from "./types";
+import {
+  createRealtimeOutputLevelMeter,
+  type RealtimeOutputLevelMeter,
+  realtimeOutputLevelSupported,
+} from "./realtime-output-level";
+import type { SpokenStopVoice } from "./realtime-spoken-stop";
 import type { PreparedRealtimeWebrtc } from "./realtime-webrtc-preparation";
 import { createRealtimeEventsChannel } from "./realtime-webrtc-preparation";
 import type { RealtimeConnectionTicket } from "./realtime-connection-ticket";
@@ -120,6 +126,14 @@ export type CodexRealtimeWebrtcSession = {
   activateRemoteAudio(): void;
   retryAudibleOutput(): Promise<boolean>;
   /**
+   * Silence the voice for the person while its loudness (0..1) can still be
+   * read, apart from their own mute. Only where the call has the spoken stop
+   * and the browser can do this.
+   */
+  quietOutput?: { set(quiet: boolean): void; level(): number | null };
+  /** What a spoken stop needs of this connection; absent where it can't be had. */
+  spokenStop?: SpokenStopVoice;
+  /**
    * Send this microphone track on the connection, or no sound with null.
    * Absent where the runtime can't exchange tracks without renegotiating;
    * resolves false when the track could not be exchanged.
@@ -187,6 +201,8 @@ export async function startCodexRealtimeWebrtc(
   const remoteTracks = new Set<MediaStreamTrack>();
   let remoteAudioActive = options.activateRemoteAudio ?? true;
   let outputMuted = false;
+  let outputQuiet = false;
+  let levelMeter: RealtimeOutputLevelMeter | null = null;
   let audibleOutput: CodexRealtimeAudibleOutputState = "inactive";
   let audioAttempt = 0;
 
@@ -196,12 +212,22 @@ export async function startCodexRealtimeWebrtc(
     options.onAudibleOutputState?.(next);
   };
 
+  // The person's own mute turns the tracks off. While the voice is only kept
+  // quiet they stay on, or their loudness could not be read.
+  const tracksEnabled = (): boolean => remoteAudioActive && !outputMuted;
+  const applyOutput = (): void => {
+    remoteTracks.forEach((track) => {
+      track.enabled = tracksEnabled();
+    });
+    if (options.remoteAudio) options.remoteAudio.muted = !tracksEnabled() || outputQuiet;
+  };
+
   const playRemoteAudio = async (): Promise<boolean> => {
     const remoteAudio = options.remoteAudio;
     const stream = remoteStream;
     if (stopped || !remoteAudioActive || !remoteAudio || !stream) return false;
     remoteAudio.autoplay = true;
-    remoteAudio.muted = outputMuted;
+    remoteAudio.muted = outputMuted || outputQuiet;
     if (remoteAudio.srcObject !== stream) remoteAudio.srcObject = stream;
     const attempt = ++audioAttempt;
     publishAudibleOutput("pending");
@@ -221,7 +247,7 @@ export async function startCodexRealtimeWebrtc(
   const onRemoteTrack = (event: RTCTrackEvent): void => {
     if (stopped || event.track.kind !== "audio") return;
     remoteTracks.add(event.track);
-    event.track.enabled = remoteAudioActive && !outputMuted;
+    event.track.enabled = tracksEnabled();
     const stream = event.streams[0];
     if (!stream) return;
     remoteStream = stream;
@@ -275,6 +301,8 @@ export async function startCodexRealtimeWebrtc(
     if (stopped) return;
     stopped = true;
     audioAttempt += 1;
+    levelMeter?.close();
+    levelMeter = null;
     options.signal?.removeEventListener("abort", stop);
     if (options.remoteAudio) peerConnection.removeEventListener("track", onRemoteTrack);
     peerConnection.removeEventListener("connectionstatechange", onConnectionState);
@@ -407,20 +435,31 @@ export async function startCodexRealtimeWebrtc(
       audibleOutputState: () => audibleOutput,
       setOutputMuted: (muted) => {
         outputMuted = muted;
-        remoteTracks.forEach((track) => {
-          track.enabled = remoteAudioActive && !muted;
-        });
-        if (options.remoteAudio) options.remoteAudio.muted = !remoteAudioActive || muted;
+        applyOutput();
       },
       activateRemoteAudio: () => {
         if (stopped || remoteAudioActive) return;
         remoteAudioActive = true;
         remoteTracks.forEach((track) => {
-          track.enabled = !outputMuted;
+          track.enabled = tracksEnabled();
         });
         if (remoteStream) void playRemoteAudio();
       },
       retryAudibleOutput: playRemoteAudio,
+      ...(answer.spokenStop === true && options.remoteAudio && realtimeOutputLevelSupported()
+        ? {
+            quietOutput: {
+              set: (quiet: boolean) => {
+                if (stopped) return;
+                outputQuiet = quiet;
+                applyOutput();
+                if (quiet && remoteStream)
+                  levelMeter ??= createRealtimeOutputLevelMeter(remoteStream);
+              },
+              level: () => levelMeter?.read() ?? null,
+            },
+          }
+        : {}),
       ...(typeof microphoneSender?.replaceTrack === "function" &&
       typeof peerConnection.addTransceiver === "function"
         ? {

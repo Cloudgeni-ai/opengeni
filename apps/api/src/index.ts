@@ -936,9 +936,13 @@ export async function startApi(options: StartApiOptions = {}) {
       ]);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);
-      await routeDeps.decisions?.flushUsage().catch(() => {
-        observability.error("Decision usage receipts remain pending at shutdown");
-      });
+      await Promise.all(
+        [routeDeps.decisions, routeDeps.spokenStopDecisions].map((service) =>
+          service?.flushUsage().catch(() => {
+            observability.error("Decision usage receipts remain pending at shutdown");
+          }),
+        ),
+      );
       await Promise.allSettled([
         vaultProvidersClosed,
         Promise.resolve(editableArtifactComposition?.close()),

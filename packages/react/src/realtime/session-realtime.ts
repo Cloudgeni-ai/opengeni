@@ -383,6 +383,8 @@ export function prestartSessionRealtime(input: {
   preNegotiatedDataChannel?: boolean | undefined;
   /** How the call is recorded for the chat's agent; see `SessionRealtimeCallRecording`. */
   callRecording?: SessionRealtimeCallRecording | undefined;
+  /** The view that adopts the call shows a voice muted by a spoken stop; see `useSessionRealtime`. */
+  canShowVoiceQuiet?: boolean | undefined;
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }): () => void {
   const key = prestartKey(input.workspaceId, input.sessionId);
@@ -411,6 +413,7 @@ export function prestartSessionRealtime(input: {
         getVoiceSettings: () => voiceSettings.current(),
         ...(input.video ? { video: true } : {}),
         ...(input.preNegotiatedDataChannel ? { preNegotiatedDataChannel: true } : {}),
+        ...(input.canShowVoiceQuiet ? { canShowVoiceQuiet: true } : {}),
         ...(callRecording ? { callRecording } : {}),
       });
       // The call's state (including a failed start) is read from the
@@ -526,6 +529,12 @@ export function useSessionRealtime(options: {
   preNegotiatedDataChannel?: boolean | undefined;
   /** How the call is recorded for the chat's agent; see `SessionRealtimeCallRecording`. */
   callRecording?: SessionRealtimeCallRecording | undefined;
+  /**
+   * The host shows `snapshot.voiceQuiet` with a button that calls
+   * `hearVoiceAgain`, as `RealtimeControl` does. Without it a spoken stop never
+   * mutes the voice, even where the deployment offers it.
+   */
+  canShowVoiceQuiet?: boolean | undefined;
   /** Deterministic browser-test/demo seam. Production hosts should use the SDK default. */
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }) {
@@ -538,6 +547,7 @@ export function useSessionRealtime(options: {
   const video = options.video === true;
   const instantConnect = options.instantConnect === true;
   const preNegotiatedDataChannel = options.preNegotiatedDataChannel === true;
+  const canShowVoiceQuiet = options.canShowVoiceQuiet === true;
   /**
    * Kept for compatibility. Replies play through the controller's own audio
    * element, so a mounted element is no longer used.
@@ -624,6 +634,7 @@ export function useSessionRealtime(options: {
             ...(video ? { video: true } : {}),
             ...(instantConnect ? { instantConnect: true } : {}),
             ...(preNegotiatedDataChannel ? { preNegotiatedDataChannel: true } : {}),
+            ...(canShowVoiceQuiet ? { canShowVoiceQuiet: true } : {}),
             ...(callRecording ? { callRecording } : {}),
           });
         });
@@ -688,6 +699,7 @@ export function useSessionRealtime(options: {
     video,
     instantConnect,
     preNegotiatedDataChannel,
+    canShowVoiceQuiet,
     options.controllerFactory,
     options.sessionId,
     workspaceId,
@@ -744,6 +756,10 @@ export function useSessionRealtime(options: {
   }, []);
   const setOutputMuted = useCallback((muted: boolean) => {
     controllerRef.current?.setOutputMuted(muted);
+  }, []);
+  /** Hear the voice again after it was asked to be quiet (`snapshot.voiceQuiet`). */
+  const hearVoiceAgain = useCallback(() => {
+    controllerRef.current?.hearVoiceAgain?.();
   }, []);
   /**
    * Share a camera or screen track on the call, or stop with null. The call
@@ -831,6 +847,7 @@ export function useSessionRealtime(options: {
     retryAudibleOutput,
     setInputMuted,
     setOutputMuted,
+    hearVoiceAgain,
     setVideoSource,
     /** Live video on the call: whether it can be shared now and what is shared. */
     video: snapshot.video ?? { available: false, source: null },

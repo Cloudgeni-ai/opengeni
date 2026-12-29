@@ -53,6 +53,39 @@ export type CodexRealtimeWebrtcResponse = {
   replay: boolean;
   /** True when the answer came from a connection prepared before the call started. */
   preparedConnection?: boolean | undefined;
+  /**
+   * Present and true when the workspace has the spoken stop: the client may ask
+   * `checkSessionRealtimeSpokenStop` about words spoken over the voice, and mutes
+   * the voice itself. Absent when it is off.
+   */
+  spokenStop?: boolean | undefined;
+};
+
+/** Whether what the caller just said over the voice only asks it to be quiet. */
+export type CheckSessionRealtimeSpokenStopRequest = {
+  /** The caller's words since they started speaking over the voice. */
+  said: string;
+  /** The last words of the voice, for context. */
+  saying: string;
+};
+
+export type CheckSessionRealtimeSpokenStopResponse = { stop: boolean };
+
+/** What let the voice be heard again after a spoken stop. */
+export type SessionRealtimeSpokenStopEnd =
+  | "button"
+  | "same_words"
+  | "new_words"
+  | "answer"
+  | "own_mute"
+  | "connection"
+  | "timeout"
+  | "call_ended";
+
+/** One finished mute after a spoken stop, for counting. Carries no words. */
+export type ReportSessionRealtimeSpokenStopRequest = {
+  durationMs: number;
+  endedBy: SessionRealtimeSpokenStopEnd;
 };
 
 /**
