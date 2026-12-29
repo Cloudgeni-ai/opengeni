@@ -1,6 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { BrowserAccountsProvider, type BrowserAccountTransition } from "@opengeni/react/accounts";
+import {
+  BrowserAccountsProvider,
+  useBrowserAccounts,
+  type BrowserAccountTransition,
+} from "@opengeni/react/accounts";
 import type {
   BrowserAccountsClientLike,
   ManagedAuthSessionSetProjection,
@@ -11,8 +15,13 @@ import { createRoot } from "react-dom/client";
 
 import {
   BrowserAccountsLoadingGate,
+  BrowserAccountsNativeSignInProvider,
   BrowserAccountsSignedOutPanel,
 } from "./browser-accounts-runtime";
+import {
+  useNativeSignInContext,
+  type NativeSignInContextValue,
+} from "@/lib/native-sign-in-context";
 import { ManagedAuthPanel } from "./managed-auth-panel";
 import { SignedOutPage } from "./signed-out-page";
 
@@ -455,6 +464,211 @@ describe("signed-out browser account recovery", () => {
       releaseSelection();
       await act(async () => root.unmount());
       container.remove();
+    }
+  });
+
+  /** The approval page on a browser holding Beta, with the sign-in window under the test's control. */
+  async function approvalPage(slots: ManagedAuthSessionSetProjection["slots"]) {
+    const added = "00000000-0000-4000-8000-000000000002";
+    const transactionId = "00000000-0000-4000-8000-0000000000aa";
+    let current: ManagedAuthSessionSetProjection = { ...projection(true), slots };
+    const begun: string[] = [];
+    const chosen: string[] = [];
+    const unused = async () => {
+      throw new Error("not used");
+    };
+    const client: BrowserAccountsClientLike = {
+      getSessionSet: async () => current,
+      reconcileSessionSetAuthority: async () => current,
+      bootstrapSessionSet: async () => current,
+      beginLoginTransaction: async (request) => {
+        begun.push(request.kind);
+        return {
+          id: transactionId,
+          kind: request.kind,
+          state: "pending",
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          returnIntent: null,
+        } as never;
+      },
+      completeEmailPasswordTransaction: unused,
+      cancelLoginTransaction: async () => current,
+      selectLoginSlot: async (request) => {
+        chosen.push(request.slotId);
+        current = { ...current, selectedSlotId: request.slotId, generation: "9", actorEpoch: "9" };
+        return current;
+      },
+      logoutLoginSlot: unused,
+      logoutSessionSet: unused,
+      resolveDeepLink: async () => ({ kind: "unavailable" }),
+    };
+    let noticeFromAnotherTab: () => Promise<unknown> = unused;
+    function NoticeFromAnotherTab() {
+      noticeFromAnotherTab = useBrowserAccounts().invalidateActor;
+      return null;
+    }
+    function Page() {
+      const { email, switchAccount } = useNativeSignInContext()!;
+      return <button onClick={switchAccount}>Not {email}</button>;
+    }
+    const popup = {
+      closed: false,
+      close() {},
+      focus() {},
+      postMessage() {},
+      location: { replace() {} },
+    };
+    const open = spyOn(window, "open").mockImplementation(() => popup as unknown as Window);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () =>
+      root.render(
+        <BrowserAccountsProvider
+          client={client}
+          broadcastChannelName={null}
+          onActorTransition={async () => undefined}
+        >
+          <NoticeFromAnotherTab />
+          <BrowserAccountsLoadingGate>
+            <BrowserAccountsNativeSignInProvider
+              value={{
+                client: {} as NativeSignInContextValue["client"],
+                email: "beta@example.test",
+              }}
+            >
+              <Page />
+            </BrowserAccountsNativeSignInProvider>
+          </BrowserAccountsLoadingGate>
+        </BrowserAccountsProvider>,
+      ),
+    );
+    await flush();
+    return {
+      container,
+      begun,
+      chosen,
+      open,
+      added,
+      async click(text: string) {
+        const button = [...container.querySelectorAll("button")].find((candidate) =>
+          candidate.textContent?.includes(text),
+        );
+        await act(async () => button!.click());
+        await flush();
+      },
+      async finish(type: "complete" | "cancel", noticeFirst = false) {
+        if (type === "complete") {
+          current = {
+            ...current,
+            generation: "4",
+            slots: [
+              ...slots.filter((slot) => slot.id !== added),
+              {
+                id: added,
+                displayName: "Account Gamma",
+                verifiedClaim: { kind: "email", value: "gamma@example.test" },
+                state: "active",
+              },
+            ],
+          };
+        }
+        const event = new MessageEvent("message", {
+          data: { type: `opengeni-account-auth-${type}`, transactionId },
+          origin: window.location.origin,
+        });
+        Object.defineProperty(event, "source", { value: popup });
+        await act(async () => {
+          if (noticeFirst) void noticeFromAnotherTab();
+          window.dispatchEvent(event);
+        });
+        await flush();
+        await flush();
+      },
+      async close() {
+        await act(async () => root.unmount());
+        container.remove();
+        open.mockRestore();
+      },
+    };
+  }
+
+  test("an approval page changes to the account added in the window, without signing out", async () => {
+    const page = await approvalPage(projection(true).slots);
+    try {
+      await page.click("Not beta@example.test");
+      expect(page.open).toHaveBeenCalledTimes(1);
+      expect(page.begun).toEqual(["add"]);
+      expect(page.container.textContent).toBe("Not beta@example.test");
+      await page.finish("complete");
+      expect(page.chosen).toEqual([page.added]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("the added account is used when another tab's notice arrives before the window's", async () => {
+    const page = await approvalPage(projection(true).slots);
+    try {
+      await page.click("Not beta@example.test");
+      await page.finish("complete", true);
+      expect(page.chosen).toEqual([page.added]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("closing the window keeps the approval page on the same account", async () => {
+    const page = await approvalPage(projection(true).slots);
+    try {
+      await page.click("Not beta@example.test");
+      await page.finish("cancel");
+      expect(page.chosen).toEqual([]);
+      expect(page.container.textContent).toBe("Not beta@example.test");
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("an approval page lists the other accounts this browser already holds", async () => {
+    const other = {
+      ...projection(true).slots[0]!,
+      id: "00000000-0000-4000-8000-000000000002",
+      displayName: "Account Gamma",
+    };
+    const page = await approvalPage([...projection(true).slots, other]);
+    try {
+      await page.click("Not beta@example.test");
+      expect(page.open).not.toHaveBeenCalled();
+      expect(page.container.textContent).toContain("Account Gamma");
+      expect(page.container.textContent).not.toContain("Account Beta");
+      await page.click("Back");
+      expect(page.container.textContent).toBe("Not beta@example.test");
+      await page.click("Not beta@example.test");
+      await page.click("Account Gamma");
+      expect(page.chosen).toEqual([other.id]);
+      expect(page.container.textContent).toBe("Not beta@example.test");
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("an account that has to sign in again is used once it has", async () => {
+    const other = {
+      ...projection(true).slots[0]!,
+      id: "00000000-0000-4000-8000-000000000002",
+      displayName: "Account Gamma",
+      state: "reauth_required" as const,
+    };
+    const page = await approvalPage([...projection(true).slots, other]);
+    try {
+      await page.click("Not beta@example.test");
+      await page.click("Account Gamma");
+      expect(page.begun).toEqual(["reauth"]);
+      await page.finish("complete");
+      expect(page.chosen).toEqual([other.id]);
+    } finally {
+      await page.close();
     }
   });
 });

@@ -251,6 +251,12 @@ export function BrowserAccountsProvider({
     });
   }, []);
 
+  // A caller that awaited the read may change accounts before the next render.
+  const acceptProjection = useCallback((next: ManagedAuthSessionSetProjection | null) => {
+    projectionRef.current = next;
+    setProjection(next);
+  }, []);
+
   const clearLoginTransactionState = useCallback(() => {
     transactionRef.current = null;
     beginOperationRef.current = null;
@@ -280,7 +286,7 @@ export function BrowserAccountsProvider({
         }
       }
       if (!initiatingSurfaceFenced && sameSelectedActor(source, target)) {
-        setProjection(target);
+        acceptProjection(target);
         setPhase("ready");
         setError(null);
         return target;
@@ -311,7 +317,7 @@ export function BrowserAccountsProvider({
         const confirmed = await client.reconcileSessionSetAuthority();
         if (controller.signal.aborted || sequenceRef.current !== sequence) return null;
         if (sameActor(target, confirmed) || sameSelectedActor(target, confirmed)) {
-          setProjection(confirmed);
+          acceptProjection(confirmed);
           setPhase("ready");
           setError(null);
           return confirmed;
@@ -324,7 +330,7 @@ export function BrowserAccountsProvider({
         target = confirmed;
       }
     },
-    [client, onActorTransition, publishActorHint],
+    [acceptProjection, client, onActorTransition, publishActorHint],
   );
 
   const reconcile = useCallback(
@@ -362,7 +368,7 @@ export function BrowserAccountsProvider({
         }
       }
       if (sameActor(before, first) || sameSelectedActor(before, first)) {
-        setProjection(first);
+        acceptProjection(first);
         setPhase("ready");
         setError(null);
         return first;
@@ -370,7 +376,7 @@ export function BrowserAccountsProvider({
       if (kind === "cross_tab") clearLoginTransactionState();
       return await settleActorTransition(kind, before, first, sequence, publish, true);
     },
-    [clearLoginTransactionState, client, settleActorTransition],
+    [acceptProjection, clearLoginTransactionState, client, settleActorTransition],
   );
 
   const fail = useCallback(

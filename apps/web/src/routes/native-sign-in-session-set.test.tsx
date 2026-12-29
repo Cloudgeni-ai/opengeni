@@ -96,7 +96,7 @@ async function allow(search: NativeSignInSearch) {
         value={{
           client: createOpenGeniClient(),
           email: "ada@example.test",
-          signOutHere: async () => {},
+          switchAccount: () => {},
         }}
       >
         <NativeSignInRoute search={search} />

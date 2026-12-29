@@ -51,8 +51,8 @@ const pages: Record<string, () => ReactNode> = {
 };
 
 for (const [name, page] of Object.entries(pages)) {
-  test(`using another account for ${name} signs out without leaving the request`, async () => {
-    const signOutHere = mock(async () => {});
+  test(`using another account for ${name} switches without leaving the request`, async () => {
+    const switchAccount = mock(() => {});
     const replace = spyOn(window.location, "replace").mockImplementation(() => {});
     const assign = spyOn(window.location, "assign").mockImplementation(() => {});
     const fetchRefused = spyOn(globalThis, "fetch").mockImplementation((async () => {
@@ -76,7 +76,7 @@ for (const [name, page] of Object.entries(pages)) {
     try {
       await act(async () =>
         root.render(
-          <NativeSignInProvider value={{ client, email: "ada@example.test", signOutHere }}>
+          <NativeSignInProvider value={{ client, email: "ada@example.test", switchAccount }}>
             {page()}
           </NativeSignInProvider>,
         ),
@@ -91,7 +91,7 @@ for (const [name, page] of Object.entries(pages)) {
       const button = find();
       expect(button).toBeDefined();
       await act(async () => button!.click());
-      expect(signOutHere).toHaveBeenCalledTimes(1);
+      expect(switchAccount).toHaveBeenCalledTimes(1);
       expect(replace).not.toHaveBeenCalled();
       expect(assign).not.toHaveBeenCalled();
     } finally {
