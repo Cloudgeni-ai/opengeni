@@ -120,6 +120,15 @@ function sameActor(
   );
 }
 
+/** An empty dual-mode set can still take over the browser's legacy session. */
+function isAdoptable(projection: ManagedAuthSessionSetProjection | null): boolean {
+  return (
+    projection?.mode === "dual" &&
+    projection.selectedSlotId === null &&
+    projection.slots.length === 0
+  );
+}
+
 function sameSelectedActor(
   left: ManagedAuthSessionSetProjection | null,
   right: ManagedAuthSessionSetProjection | null,
@@ -299,6 +308,8 @@ export function BrowserAccountsProvider({
         // before this tab waits for its own auth/access reload, so they can hide
         // and abort old-actor work throughout that entire window.
         if (publish) publishActorHint(target);
+        // Before the host runs: it may show a legacy session while it settles.
+        bootstrapSkippedRef.current = isAdoptable(target);
         setPhase("loading");
         await onActorTransition({
           kind,
@@ -340,8 +351,7 @@ export function BrowserAccountsProvider({
       setPhase("loading");
       let first = await client.reconcileSessionSetAuthority();
       if (sequenceRef.current !== sequence) return null;
-      const adoptable =
-        first.mode === "dual" && first.selectedSlotId === null && first.slots.length === 0;
+      const adoptable = isAdoptable(first);
       bootstrapSkippedRef.current = adoptable && !bootstrapLegacySessionRef.current;
       if (adoptable && bootstrapLegacySessionRef.current) {
         const bootstrapOperation =

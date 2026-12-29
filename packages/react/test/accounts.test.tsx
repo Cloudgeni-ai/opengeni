@@ -267,6 +267,42 @@ describe("BrowserAccountsProvider", () => {
     await accounts.unmount();
   });
 
+  test("adopts a legacy session that appears after signing out, once", async () => {
+    let current = projection();
+    let bootstraps = 0;
+    const client = scriptedClient({
+      getSessionSet: async () => current,
+      logoutSessionSet: async () => {
+        current = projection({
+          generation: "2",
+          actorEpoch: "2",
+          selectedSlotId: null,
+          slotIds: [],
+        });
+        return { generation: "2", actorEpoch: "2", state: "logged_out" };
+      },
+      bootstrapSessionSet: async () => {
+        bootstraps += 1;
+        current = projection({ generation: "3", actorEpoch: "3" });
+        return current;
+      },
+    });
+    const accounts = await renderHostWithSession(client, true);
+    expect(accounts.current.projection?.selectedSlotId).toBe(SLOT_A);
+
+    await actRun(() => accounts.current.logoutAll());
+    await accounts.settle();
+    expect(accounts.current.projection?.selectedSlotId).toBeNull();
+    expect(bootstraps).toBe(0);
+
+    await accounts.setSession(true);
+    await accounts.settle();
+    expect(accounts.current.phase).toBe("ready");
+    expect(accounts.current.projection?.selectedSlotId).toBe(SLOT_A);
+    expect(bootstraps).toBe(1);
+    await accounts.unmount();
+  });
+
   test("confirms the actor twice before exposing the initial ready state", async () => {
     const calls: string[] = [];
     const client = scriptedClient({

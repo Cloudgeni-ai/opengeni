@@ -200,6 +200,7 @@ describe("a browser with no account selected", () => {
       [approval, true],
       [`/workspaces/${WORKSPACE_ID}/sessions`, false],
       ["/native-sign-in/other", false],
+      ["/console-sign-in", false],
       ["/settings/security", false],
     ] as const) {
       navigate.mockClear();
