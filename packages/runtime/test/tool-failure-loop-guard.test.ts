@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { functionCall, assistantMessage, ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildOpenGeniAgent, prepareAgentTools, runAgentStream } from "../src/index";
+import { CUT_OFF_ARGUMENTS } from "../src/cut-off-tool-call";
 import { unavailableToolResult } from "../src/prompt-epoch";
 import { REPEATED_CALL_LIMIT, REPEATED_CALL_NOTICE } from "../src/repeated-tool-call-guard";
 import {
@@ -681,7 +682,7 @@ describe("tool failure loop guard: durable history", () => {
     expect(stops.map((stop) => stop.rule)).toEqual(["same_tool"]);
   });
 
-  test("reading back stops at the last success, and keeps only complete responses", async () => {
+  test("a failure before the last success no longer counts, and only complete responses are kept", async () => {
     const failedRow = (name: string, id: string) =>
       historyResult(name, id, JSON.stringify({ isError: true, content: [] }));
     const items = [
@@ -700,10 +701,10 @@ describe("tool failure loop guard: durable history", () => {
       return older.slice(Math.max(0, older.length - limit));
     };
     const entries = await readToolFailureHistory(readAll, { pageSize: 2 });
-    // From the page with the success on: the older failure is never read.
-    expect(entries[0]).toMatchObject({ kind: "call", callId: "ok" });
-    expect(entries[1]).toEqual({ kind: "result", callId: "ok", toolName: "a", failed: false });
-    expect(entries).toHaveLength(8);
+    // The older failure is read only to look for cut-offs.
+    expect(entries[1]).toEqual({ kind: "result", callId: "old", toolName: "a", failed: false });
+    expect(entries[3]).toEqual({ kind: "result", callId: "ok", toolName: "a", failed: false });
+    expect(entries).toHaveLength(10);
     // More responses than the guard counts: the oldest, partly read, is left out.
     const many = Array.from({ length: CONSECUTIVE_TOOL_FAILURE_LIMIT + 2 }, (_, index) => [
       historyCall("c", `c${index}-0`),
@@ -720,6 +721,39 @@ describe("tool failure loop guard: durable history", () => {
     const bounded = await readToolFailureHistory(readMany, { pageSize: 3 });
     expect(bounded).toHaveLength(4 * CONSECUTIVE_TOOL_FAILURE_LIMIT);
     expect(bounded[0]).toMatchObject({ kind: "call" });
+  });
+
+  test("a retry remembers cut-off calls behind a success with many parallel calls", async () => {
+    const cutOff = (id: string) => [
+      { type: "function_call", name: "write", callId: id, arguments: CUT_OFF_ARGUMENTS },
+      historyResult("write", id, "Not run."),
+    ];
+    const ok = (id: string, calls: number) => {
+      const ids = Array.from({ length: calls }, (_, index) => `${id}-${index}`);
+      return [
+        ...ids.map((callId) => historyCall("read", callId)),
+        ...ids.map((callId) => historyResult("read", callId, "Done.")),
+      ];
+    };
+    const recent = async (items: Record<string, unknown>[]) => {
+      const rows = items.map((item, position) => ({ position, item }));
+      const entries = await readToolFailureHistory(async (before, limit) =>
+        rows.filter((row) => before === undefined || row.position < before).slice(-limit),
+      );
+      const { guard } = counting();
+      const seeded = { getAllTools: async () => [] } as {
+        getAllTools: (context: unknown) => Promise<never[]>;
+      };
+      installToolFailureLoopGuard(seeded, guard);
+      seedToolFailureLoopGuard(seeded, entries);
+      return { cutOffs: guard.recentCutOffs.filter(Boolean).length, entries: entries.length };
+    };
+    const cutOffs = [...cutOff("x1"), ...cutOff("x2")];
+    expect((await recent([...cutOffs, ...ok("a", 20)])).cutOffs).toBe(2);
+    // Ten newer responses push them out, and nothing older is replayed.
+    const newer = Array.from({ length: 10 }, (_, index) => ok(`n${index}`, 1)).flat();
+    expect(await recent([...cutOffs, ...newer])).toEqual({ cutOffs: 0, entries: 20 });
+    expect((await recent([...cutOffs, ...newer.slice(2)])).cutOffs).toBe(1);
   });
 
   test("responses of only polling failures don't use up what a retry reads back", async () => {
@@ -806,7 +840,13 @@ describe("tool failure loop guard: durable history", () => {
     expect(guard.consecutive).toBe(2);
     // All rows read: the oldest response's success resets, as live.
     const all = await readToolFailureHistory(readPage, { pageSize: 5 });
-    expect(all[0]).toEqual({ kind: "result", callId: "r0-0", toolName: "d", failed: false });
+    expect(all).toHaveLength(24);
+    const reset = counting();
+    const fully = { getAllTools: async () => [] } as typeof seeded;
+    installToolFailureLoopGuard(fully, reset.guard);
+    seedToolFailureLoopGuard(fully, all);
+    expect(reset.guard.consecutive).toBe(2);
+    expect(all.find((entry) => entry.kind === "result")).toMatchObject({ failed: false });
     // A cap that lands exactly on a response boundary keeps that response.
     const boundary = Array.from({ length: 9 }, (_, round) => {
       const ids = [0, 1, 2].map((index) => `b${round}-${index}`);

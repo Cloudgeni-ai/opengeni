@@ -553,9 +553,9 @@ export type ToolFailureHistoryRow = { position: number; item: Record<string, unk
  * complete model responses, however many parallel calls each had. `readPage`
  * returns up to `limit` of the turn's `function_call` and
  * `function_call_result` rows before `beforePosition` (the newest when
- * undefined), oldest first. Returns the entries to replay, oldest first. The
- * rest of the page that held the last success is kept for its cut-off calls,
- * which a success does not reset; its other failures no longer count.
+ * undefined), oldest first. Returns the entries to replay, oldest first. A
+ * success does not reset cut-off calls, so reading goes on past it until
+ * CUT_OFF_WINDOW responses are covered; other failures there no longer count.
  */
 export async function readToolFailureHistory(
   readPage: (
@@ -592,8 +592,12 @@ export async function readToolFailureHistory(
   let before: number | undefined;
   let read = 0;
   let pastSuccess = false;
+  // Responses read whole, whatever their results.
+  let wholeResponses = 0;
   for (;;) {
     if (read >= maxRows) {
+      // Older than a success only cut-offs count, and a part-read response adds none.
+      if (pastSuccess) return entries.reverse();
       // At the cap: the oldest response read is whole only if its calls were
       // reached and the next older row is not another of its calls.
       const [next] = before === undefined ? [] : await readPage(before, 1);
@@ -608,8 +612,11 @@ export async function readToolFailureHistory(
     for (let index = page.length - 1; index >= 0; index -= 1) {
       const entry = toolFailureHistoryEntry(page[index]!.item);
       if (!entry) continue;
+      if (entry.kind === "result" && previous === "call") wholeResponses += 1;
       if (pastSuccess) {
+        if (wholeResponses >= CUT_OFF_WINDOW) return entries.reverse();
         entries.push(entry.kind === "result" ? { ...entry, failed: false } : entry);
+        previous = entry.kind;
         continue;
       }
       if (entry.kind === "result" && previous === "call" && !finishResponse()) {
@@ -625,13 +632,12 @@ export async function readToolFailureHistory(
       }
       previous = entry.kind;
       entries.push(entry);
-      // A successful call reset every count: nothing older can count.
+      // A successful call reset every count but the cut-offs'.
       if (entry.kind === "result" && !entry.failed) pastSuccess = true;
     }
-    if (pastSuccess) return entries.reverse();
     // Fewer rows than asked for: the turn's history is all read.
     if (page.length < limit) {
-      finishResponse();
+      if (!pastSuccess) finishResponse();
       return entries.reverse();
     }
     before = page[0]!.position;

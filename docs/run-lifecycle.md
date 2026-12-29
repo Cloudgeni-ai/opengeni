@@ -6328,10 +6328,10 @@ finished calls.
 
 Each such response counts once as a failure, and three among the last ten responses
 with tool calls end the turn with a notice that asks for the work in smaller parts.
-Successful calls in between do not reset that count, which also bounds how much a
-turn can use without a charge. It is read back from the calls' arguments in history
-on a retried or resumed attempt; behind an earlier success only the rest of that
-history page is read, so an old cut-off can be missed there, never added.
+Successful calls in between do not reset that count, so at most two of any ten such
+responses continue uncharged; it is not a cap on the turn's total. It is read back
+from the calls' arguments in history on a retried or resumed attempt, up to 1,000
+rows, so an old cut-off can be missed there, never added.
 
 A response that ends unfinished without an open call, or without its final
 `message_delta`, is an interrupted stream and recovers the turn like one. A title,
