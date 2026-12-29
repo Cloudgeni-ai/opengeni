@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -150,12 +149,7 @@ async function damageBy(name: string, root: string): Promise<string | null> {
     console.log(`${name} converges permissions on any database.`);
     return null;
   }
-  const known = new Set(await readdir(join(release, "drizzle")));
-  if ((await readdir(join(ROOT, "packages/db/drizzle"))).every((file) => known.has(file))) {
-    console.log(`${name} has every migration of this release, so it isn't older to the check.`);
-    return null;
-  }
-  return `${name}'s upgrade job changed permissions this release set:\n${changes.join("\n")}`;
+  return `${name}'s upgrade job changed permissions this release set. A change to what provisioning grants or withholds must ship with a migration, so older jobs recognize the newer database:\n${changes.join("\n")}`;
 }
 
 test.skipIf(!enabled)(

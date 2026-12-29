@@ -32,19 +32,24 @@ const roles = [appRole, outboxRole, materializerRole, exportRole];
 let database: RestrictedRuntimeTestDatabase | null = null;
 const admin = () => database!.admin;
 
-const provision = (password = "first", overrides: Parameters<typeof provisionRoles>[1] = {}) =>
+type Options = NonNullable<Parameters<typeof provisionRoles>[1]>;
+const logins = (password: string): Options => ({
+  appRole,
+  appPassword: password,
+  artifactOutboxDispatcherRole: outboxRole,
+  artifactOutboxDispatcherPassword: password,
+  artifactMaterializerRole: materializerRole,
+  artifactMaterializerPassword: password,
+  hostExportRole: exportRole,
+  hostExportPassword: password,
+  temporalPassword: "",
+});
+
+const provision = (password = "first", overrides: Options = {}) =>
   provisionRoles(database!.adminUrl, {
     targetSchema: schema,
     rlsStrategy: "force",
-    appRole,
-    appPassword: password,
-    artifactOutboxDispatcherRole: outboxRole,
-    artifactOutboxDispatcherPassword: password,
-    artifactMaterializerRole: materializerRole,
-    artifactMaterializerPassword: password,
-    hostExportRole: exportRole,
-    hostExportPassword: password,
-    temporalPassword: "",
+    ...logins(password),
     ...overrides,
   });
 
@@ -132,12 +137,14 @@ const FUTURE = `
   create table ${jobs}.future_withheld (id int);
   create function ${jobs}.future_withheld() returns int language sql as 'select 1';
   revoke all on function ${jobs}.future_withheld() from public;
+  create function opengeni_host_export.future_withheld() returns int language sql as 'select 1';
+  revoke all on function opengeni_host_export.future_withheld() from public, ${exportRole};
   alter default privileges in schema opengeni_private grant execute on functions to ${outboxRole};`;
 const FUTURE_GONE = `
   alter default privileges in schema opengeni_private revoke execute on functions from ${outboxRole};
   drop table if exists ${schema}.future_table, ${jobs}.future_withheld;
   drop function if exists opengeni_private.future_granted(), opengeni_private.future_withheld(),
-    ${jobs}.future_withheld();`;
+    ${jobs}.future_withheld(), opengeni_host_export.future_withheld();`;
 const future = (entries: string[]) => entries.filter((entry) => entry.includes("future_"));
 
 let warnings: ReturnType<typeof spyOn>;
@@ -176,7 +183,7 @@ realTest("on a newer database, roles get logins and every permission stays", asy
   expect(await permissions()).toEqual(before);
   expect(result).toMatchObject({ appRole, artifactOutboxDispatcherRole: outboxRole });
   expect(warned()).toContain(
-    `A newer Opengeni release has upgraded this database: it has 1 migration this release doesn't know (${NEWER}). Existing permissions were kept and none were added or removed. To bring them up to date, run the upgrade job of the newest release.`,
+    `A newer Opengeni release has upgraded this database: it has 1 migration this release doesn't know (${NEWER}). Existing Opengeni permissions were kept and none were added or removed. To bring them up to date, run the upgrade job of the newest release.`,
   );
   for (const role of roles) expect(await canLogIn(role, "second")).toBe(true);
   // Running the same job again is the same.
@@ -207,15 +214,19 @@ realTest("a missing permission stops the run before it changes anything", async 
     revoke execute on function opengeni_private.release_editable_artifact_live_outbox(text,text,integer,name)
       from ${outboxRole};
     revoke execute on function opengeni_private.fail_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,name)
-      from ${materializerRole};`);
+      from ${materializerRole};
+    revoke all on sequence ${schema}.auth_runs_health_sequence_seq from ${appRole};
+    revoke execute on all functions in schema opengeni_host_export from ${exportRole};`);
   await markNewer();
   const before = [await permissions(), await passwords()];
   const error = await failure(provision("second"));
-  expect(error).toContain("This release needs permissions that are missing:");
+  expect(error).toContain("This release needs different permissions:");
   expect(error).toMatch(new RegExp(`${appRole}: table sessions lacks [^;]*INSERT`));
   expect(error).toContain(`${appRole}: table ${jobs}.job lacks SELECT, INSERT, UPDATE, DELETE`);
   expect(error).toContain(`${outboxRole}: lacks EXECUTE on opengeni_private.release_editable`);
   expect(error).toContain(`${materializerRole}: lacks EXECUTE on opengeni_private.fail_editable`);
+  expect(error).toContain(`${appRole}: sequence auth_runs_health_sequence_seq lacks USAGE`);
+  expect(error).toContain(`${exportRole}: lacks EXECUTE on opengeni_host_export.`);
   expect(error).toContain("Run the upgrade job of the newest release");
   expect(error).toContain("This run changed no role, password or permission.");
   expect(error).not.toContain("second");
@@ -223,6 +234,65 @@ realTest("a missing permission stops the run before it changes anything", async 
   await newestJob();
   await provision("second");
   expect(await canLogIn(appRole, "second")).toBe(true);
+});
+
+realTest("extra permissions are left to the newest release's job", async () => {
+  // What a job shipped before this check can leave behind on a newer database.
+  await admin().unsafe(`${FUTURE}
+    create function opengeni_private.future_definer() returns int
+      language sql security definer set search_path = pg_catalog as 'select 1';
+    revoke all on function opengeni_private.future_definer() from public;
+    grant execute on function opengeni_private.future_definer() to ${appRole};
+    grant truncate on ${schema}.sessions to ${appRole};`);
+  await markNewer();
+  try {
+    const before = [await permissions(), await passwords()];
+    const error = await failure(provision("second"));
+    expect(error).toContain("This release needs different permissions:");
+    expect(error).toContain("future_definer");
+    expect(error).toMatch(/table sessions [^;]*TRUNCATE/);
+    expect(error).toContain("Run the upgrade job of the newest release");
+    expect(error).not.toContain("no upgrade job can change that");
+    expect([await permissions(), await passwords()]).toEqual(before);
+    await admin()`delete from schema_migrations where name = ${NEWER}`;
+    // This release can't play the newest one with a function it doesn't know.
+    await admin().unsafe("drop function opengeni_private.future_definer()");
+    await newestJob();
+    await provision("second");
+    expect(await canLogIn(appRole, "second")).toBe(true);
+  } finally {
+    await admin().unsafe("drop function if exists opengeni_private.future_definer()");
+  }
+});
+
+realTest("an unsafe role membership is refused before anything else is checked", async () => {
+  await admin().unsafe(`
+    revoke insert on ${schema}.sessions from ${appRole};
+    grant pg_read_all_data to ${appRole};`);
+  await markNewer();
+  try {
+    const before = [await permissions(), await passwords()];
+    expect(await failure(provision("second"))).toContain(
+      "remove privilege-bearing role relationships first",
+    );
+    expect([await permissions(), await passwords()]).toEqual(before);
+  } finally {
+    await admin().unsafe(`revoke pg_read_all_data from ${appRole}`);
+  }
+});
+
+realTest("a role that is a superuser is refused until the newest job runs", async () => {
+  await markNewer();
+  for (const role of [appRole, outboxRole]) {
+    await admin().unsafe(`alter role ${role} superuser`);
+    try {
+      const error = await failure(provision("second"));
+      expect(error).toContain(`This release needs different permissions: ${role}: is a superuser.`);
+    } finally {
+      await newestJob();
+    }
+    await provision("first");
+  }
 });
 
 realTest("an object the newer release removed is not blamed on a missing permission", async () => {
@@ -256,7 +326,7 @@ realTest("a new login role waits for the newest release's job", async () => {
     (await admin()`select 1 from pg_roles where rolname = ${added}`).length > 0;
   await markNewer();
   const error = await failure(run());
-  expect(error).toContain(`permissions that are missing: ${added}: the role does not exist.`);
+  expect(error).toContain(`different permissions: ${added}: the role does not exist.`);
   expect(await exists()).toBe(false);
   await admin()`delete from schema_migrations where name = ${NEWER}`;
   try {
@@ -310,7 +380,7 @@ realTest("a newer release that upgrades while this run waits is noticed", async 
     newer.release();
   }
   await run;
-  expect(warned()).toContain("Existing permissions were kept");
+  expect(warned()).toContain("Existing Opengeni permissions were kept");
   expect(await permissions()).toEqual(before);
 });
 
@@ -329,7 +399,7 @@ realTest("the check reports exactly the permissions provisioning grants", async 
   await admin().unsafe(`revoke connect on database "${name!.name}" from public`);
   for (const each of wanted) {
     const error = await failure(assertRolesFitNewerDatabase(admin(), schema, [NEWER], [each]));
-    expect(error).toContain("This release needs permissions that are missing:");
+    expect(error).toContain("This release needs different permissions:");
   }
   await admin().unsafe(`grant connect on database "${name!.name}" to public`);
 });
@@ -368,7 +438,68 @@ realTest("an installed database whose migration list can't be read is refused", 
   } finally {
     await admin()`alter table schema_migrations rename column renamed to name`;
   }
+  await admin()`create table emptied as select * from schema_migrations`;
+  await admin()`delete from schema_migrations`;
+  try {
+    expect(await failure(provision("second"))).toContain("that lists its migrations");
+  } finally {
+    await admin()`insert into schema_migrations select * from emptied`;
+    await admin()`drop table emptied`;
+  }
   expect([await permissions(), await passwords()]).toEqual(before);
+});
+
+realTest("a scoped host that names no schema is recognized as newer too", async () => {
+  // The tables are in og_data, which the host doesn't say.
+  const scoped = (overrides: Options = {}) =>
+    provisionRoles(database!.adminUrl, {
+      rlsStrategy: "scoped",
+      ...logins("second"),
+      ...overrides,
+    });
+  const withoutRoles = {
+    artifactOutboxDispatcherPassword: "",
+    artifactMaterializerPassword: "",
+    hostExportPassword: "",
+  };
+  await admin().unsafe(FUTURE);
+  const forPublic = "function opengeni_private.maintenance_claim_active(text,text)";
+  await admin().unsafe(`grant execute on ${forPublic} to public`);
+  // Another role's list, and another application's, count for nothing.
+  await admin().unsafe(`
+    create schema future_other;
+    create table future_other.schema_migrations (name text);
+    insert into future_other.schema_migrations values ('from_another_application');`);
+  try {
+    const before = await permissions();
+    await markNewer();
+    // Main grants these roles USAGE on "public" when no schema is named.
+    await scoped();
+    expect(await permissions()).toEqual(before);
+    expect(warned()).toContain(NEWER);
+    expect(warned()).not.toContain("from_another_application");
+
+    await admin()`alter table schema_migrations rename to hidden_migrations`;
+    try {
+      const unchanged = [await permissions(), await passwords()];
+      expect(await failure(scoped())).toContain("Pass targetSchema");
+      warnings.mockClear();
+      await scoped(withoutRoles);
+      expect(warned()).toContain("so no Opengeni permission was changed");
+      expect([await permissions(), await passwords()]).toEqual(unchanged);
+    } finally {
+      await admin()`alter table hidden_migrations rename to schema_migrations`;
+    }
+    await admin()`delete from schema_migrations where name = ${NEWER}`;
+    warnings.mockClear();
+    await scoped();
+    expect(warned()).toBe("");
+    expect(await permissions()).not.toContain(
+      `${outboxRole}: EXECUTE on routine opengeni_private.future_granted()`,
+    );
+  } finally {
+    await admin().unsafe("drop schema future_other cascade");
+  }
 });
 
 realTest("provisioning before the first migration still works", async () => {
@@ -387,7 +518,7 @@ realTest("provisioning before the first migration still works", async () => {
       temporalPassword: "",
     });
     expect(scoped.appRole).toBeNull();
-    expect(warned()).toContain("Pass targetSchema.");
+    expect(warned()).toBe("");
   } finally {
     const sql = postgres(blank.databaseUrl, { max: 1 });
     await sql.unsafe(`drop owned by ${appRole}`);

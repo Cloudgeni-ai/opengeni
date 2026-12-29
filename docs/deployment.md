@@ -1861,17 +1861,22 @@ can work with the permissions in place, then sets logins and passwords, and logs
 that existing permissions were kept. If the check fails, it stops before
 changing any role, password or permission, and says why:
 
-- **A permission is missing**, for example for a login role that is new to this
-  database. Run the newest release's upgrade job with the same role settings,
-  then retry.
-- **An object is gone or has changed.** This release can't run on the database,
-  and no upgrade job can help. Deploy the release that last upgraded it, or a
-  newer one.
+- **This release needs different permissions**, for example for a login role that
+  is new to this database, or because an older release's job added some. Run the
+  newest release's upgrade job with the same role settings, then retry. If the
+  same permissions are still reported, this release can't run on the database.
+- **An object this release needs is gone or has changed.** This release can't
+  run on the database, and no upgrade job can help. Deploy the newest release.
+  The check covers what this release's startup check covers, so it doesn't
+  notice a renamed column, for example.
+
+Extra permissions also stay until the newest release's job runs, and the check
+doesn't look for all of them.
 
 The command also stops, unchanged, if Opengeni is installed but the list of
-applied migrations is missing or unreadable. A development database that once
-ran a migration later renamed or dropped looks newer too: delete that row from
-`schema_migrations`.
+applied migrations is missing, empty or unreadable. A database that once ran a migration the newest release doesn't have, such as a
+dropped hotfix or a renamed development migration, looks newer to every release:
+delete that row from `schema_migrations`.
 
 Point `OPENGENI_MIGRATIONS_DATABASE_URL` directly at PostgreSQL, not at a
 transaction-mode pooler such as PgBouncer. Such a pooler can move the upgrade to
@@ -4758,7 +4763,7 @@ Still roll back with `helm rollback`, not with a `helm upgrade` to the older
 tag. The chart's database job is a `post-install,pre-upgrade` hook, so
 `helm rollback` doesn't run it, while the upgrade, or a deployment tool that
 applies the older tag as one, runs the older release's job against the newer
-database. A job that logs `Existing permissions were kept` did no harm. Jobs of
+database. A job that logs `Existing Opengeni permissions were kept` did no harm. Jobs of
 releases without that message replace the newer release's permissions with their
 own. That can leave both releases failing their startup permission checks, and
 gives the application role functions the newer release withholds. Those releases

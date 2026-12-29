@@ -11,10 +11,7 @@ import {
   JOB_QUEUE_OBJECTS,
 } from "./provision-roles/capability-routines";
 import { evaluateRuntimeDatabaseContract } from "./runtime-posture/contract";
-import {
-  separateFindingsByGrants,
-  withRequiredRuntimeGrants,
-} from "./runtime-posture/granted-posture";
+import { withExactRuntimeGrants } from "./runtime-posture/granted-posture";
 import { inspectRuntimeDatabasePosture } from "./runtime-posture/inspection";
 import { RUNTIME_TABLE_PRIVILEGES } from "./runtime-posture/tables";
 import * as databaseSchema from "./schema";
@@ -55,15 +52,29 @@ function named(items: readonly string[], separator = ", "): string {
  * before the first migration. An installed database whose list can't be found
  * or read throws: guessing either way could change permissions wrongly or
  * leave them unset. Read under the upgrade lock, which migrations also hold.
+ *
+ * `schema` is null when the caller didn't say where the tables are. The list
+ * is then looked up.
  */
-export async function readNewerMigrations(sql: postgres.Sql, schema: string): Promise<string[]> {
-  // The catalog, not to_regclass(), which needs USAGE on the schema.
-  const [found] = await sql<{ ledger: boolean; installed: boolean }[]>`
+export async function readNewerMigrations(
+  sql: postgres.Sql,
+  schema: string | null,
+): Promise<string[]> {
+  // The catalog, not to_regclass(), which needs USAGE on the schema. Without a
+  // named schema, only the owner of Opengeni's private schema counts, so no
+  // other role can pass off a list of its own.
+  const [found] = await sql<{ ledgers: string[]; installed: boolean }[]>`
     select
-      exists(
-        select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
-        where n.nspname = ${schema} and c.relname = 'schema_migrations' and c.relkind in ('r', 'p')
-      ) as ledger,
+      array(
+        select n.nspname::text from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where c.relname = 'schema_migrations' and c.relkind in ('r', 'p')
+          and case when ${schema}::text is not null then n.nspname = ${schema}::text
+            else c.relowner = (select nspowner from pg_namespace where nspname = 'opengeni_private')
+              and exists(select 1 from pg_attribute a
+                where a.attrelid = c.oid and a.attname = 'name' and not a.attisdropped)
+            end
+        order by 1
+      ) as ledgers,
       exists(
         select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
         where n.nspname = 'opengeni_private'
@@ -71,35 +82,45 @@ export async function readNewerMigrations(sql: postgres.Sql, schema: string): Pr
         select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
         where n.nspname = 'opengeni_private'
       ) as installed`;
-  if (!found?.ledger) {
-    if (!found?.installed) return [];
-    throw new MigrationListError(
-      `Opengeni is installed in this database, but schema "${schema}" has no schema_migrations table. Check the configured schema (OPENGENI_DB_SCHEMA or targetSchema).`,
-    );
-  }
-  let applied: string[];
-  try {
-    const rows = await sql<{ name: string }[]>`
-      select name from ${sql(schema)}.schema_migrations order by name`;
-    applied = rows.map((row) => row.name);
-  } catch (error) {
-    throw new MigrationListError(
-      `The applied migrations in "${schema}".schema_migrations could not be read (${(error as Error).message}).`,
-    );
-  }
+  const ledgers = found?.ledgers ?? [];
+  const installed = found?.installed ?? false;
+  if (ledgers.length === 0 && !installed) return [];
+
   const shipped = await readdir(SHIPPED_MIGRATIONS_DIRECTORY).catch(() => []);
   const known = new Set(shipped.filter((file) => file.endsWith(".sql")));
   if (known.size === 0) {
     throw new MigrationListError(
-      "This installation of @opengeni/db is missing its drizzle/*.sql migration files.",
+      `This installation of @opengeni/db is missing its migration files (${SHIPPED_MIGRATIONS_DIRECTORY}/*.sql). A host that bundles the package must keep its drizzle folder.`,
     );
   }
   for (const name of [...SQUASHED_MIGRATIONS, ...RETIRED_MIGRATIONS]) known.add(name);
-  return applied.filter((name) => !known.has(name));
+
+  const applied: string[] = [];
+  for (const ledger of ledgers) {
+    try {
+      const rows = await sql<{ name: string }[]>`
+        select name from ${sql(ledger)}.schema_migrations order by name`;
+      const names = rows.map((row) => row.name);
+      // Another application's list can sit in a schema nobody named.
+      if (schema !== null || names.some((name) => known.has(name))) applied.push(...names);
+    } catch (error) {
+      throw new MigrationListError(
+        `The applied migrations in "${ledger}".schema_migrations could not be read (${(error as Error).message}).`,
+      );
+    }
+  }
+  if (applied.length === 0 && installed) {
+    throw new MigrationListError(
+      schema === null
+        ? "Opengeni is installed in this database, but its list of applied migrations was not found. Pass targetSchema, the schema that holds Opengeni's tables."
+        : `Opengeni is installed in this database, but schema "${schema}" has no schema_migrations table that lists its migrations. Check the configured schema (OPENGENI_DB_SCHEMA or targetSchema).`,
+    );
+  }
+  return [...new Set(applied)].filter((name) => !known.has(name));
 }
 
 export class MigrationListError extends Error {
-  constructor(problem: string) {
+  constructor(readonly problem: string) {
     super(
       `${problem} Without the list of applied migrations, role provisioning can't tell whether a newer release has upgraded this database. No role, password or permission was changed.`,
     );
@@ -115,10 +136,10 @@ function describeNewer(newer: readonly string[]): string {
 }
 
 const LEFTOVER_NOTE =
-  "If none of these migrations belongs to a newer release, for example on a development database, delete their rows from schema_migrations.";
+  "If this already is the newest release, or none of these migrations belongs to a newer one, for example on a development database, delete their rows from schema_migrations.";
 
 export function newerDatabaseNotice(newer: readonly string[]): string {
-  return `${describeNewer(newer)} Existing permissions were kept and none were added or removed. To bring them up to date, run the upgrade job of the newest release. ${LEFTOVER_NOTE}`;
+  return `${describeNewer(newer)} Existing Opengeni permissions were kept and none were added or removed. To bring them up to date, run the upgrade job of the newest release. ${LEFTOVER_NOTE}`;
 }
 
 /** A role this run would provision, by what this release needs it to do. */
@@ -128,8 +149,8 @@ export type ProvisionedRole = {
 };
 
 type Findings = {
-  /** Permissions this release needs and the database doesn't grant. */
-  missing: string[];
+  /** Permissions that differ from this release's list: missing, or more than it accepts. */
+  permissions: string[];
   /** What no permission can fix: objects gone or changed since this release. */
   incompatible: string[];
 };
@@ -144,14 +165,19 @@ export async function assertRolesFitNewerDatabase(
   newer: readonly string[],
   roles: readonly ProvisionedRole[],
 ): Promise<void> {
-  const missing: string[] = [];
+  const permissions: string[] = [];
   const incompatible: string[] = [];
   for (const { role, needs } of roles) {
-    const [row] = await sql<{ exists: boolean }[]>`
-      select exists(select 1 from pg_roles where rolname = ${role}) as exists`;
+    const [row] = await sql<{ superuser: boolean }[]>`
+      select rolsuper as superuser from pg_roles where rolname = ${role}`;
     // A new role holds what PUBLIC holds, as this built-in one does. Checking
     // it still tells whether this release fits the database at all.
-    const subject = row?.exists ? role : "pg_signal_backend";
+    const subject = row ? role : "pg_signal_backend";
+    // Superusers pass every permission check, so nothing else can be told yet.
+    if (row?.superuser && needs !== "hostExport") {
+      permissions.push(`${role}: is a superuser`);
+      continue;
+    }
     const findings =
       needs === "app"
         ? await inspectAppRole(sql, schema, subject)
@@ -169,18 +195,18 @@ export async function assertRolesFitNewerDatabase(
             ),
           ];
     incompatible.push(...describe(findings.incompatible));
-    missing.push(...describe(row?.exists ? findings.missing : ["the role does not exist"]));
+    permissions.push(...describe(row ? findings.permissions : ["the role does not exist"]));
   }
   const unchanged =
     "This run changed no role, password or permission. A migrate step before it may already have applied this release's own migrations.";
   if (incompatible.length > 0) {
     throw new Error(
-      `${describeNewer(newer)} This release can't run on it, and no upgrade job can change that: ${incompatible.join("; ")}. Deploy the release that last upgraded this database, or a newer one. ${unchanged} ${LEFTOVER_NOTE}`,
+      `${describeNewer(newer)} This release can't run on it, and no upgrade job can change that: ${incompatible.join("; ")}. Deploy the newest release. ${unchanged} ${LEFTOVER_NOTE}`,
     );
   }
-  if (missing.length > 0) {
+  if (permissions.length > 0) {
     throw new Error(
-      `${describeNewer(newer)} This release needs permissions that are missing: ${missing.join("; ")}. Run the upgrade job of the newest release with the same role settings, then retry. If they are still missing, the newer release withholds them, or a migration did not grant its own objects, and this release can't run on this database. ${unchanged} ${LEFTOVER_NOTE}`,
+      `${describeNewer(newer)} This release needs different permissions: ${permissions.join("; ")}. Run the upgrade job of the newest release with the same role settings, then retry. If the same permissions are still reported, this release can't run on this database: deploy the newest release. ${unchanged} ${LEFTOVER_NOTE}`,
     );
   }
 }
@@ -212,10 +238,14 @@ async function inspectAppRole(sql: postgres.Sql, schema: string, role: string): 
       bypassRls: false,
     },
   };
-  const contract = separateFindingsByGrants(
-    evaluateRuntimeDatabaseContract(posture, options),
-    withRequiredRuntimeGrants(posture, options),
+  // What this release would still refuse with exactly its own permissions is
+  // about the objects themselves.
+  const incompatible = evaluateRuntimeDatabaseContract(
+    withExactRuntimeGrants(posture, options),
     options,
+  );
+  const permissions = evaluateRuntimeDatabaseContract(posture, options).filter(
+    (finding) => !incompatible.includes(finding),
   );
   const written = Object.entries(RUNTIME_TABLE_PRIVILEGES)
     .filter(([, privileges]) => privileges.includes("INSERT"))
@@ -233,12 +263,12 @@ async function inspectAppRole(sql: postgres.Sql, schema: string, role: string): 
     order by 1`;
   const queue = await inspectJobQueue(sql, orchestratorJobsSchema(schema), role);
   return {
-    missing: [
-      ...contract.resolved,
+    permissions: [
+      ...permissions,
       ...sequences.map(({ name }) => `sequence ${name} lacks USAGE`),
-      ...queue.missing,
+      ...queue.permissions,
     ],
-    incompatible: [...contract.remaining, ...queue.incompatible],
+    incompatible: [...incompatible, ...queue.incompatible],
   };
 }
 
@@ -263,14 +293,14 @@ async function inspectJobQueue(sql: postgres.Sql, schema: string, role: string):
   const core = await inspectRoutines(sql, role, schema, routines.required);
   const optional = await inspectRoutines(sql, role, schema, routines.optional);
   return {
-    missing: [
-      ...usage.missing,
+    permissions: [
+      ...usage.permissions,
       ...found
         .filter((table) => table.missing.length > 0)
         .map((table) => `table ${schema}.${table.name} lacks ${table.missing.join(", ")}`),
       ...(state?.present && !state.usable ? [`type ${schema}.job_state lacks USAGE`] : []),
-      ...core.missing,
-      ...optional.missing,
+      ...core.permissions,
+      ...optional.permissions,
     ],
     incompatible: [
       ...found
@@ -303,7 +333,7 @@ async function inspectHostExportRole(sql: postgres.Sql, role: string): Promise<F
 
 function combined(parts: readonly Findings[]): Findings {
   return {
-    missing: parts.flatMap((part) => part.missing),
+    permissions: parts.flatMap((part) => part.permissions),
     incompatible: parts.flatMap((part) => part.incompatible),
   };
 }
@@ -322,7 +352,7 @@ async function inspectSchemaUsage(
     from unnest(${[...schemas]}::text[]) wanted(name)
     left join pg_namespace n on n.nspname = wanted.name`;
   return {
-    missing: [
+    permissions: [
       ...(database?.connect ? [] : ["lacks CONNECT on the database"]),
       ...rows
         .filter((row) => row.present && !row.usable)
@@ -352,7 +382,7 @@ async function inspectRoutines(
         or p.oid = to_regprocedure(quote_ident(${schema}) || '.' || wanted.name))
     group by wanted.name order by wanted.name`;
   return {
-    missing: rows
+    permissions: rows
       .filter((row) => row.present && !row.usable)
       .map((row) => `lacks EXECUTE on ${schema}.${row.name}`),
     incompatible: rows

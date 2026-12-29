@@ -147,23 +147,29 @@ export async function provisionRoles(
     // PostgreSQL fails one of two overlapping changes.
     await acquireUpgradeLock(sql, { label: "provision-roles" });
     // Decided under that lock, so a newer release can't upgrade in between.
-    const newerMigrations = await readNewerMigrations(sql, schema).catch((error: unknown) => {
-      // A scoped host that never named its schema did not need to until now,
-      // and this run sets none of the permissions that depend on it.
+    const newerMigrations = await readNewerMigrations(
+      sql,
+      rlsStrategy === "scoped" && options.targetSchema === undefined ? null : schema,
+    ).catch((error: unknown) => {
+      // A scoped host may provision no role with Opengeni permissions, and then
+      // it never had to say where its tables are.
       if (
         error instanceof MigrationListError &&
         rlsStrategy === "scoped" &&
-        options.targetSchema === undefined
+        options.targetSchema === undefined &&
+        !artifactOutboxDispatcherPassword &&
+        !artifactMaterializerPassword &&
+        !hostExportPassword
       ) {
         console.warn(
-          "[provision-roles] No migration list in schema public, so a database upgraded by a newer release can't be recognized. Pass targetSchema.",
+          `[provision-roles] ${error.problem} A database upgraded by a newer release can't be recognized without it, so no Opengeni permission was changed.`,
         );
-        return [];
+        return null;
       }
       throw error;
     });
-    const newerDatabase = newerMigrations.length > 0;
-    if (!newerDatabase) {
+    const newerDatabase = newerMigrations !== null && newerMigrations.length > 0;
+    if (newerMigrations?.length === 0) {
       // Converge PUBLIC drift even for dedicated-only/scoped provisioning. The
       // ordinary app grant below includes these policy predicates; dedicated
       // artifact roles must only receive their explicit entry points.
@@ -189,7 +195,7 @@ export async function provisionRoles(
         "OPENGENI_APP_DATABASE_PASSWORD (or appPassword) is required for rlsStrategy 'force'",
       );
     }
-    if (newerDatabase) {
+    if (newerMigrations !== null && newerMigrations.length > 0) {
       const roles: ProvisionedRole[] = [
         ...(rlsStrategy === "force" ? [{ role: appRole, needs: "app" as const }] : []),
         ...(artifactOutboxDispatcherPassword

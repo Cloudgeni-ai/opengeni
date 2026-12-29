@@ -643,7 +643,7 @@ run the old version on the upgraded database. Install a newer version that
 fixes the problem, or restore the backup from before the upgrade. Don't
 install the old chart with `helm upgrade` either: that runs the old version's
 database job on the newer database. In versions whose job doesn't log
-`Existing permissions were kept`, that can leave both versions unable to start.
+`Existing Opengeni permissions were kept`, that can leave both versions unable to start.
 If it has happened, install the newest version again with `helm upgrade`: its
 database job restores the permissions.
 
