@@ -142,7 +142,7 @@ export async function inspectRuntimeObjectPermissionDrift(
         and case when relkind in ('v', 'm') then pg_catalog.has_table_privilege(${role}, oid, privilege) else false end
         and not exists (
           select 1 from pg_catalog.pg_depend d
-          where d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass and d.objid = relation.oid and d.deptype = 'e')
+          where d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid and d.objid = relation.oid and d.deptype = 'e')
     union all
     select pg_catalog.format('runtime role holds UPDATE on sequence %s.%s', schema, name)
       from relation
@@ -206,7 +206,7 @@ export async function inspectRuntimeDefaultPrivilegeDrift(
       cross join lateral pg_catalog.aclexplode(d.defaclacl) acl
       where exists (
           select 1 from schema
-          where (d.defaclnamespace = 0 or schema.oid = d.defaclnamespace)
+          where (d.defaclnamespace = 0::pg_catalog.oid or schema.oid = d.defaclnamespace)
             and pg_catalog.has_schema_privilege(d.defaclrole, schema.oid, 'CREATE'))
         and acl.grantee = (select oid from pg_catalog.pg_roles where rolname = ${role})
         and not (d.defaclobjtype = 'S' and n.nspname is not distinct from ${targetSchema}::name
