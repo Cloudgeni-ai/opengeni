@@ -238,7 +238,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1715 granted both.
  * 1746 withholds the automation inventory summary; until it is granted, the
  * control worker does not export the opengeni_automations gauge.
- * 1972 withheld the charge rollups' fold and backfill; 2317 grants it after the
+ * 1972 withheld the charge rollups' fold and backfill; 2318 grants it after the
  * previous binary learned the day and Spend levels through 2002.
  * 1982 withheld the organization-wide large compute box count and 1996
  * granted it.

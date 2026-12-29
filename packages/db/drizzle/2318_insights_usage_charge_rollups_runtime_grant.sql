@@ -74,6 +74,43 @@ BEGIN
   EXECUTE patched;
 END $release$;
 
+-- After a long pause one workspace can hold most of a very large backlog,
+-- and only one worker at a time can fold it. A fold spends most of its time on
+-- index lookups per call, and neighbouring calls share index pages, so fold a
+-- long queue 20,000 calls at a time instead of the workers' 5,000. Chosen here
+-- so that older workers do it too. A batch that fails is still halved. Chat
+-- moves cost more per row and keep the workers' batch.
+DO $batch$
+DECLARE
+  original text := pg_catalog.pg_get_functiondef(
+    'opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)'::regprocedure);
+  patched text;
+BEGIN
+  IF position('Fold a long queue in larger batches' IN original)>0 THEN RETURN; END IF;
+  patched:=replace(original, $old$          got:=opengeni_insights_internal.insights_usage_charge_fold_scope(ca,cw,
+            least(batch-done,greatest(1,batch>>least(coalesce(fails,0),30))));$old$, $new$          -- Fold a long queue in larger batches; a caller's smaller limit holds.
+          got:=opengeni_insights_internal.insights_usage_charge_fold_scope(ca,cw,
+            CASE WHEN batch>=5000 AND (EXISTS(
+                SELECT 1 FROM opengeni_private.insights_usage_charge_pending p
+                WHERE p.account_id=ca AND p.workspace_key=cw AND (p.account_id,p.workspace_key,p.id)>=(ca,cw,0)
+                ORDER BY p.account_id,p.workspace_key,p.id OFFSET 20000 LIMIT 1
+              ) OR EXISTS(
+                SELECT 1 FROM opengeni_private.insights_usage_charge_call_changes c
+                WHERE c.account_id=ca AND c.workspace_id=cw AND (c.account_id,c.workspace_id,c.id)>=(ca,cw,0)
+                ORDER BY c.account_id,c.workspace_id,c.id OFFSET 20000 LIMIT 1
+              ))
+              THEN greatest(1,greatest(batch,20000)>>least(coalesce(fails,0),30))
+              ELSE least(batch-done,greatest(1,batch>>least(coalesce(fails,0),30))) END);$new$);
+  IF patched=original THEN RAISE EXCEPTION 'Missing fold batch'; END IF;
+  EXECUTE patched;
+
+  original:=pg_catalog.pg_get_functiondef(
+    'opengeni_insights_internal.insights_usage_charge_fold_scope(uuid,uuid,integer)'::regprocedure);
+  patched:=replace(original, 'insights_usage_day_moves(a,w,max_rows)', 'insights_usage_day_moves(a,w,least(max_rows,5000))');
+  IF patched=original THEN RAISE EXCEPTION 'Missing chat moves'; END IF;
+  EXECUTE patched;
+END $batch$;
+
 -- Emergency stop for the fold. An owner-only row that the fold itself reads
 -- before doing anything, so every worker version obeys it, also after a
 -- restart. Installed before the grant below: no application role can ever run

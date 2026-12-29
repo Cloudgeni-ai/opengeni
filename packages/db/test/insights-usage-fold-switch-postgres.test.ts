@@ -17,7 +17,7 @@ import {
   type Grant,
 } from "./insights-usage-charge-rollups-fixture";
 
-// The emergency switch for the Spend fold (2317). The fold itself reads it, so
+// The emergency switch for the Spend fold (2318). The fold itself reads it, so
 // it holds for every worker version. Stopping loses nothing: the queues keep
 // every change and Spend adds them when it reads.
 

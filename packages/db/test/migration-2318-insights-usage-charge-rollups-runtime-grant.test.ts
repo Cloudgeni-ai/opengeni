@@ -9,9 +9,9 @@ import { provisionRoles } from "../src/provision-roles";
 
 const signature = "opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)";
 const helper = "opengeni_insights_internal.insights_usage_charge_backfill_step(uuid,uuid,integer)";
-const migration = "2317_insights_usage_charge_rollups_runtime_grant.sql";
+const migration = "2318_insights_usage_charge_rollups_runtime_grant.sql";
 
-test("2317 activates the fold only for configured roles, atomically and after migration", async () => {
+test("2318 activates the fold only for configured roles, atomically and after migration", async () => {
   const owned = await acquireOwnerMigratedTestDatabase("charge-rollup-grant");
   if (!owned) {
     if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("PostgreSQL required");

@@ -18,7 +18,7 @@ function rows<T>(result: T[] | { rows: T[] }): T[] {
 
 /**
  * Whether this role may run the maintenance definer. False while its runtime
- * EXECUTE is withheld (before 2317 or after a role rollback) or the routine is
+ * EXECUTE is withheld (before 2318 or after a role rollback) or the routine is
  * absent: a separate statement, because EXECUTE is checked when a statement
  * starts.
  */

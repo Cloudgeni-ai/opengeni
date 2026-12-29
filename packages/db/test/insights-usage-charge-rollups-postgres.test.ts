@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { InsightsUsageQuery } from "@opengeni/contracts/insights-usage";
+import { sql as drizzleSql } from "drizzle-orm";
 import postgres from "postgres";
 import {
   createDb,
@@ -154,6 +155,72 @@ test("charge backfill yields to either large queue without penalizing folds or o
     expect(await backoff()).toHaveLength(0);
     await expectRollupsExact(accountId, [workspaceId]);
   }
+}, 300_000);
+
+test("a long queue folds 20,000 at a time for the workers' usual batch, less for a smaller one or after a failure", async () => {
+  await maintain();
+  const hot = await workspace();
+  const small = await workspace();
+  const { accountId, workspaceId } = hot;
+  const sessionId = await chat(hot);
+  await chat(small);
+  await maintain();
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  // One debit per call, so each queue holds 24,000 rows.
+  // In small transactions: each updates its totals once per row.
+  for (let added = 0; added < 24_000; added += 1_000) {
+    await shared.admin`with calls as (
+        insert into model_call_facts (account_id,workspace_id,session_id,turn_id,source_key,provider,
+          provider_api,model,billing_path,priced_cost_micros,occurred_at)
+        select ${accountId},${workspaceId},${sessionId},gen_random_uuid(),'response:'||gen_random_uuid(),
+          'openai','responses','m-a','opengeni_credits',1,${at}::timestamptz from generate_series(1,1000)
+        returning turn_id, source_key)
+      insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,source_type,source_id,
+        idempotency_key,occurred_at,metadata)
+      select ${accountId},${workspaceId},'model_usage_debit',-1,'model_response',turn_id||':'||source_key,
+        gen_random_uuid()::text,${at}::timestamptz,'{}' from calls`;
+  }
+  await shared.admin`insert into opengeni_private.insights_usage_attr_changes (account_id,workspace_id,session_id)
+    select ${accountId},${workspaceId},${sessionId} from generate_series(1,6000)`;
+  // As autovacuum does on a live database; without statistics each call's
+  // ledger lookup reads all of the account's debits.
+  await shared.admin`analyze model_call_facts, credit_ledger_entries,
+    opengeni_private.insights_usage_charge_pending, opengeni_private.insights_usage_charge_call_changes,
+    opengeni_private.insights_usage_attr_changes`;
+  const left = async () => {
+    const [row] = await shared.admin<{ debits: number; calls: number; moves: number }[]>`select
+      (select count(*)::int from opengeni_private.insights_usage_charge_pending
+        where account_id=${accountId} and workspace_key=${workspaceId}) as debits,
+      (select count(*)::int from opengeni_private.insights_usage_charge_call_changes
+        where account_id=${accountId} and workspace_id=${workspaceId}) as calls,
+      (select count(*)::int from opengeni_private.insights_usage_attr_changes
+        where account_id=${accountId} and workspace_id=${workspaceId}) as moves`;
+    return row!;
+  };
+  const fold = (rows: number) =>
+    client.db.execute(
+      drizzleSql`select opengeni_private.maintain_insights_usage_charge_rollups_v1(${rows}::integer, false)`,
+    );
+  expect(await left()).toEqual({ debits: 24_000, calls: 24_000, moves: 6_000 });
+  // A caller that asks for less gets less.
+  await fold(1_000);
+  expect(await left()).toEqual({ debits: 23_000, calls: 23_000, moves: 5_000 });
+  // After a failure the larger batch is halved like any other.
+  await shared.admin`insert into opengeni_private.insights_usage_fold_backoff
+      (account_id, workspace_key, failures, wins, retry_at, last_error)
+    values (${accountId}, ${workspaceId}, 3, 0, now() - interval '1 second', 'test')`;
+  await fold(5_000);
+  expect(await left()).toEqual({ debits: 20_500, calls: 20_500, moves: 2_500 });
+  await shared.admin`delete from opengeni_private.insights_usage_fold_backoff where account_id=${accountId}`;
+  await shared.admin`insert into opengeni_private.insights_usage_attr_changes (account_id,workspace_id,session_id)
+    select ${accountId},${workspaceId},${sessionId} from generate_series(1,3500)`;
+  // The worker's own 5,000: 20,000 of each queue, chat moves still 5,000. A
+  // scope with little queued, visited first or not, takes none of it.
+  await debit(small, { at, micros: 3 });
+  await fold(5_000);
+  expect(await left()).toEqual({ debits: 500, calls: 500, moves: 1_000 });
+  await expectRollupsExact(accountId, [workspaceId]);
+  await expectRollupsExact(small.accountId, [small.workspaceId]);
 }, 300_000);
 
 /** A member of the grant's workspace who is not its owner. */

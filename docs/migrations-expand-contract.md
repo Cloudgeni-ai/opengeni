@@ -442,7 +442,7 @@ per-workspace count. Both the pinned previous release (a7626732) and
 production already contain 1982.
 
 1972 withheld the Spend charge fold. The pinned release contains the day
-rollups (1977) and the additional Spend levels (2002). Migration 2317 first
+rollups (1977) and the additional Spend levels (2002). Migration 2318 first
 updates the owner-only charge backfill helper and the worker's handling of
 skipped scopes, then grants only the
 maintenance function to the configured application roles (default
@@ -498,6 +498,10 @@ CALL opengeni_insights_internal.set_spend_fold('active', 'why');
 - `needs_attention` in the status says when to act: paused for more than an
   hour, a missing or changed guard, or more than 45,000 queued calls in one
   workspace, about where its current-hour Spend reads reach their time limit.
+- A safe pause is about 45,000 divided by the busiest workspace's calls per
+  second: roughly 12 hours at 1 call a second, 75 minutes at 10 and 7 minutes
+  at 100. After that its Spend pages can time out until the fold catches up;
+  the charges themselves are kept however long the pause lasts.
 - If one workspace's reads get too slow during a pause,
   `SELECT opengeni_insights_internal.read_spend_raw_while_paused('<account>', '<workspace>')`
   makes it read raw charges. Resuming then backfills that workspace again.
@@ -521,7 +525,7 @@ older workers that cached it. FORCE provisioning grants it again. The previous
 release stays ready without the grant; this one reports degraded readiness and
 fails strict posture. Scoped hosts must check access directly, because scoped
 provisioning skips the application role. To resume, grant EXECUTE on that
-signature to the same roles; the ledger will not replay 2317.
+signature to the same roles; the ledger will not replay 2318.
 
 1991 created the workspace content collector and its inventory withheld and
 2064 grants them; the same release stores tool catalog entries as references,
