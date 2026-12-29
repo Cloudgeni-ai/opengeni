@@ -169,7 +169,6 @@ export async function sandboxFileDownloadsForRun(
       mountPath: resourceMountPath(resource),
       filename: file.safeFilename,
       url: url.url,
-      read: async () => await objectStorage.getFileBytes(file),
       expiresAt: url.expiresAt,
       sizeBytes: file.sizeBytes,
       ...(file.sha256 ? { sha256: file.sha256 } : {}),

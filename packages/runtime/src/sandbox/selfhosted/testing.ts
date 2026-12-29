@@ -153,21 +153,6 @@ export class MockAgentResponder implements ControlRpc {
         const res: FsWriteResponse = { bytesWritten: String(op.fsWrite.content.length) };
         return ok(req.requestId, { $case: "fsWrite", fsWrite: res });
       }
-      case "fsMove": {
-        const from = normalize(op.fsMove.from);
-        const bytes = this.files.get(from);
-        if (!bytes) {
-          return errorResponse(
-            req.requestId,
-            ErrorCode.ERROR_CODE_NOT_FOUND,
-            `no such file: ${op.fsMove.from}`,
-            false,
-          );
-        }
-        this.files.delete(from);
-        this.files.set(normalize(op.fsMove.to), bytes);
-        return ok(req.requestId, { $case: "fsMove", fsMove: {} });
-      }
       case "fsRemove": {
         const path = normalize(op.fsRemove.path);
         if (!this.files.delete(path)) {

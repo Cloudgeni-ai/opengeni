@@ -33,7 +33,6 @@ import {
 } from "./constants";
 import { sniffImageMediaType } from "./media-types";
 import { safeWireSize, selfhostedPlacementPrivatePath } from "./paths";
-import { type PlaceFileRequest, placeFile } from "./place-file";
 import { requestedRunAs, runAsUnsupportedError, writesFiles } from "./run-as";
 import type { SelfhostedEditor } from "./types";
 
@@ -486,18 +485,6 @@ export class SelfhostedFiles extends SelfhostedCalls {
       throw new Error(`selfhosted writeFile: unexpected result ${result.$case}`);
     }
     return Number(result.fsWrite.bytesWritten);
-  }
-
-  /** Put one small finished file at its path, whole or not at all. False on a
-   *  compute sandbox, whose files are prepared by commands in the box. */
-  async placeFile(args: PlaceFileRequest): Promise<boolean> {
-    if (this.backendId !== "selfhosted") return false;
-    await placeFile(args, {
-      workspaceRoot: this.workspaceRoot,
-      call: (op) => this.call(op),
-      readFile: (path) => this.readFile({ path, ...(args.runAs ? { runAs: args.runAs } : {}) }),
-    });
-    return true;
   }
 
   /** Stage one bounded controller-owned authority file outside the workspace.

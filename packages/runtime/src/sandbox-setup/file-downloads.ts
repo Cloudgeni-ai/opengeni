@@ -9,12 +9,9 @@ import {
 import type { Settings } from "@opengeni/config";
 import { normalizeResourceMountPath } from "@opengeni/contracts";
 import { errorMessage } from "@opengeni/contracts/values";
-import { createHash } from "node:crypto";
 import { posix as posixPath } from "node:path";
 import { sandboxCommandExitCode, sandboxCommandOutput } from "../sandbox/command-result";
 import { withSandboxOperationPurpose } from "../sandbox/operation-purpose";
-import type { RoutableBackendSession } from "../sandbox/routing/routing-session/types";
-import { SELFHOSTED_PLACED_FILE_MAX_BYTES } from "../sandbox/selfhosted/session/place-file";
 import {
   isConnectedMachineAbsolutePath,
   isWindowsConnectedMachinePath,
@@ -35,10 +32,6 @@ export type SandboxFileDownload = {
   filename: string;
   url?: string;
   content?: Uint8Array;
-  /** Read the stored bytes here instead of on the box. A small file with a
-   * known size then reaches a Connected Machine through its own file
-   * operations, without a shell command. */
-  read?: () => Promise<Uint8Array>;
   expiresAt?: Date | string;
   sizeBytes?: number;
   /** Finalized lowercase SHA-256 hex for integrity verification when available. */
@@ -249,18 +242,9 @@ async function materializeOneSandboxFileDownload(
   }
   let result: unknown;
   try {
-    if (await placedOnConnectedMachine(session, download, targetRelativePath, context)) {
-      await context.onRuntimeEvent?.({
-        type: "sandbox.operation.completed",
-        payload: { name: "file-resource-download", ...payload },
-      });
-      return undefined;
-    }
     if (isWindowsConnectedMachinePath(workspaceRoot)) {
       // The download command below is written for a POSIX shell.
-      throw new Error(
-        `Only files up to ${SELFHOSTED_PLACED_FILE_MAX_BYTES / 1024} KiB are copied to a Windows machine`,
-      );
+      throw new Error("Files can't be copied to a Windows machine yet");
     }
     result = await runSandboxLifecycleCommand(
       session,
@@ -297,34 +281,6 @@ async function materializeOneSandboxFileDownload(
     });
     return failure;
   }
-}
-
-/** True when the active box is a Connected Machine and now holds the file.
- * False means nothing was written and the download command is the way. */
-async function placedOnConnectedMachine(
-  session: SandboxSessionLike,
-  download: SandboxFileDownload,
-  path: string,
-  context: SandboxFileDownloadMaterializationContext,
-): Promise<boolean> {
-  const machine = session as Pick<RoutableBackendSession, "placeFile">;
-  const { read, sizeBytes, sha256 } = download;
-  if (!machine.placeFile || !read || sizeBytes === undefined) return false;
-  if (sizeBytes > SELFHOSTED_PLACED_FILE_MAX_BYTES) return false;
-  return await machine.placeFile({
-    path,
-    read: async () => {
-      const content = await read();
-      if (
-        content.byteLength !== sizeBytes ||
-        (sha256 && createHash("sha256").update(content).digest("hex") !== sha256)
-      ) {
-        throw new Error("Downloaded attachment failed size or SHA-256 verification");
-      }
-      return content;
-    },
-    ...(context.runAs ? { runAs: context.runAs } : {}),
-  });
 }
 
 function sandboxFileDownloadFailure(

@@ -1844,14 +1844,13 @@ on menu changes the machine, not the folder. Historical attachments are not
 restaged automatically; retrieve them explicitly through Files or attach them
 to a new message when needed.
 
-A file attached to a message reaches every machine the same way when it is at
-most 1000 KiB (`SELFHOSTED_PLACED_FILE_MAX_BYTES`): the worker reads and
-verifies it, writes it with the agent's own file operations to a new name beside
-the target, and renames it. No shell is involved, so it also works on Windows.
-The limit is what one control message carries. A larger file is downloaded by a
-POSIX shell command on the machine; Windows has no such command, so the file is
-reported to the model as not copied, with its file ID and the reason
-(`packages/runtime/src/sandbox/selfhosted/session/place-file.ts`).
+A file is copied to a macOS or Linux machine by a verified download command
+written for a POSIX shell. Windows has no such command, so none is sent there:
+every attached file is reported to the model as not copied, with its file ID,
+the reason and how to download it. Generated images, generated videos and stored
+tool results are copied by the same step
+(`packages/runtime/src/sandbox-setup/file-downloads.ts`), so they are not copied
+to Windows either.
 
 While a machine still reports `/` (an older agent without a usable home), staging an attachment, stored tool result copy or generated
 image into it usually still fails. When the turn's effective backend is a

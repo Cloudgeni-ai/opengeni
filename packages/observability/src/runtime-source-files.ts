@@ -50,7 +50,6 @@ export const RUNTIME_SOURCE_FILES = [
   "packages/runtime/src/sandbox/selfhosted/session/files.ts",
   "packages/runtime/src/sandbox/selfhosted/session/media-types.ts",
   "packages/runtime/src/sandbox/selfhosted/session/paths.ts",
-  "packages/runtime/src/sandbox/selfhosted/session/place-file.ts",
   "packages/runtime/src/sandbox/selfhosted/session/run-as.ts",
   "packages/runtime/src/sandbox/selfhosted/session/types.ts",
   "packages/runtime/src/sandbox/selfhosted/terminal-replay.ts",
