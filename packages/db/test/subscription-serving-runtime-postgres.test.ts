@@ -215,6 +215,55 @@ describe.skipIf(!enabled)("C2 serving recovery on restricted PostgreSQL app role
     expect(readTurnPendingServingPolicyV1(stored!.metadata)).toBeNull();
   });
 
+  test("SUB-FAIL-08 D-58 an unknown request of a closed earlier attempt does not stop a serving switch", async () => {
+    const { org, work, baseline, recovery, connectionId } = await setup();
+    const next = await fixture.recover(work);
+    expect(
+      await record(fixture.client.db, {
+        ...baseline,
+        attemptId: next.attemptId,
+        executionGeneration: next.executionGeneration,
+      }),
+    ).toMatchObject({ accepted: true });
+    const recoverNext = {
+      ...recovery,
+      attemptId: next.attemptId,
+      subscriptionServingTarget: {
+        ...recovery.subscriptionServingTarget,
+        executionGeneration: next.executionGeneration,
+      },
+    };
+    const operationId = crypto.randomUUID();
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`insert into subscription_operation_leases(account_id, workspace_id, operation_id, attempt_id,
+        operation_kind, session_id, turn_id, provider, connection_id, holder_id, generation, leased_until,
+        request_id, transport_attempt, request_reserved_at, request_outcome)
+        values (${org.accountId}::uuid, ${org.workspaceId}::uuid, ${operationId}::uuid, ${next.attemptId}::uuid,
+          'model', ${work.identity.sessionId}::uuid, ${work.identity.turnId}::uuid, 'codex', ${connectionId}::uuid,
+          'fixture', ${next.executionGeneration}, clock_timestamp(), 'unknown-request', 1, clock_timestamp(), 'unknown')`;
+    });
+    const ownedBy = async (attemptId: string, generation: number) =>
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update subscription_operation_leases set attempt_id = ${attemptId}::uuid,
+          generation = ${generation} where operation_id = ${operationId}::uuid`;
+      });
+    // The running attempt's own request still blocks the switch.
+    await expect(
+      requestSessionTurnRecovery(fixture.client.db, org.workspaceId, recoverNext),
+    ).rejects.toThrow("unresolved model");
+    // The interrupted attempt's does not: it closed and cannot write any more.
+    await ownedBy(work.attemptId, work.executionGeneration);
+    expect(
+      await requestSessionTurnRecovery(fixture.client.db, org.workspaceId, recoverNext),
+    ).toMatchObject({ action: "recovering" });
+    const [stored] = await shared.admin<{ request_outcome: string }[]>`
+      select request_outcome from subscription_operation_leases
+      where operation_id = ${operationId}::uuid`;
+    expect(stored).toEqual({ request_outcome: "unknown" });
+  });
+
   test("SUB-ACCT-01 SUB-ACCT-02 SUB-FAIL-08 cross-provider recovery preserves completed history and deduplicates usage with its original attribution", async () => {
     const { org, work, baseline, recovery, connectionId } = await setup();
     const targetId = await fixture.connection(org, SUBSCRIPTION_CORE_XAI);

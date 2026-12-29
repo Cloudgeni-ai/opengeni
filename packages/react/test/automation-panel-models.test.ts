@@ -221,6 +221,7 @@ describe("automation words", () => {
       "scheduled_replaced_by_newer_run",
       "session_cancelled",
       "scheduled_target_session_unavailable",
+      "scheduled_target_chat_unavailable",
       "scheduled_agent_unavailable",
       "scheduled_target_execution_changed",
       "scheduled_workspace_paused",

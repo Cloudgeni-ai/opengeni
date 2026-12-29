@@ -308,6 +308,21 @@ test("a daily schedule whose run needs a verified card tells its owner that, wit
   );
 });
 
+test("a daily schedule whose tool server refused access tells its owner that, without pausing", async () => {
+  const { task, sessionId } = await scheduleInChat();
+  await turnFailed(task, { code: "mcp_server_access_refused", recoveryHint: "user" });
+  await review();
+  const posted = await notices(sessionId);
+  expect(posted).toHaveLength(1);
+  expect(posted[0]?.payload).toMatchObject({ title: "Schedule needs attention" });
+  expect(String(posted[0]?.payload.body)).toContain(
+    "because a tool server it needs refused access. Check the sign-in or permissions for that server.",
+  );
+  expect((await getScheduledTask(client.db, workspace.workspaceId, task.id))?.status).toBe(
+    "active",
+  );
+});
+
 /** Runs settled one after another, written without the admission triggers. */
 async function settleRuns(task: ScheduledTask, ...errors: string[]) {
   await shared.admin.begin(async (sql) => {

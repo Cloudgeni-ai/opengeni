@@ -1,26 +1,26 @@
 import { useLayoutEffect, useMemo } from "react";
-import { ModelMark } from "../../../components/model-mark";
 import { useWorkspaceSessions } from "../../../hooks/use-workspace-sessions";
 import { useOpenGeni } from "../../../session-context";
 import {
   type OpenedChat,
-  recentSessionModelPresentation,
+  recentHomeEntryKey,
   recentSessionStatus,
   recentSessionsWithOpened,
   relativeTimeLabel,
-  sessionRepoLabel,
+  scheduledRunsOf,
+  scheduledTaskIdOf,
 } from "../../../session-list-model";
 import { StatusDot } from "../../../ui/status-dot";
 import { useAppContext } from "../../app-context";
-import { BillingClassMark } from "../../components/billing-class-mark";
 import { readChatDirectory, useChatDirectoryVersion } from "../../lib/actions/chat-directory";
 import { t } from "../../lib/console-text";
 import type { PickerModelRow } from "../../lib/model-policy";
 import { Link } from "../../lib/navigation";
-import { sessionDisplayTitle } from "../../lib/session-rename";
 import { useSessionListHintRefresh } from "../../lib/use-session-list-hint-refresh";
 import { useWorkspaceModelCatalog } from "../../lib/use-workspace-model-catalog";
 import type { Session } from "../../types";
+import { RecentAutomationRow } from "./recent-automation-row";
+import { RecentRowText } from "./recent-row-text";
 
 // ── Recent sessions — the quiet main-canvas browser the rail can't be (D4.2) ──
 // A calm section below the composer: the most recent sessions as compact rows
@@ -44,6 +44,8 @@ export function RecentSessions({
     // Top-level conversations: sub-agents open from their parent and would
     // otherwise fill this short page in a workspace that runs many of them.
     parentSessionId: null,
+    // One row per automation, as in the sidebar, for the same reason.
+    scheduledRuns: "group",
     pollIntervalMs: hintsAvailable ? undefined : 30_000,
   });
   useSessionListHintRefresh(refresh, error);
@@ -58,12 +60,19 @@ export function RecentSessions({
     return directory.recent.flatMap((id) => {
       const record = directory.rows.get(id);
       return record && record.workspaceId === workspaceId && !record.archived
-        ? [{ id, title: record.title, openedAt: record.updatedAt }]
+        ? [
+            {
+              id,
+              title: record.title,
+              openedAt: record.updatedAt,
+              scheduledTaskId: record.scheduledTaskId,
+            },
+          ]
         : [];
     });
   }, [directoryVersion, subjectId, workspaceId]);
   const recent = useMemo(
-    () => recentSessionsWithOpened(t, sessions, pinned, opened, 6),
+    () => recentSessionsWithOpened(t, sessions, pinned, opened, 6, undefined, { groupRuns: true }),
     [opened, pinned, sessions],
   );
   const shown = recent.length > 0;
@@ -84,18 +93,32 @@ export function RecentSessions({
       {/* flex-col, not grid: a grid auto track grows to a nowrap row's full
           min-content width, defeating truncate and overflowing the page. */}
       <ul className="flex min-w-0 flex-col divide-y divide-og-border/60">
-        {recent.map((entry) =>
-          entry.kind === "session" ? (
-            <RecentSessionRow
-              key={entry.session.id}
+        {recent.map((entry) => {
+          // A run's row is keyed by its automation, so it stays open when a
+          // newer run takes its place.
+          const key = recentHomeEntryKey(entry);
+          if (entry.kind === "opened")
+            return <OpenedChatRow key={key} workspaceId={workspaceId} chat={entry.chat} />;
+          const { session } = entry;
+          const taskId = scheduledTaskIdOf(session);
+          return taskId && (scheduledRunsOf(session)?.count ?? 1) > 1 ? (
+            <RecentAutomationRow
+              key={key}
               workspaceId={workspaceId}
-              session={entry.session}
+              taskId={taskId}
+              session={session}
+              listed={sessions}
               catalogRows={modelCatalog.rows}
             />
           ) : (
-            <OpenedChatRow key={entry.chat.id} workspaceId={workspaceId} chat={entry.chat} />
-          ),
-        )}
+            <RecentSessionRow
+              key={key}
+              workspaceId={workspaceId}
+              session={session}
+              catalogRows={modelCatalog.rows}
+            />
+          );
+        })}
       </ul>
     </section>
   );
@@ -137,10 +160,6 @@ function RecentSessionRow({
   session: Session;
   catalogRows: readonly PickerModelRow[];
 }) {
-  const title = sessionDisplayTitle(session);
-  const model = recentSessionModelPresentation(session.model, catalogRows);
-  const repo = sessionRepoLabel(session);
-  const metaBits = [model.label, repo].filter(Boolean);
   const status = recentSessionStatus(session);
   return (
     <li className="min-w-0">
@@ -150,25 +169,7 @@ function RecentSessionRow({
         className="group flex items-center gap-3 rounded-og-md px-1 py-2.5 transition-colors hover:bg-og-hover"
       >
         <StatusDot tone={status.tone} pulse={status.pulse} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm text-og-fg group-hover:text-og-fg">{title}</span>
-          {metaBits.length > 0 ? (
-            <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-og-2xs text-og-fg-subtle">
-              <ModelMark
-                model={{ id: session.model, logoUrl: model.logoUrl }}
-                className="size-3 text-og-fg-muted"
-                fallback={
-                  <BillingClassMark
-                    billingClass={model.billingClass}
-                    className="size-3"
-                    aria-label=""
-                  />
-                }
-              />
-              <span className="truncate">{metaBits.join(" · ")}</span>
-            </span>
-          ) : null}
-        </span>
+        <RecentRowText session={session} catalogRows={catalogRows} />
         <span className="shrink-0 text-og-2xs tabular-nums text-og-fg-subtle">
           {relativeTimeLabel(t, session.updatedAt)}
         </span>

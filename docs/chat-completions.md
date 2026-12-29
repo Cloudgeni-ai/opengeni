@@ -78,8 +78,20 @@ Refused with `400 unsupported_parameter` naming the parameter: `tools`,
 Errors use the OpenAI error envelope
 (`{ "error": { "message", "type", "code", "param" } }`). In a stream, a failure
 before the first output chunk is a normal JSON error response; a failure after
-output started is sent as an in-band `error` event before `[DONE]`. A client
-disconnect cancels the upstream request.
+output started is sent as an in-band `error` event, and the stream then ends
+without `[DONE]`. A client disconnect cancels the upstream request.
+
+A provider can also answer `200` and say inside the answer that it failed or
+was aborted, for example with `finish_reason: "error"`. That is returned as an
+error too: `429 provider_rate_limited` or `400 provider_rejected_request` when
+the failure names that cause, otherwise `502 provider_error`. On a stream,
+discard the text already received. Usage the provider reported with such an
+answer is billed like any other usage, and OpenAI clients retry `429` and `502`
+by default, so set the client's retry limit if a repeated call matters. A
+failure the provider sends as a stream error event, or as a failed Responses
+answer, is returned as `502 provider_error` and its usage is not billed. An
+answer that gives no finish reason, or one Opengeni does not know, is still
+returned with `stop`.
 
 ## Execution
 
@@ -155,6 +167,7 @@ so readers can tell it from the turn's own (`main`) calls.
 | Wire parsing and response shapes | `apps/api/src/model-calls/chat-completions.ts` |
 | Routes and streaming | `apps/api/src/routes/chat-completions.ts` |
 | Model resolution, admission, subscriptions, settlement | `apps/api/src/model-calls/service.ts` |
+| Count of answers without a finish reason | `apps/api/src/model-calls/missing-finish-reason-metric.ts` |
 | Provider-neutral single call | `packages/runtime/src/single-model-call.ts` |
 | Admission and settlement | `packages/core/src/billing/model-call-admission.ts`, `packages/core/src/billing/model-usage-settlement.ts` |
 | Title route | `apps/worker/src/activities/agent-turn/session-title.ts` |

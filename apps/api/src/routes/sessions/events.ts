@@ -20,6 +20,7 @@ import {
   requireAccessGrant,
   requireFreshAccessGrant,
   requireSessionAuthorization,
+  withStoredToolCalls,
 } from "@opengeni/core";
 import {
   type Database,
@@ -216,7 +217,9 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
     let read: Awaited<ReturnType<typeof readPage>>;
     try {
       signal.throwIfAborted();
-      read = await withDatabaseQueryCancellation(db, signal, readPage);
+      read = await withStoredToolCalls(deps, "events_page", { workspaceId, sessionId }, () =>
+        withDatabaseQueryCancellation(db, signal, readPage),
+      );
     } catch (error) {
       if (signal.aborted) return new Response(null, { status: 499 });
       throw error;
@@ -398,6 +401,7 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
     return sseSessionStream(db, bus, workspaceId, sessionId, after, liveStreamSignal(c), {
       ...browserSseDeliveryOptions(c.req.query("transport")),
       observability: deps.observability,
+      storedToolCalls: deps,
       actorEpoch: getManagedAuthRequestActorEpoch(c.req.raw) ?? undefined,
       reauthorizeAfterMs:
         c.req.header("x-opengeni-site-frame") === "1"

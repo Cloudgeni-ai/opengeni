@@ -18,6 +18,7 @@ export {
 export { mcpUnavailableReason } from "./setup-errors";
 export type { ToolCallCatalogIdentity } from "./tool-annotations";
 export {
+  isCustomerMcpAccessRefusal,
   isCustomerMcpServerFailure,
   isMcpTransportConnectivityError,
   isMcpServerUnreachableError,

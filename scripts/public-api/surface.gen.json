@@ -14415,6 +14415,7 @@
         "$.choiceId": "string?",
         "$.dictationRecordingIds": "array?",
         "$.dictationRecordingIds[]": "string",
+        "$.draft": "ref(DecisionCardDraftVersion)?",
         "$.fields": "object?",
         "$.fields{}": "union=[\"0\",\"1\"]",
         "$.fields{}|0": "string",
@@ -15966,6 +15967,7 @@
         "$.eventType": "enum!=[\"\\\"billing.credits.cap_reached\\\"\",\"\\\"billing.credits.exhausted\\\"\",\"\\\"billing.credits.low_balance\\\"\",\"\\\"billing.credits.topup_failed\\\"\",\"\\\"billing.credits.topup_success\\\"\",\"\\\"billing.credits.unusual_spend\\\"\"]",
         "$.id": "string!",
         "$.kind": "ref(BillingCreditNotificationKind)!",
+        "$.pauseReason": "enum?=[\"\\\"dispute\\\"\",\"\\\"refund\\\"\"]",
         "$.read": "boolean!"
       }
     },
@@ -21310,6 +21312,7 @@
         "$.draft.subject": "string?",
         "$.draft.text": "string!",
         "$.draft.to": "string?",
+        "$.draftEditable": "boolean?",
         "$.eventSequence": "integer! null",
         "$.facts": "array?",
         "$.facts[]": "object",
@@ -21359,6 +21362,7 @@
         "$.by.subjectId": "string!",
         "$.choiceId": "string! null",
         "$.createdAt": "string!",
+        "$.draft": "ref(DecisionCardDraftVersion)? null",
         "$.id": "string!",
         "$.revision": "integer!",
         "$.said": "string!",
@@ -21396,6 +21400,17 @@
         "$.label": "string!",
         "$.note": "string?",
         "$.picture": "ref(DecisionCardPicture)?"
+      }
+    },
+    "DecisionCardDraftVersion": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.subject": "string?",
+        "$.text": "string!",
+        "$.to": "string?"
       }
     },
     "DecisionCardKind": {
@@ -35104,7 +35119,9 @@
       "shape": {
         "$": "object",
         "$.code": "string!",
-        "$.message": "string!"
+        "$.message": "string!",
+        "$.resetsAt": "string? null",
+        "$.scope": "enum?=[\"\\\"member\\\"\",\"\\\"workspace\\\"\"]"
       }
     },
     "SessionRealtimeWebsocketRequest": {
@@ -43297,6 +43314,7 @@
       "DecisionCardAnswerKind": "type",
       "DecisionCardChoice": "type",
       "DecisionCardConflict": "type",
+      "DecisionCardDraftVersion": "type",
       "DecisionCardKind": "type",
       "DecisionCardPicture": "type",
       "DecisionCardPriority": "type",
@@ -46147,6 +46165,7 @@
       "CodexRealtimeMicrophoneState": "type",
       "CodexRealtimeNegotiator": "type",
       "CodexRealtimeOwnerStorage": "type",
+      "codexRealtimeRefusal": "value",
       "CodexRealtimeV3Bridge": "type",
       "CodexRealtimeV3BridgeFatal": "type",
       "CodexRealtimeV3BridgeOptions": "type",
@@ -48400,6 +48419,7 @@
       "decisionCardAwayOptions": "value",
       "decisionCardChoice": "value",
       "decisionCardCouldntWords": "value",
+      "DecisionCardDraftEdit": "type",
       "decisionCardEarlierAnswer": "value",
       "decisionCardEarlierWords": "value",
       "decisionCardFill": "value",
@@ -48448,10 +48468,14 @@
       "DecisionStackStore": "value",
       "entriesBesideCards": "value",
       "entriesInScope": "value",
+      "finishDecisionCardDraft": "value",
+      "forgetDecisionCardDrafts": "value",
       "nextDecisionCard": "value",
       "readDecisionCardControls": "value",
       "toldWithDecisionCards": "value",
-      "UnsentDecisionCardMove": "type"
+      "UnsentDecisionCardMove": "type",
+      "useDecisionCardDraft": "value",
+      "useDecisionCardDraftEditing": "value"
     },
     "@opengeni/react/desktop": {
       "DesktopViewer": "value",
@@ -49395,10 +49419,12 @@
     },
     "@opengeni/react/session-list-model": {
       "applySessionPinToLists": "value",
+      "compareScheduledRuns": "value",
       "compareSessionActivity": "value",
       "compareSessionPins": "value",
       "findPickerRow": "value",
       "foldForSearch": "value",
+      "foldScheduledRuns": "value",
       "GroupedSessions": "type",
       "groupSessionsByProject": "value",
       "groupSessionsForRail": "value",
@@ -49414,12 +49440,15 @@
       "rankLabel": "value",
       "recencyGroupFor": "value",
       "RecentHomeEntry": "type",
+      "recentHomeEntryKey": "value",
+      "RecentHomeOptions": "type",
       "recentSessionModelPresentation": "value",
       "recentSessionsForHome": "value",
       "recentSessionStatus": "value",
       "recentSessionsWithOpened": "value",
       "relativeTimeLabel": "value",
       "resolveRenameSubmission": "value",
+      "scheduledRunRowKey": "value",
       "scheduledRunsOf": "value",
       "scheduledTaskIdOf": "value",
       "SESSION_AUTOMATION_WAIT_LABEL": "value",
@@ -49694,6 +49723,7 @@
     "@opengeni/react/testing/decision-cards": {
       "createDecisionCardsFixture": "value",
       "DECISION_CARDS_FIXTURE_CHANGE": "value",
+      "DECISION_CARDS_FIXTURE_NEW_DRAFT": "value",
       "DECISION_CARDS_FIXTURE_SCENARIOS": "value",
       "DECISION_CARDS_FIXTURE_SUBJECT": "value",
       "DECISION_CARDS_FIXTURE_WORKSPACES": "value",

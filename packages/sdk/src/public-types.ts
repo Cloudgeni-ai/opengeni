@@ -441,6 +441,7 @@ export type {
   AnsweredDecisionCardRequest,
   DecisionCard,
   DecisionCardAnswer,
+  DecisionCardDraftVersion,
   DecisionCardAnswerKind,
   DecisionCardChoice,
   DecisionCardConflict,

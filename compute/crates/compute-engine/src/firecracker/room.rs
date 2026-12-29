@@ -199,10 +199,11 @@ pub(super) fn wall(group: &Cgroup) -> io::Result<Option<MemoryWall>> {
 
 /// What the VMs under `group` hold, and how much of it is cache they keep
 /// under their `memory.min`: that is held too, since neither the kernel nor
-/// a drop of the group's cache takes it for the others.
+/// a drop of the group's cache takes it for the others. What the group
+/// holds is read last, as late as can be: whether a VM is ended rests on it.
 fn held(group: &Cgroup) -> io::Result<(u64, u64)> {
-    let held = group.memory_held()?;
     let kept = group.kept_cache_of_children()?;
+    let held = group.memory_held()?;
     Ok((held.saturating_add(kept), kept))
 }
 
@@ -258,6 +259,31 @@ mod tests {
     use super::*;
 
     const MIB: u64 = 1 << 20;
+
+    /// Reading `memory.stat` can wait for seconds while a VM ends. What
+    /// came back meanwhile shows, or the next VM would be ended for want
+    /// of it.
+    #[test]
+    fn room_that_comes_back_while_the_wall_is_read_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |file: &str| dir.path().join(file);
+        std::fs::write(at("memory.max"), (1000 * MIB).to_string()).unwrap();
+        std::fs::write(at("memory.current"), (980 * MIB).to_string()).unwrap();
+        // A pipe: a read of it waits for what is written to it.
+        let mode = rustix::fs::Mode::from_raw_mode(0o600);
+        rustix::fs::mkfifoat(rustix::fs::CWD, at("memory.stat"), mode).unwrap();
+        let group = Cgroup::at(dir.path());
+        let read = std::thread::spawn(move || wall(&group).unwrap().unwrap());
+        // Opens once the reader is at it.
+        let mut stat = std::fs::File::options()
+            .write(true)
+            .open(at("memory.stat"))
+            .unwrap();
+        std::fs::write(at("memory.current"), (300 * MIB).to_string()).unwrap();
+        std::io::Write::write_all(&mut stat, b"anon 1048576\n").unwrap();
+        drop(stat);
+        assert_eq!(read.join().unwrap().room, 700 * MIB);
+    }
 
     #[test]
     fn only_what_the_reserve_lacks_and_the_cache_has_is_dropped() {

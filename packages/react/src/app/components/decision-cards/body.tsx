@@ -1,7 +1,14 @@
 // What a card says: who asks, what was answered before, the question, its
 // pictures and choices, and what the agent suggests.
 import type { DecisionCard, DecisionCardChoice, DecisionCardPicture } from "@opengeni/sdk";
-import { ChevronRightIcon, ExternalLinkIcon, LoaderCircleIcon, RotateCcwIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  ExternalLinkIcon,
+  LoaderCircleIcon,
+  PencilIcon,
+  RotateCcwIcon,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -13,11 +20,13 @@ import {
 } from "react";
 
 import { Markdown } from "../../../components/markdown";
+import { EditNotes, EmailEditor } from "../../../components/tool-review-edit";
 import {
   decisionCardAdvice,
   decisionCardSuggestion,
   decisionCardWithoutAnswer,
   decisionCardEarlierWords,
+  useDecisionCardDraft,
   type DecisionCardFill,
   type DecisionCardFilled,
 } from "../../../decision-cards-model";
@@ -28,6 +37,7 @@ import {
   useLightboxGalleryItem,
   type LightboxImageLink,
 } from "../../../timeline/screenshot-lightbox";
+import { Button } from "../../../ui/button";
 import { useDelayedFlag } from "../../../ui/content-swap";
 import { useAppContext } from "../../app-context";
 import { Link, useNavigate } from "../../lib/navigation";
@@ -236,23 +246,75 @@ function Rows(props: {
   );
 }
 
-function Draft({ draft }: { draft: NonNullable<DecisionCard["draft"]> }) {
+/** The text a yes sends: the person can change it first, where the server takes their version. */
+function Draft(props: { card: DecisionCard; draft: NonNullable<DecisionCard["draft"]> }) {
   const t = useOpenGeniText();
+  const { subjectId } = useDecisionDeckHost();
+  const own = useDecisionCardDraft(props.card, subjectId);
+  const draft = own?.shown ?? props.draft;
+  const editing = own?.edit.editing ?? false;
   const head = (label: string, value: string) => (
     <div className="flex gap-2">
       <dt className="min-w-[52px] shrink-0 text-og-fg-muted">{label}</dt>
       <dd className="m-0 min-w-0 break-words">{value}</dd>
     </div>
   );
+  const heads = !editing && (draft.to || draft.subject) && (
+    <dl className={cn(own ? "min-w-0 flex-1" : "border-b border-og-border px-3.5 py-2.5")}>
+      {draft.to ? head(t("decisionCards.to"), draft.to) : null}
+      {draft.subject ? head(t("decisionCards.subject"), draft.subject) : null}
+    </dl>
+  );
   return (
     <div className="rounded-[12px] border border-og-border text-[14px] leading-[21px] text-og-fg">
-      {draft.to || draft.subject ? (
-        <dl className="border-b border-og-border px-3.5 py-2.5">
-          {draft.to ? head(t("decisionCards.to"), draft.to) : null}
-          {draft.subject ? head(t("decisionCards.subject"), draft.subject) : null}
-        </dl>
+      {own ? (
+        // It stays in sight, so a long text can be closed from anywhere in it. A pixel
+        // higher than its place, or a scaled screen shows a line of text above it.
+        <div className="sticky -top-px z-[1] flex items-start gap-3 rounded-t-[11px] border-b border-og-border bg-og-surface-1 py-2.5 pr-2 pl-3.5">
+          {heads || (
+            <span className="min-w-0 flex-1 text-og-fg-muted">
+              {t(editing ? "decisionCards.draftEditing" : "toolActionReview.edit.body")}
+            </span>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-expanded={editing}
+            data-decision-draft-edit
+            className="-my-1.5 shrink-0 pointer-coarse:-my-[11.5px] pointer-coarse:h-11"
+            onClick={editing ? own.edit.finish : own.edit.start}
+          >
+            {editing ? <CheckIcon aria-hidden="true" /> : <PencilIcon aria-hidden="true" />}
+            {t(editing ? "toolActionReview.edit.done" : "toolActionReview.edit")}
+          </Button>
+        </div>
+      ) : (
+        heads
+      )}
+      {own && (editing || own.edit.earlier || own.edit.changed.length > 0) ? (
+        <div className={cn("px-3.5 pt-3", editing && "pb-3.5")}>
+          <EditNotes edit={own.edit} disabled={false} choices={props.card.choices.length > 0} />
+          {editing ? (
+            <EmailEditor
+              key={own.review.revision}
+              review={own.review}
+              edit={own.edit}
+              disabled={false}
+            />
+          ) : null}
+        </div>
       ) : null}
-      <p className="px-3.5 py-3 break-words whitespace-pre-line">{draft.text}</p>
+      {editing ? null : (
+        <p
+          className={cn(
+            "px-3.5 py-3 break-words whitespace-pre-line",
+            own && (own.edit.earlier || own.edit.changed.length > 0) && "pt-0",
+          )}
+        >
+          {draft.text}
+        </p>
+      )}
     </div>
   );
 }
@@ -503,7 +565,7 @@ export function DecisionCardBody(props: {
       ) : null}
       {card.draft ? (
         <div className={across}>
-          <Draft draft={card.draft} />
+          <Draft card={card} draft={card.draft} />
         </div>
       ) : null}
       {card.pictures.length > 0

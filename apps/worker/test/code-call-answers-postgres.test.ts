@@ -4,18 +4,25 @@ import { createAttemptToolEnvironment } from "@opengeni/codemode";
 import { runSessionSecretRedaction, secretRedactionMatcherForValue } from "@opengeni/core";
 import {
   applySessionTurnSettlement,
+  beginCodemodeAnswerFile,
   bootstrapWorkspace,
   claimCodemodeOperation,
   claimSessionWorkForAttempt,
+  CodemodeAnswerMismatchError,
   createDb,
   createSession,
   deleteSessionTreeIfQuiescent,
   initializeSessionStartAtomically,
+  linkCodemodeAnswerFile,
+  listCodemodeAnswersToStore,
   markCodemodeOperationExecutionStarted,
+  moveCodemodeAnswerFile,
   persistAttemptToolCatalog,
+  readCodemodeAnswersToStore,
   settleCodemodeOperationWithOutput,
   submitCodemodeOperation,
   unarchiveSession,
+  type CodemodeAnswer,
 } from "@opengeni/db";
 import type { ObjectStorage } from "@opengeni/storage";
 import {
@@ -24,6 +31,7 @@ import {
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
+import { sql as statement } from "drizzle-orm";
 import { createCodeCallAnswerActivities } from "../src/activities/code-call-answers";
 import { createSessionArchiveActivities } from "../src/activities/session-archive";
 import type { ActivityServices } from "../src/activities/types";
@@ -331,6 +339,189 @@ describe("answers of finished code calls", () => {
     expect(rows.every((row) => row.file !== null && row.expired === null)).toBe(true);
     expect(await filesOf(chat)).toMatchObject([{ compared: true, moved: true, answers: 2 }]);
   }, 120_000);
+
+  describe("in a chat with thousands of waiting answers", () => {
+    /** The chat and its `count` oldest waiting answers. */
+    async function longChat(count: number) {
+      const chat = await chatWithAnswers(["one"]);
+      await direct(async (sql) => {
+        await sql`insert into session_attempt_codemode_calls
+          select (jsonb_populate_record(c, jsonb_build_object('operation_id', gen_random_uuid(),
+            'result', jsonb_build_object('text', repeat(md5(n::text), 20))))).*
+          from session_attempt_codemode_calls c, generate_series(1, 4000) n
+          where c.session_id = ${chat.sessionId}`;
+        // Many small chats, so an average chat looks cheap to read whole.
+        await sql`insert into session_attempt_codemode_calls
+          select (jsonb_populate_record(c, jsonb_build_object('operation_id', gen_random_uuid(),
+            'session_id', gen_random_uuid()))).*
+          from session_attempt_codemode_calls c where c.session_id = ${chat.sessionId}`;
+      });
+      await shared.admin`analyze session_attempt_codemode_calls`;
+      const due = await listCodemodeAnswersToStore(client.db, chat, {
+        endedBefore: new Date(),
+        limit: count,
+        storedBytes: 10_000_000,
+      });
+      const answers: CodemodeAnswer[] = [];
+      for await (const answer of readCodemodeAnswersToStore(client.db, chat, due, {
+        textChars: 10_000_000,
+      })) {
+        answers.push(answer);
+      }
+      expect(answers.map(({ id }) => id)).toEqual(due.map(({ id }) => id));
+      expect(answers).toHaveLength(count);
+      return { chat, answers };
+    }
+
+    const link = async (db: typeof client.db, chat: Chat, answers: CodemodeAnswer[]) => {
+      const id = crypto.randomUUID();
+      const { objectKey } = await beginCodemodeAnswerFile(client.db, chat, {
+        id,
+        expiresAt: new Date(Date.now() + 86_400_000),
+      });
+      await linkCodemodeAnswerFile(
+        db,
+        chat,
+        { id, bytes: 1, sha256: "0".repeat(64) },
+        page(answers),
+      );
+      return { id, objectKey };
+    };
+
+    async function* page(answers: CodemodeAnswer[]) {
+      yield answers;
+    }
+
+    const linkedTo = async (id: string) =>
+      (
+        await shared.admin<{ id: string }[]>`select operation_id::text as id
+          from session_attempt_codemode_calls where result_file_id = ${id}`
+      ).map((row) => row.id);
+
+    const linkedRows = async () =>
+      (
+        await shared.admin`select 1 from session_attempt_codemode_calls
+        where result_file_id is not null`
+      ).length;
+
+    test("comparing and moving a file reads its own rows, whatever its connection did before", async () => {
+      const { chat, answers: waiting } = await longChat(40);
+      const small = await chatWithAnswers(["one"]);
+      const [only] = await shared.admin<CodemodeAnswer[]>`
+        select operation_id::text as id, outcome_codec_version as codec, result::text as answer
+        from session_attempt_codemode_calls where session_id = ${small.sessionId}`;
+      for (const [before, first] of [
+        [chat, waiting[0]!],
+        [small, only!],
+      ] as const) {
+        const answers = waiting.splice(0, 20);
+        const connection = createDb(shared.appUrl, { max: 1 });
+        /** Rows of the table that PostgreSQL read for `work`. */
+        const rowsRead = async (work: (db: typeof client.db) => Promise<unknown>) =>
+          await connection.db.transaction(async (tx) => {
+            await work(tx as unknown as typeof client.db);
+            const [stats] = (await tx.execute(statement`
+              select (seq_tup_read + idx_tup_fetch)::integer as rows from pg_stat_xact_user_tables
+              where relname = 'session_attempt_codemode_calls'`)) as unknown as { rows: number }[];
+            return stats!.rows;
+          });
+        try {
+          // Enough runs that PostgreSQL may keep a plan. None of them links anything.
+          for (let run = 0; run < 7; run += 1) {
+            const other = { ...first, answer: `${first.answer} ` };
+            await expect(link(connection.db, before, [other])).rejects.toThrow("differ");
+          }
+          let file!: { id: string; objectKey: string };
+          const compared = await rowsRead(
+            async (db) => void (file = await link(db, chat, answers)),
+          );
+          const moved = await rowsRead(
+            async (db) =>
+              void (await moveCodemodeAnswerFile(
+                db,
+                chat,
+                { ...file, answers: 20 },
+                page(answers),
+              )),
+          );
+          expect({ compared: compared < 200, moved: moved < 200 }, `${compared}, ${moved}`).toEqual(
+            {
+              compared: true,
+              moved: true,
+            },
+          );
+        } finally {
+          await connection.close();
+        }
+      }
+    }, 120_000);
+
+    test("exactly the rows that equal the file are linked", async () => {
+      const { chat, answers } = await longChat(20);
+      const [elsewhere] = await shared.admin<CodemodeAnswer[]>`
+        select operation_id::text as id, outcome_codec_version as codec, result::text as answer
+        from session_attempt_codemode_calls where session_id <> ${chat.sessionId} limit 1`;
+      const first = answers[0]!;
+      const different: Record<string, CodemodeAnswer> = {
+        text: { ...first, answer: `${first.answer} ` },
+        "codec version": { ...first, codec: first.codec === null ? 1 : null },
+        "another answer's text": { ...first, answer: answers[1]!.answer },
+        "unknown ID": { ...first, id: crypto.randomUUID() },
+        "another chat": elsewhere!,
+      };
+      for (const [kind, answer] of Object.entries(different)) {
+        const outcome = await link(client.db, chat, [answer, ...answers.slice(1)]).catch(
+          (error: unknown) => error,
+        );
+        expect(outcome, kind).toBeInstanceOf(CodemodeAnswerMismatchError);
+        expect((outcome as CodemodeAnswerMismatchError).answers, kind).toBe(1);
+        expect(await linkedRows(), kind).toBe(0);
+      }
+      const { id } = await link(client.db, chat, answers);
+      expect((await linkedTo(id)).sort()).toEqual(answers.map((answer) => answer.id).sort());
+      expect(await linkedRows()).toBe(20);
+    }, 120_000);
+
+    test("two workers on the same chat never link an answer twice", async () => {
+      const { chat, answers } = await longChat(1_000);
+      const same = await Promise.allSettled(
+        [0, 1].map(async () => await link(client.db, chat, answers)),
+      );
+      const linked = same.filter((result) => result.status === "fulfilled");
+      const refused = same.filter((result) => result.status === "rejected");
+      expect(linked).toHaveLength(1);
+      expect(refused.map((result) => result.reason)).toEqual([
+        expect.any(CodemodeAnswerMismatchError),
+      ]);
+      expect((await linkedTo(linked[0]!.value.id)).sort()).toEqual(
+        answers.map((answer) => answer.id).sort(),
+      );
+      expect(await linkedRows()).toBe(1_000);
+
+      // The next answers, half each: neither waits for or loses anything to the other.
+      const due = await listCodemodeAnswersToStore(client.db, chat, {
+        endedBefore: new Date(),
+        limit: 1_000,
+        storedBytes: 10_000_000,
+      });
+      const next: CodemodeAnswer[] = [];
+      for await (const answer of readCodemodeAnswersToStore(client.db, chat, due, {
+        textChars: 10_000_000,
+      })) {
+        next.push(answer);
+      }
+      const halves = [next.slice(0, 500), next.slice(500)];
+      const files = await Promise.all(
+        halves.map(async (half) => await link(client.db, chat, half)),
+      );
+      for (const [index, file] of files.entries()) {
+        expect((await linkedTo(file.id)).sort()).toEqual(
+          halves[index]!.map((answer) => answer.id).sort(),
+        );
+      }
+      expect(await linkedRows()).toBe(2_000);
+    }, 120_000);
+  });
 
   test("off, a recent turn and one that still waits leave everything alone", async () => {
     const { objects, storage } = memoryStorage();

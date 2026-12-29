@@ -6,7 +6,7 @@ import type {
   AutoTopUpSettingsRow,
   AutoTopUpStore,
 } from "@opengeni/db";
-import { AutoTopUpStoreError } from "@opengeni/db";
+import { AUTO_TOP_UP_PAUSE_REASONS, AutoTopUpStoreError } from "@opengeni/db";
 import {
   StripeAutoTopUps,
   assertAutoTopUpPayment,
@@ -376,6 +376,14 @@ test("decision service covers off, missing card, failure, processing, and tax-in
       pending: false,
     }),
   ).toBe("payment_failed");
+  for (const failure_reason of Object.values(AUTO_TOP_UP_PAUSE_REASONS))
+    expect(
+      decideAutoTopUp({
+        settings: { ...h.settings, enabled: false, failure_reason },
+        spent: 0,
+        pending: false,
+      }),
+    ).toBe("off");
   expect(
     decideAutoTopUp({ settings: { ...h.settings, enabled: false }, spent: 0, pending: true }),
   ).toBe("processing");

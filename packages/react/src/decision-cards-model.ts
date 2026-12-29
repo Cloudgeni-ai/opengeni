@@ -9,6 +9,7 @@ import {
   type DecisionCard,
   type DecisionCardAnswer,
   type DecisionCardConflict,
+  type DecisionCardDraftVersion,
   type DecisionCardPicture,
   type DecisionCardPriority,
   type OpenGeniClient,
@@ -42,13 +43,28 @@ import {
   type DecisionCardStorage,
 } from "./decision-cards-enabled";
 import { type DecisionCardFieldValues, type DecisionCardFilled } from "./decision-card-controls";
+import {
+  changedDecisionCardDrafts,
+  closeDecisionCardDraft,
+  decisionCardDraftCopyText,
+  decisionCardDraftVersion,
+  dropDecisionCardDraft,
+  sameDecisionCardDraft,
+} from "./decision-card-draft-model";
 import type { OpenGeniText } from "./messages/runtime";
 import { notificationPlainText } from "./notification-text";
 import { settleEditConflict } from "./tool-review-conflict";
 import { settleToolReviewDraft } from "./tool-review-edit-model";
-import { dismissUnsentToolReview } from "./tool-review-unsent-model";
+import { addUnsentToolReview, dismissUnsentToolReview } from "./tool-review-unsent-model";
 
 export { readDecisionCardControls, type DecisionCardFilled } from "./decision-card-controls";
+export {
+  finishDecisionCardDraft,
+  forgetDecisionCardDrafts,
+  useDecisionCardDraft,
+  useDecisionCardDraftEditing,
+  type DecisionCardDraftEdit,
+} from "./decision-card-draft-model";
 export {
   DECISION_CARDS_UNSENT_PREFIX,
   decisionCardsInChat,
@@ -96,6 +112,8 @@ export type DecisionCardMove =
       /** What the controls in the card's own HTML said, and the same in words. */
       fields?: DecisionCardFieldValues | undefined;
       fieldsSaid?: string | undefined;
+      /** Their version of the card's draft, when they changed it. */
+      draft?: DecisionCardDraftVersion | undefined;
       dictationRecordingIds?: string[] | undefined;
     }
   | { kind: "away"; until: string }
@@ -142,6 +160,9 @@ export type UnsentDecisionCardMove = {
   delayed?: boolean | undefined;
 };
 
+/** An answer the server has, as it is put in words. */
+type DecisionCardGiven = Pick<DecisionCardAnswer, "answer" | "said" | "draft">;
+
 /** What happened to a card instead of the person's answer. */
 export type DecisionCardInstead =
   | {
@@ -152,7 +173,7 @@ export type DecisionCardInstead =
       agent: boolean;
       /** Null when only their chat knows who it was. */
       by: string | null;
-      given: Pick<DecisionCardAnswer, "answer" | "said"> | DecisionCardRequestAnswered;
+      given: DecisionCardGiven | DecisionCardRequestAnswered;
     }
   /** The agent changed it; it waits again. */
   | { kind: "changed" }
@@ -176,17 +197,15 @@ export type DecisionCardLost = {
 
 /** Something about a card on screen that the person should hear about once. */
 export type DecisionCardNotice = { key: number; card: DecisionCard } & (
-  | {
+  | ({
       /** Someone else, or the person on another device, answered it. */
       kind: "answered";
       by: string;
-      answer: DecisionCardAnswer["answer"];
-      said: string;
-    }
+    } & DecisionCardGiven)
   /** An agent answered it for the person, who can take that back. */
-  | { kind: "answered_for_you"; answer: DecisionCardAnswer["answer"]; said: string }
+  | ({ kind: "answered_for_you" } & DecisionCardGiven)
   /** The person answered it themselves since, on another device. */
-  | { kind: "answered_by_you"; answer: DecisionCardAnswer["answer"]; said: string }
+  | ({ kind: "answered_by_you" } & DecisionCardGiven)
   /** The agent changed the card; it waits again. */
   | { kind: "changed" }
   | { kind: "withdrawn" }
@@ -303,6 +322,15 @@ const sameVersion = (a: DecisionCard, b: DecisionCard): boolean =>
   a.request?.round === b.request?.round &&
   a.request?.skill?.expectedRevisionId === b.request?.skill?.expectedRevisionId &&
   a.request?.skill?.expectedScopeVersion === b.request?.skill?.expectedScopeVersion;
+
+/**
+ * While a server is updated, one that doesn't know drafts can be changed may answer
+ * the next read. A card that hasn't changed is still what it was.
+ */
+const withDraftAsKnown = (card: DecisionCard, known: DecisionCard | undefined): DecisionCard =>
+  card.draftEditable === undefined && known?.draftEditable && known.revision === card.revision
+    ? { ...card, draftEditable: true }
+    : card;
 
 /** The levels a card can stand at, the most pressing first. */
 export const DECISION_CARD_PRIORITIES = [5, 4, 3, 2, 1] as const satisfies DecisionCardPriority[];
@@ -561,6 +589,7 @@ function sameAnswer(
   move: Extract<DecisionCardMove, { kind: "answer" }>,
 ): boolean {
   if (given.answer !== move.answer || given.choiceId !== (move.choiceId ?? null)) return false;
+  if (!sameDecisionCardDraft(given.draft, move.draft)) return false;
   const words = [move.answer === "words" ? "" : move.fieldsSaid, move.text?.trim()]
     .filter(Boolean)
     .join("\n\n");
@@ -569,6 +598,12 @@ function sameAnswer(
   }
   return words ? given.said.endsWith(`\n\n${words}`) : !given.said.includes("\n\n");
 }
+
+const givenOf = ({ answer, draft, said }: DecisionCardAnswer): DecisionCardGiven => ({
+  answer,
+  said,
+  ...(draft ? { draft } : {}),
+});
 
 export type DecisionStackOptions = {
   client: DecisionCardsClient;
@@ -993,9 +1028,12 @@ export class DecisionStackStore {
       if (this.outdated(read)) return;
       const shown = this.getSnapshot().current;
       const before = this.loaded;
+      const known = new Map(before?.cards.map((card) => [card.id, card]));
       this.loaded = {
         enabled: enabled === true,
-        cards: Array.isArray(cards) ? cards : [],
+        cards: (Array.isArray(cards) ? cards : []).map((card) =>
+          withDraftAsKnown(card, known.get(card.id)),
+        ),
         answered: answered ?? [],
         // A chat never moves. One whose last card has left is still to be placed, for
         // what became of that card.
@@ -1005,6 +1043,7 @@ export class DecisionStackStore {
       this.error = null;
       this.noteRequests(this.loaded.cards);
       this.forgetOldDrafts();
+      this.tellUnsentVersions(before?.cards ?? []);
       if (before) this.noteNews(before.cards, shown);
       if (shown) this.tellWhatBecameOf(shown);
       this.showAsked(read);
@@ -1315,6 +1354,9 @@ export class DecisionStackStore {
    * yes to something with a condition that the agent never gets. So does what
    * the card's own controls say: always with a yes, and with their own words when
    * they changed something. A no takes nothing along.
+   *
+   * Their version of the card's draft goes with a yes and with their own words. One
+   * that can't be sent holds both back, and the card says why.
    */
   move = (on: DecisionCard, given: DecisionCardMove): boolean => this.hold(on, given)?.() ?? false;
 
@@ -1337,6 +1379,11 @@ export class DecisionStackStore {
       if (fill && !fill.failed && (yes || (move.answer === "words" && fill.edited))) {
         const { fields, said } = fill;
         if (Object.keys(fields).length > 0) move = { ...move, fields, fieldsSaid: said };
+      }
+      if (yes || move.answer === "words") {
+        const draft = decisionCardDraftVersion(card, this.options.subjectId);
+        if (draft === undefined) return null;
+        if (draft) move = { ...move, draft };
       }
     }
     return () => this.goThrough(card, move);
@@ -1374,6 +1421,7 @@ export class DecisionStackStore {
     this.latestId = unsent.id;
     this.moved.set(unsent.id, card);
     this.setAccessGiven(unsent, Infinity);
+    closeDecisionCardDraft(card.id, this.options.subjectId);
     // Put away, the card keeps them.
     if (wordsOf(move)) this.setDraft(card.id, "");
     if (this.currentId === card.id) this.currentId = next?.id ?? null;
@@ -1481,9 +1529,8 @@ export class DecisionStackStore {
     }
     const last = now.answers.at(-1);
     if (!last || last.id === answer.id) return null;
-    const { answer: given, said } = last;
     return last.by.subjectId === this.options.subjectId && !last.agentSessionId
-      ? ({ kind: "answered_by_you", answer: given, said } as const)
+      ? ({ kind: "answered_by_you", ...givenOf(last) } as const)
       : this.answeredBy(last);
   }
 
@@ -1517,7 +1564,8 @@ export class DecisionStackStore {
   /** On how many cards the person has answered or written something that hasn't been sent. */
   unsentCount = (): number => {
     const delayed = this.moves.filter((move) => move.delayed).map((move) => move.cardId);
-    return new Set([...delayed, ...this.drafts.keys()]).size;
+    const changed = changedDecisionCardDrafts(this.options.subjectId).map(({ cardId }) => cardId);
+    return new Set([...delayed, ...this.drafts.keys(), ...changed]).size;
   };
 
   setDraft = (cardId: string, text: string): void => {
@@ -1562,6 +1610,33 @@ export class DecisionStackStore {
       ...stored,
       filled: Object.fromEntries(rest(Object.entries(stored.filled ?? {}))),
     }));
+  }
+
+  /**
+   * A draft they changed on a card nobody can answer that way any more: they hear
+   * that it wasn't sent, and can copy it.
+   */
+  private tellUnsentVersions(before: readonly DecisionCard[]): void {
+    if (!this.loaded?.enabled) return;
+    const { cards } = this.loaded;
+    const { subjectId } = this.options;
+    for (const { cardId, mine, reviewId } of changedDecisionCardDrafts(subjectId)) {
+      const now = cards.find((card) => card.id === cardId);
+      const open = now?.state === "waiting" || now?.state === "away";
+      if (open && now.draftEditable) continue;
+      // Its own answer is still on its way, and says what becomes of it.
+      if (this.moves.some((move) => move.cardId === cardId)) continue;
+      const card = now ?? before.find((each) => each.id === cardId);
+      dropDecisionCardDraft(cardId, subjectId);
+      addUnsentToolReview({
+        id: reviewId,
+        scope: card?.sessionId,
+        outcome: "changed",
+        review: null,
+        cardOf: subjectId,
+        mine,
+      });
+    }
   }
 
   dismissNotice = (): void => {
@@ -1613,7 +1688,7 @@ export class DecisionStackStore {
     this.loaded = {
       ...this.loaded,
       cards: cards.some((each) => each.id === card.id)
-        ? cards.map((each) => (each.id === card.id ? card : each))
+        ? cards.map((each) => (each.id === card.id ? withDraftAsKnown(card, each) : each))
         : [...cards, card],
     };
   }
@@ -1661,12 +1736,14 @@ export class DecisionStackStore {
               ...(move.text ? { text: move.text } : {}),
               ...(move.fields ? { fields: move.fields } : {}),
               ...(move.fieldsSaid ? { fieldsSaid: move.fieldsSaid } : {}),
+              ...(move.draft ? { draft: move.draft } : {}),
               ...(move.dictationRecordingIds?.length
                 ? { dictationRecordingIds: move.dictationRecordingIds }
                 : {}),
               ...(unsent.timeZone ? { timeZone: unsent.timeZone } : {}),
             });
       if (entry) this.forget(entry, true);
+      if (move.kind === "answer") dropDecisionCardDraft(unsent.cardId, this.options.subjectId);
       this.replace(card);
       this.changed();
     } catch (error) {
@@ -1684,6 +1761,10 @@ export class DecisionStackStore {
           this.lose({ id, cardId: unsent.cardId, move, asked: unsent.asked }, instead);
           // What they wrote is still there when they look at the card again.
           if (move.text) this.setDraft(unsent.cardId, move.text);
+        }
+        // Told with it, where the card won't be asked again.
+        if (instead.kind === "answered" || instead.kind === "withdrawn") {
+          dropDecisionCardDraft(unsent.cardId, this.options.subjectId);
         }
       } else if (card) this.tell(card, conflict, refused);
       if (entry) this.forget(entry);
@@ -1913,10 +1994,10 @@ export class DecisionStackStore {
   }
 
   /** Who answered a card before the person did: an agent for them, or somebody else. */
-  private answeredBy({ agentSessionId, answer, by, said }: DecisionCardAnswer) {
-    return agentSessionId && by.subjectId === this.options.subjectId
-      ? ({ kind: "answered_for_you", answer, said } as const)
-      : ({ kind: "answered", by: by.label, answer, said } as const);
+  private answeredBy(last: DecisionCardAnswer) {
+    return last.agentSessionId && last.by.subjectId === this.options.subjectId
+      ? ({ kind: "answered_for_you", ...givenOf(last) } as const)
+      : ({ kind: "answered", by: last.by.label, ...givenOf(last) } as const);
   }
 
   /** What happened to this card instead of the person's answer. */
@@ -1934,7 +2015,7 @@ export class DecisionStackStore {
         mine: own && !agent,
         agent,
         by: last.by.label,
-        given: { answer: last.answer, said: last.said },
+        given: givenOf(last),
       };
     }
     if (conflict?.reason === "changed") return { kind: "changed" };
@@ -2112,8 +2193,9 @@ export function decisionCardMoveWords(
   if (move.kind === "away") {
     return t("decisionCards.bringItBackWhen", { when: decisionCardWhen(new Date(move.until), t) });
   }
-  const said = [move.fieldsSaid, move.text].filter(Boolean).join(". ");
-  if (move.answer === "words") return move.text ?? "";
+  const changed = move.draft && t("decisionCards.withYourChanges");
+  if (move.answer === "words") return buttonAndWords(move.text ?? "", changed ?? "", t);
+  const said = [changed, move.fieldsSaid, move.text].filter(Boolean).join(". ");
   const button =
     move.answer === "no"
       ? (card.noLabel ?? t("decisionCards.no"))
@@ -2121,10 +2203,29 @@ export function decisionCardMoveWords(
   return buttonAndWords(button, said, t);
 }
 
-/** An answer the server has, as one sentence. It keeps the words a paragraph below the button. */
+/**
+ * An answer the server has, as one sentence. It keeps the words a paragraph below the
+ * button. `whole` where people look back: with the text they approved, when it was
+ * changed first.
+ */
 function saidWords(
   card: Pick<DecisionCardAsked, "yesLabel">,
-  given: Pick<DecisionCardAnswer, "answer" | "said">,
+  given: DecisionCardGiven,
+  t: OpenGeniText,
+  whole = false,
+): string {
+  const said = answerWords(card, given, t);
+  if (!given.draft) return said;
+  const { subject, text, to } = given.draft;
+  const changed = whole
+    ? t("decisionCards.changedTo", { text: [to, subject, text].filter(Boolean).join(" · ") })
+    : t("decisionCards.withChanges");
+  return buttonAndWords(said, changed, t);
+}
+
+function answerWords(
+  card: Pick<DecisionCardAsked, "yesLabel">,
+  given: DecisionCardGiven,
   t: OpenGeniText,
 ): string {
   // The server keeps only what they added.
@@ -2294,7 +2395,7 @@ export function decisionCardEarlierWords(
 ): string | null {
   const earlier = decisionCardEarlierAnswer(card);
   if (!earlier) return null;
-  const said = saidWords(card, earlier, t);
+  const said = saidWords(card, earlier, t, true);
   if (earlier.by.subjectId !== subjectId) {
     return t("decisionCards.personSaid", { name: earlier.by.label, said });
   }
@@ -2328,7 +2429,7 @@ export function decisionCardLastWords(
   const last = card.answers.at(-1);
   if (!last) return "";
   const given = stack.given.get(last.id);
-  const said = given ? requestAnsweredWords(given, t) : saidWords(card, last, t);
+  const said = given ? requestAnsweredWords(given, t) : saidWords(card, last, t, true);
   if (last.by.subjectId !== subjectId) {
     return t("decisionCards.personWhat", { name: last.by.label, what: said });
   }
@@ -2412,17 +2513,25 @@ export function decisionCardLostWords(
   words: string;
 } {
   const typed = move.kind === "question" ? move.typed : undefined;
+  const version =
+    move.kind === "answer" && move.draft ? decisionCardDraftCopyText(t, move.draft) : "";
   const words =
-    typed?.words ?? ((move.kind === "approval" ? move.typed : undefined) || wordsOf(move));
+    typed?.words ??
+    ((move.kind === "approval" ? move.typed : undefined) ||
+      [wordsOf(move), version].filter(Boolean).join("\n\n"));
   // Their own words stand by themselves, below what they pressed.
   const button =
-    move.kind === "answer" && move.answer !== "words"
-      ? { ...move, text: undefined }
+    move.kind === "answer"
+      ? { ...move, draft: undefined, ...(move.answer === "words" ? {} : { text: undefined }) }
       : move.kind === "approval" && move.words
         ? { ...move, said: t("decisionCards.declined") }
         : move;
   const did = typed ? typed.picked : decisionCardMoveWords(asked, button, t);
-  return { did: did === words ? "" : did, instead: insteadWords(asked, instead, t), words };
+  return {
+    did: did === words || did === wordsOf(move) ? "" : did,
+    instead: insteadWords(asked, instead, t),
+    words,
+  };
 }
 
 function insteadWords(

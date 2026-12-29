@@ -11,12 +11,13 @@ import {
 } from "../src/azure-live-transport";
 import { CODEX_REALTIME_V3_PENDING_MAX_BYTES } from "../src/codex-realtime-v3";
 import type { SessionRealtimeLifecycleProjection } from "../src/codex-realtime-lifecycle";
-import { OpenGeniApiError } from "../src/errors";
+import { OpenGeniAllowanceExhaustedError, OpenGeniApiError } from "../src/errors";
 import type {
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
   SessionEvent,
   SessionRealtimeMode,
+  SessionRealtimeStopInstruction,
   SyncSessionRealtimeLedgerRequest,
   SyncSessionRealtimeLedgerResponse,
 } from "../src/types";
@@ -2321,7 +2322,8 @@ describe("Codex realtime browser controller", () => {
   });
 
   function refusalController(options: {
-    heartbeatStop?: boolean;
+    heartbeatStop?: boolean | SessionRealtimeStopInstruction;
+    beginRefusal?: Error;
     negotiateRefusal?: boolean;
     negotiateTerminal?: boolean;
     negotiateIncompatible?: boolean;
@@ -2344,6 +2346,7 @@ describe("Codex realtime browser controller", () => {
       ...timers,
       client: {
         beginSessionRealtime: async (_workspaceId, _sessionId, request) => {
+          if (options.beginRefusal) throw options.beginRefusal;
           if (options.beginConflict) {
             throw new OpenGeniApiError(
               409,
@@ -2418,10 +2421,13 @@ describe("Codex realtime browser controller", () => {
             ? {
                 mode: current,
                 replay: false,
-                stop: {
-                  code: "insufficient_credits",
-                  message: "Live voice needs credits. Add credits to continue.",
-                },
+                stop:
+                  options.heartbeatStop === true
+                    ? {
+                        code: "insufficient_credits",
+                        message: "Live voice needs credits. Add credits to continue.",
+                      }
+                    : options.heartbeatStop,
               }
             : { mode: current, replay: false },
         syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
@@ -2518,6 +2524,34 @@ describe("Codex realtime browser controller", () => {
       // The server's text stays for logs.
       error: "Connected Codex subscription is not compatible with realtime V3.",
     });
+  });
+
+  test("a used-up allowance keeps its code, scope and reset on every try", async () => {
+    const resetsAt = "2027-01-01T00:00:00.000Z";
+    const message = "The member usage allowance is exhausted.";
+    const refused = new OpenGeniAllowanceExhaustedError(
+      402,
+      JSON.stringify({ code: "allowance_exhausted", message, scope: "member", resetsAt }),
+    );
+    expect(codexRealtimeFailureCode(refused)).toBe("allowance_exhausted");
+    const expected = {
+      status: "error",
+      mode: null,
+      error: message,
+      failureCode: "allowance_exhausted",
+      refusal: { code: "allowance_exhausted", message, scope: "member", resetsAt },
+    };
+    // First the running call is ended, then the next try is refused at once.
+    const options: Parameters<typeof refusalController>[0] = {
+      heartbeatStop: { code: "allowance_exhausted", message, scope: "member", resetsAt },
+    };
+    const { controller } = refusalController(options);
+    await controller.start();
+    await controller.heartbeat();
+    expect(controller.snapshot()).toMatchObject(expected);
+    options.beginRefusal = refused;
+    await controller.start();
+    expect(controller.snapshot()).toMatchObject(expected);
   });
 
   test("a refused start records the session's coded reason, and the next start clears it", async () => {

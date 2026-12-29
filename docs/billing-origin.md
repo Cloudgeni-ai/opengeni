@@ -315,8 +315,9 @@ Paid credit is credit the person paid for and has not spent:
   share is `stripeAmountTotalCents / (stripeAmountTotalCents +
   stripeDiscountCents)`; the discount is unpaid credit arriving with the
   top-up), `manual_credit_grant` (operators should use `grant` for goodwill
-  credit that must not pay fees) and `credit_dispute_release` (as much as its
-  hold took from paid credit). `credit_refund` and `credit_dispute_hold` take
+  credit that must not pay fees) and `credit_dispute_release` (a dispute won or
+  closed without a chargeback, or a failed refund: as much as its hold or refund
+  took from paid credit). `credit_refund` and `credit_dispute_hold` take
   paid credit back first.
 - **Unpaid:** any other positive unscoped credit: coupon and other `grant`
   rows, usage refunds, a top-up's discount.

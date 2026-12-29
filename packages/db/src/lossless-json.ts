@@ -6,6 +6,8 @@ import {
 
 const JSON_STRING_PREFIX = "opengeni_lossless_json_string_v2_81f06e15:";
 const JSON_KEY_PREFIX = "opengeni_lossless_json_key_v2_7ca6071d:";
+/** What every encoded string and key starts with. Text without it holds neither. */
+export const LOSSLESS_JSON_MARK = "opengeni_lossless_json_";
 const TEXT_PREFIX = "opengeni_lossless_text_v2_c4100a62:";
 const MAX_JSON_DEPTH = 512;
 

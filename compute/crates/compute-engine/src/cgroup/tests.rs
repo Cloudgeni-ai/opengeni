@@ -502,10 +502,10 @@ fn page_cache_the_host_can_drop_is_not_held() {
 }
 
 #[test]
-fn cache_added_between_the_two_reads_leaves_nothing_held_out() {
+fn cache_dropped_between_the_two_reads_leaves_nothing_held_out() {
     const MIB: u64 = 1 << 20;
-    // 512 MiB held when `memory.current` is read; 1 GiB of clean cache
-    // arrives before `memory.stat` is.
+    // 512 MiB held, and 1 GiB of clean cache that is dropped after
+    // `memory.stat` is read and before `memory.current` is.
     let stat = format!(
         "anon {}\nfile {}\nkernel {}\nsock 0\nshmem 0\nfile_mapped 0\n\
          file_dirty 0\nfile_writeback 0\n",
@@ -516,8 +516,8 @@ fn cache_added_between_the_two_reads_leaves_nothing_held_out() {
     assert_eq!(held_memory(512 * MIB, &stat), 512 * MIB);
     // Read at the same moment, the two agree.
     assert_eq!(held_memory(1536 * MIB, &stat), 512 * MIB);
-    // Cache dropped between the reads is in the total but not in the
-    // file, and only counts more as held.
+    // Cache added between the reads is in the total but not in the file,
+    // and only counts more as held.
     assert_eq!(held_memory(1600 * MIB, &stat), 576 * MIB);
     // Mapped, shared and unwritten cache is named as held too, at most
     // the cache there is.
@@ -617,4 +617,24 @@ fn a_partial_discard_of_shared_blocks_counts_as_dirtied() {
         after.dirtied >= BLOCKS * BLOCK,
         "{BLOCKS} partial discards dirtied only {after:?}"
     );
+}
+
+#[test]
+fn zswap_tells_what_it_refused_until_its_pool_is_nearly_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, value: &str| fs::write(dir.path().join(name), value).unwrap();
+    write("max_pool_percent", "20\n");
+    write("accept_threshold_percent", "90\n");
+    let meminfo =
+        |zswap: u64| format!("MemTotal:  1000 kB\nZswap:  {zswap} kB\nZswapped: 900 kB\n");
+    let refused = |zswap| refused_by_zswap(dir.path(), dir.path(), &meminfo(zswap));
+    assert_eq!(refused(10), None, "no counts");
+    write("reject_compress_fail", "7\n");
+    write("reject_alloc_fail", "2\n");
+    write("pool_limit_hit", "1\n");
+    write("stored_pages", "5000\n");
+    let page = u64::try_from(rustix::param::page_size()).unwrap();
+    assert_eq!(refused(179), Some(10 * page));
+    // From nine tenths of a fifth of the memory on it may refuse uncounted.
+    assert_eq!(refused(180), None);
 }

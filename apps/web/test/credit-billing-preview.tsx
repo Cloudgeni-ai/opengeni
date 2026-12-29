@@ -52,6 +52,7 @@ const inboxNotices: BillingCreditNotification[] = (
     label: "Manage billing",
     path: `/workspaces/${workspaceId}/organization?section=billing`,
   },
+  ...(kind === "topup_failed" && scenario === "paused" ? { pauseReason: "refund" as const } : {}),
 }));
 const identity = {
   organizationId: accountId,
@@ -63,15 +64,19 @@ const calls: { url: string; method: string }[] = [];
 let alerts = { lowBalanceThresholdMicros: 10_000_000, unusualSpendAlertsEnabled: true };
 let topUp = {
   accountId,
-  enabled: scenario !== "failed",
+  enabled: scenario !== "failed" && scenario !== "paused",
   thresholdMicros: 10_000_000,
   amountMicros: 25_000_000,
   monthlyCapMicros: 100_000_000,
   spentThisMonthMicros: 25_000_000,
-  status: scenario === "failed" ? "payment_failed" : "ready",
+  status: scenario === "failed" ? "payment_failed" : scenario === "paused" ? "off" : "ready",
   paymentMethod: { brand: "visa", last4: "4242" },
   failureReason:
-    scenario === "failed" ? "Update your saved card, then turn on automatic top-ups again." : null,
+    scenario === "failed"
+      ? "Update your saved card, then turn on automatic top-ups again."
+      : scenario === "paused"
+        ? "A payment was refunded, so automatic top-up is off."
+        : null,
 };
 const client = new OpenGeniBrowserClient({
   baseUrl: "https://credit-billing-fixture.invalid",
@@ -149,7 +154,12 @@ const client = new OpenGeniBrowserClient({
         );
       if (method === "PUT") {
         const next = JSON.parse(String(init?.body));
-        topUp = { ...topUp, ...next, status: next.enabled ? "ready" : "off" };
+        topUp = {
+          ...topUp,
+          ...next,
+          status: next.enabled ? "ready" : "off",
+          failureReason: null,
+        };
       }
       return Response.json(topUp);
     }

@@ -77,16 +77,13 @@ impl Wall {
         self.readings[0].map(|reading| reading.at)
     }
 
-    /// Whether the room left, with `more` bytes, lasts `time` from the
-    /// latest reading at the rate of the last ones. Also when there are too
-    /// few to tell.
-    pub fn lasts(&self, time: Duration, more: u64) -> bool {
+    /// Whether the room left lasts `time` from the latest reading at the
+    /// rate of the last ones. Also when there are too few to tell.
+    fn lasts(&self, time: Duration) -> bool {
         let (over, oldest, newest) = self.lately();
         let went = oldest.saturating_sub(newest);
         // `room / (went / over) >= time`, without dividing.
-        over < APART
-            || u128::from(newest.saturating_add(more)) * over.as_millis()
-                >= u128::from(went) * time.as_millis()
+        over < APART || u128::from(newest) * over.as_millis() >= u128::from(went) * time.as_millis()
     }
 
     /// Bytes that go in `time` at the rate of the last readings; none when
@@ -110,17 +107,32 @@ impl Wall {
     /// With hardly any left the rate says nothing more: past their
     /// `memory.high` the kernel holds all sandboxes back, so what they
     /// still ask for no longer shows, and it is taken at once when one of
-    /// them is let go. Only room that comes back counts for them.
+    /// them is let go. Only room that comes back counts for them, and only
+    /// while it does: what came back a second ago may be going again.
     pub fn rush(&self, rule: Outgrowth) -> Rush {
-        let (over, oldest, newest) = self.lately();
-        let returns = newest > oldest.saturating_add(rule.last_room / 8);
-        if newest < rule.last_room && over >= APART && !returns {
+        let before = self.before();
+        let newest = self.room();
+        let returns = before.is_some_and(|before| newest > before + rule.last_room / 8);
+        if newest < rule.last_room && before.is_some() && !returns {
             Rush::Last
-        } else if !self.lasts(rule.soon, 0) {
+        } else if !self.lasts(rule.soon) {
             Rush::Soon
         } else {
             Rush::None
         }
+    }
+
+    /// The room at the last reading at least [`APART`] before the latest,
+    /// within the window.
+    fn before(&self) -> Option<u64> {
+        let newest = self.readings[0]?;
+        self.readings
+            .iter()
+            .flatten()
+            .map(|reading| (newest.at.saturating_since(reading.at), reading.room))
+            .find(|(since, _)| *since >= APART)
+            .filter(|(since, _)| *since <= WINDOW)
+            .map(|(_, room)| room)
     }
 
     /// The room at the first and the last reading of the window, and the
@@ -208,14 +220,11 @@ mod tests {
     }
 
     #[test]
-    fn more_room_makes_it_last_longer() {
-        let mut wall = Wall::default();
-        for (second, room) in [(0, 300), (1, 200), (2, 100)] {
-            let at = At::from_duration(Duration::from_secs(second));
-            wall.read(at, Some(room * MIB));
-        }
-        assert!(!wall.lasts(Duration::from_secs(2), 0));
-        assert!(wall.lasts(Duration::from_secs(2), 100 * MIB));
+    fn room_that_came_back_and_goes_again_is_no_room_that_comes_back() {
+        let rose = [20, 20, 20, 120, 120];
+        assert_eq!(rush(250, &rose), Rush::None, "it has just come");
+        let goes = [&rose[..], &[110, 100, 90]].concat();
+        assert_eq!(rush(250, &goes), Rush::Last);
     }
 
     #[test]

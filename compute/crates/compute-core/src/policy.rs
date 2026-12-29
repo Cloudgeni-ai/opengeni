@@ -558,25 +558,18 @@ pub struct Outgrowth {
     /// other only once less than `last_room` is left.
     pub soon: Duration,
     /// With less room than this left, at whatever rate it goes, a sandbox
-    /// above its bound has its guest asked at once, and one that was asked
-    /// is ended when `last_call` or `last_answer` says so. No more than
-    /// this: growth that stops by itself just before would cost a program
-    /// or a VM for nothing, and nobody can tell that it will.
+    /// above its bound has its VM ended at once, whatever its guest was
+    /// asked or answered: what a guest frees reaches the host too late. No
+    /// more than this: growth that stops by itself just before would cost a
+    /// VM for nothing, and nobody can tell that it will.
     pub last_room: u64,
-    /// When the last of that room lasts less than this, a VM whose guest
-    /// was asked is ended without waiting for the answer: the first
-    /// gigabyte of a VM that ends takes a quarter of a second to come back.
+    /// How long after a VM was ended there the next is, if by then no room
+    /// has come back: the first gigabyte of a VM that ends takes a quarter
+    /// of a second.
     pub last_call: Duration,
-    /// When it lasts less than this, there is no time for any guest to
-    /// answer, and the VM is ended without asking it.
-    pub too_late: Duration,
-    /// How long a guest is given to answer while no more than that room is
-    /// left: the kernel then holds back every sandbox that takes memory,
-    /// those within their request and the guest that should answer too.
-    pub last_answer: Duration,
     /// How long after a guest answered that it freed at least `least` that
     /// is due on the host, which its kernel hands back in steps two seconds
-    /// apart: its VM is not ended before, if the room lasts until then.
+    /// apart: the next guest is not asked before.
     pub returns: Duration,
     /// How long after a VM was ended all its memory is back on the host.
     pub comes_back: Duration,
@@ -604,8 +597,6 @@ impl Default for Outgrowth {
             soon: Duration::from_secs(5),
             last_room: 128 << 20,
             last_call: Duration::from_millis(600),
-            too_late: Duration::from_millis(350),
-            last_answer: Duration::from_secs(2),
             returns: Duration::from_millis(2500),
             comes_back: Duration::from_millis(1500),
             cache_rest: Duration::from_secs(60),
