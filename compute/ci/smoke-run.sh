@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The whole smoke suite (smoke/) against a fresh jailed host agent built from
-# SRC, on a lab host: it builds the agent, makes LAB/smoke/base.ext4 from
-# LAB/base.ext4 with the smoke suite's guest service, starts the agent with
-# ci/smoke-agent.sh, runs every scenario, and at the end stops the agent and
-# its VMs (only one agent may run per host).
+# SRC, on a lab host: it builds the agent as it is released (static, with
+# musl; needs musl-gcc), makes LAB/smoke/base.ext4 from LAB/base.ext4 with
+# the smoke suite's guest service, starts the agent with ci/smoke-agent.sh,
+# runs every scenario, and at the end stops the agent and its VMs (only one
+# agent may run per host).
 #
 # Usage, as a user with passwordless sudo: SRC=compute LAB=/lab ci/smoke-run.sh
 # The last lines are `suite exit <status>` and `done`. A step before the
@@ -15,7 +16,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=${SRC:-$(cd "$HERE/.." && pwd)}
 LAB=${LAB:-/lab}
 export PATH=$HOME/.cargo/bin:$PATH CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$SRC/target}
-BIN=$CARGO_TARGET_DIR/release/compute-host
+export CC_x86_64_unknown_linux_musl=musl-gcc
+BIN=$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/compute-host
 AGENT=$HERE/smoke-agent.sh
 stop() {
   sudo kill -9 "$(cat "$LAB/smoke/agent.pid" 2>/dev/null)" 2>/dev/null
@@ -33,7 +35,7 @@ failed() {
 }
 cd "$SRC" || exit 1
 echo "$(date -u +%H:%M:%S) build"
-cargo build --locked --release -p compute-host --bin compute-host 2>&1 | tail -1 || failed build
+cargo build --locked --release --target x86_64-unknown-linux-musl -p compute-host --bin compute-host 2>&1 | tail -1 || failed build
 echo "$(date -u +%H:%M:%S) guest image"
 sudo mkdir -p "$LAB/smoke" || failed "guest image"
 sudo rm -f "$LAB/smoke/base.ext4.new" "$LAB/smoke/base.ext4" || failed "guest image"

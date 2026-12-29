@@ -211,12 +211,22 @@ impl Procfs {
 /// Puts the calling thread ahead of every ordinary one, for work that takes
 /// a fraction of a second and that the whole host waits for. As far as the
 /// kernel lets it: without the right to, it goes on as it is.
+///
+/// The kernel is asked itself: musl, which the released agent is linked
+/// with, has a `sched_setscheduler` that only ever fails.
 fn hurry() {
-    let first = libc::sched_param { sched_priority: 1 };
+    // The kernel's `sched_param` is this one number.
+    let first: libc::c_int = 1;
     // SAFETY: both calls name the calling thread by 0, and the first reads
     // `first`, which outlives it.
     unsafe {
-        if libc::sched_setscheduler(0, libc::SCHED_FIFO, &raw const first) != 0 {
+        if libc::syscall(
+            libc::SYS_sched_setscheduler,
+            0,
+            libc::SCHED_FIFO,
+            &raw const first,
+        ) != 0
+        {
             libc::setpriority(libc::PRIO_PROCESS, 0, -20);
         }
     }
@@ -396,6 +406,26 @@ mod tests {
         process.kill_and_release().await.unwrap();
         process.exited().await;
         let _ = child.wait();
+    }
+
+    /// Needs the right to, which root has: the gate runs it as root, with
+    /// `lab` in `COMPUTE_TEST_REQUIRE`, built as the agent is released.
+    #[test]
+    fn a_thread_in_a_hurry_goes_ahead_of_every_ordinary_one() {
+        let policy = std::thread::spawn(|| {
+            hurry();
+            // SAFETY: names the calling thread by 0 and touches no memory.
+            unsafe { libc::syscall(libc::SYS_sched_getscheduler, 0) }
+        })
+        .join()
+        .unwrap();
+        let required = std::env::var("COMPUTE_TEST_REQUIRE").unwrap_or_default();
+        if policy == i64::from(libc::SCHED_OTHER) && !required.split(',').any(|need| need == "lab")
+        {
+            eprintln!("skipped: needs the right to SCHED_FIFO");
+            return;
+        }
+        assert_eq!(policy, i64::from(libc::SCHED_FIFO));
     }
 
     #[test]
