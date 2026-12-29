@@ -408,10 +408,13 @@ function recordMcpTransportRequestFailure(
 }
 
 /** Passes the stored copy of a rejected request's error texts through `redact`. */
-export function redactMcpTransportRequestFailure(error: unknown, redact: <T>(value: T) => T): void {
+export async function redactMcpTransportRequestFailure(
+  error: unknown,
+  redact: <T>(value: T) => Promise<T>,
+): Promise<void> {
   if (!error || typeof error !== "object") return;
   const diagnostic = mcpTransportRequestFailures.get(error);
-  if (diagnostic) mcpTransportRequestFailures.set(error, redact(diagnostic));
+  if (diagnostic) mcpTransportRequestFailures.set(error, await redact(diagnostic));
 }
 
 /**

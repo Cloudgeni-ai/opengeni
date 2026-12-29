@@ -415,13 +415,17 @@ export async function prepareAgentTools(
           sentCredentials.record(input, requestInit);
           let response: Response;
           try {
-            response = sentCredentials.redactChallenge(await guardedTransport(input, requestInit));
+            response = await sentCredentials.redactChallenge(
+              await guardedTransport(input, requestInit),
+            );
             if (carriesRequest && (response.status === 401 || response.status === 403))
               accessRefusal.status = response.status;
             delete destinationPolicyFailure.reason;
             delete destinationPolicyFailure.report;
           } catch (error) {
-            redactMcpTransportRequestFailure(error, (copy) => sentCredentials.redactCopy(copy));
+            await redactMcpTransportRequestFailure(error, (copy) =>
+              sentCredentials.redactCopy(copy),
+            );
             const reason = mcpTransportRequestFailureDiagnostic(error)?.destinationPolicyReason;
             if (reason) destinationPolicyFailure.reason = reason;
             else delete destinationPolicyFailure.reason;

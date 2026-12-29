@@ -664,6 +664,9 @@ computed, so a common run (spaces, zeros) that shares an anchor costs no
 HMAC. On one core: about 6 ms per MiB of varied output with 50 saved values
 (258 matched texts), about 80 ms per MiB for output made entirely of runs
 that share anchors, and nothing at all when the chat has resolved no secret.
+A tool result is scanned in slices of a few milliseconds, so it holds up no other
+work, with the same limit on matching work as
+[a tool server's answers](#values-sent-to-a-tool-server).
 Stored command output reads its entries and finds matches before it takes
 the chat's event-write lock.
 
@@ -697,8 +700,10 @@ sent, stays.
     or number: `X-Auth-Token` and `X-Api-Key-V2`, but not `X-Token-Type`. The key
     of an account, such as `X-Project-Key`, counts only when its value mixes
     letters and digits like a generated key;
-  - as the password in the URL or a Basic header, or as the user name when the
-    password is a filler;
+  - as the password in the URL or a Basic header;
+  - as the user name there, when the password beside it is empty, `x`,
+    `x-oauth-basic` or `api_token`, or when it is another filler and the user
+    name looks generated (a UUID does not count);
   - in a published token format such as `ghp_…`;
   - when a connected account's sign-in supplies it: 16 characters or more with
     both letters and digits, unless the header's name ends in id, name, user,
@@ -713,17 +718,27 @@ sent, stays.
 So a secret in the URL's path, or in a configured header or cookie with an unusual
 name such as `X-Acme` or `cf_clearance`, is removed from a failed setup but not
 from a tool result. Also not found: a value split across two content parts,
-percent-encoded twice, in hexadecimal, inside an image, or used as an object key,
-and what a server writes in its tool descriptions.
+percent-encoded twice, in hexadecimal, inside an image, or used as an object key.
+
+A tool list is treated like a tool call's result: descriptions and schemas lose a
+credential they repeat before the list is cached or sent to the model, and tool
+names stay as they are. The same rules apply where the API talks to a tool server
+itself: an organization's tool server, where every header counts as a credential,
+the tools of a connection, also while an account is being connected, a server's
+event types, and event subscriptions, including the webhook secret they send. The
+events themselves are kept as received.
 
 This never changes bytes already sent to a model, and an answer that repeats
 nothing is passed on unchanged. It can hide ordinary text that happens to equal a
 value sent. It costs one in-memory scan per answer, a few milliseconds per MiB of
 ordinary text, and never fails a call. A result over the size limit is refused
-before the scan. The matching work for one answer is limited: an answer built to
-look like a sent value millions of times is cut where the limit is reached and
-ends with `[redacted secret: text left unchecked]`. A failed turn keeps at most
-4 KiB of a tool server's text.
+before the scan. The scan runs in short slices, and all longer scans in
+one process take turns, so other work goes on meanwhile. A single object with
+hundreds of thousands of keys is one longer step, shorter than parsing it. The
+matching work for one answer is limited: an answer built to look like a sent value
+millions of times is cut where the limit is reached and ends with
+`[redacted secret: text left unchecked]`. A failed turn keeps at most 4 KiB of a
+tool server's text.
 
 ## Agent-visible content
 
