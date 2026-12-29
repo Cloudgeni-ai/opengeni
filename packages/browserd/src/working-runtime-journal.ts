@@ -3,6 +3,11 @@ import { lstat, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { InteractionOperationState } from "@opengeni/contracts";
 import { InteractionControllerError } from "@opengeni/interaction";
+import {
+  directoryIdentityOf,
+  isDirectoryIdentity,
+  type DirectoryIdentity as ProfileDirectoryIdentity,
+} from "./directory-identity";
 import { SqliteInteractionOperationJournal } from "./operation-journal";
 import type { OwnedManagedBrowserProcess } from "./runner/types";
 import { openSqliteFile } from "./sqlite-file";
@@ -14,8 +19,6 @@ export type BrowserWorkingRuntimeAuthority = {
   controlDigest: string;
   viewDigest: string;
 };
-
-type ProfileDirectoryIdentity = { device: number; inode: number };
 
 /** Provenance of a working copy adopted from a verified copied directory.
  * Recorded on the adopt receipt and carried by every later launch receipt of
@@ -351,9 +354,9 @@ export class SqliteBrowserWorkingRuntimeJournal {
 }
 
 export async function assertDirectory(path: string): Promise<ProfileDirectoryIdentity> {
-  const metadata = await lstat(path);
+  const metadata = await lstat(path, { bigint: true });
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) throw unavailable();
-  return { device: metadata.dev, inode: metadata.ino };
+  return directoryIdentityOf(metadata);
 }
 
 const LINUX_PROCESS_BIRTH = /^([0-9a-f-]{36}):[0-9]+$/iu;
@@ -676,9 +679,7 @@ function parseReceipt(value: unknown): BrowserWorkingRuntimeReceipt {
     !digest(value.authority.viewDigest) ||
     !digest(value.launchDigest) ||
     !(value.restoreAuthorityDigest === null || digest(value.restoreAuthorityDigest)) ||
-    !record(value.profile) ||
-    !Number.isSafeInteger(value.profile.device) ||
-    !Number.isSafeInteger(value.profile.inode) ||
+    !isDirectoryIdentity(value.profile) ||
     typeof value.directoryLaunchAllowed !== "boolean" ||
     (value.failureCode !== undefined &&
       (value.state !== "failed" ||
@@ -716,12 +717,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function identity(value: unknown) {
-  return (
-    record(value) &&
-    Object.keys(value).length === 2 &&
-    Number.isSafeInteger(value.device) &&
-    Number.isSafeInteger(value.inode)
-  );
+  return isDirectoryIdentity(value) && Object.keys(value).length === 2;
 }
 function adoptionRecord(value: unknown) {
   return (
