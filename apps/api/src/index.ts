@@ -16,6 +16,7 @@ import {
   resolveControlSigning,
   resolveNatsComponentAuth,
   retryStartupDependency,
+  sandboxPlanLimits,
   startupRetryOptions,
   temporalConnectionOptions,
 } from "@opengeni/config";
@@ -43,6 +44,7 @@ import {
   markSessionWorkflowWakeDelivered,
   reportRuntimeDatabaseDegraded,
   runtimeDatabaseReadyCheck,
+  sandboxCardTrialUsedUp,
   type Database,
   type EventOccurrenceToStart,
   settleSubscriptionRefreshes,
@@ -763,6 +765,12 @@ export async function startApi(options: StartApiOptions = {}) {
     db: dbClient.db,
     sync: (task) => workflowClient.client.syncScheduledTask({ task }),
     bus,
+    cardTrialUsedUp: (input) =>
+      sandboxCardTrialUsedUp(dbClient.db, {
+        ...input,
+        limits: sandboxPlanLimits(settings),
+        subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+      }),
     observability,
   });
   const stopEventTriggerDispatchPump = startEventTriggerDispatchPump({

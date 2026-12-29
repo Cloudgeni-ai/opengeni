@@ -111,6 +111,7 @@ export async function setAppSyncOptIn(
     subjectId: access.subjectId,
     optedIn,
     ...(optedIn && account !== undefined ? { account } : {}),
+    ...(optedIn && access.caller.limitedCredential ? { limitedCredential: true } : {}),
   });
   // Opted out: the keys this sync wrote for them no longer matter.
   if (!optedIn)

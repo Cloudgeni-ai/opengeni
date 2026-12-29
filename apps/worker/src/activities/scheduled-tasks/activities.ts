@@ -160,6 +160,17 @@ import {
 } from "./session-policy";
 import { seedScheduledGeneratedSessionRoute } from "./session-route";
 
+/** Refusals the owner is told about as they are recorded, while the automation stays on. */
+const OWNER_NOTICES: Partial<Record<Parameters<RefuseAdmission>[0], string>> = {
+  // One text for both causes, so it never tells what became of someone else's
+  // chat. When that chat is hidden from the owner, so is this automation, and
+  // only a new one helps.
+  scheduled_target_chat_unavailable:
+    "It can't run in its chat: the chat, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time. If you can't open this automation, create a new one.",
+  scheduled_slack_authority_unavailable:
+    "The Slack bot it uses isn't connected. Reconnect that bot, or choose another one for this automation.",
+};
+
 export function createScheduledTaskActivities(services: () => Promise<ControlActivityServices>) {
   const activities = {
     dispatchScheduledTaskRun: async (
@@ -229,6 +240,10 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             workspaceId: run.workspaceId,
             taskId: run.taskId,
             runId: run.id,
+            limitedCredential:
+              input.limitedCredential === true ||
+              (input.triggerType === "event" &&
+                (await eventProducerLimited(db, run.workspaceId, stableProducerKey))),
           });
           return { action: "handed_off", runId: run.id };
         }
@@ -302,15 +317,11 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           reason,
           retryable,
           onRecorded: async (tx, run) => {
-            if (reason !== "scheduled_target_chat_unavailable" || run.triggerType === "manual")
-              return;
+            const message = OWNER_NOTICES[reason];
+            if (!message || run.triggerType === "manual") return;
             await notifyOwnerOfUnstartedRun(tx, run, {
               reason,
-              // One text for both causes, so it never tells what became of
-              // someone else's chat. When that chat is hidden from the owner,
-              // so is this automation, and only a new one helps.
-              message:
-                "It can't run in its chat: the chat, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time. If you can't open this automation, create a new one.",
+              message,
               // Once until a person changes or resumes the automation.
               alreadyTold: (review, reviewed) =>
                 review.state === "notified" &&
@@ -421,6 +432,17 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         task.agentConfig.model || targetSessionExecutionBase
           ? null
           : await resolveScheduledTaskDefaultModel(db, settings, task);
+      // No model provider is ready, so no model can run. Refuse as a new chat
+      // does instead of starting a run that fails inside the provider client.
+      // The task names no model, so nothing about it needs a change: later
+      // occurrences run once a provider has its key or sign-in again.
+      if (resolvedDefault?.missingCredential) {
+        return await refuseAdmission(
+          "scheduled_model_unavailable",
+          true,
+          `model is not selectable: ${resolvedDefault.model}`,
+        );
+      }
       const model = task.agentConfig.model ?? resolvedDefault?.model ?? settings.openaiModel;
       const reasoningEffort =
         (task.agentConfig.reasoningEffort
@@ -699,9 +721,12 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         // (or its target session) names an available model: record that as a
         // visible terminal run instead of exhausting activity retries.
         if (!(error instanceof TurnExecutionPolicyModelUnavailableError)) throw error;
+        // The deployment default is used only when nothing else can run. When it
+        // is the removed model, the task named nothing wrong: later occurrences
+        // run once the deployment has a usable model.
         return await refuseAdmission(
           "scheduled_model_unavailable",
-          false,
+          resolvedDefault?.source === "deployment",
           `${error.message}: ${acceptedModel}`,
         );
       }

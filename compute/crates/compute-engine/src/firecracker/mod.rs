@@ -47,7 +47,7 @@ pub use self::jail::BINARY_NAME;
 use self::jail::{Jail, Launch, PID_FILE, jailer_args, remove_if_present, tidy};
 use self::oom::OomScore;
 pub use self::oom::VM_OOM_SCORE_ADJ;
-pub use self::process::Exit;
+pub use self::process::{Exit, ends_vms_first};
 use self::process::{Process, in_cgroup, parse_pid};
 use self::run_state::{RunState, set_run_state};
 use self::runtime::{Binary, chosen, readable, record_runtime, recorded_runtime};

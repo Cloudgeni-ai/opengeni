@@ -1114,7 +1114,10 @@ const WAITED_IN_CHAT: Partial<Record<NonNullable<ScheduledTaskRun["steerOutcome"
 function runOutcome(run: ScheduledTaskRun): string | undefined {
   const accessFailures = scheduledTaskAccessFailuresText(run.accessFailures);
   if (run.error?.trim()) {
-    const error = scheduledRunErrorText(run.error, { chatDeleted: run.sessionDeleted });
+    const error = scheduledRunErrorText(run.error, {
+      chatDeleted: run.sessionDeleted,
+      retryable: run.admissionRefusal?.retryable,
+    });
     return accessFailures ? `${error} ${accessFailures}` : error;
   }
   if (accessFailures) return accessFailures;

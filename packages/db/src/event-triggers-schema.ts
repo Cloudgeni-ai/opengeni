@@ -162,6 +162,8 @@ export const inboundEvents = pgTable(
     gapBefore: boolean("gap_before").notNull().default(false),
     // Migration 1105: 0, or the chain depth of the automation run that caused it.
     chainDepth: smallint("chain_depth").notNull().default(0),
+    // Migration 2313: a credential limited to selected workspaces caused it.
+    limitedCredential: boolean("limited_credential"),
   },
   (table) => ({
     external: uniqueIndex("inbound_events_external_uq")
@@ -249,6 +251,8 @@ export const workspaceActivityEvents = pgTable(
     writerXactId: bigint("writer_xact_id", { mode: "bigint" }).default(
       sql`(pg_current_xact_id()::text)::bigint`,
     ),
+    // Migration 2313: a credential limited to selected workspaces caused it.
+    limitedCredential: boolean("limited_credential"),
   },
   (table) => ({
     feed: index("workspace_activity_events_feed_idx").on(

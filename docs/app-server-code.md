@@ -226,6 +226,10 @@ The run's viewer is recorded on its row at start, and calls back read it
 from there, never from the code. Code without tools or secrets keeps the
 app's usual access rules.
 
+The row also records when a credential limited to selected workspaces started
+the run. App data the code writes then carries that limit to the automations it
+starts ([site-data.md](site-data.md#app-change-events-for-automations-and-webhooks)).
+
 ### Data from shared accounts
 
 Each collection and the app's SQL database declare who they are for, their

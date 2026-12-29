@@ -25,6 +25,9 @@ function withEnv<T>(env: NodeJS.ProcessEnv, fn: () => T): T {
   }
 }
 
+/** An operator's own list, which still serves the model Opengeni stopped offering. */
+const listedOpenRouterModels = JSON.stringify({ openrouterModels: OPENGENI_OPENROUTER_MODELS });
+
 describe("deployment model catalog source", () => {
   test("validates promotional coverage after resolving a database catalog", () => {
     for (const modelId of ["missing-model", "gpt-5.6-luna"]) {
@@ -137,14 +140,20 @@ describe("deployment model catalog source", () => {
       },
     );
   });
-  test("injects the validated managed OpenRouter starter only when its key exists", () => {
-    const absent = withEnv({}, () => getSettings());
+  test("serves an operator's OpenRouter list only when its key exists", () => {
+    const absent = withEnv({ OPENGENI_MANAGED_MODELS_JSON: listedOpenRouterModels }, () =>
+      getSettings(),
+    );
     expect(configuredModels(absent).some((model) => model.id === DEFAULT_OPENROUTER_MODEL_ID)).toBe(
       false,
     );
 
-    const settings = withEnv({ OPENGENI_OPENROUTER_API_KEY: "openrouter-test-key" }, () =>
-      getSettings(),
+    const settings = withEnv(
+      {
+        OPENGENI_OPENROUTER_API_KEY: "openrouter-test-key",
+        OPENGENI_MANAGED_MODELS_JSON: listedOpenRouterModels,
+      },
+      () => getSettings(),
     );
     const provider = configuredProviders(settings).find(
       (candidate) => candidate.id === "openrouter",
@@ -209,6 +218,7 @@ describe("deployment model catalog source", () => {
     const settings = withEnv(
       {
         OPENGENI_OPENROUTER_API_KEY: "openrouter-test-key",
+        OPENGENI_MANAGED_MODELS_JSON: listedOpenRouterModels,
         OPENGENI_MODEL_COST_POLICY_JSON: JSON.stringify({
           [DEFAULT_OPENROUTER_MODEL_ID]: "credits",
           "gpt-6-luna": "free",
@@ -240,6 +250,7 @@ describe("deployment model catalog source", () => {
       OPENGENI_STRIPE_SECRET_KEY: "sk_test",
       OPENGENI_STRIPE_WEBHOOK_SECRET: "whsec_test",
       OPENGENI_OPENROUTER_API_KEY: "openrouter-test-key",
+      OPENGENI_MANAGED_MODELS_JSON: listedOpenRouterModels,
       OPENGENI_MODEL_COST_POLICY_JSON: JSON.stringify({
         [DEFAULT_OPENROUTER_MODEL_ID]: "credits",
       }),

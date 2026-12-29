@@ -1654,6 +1654,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               fileDownloadsMaterializedForRun,
               deliveredFileDirectories,
               unavailableSandboxFilesNote,
+              unavailableSandboxFileIds,
             } = await deliverSandboxFiles({
               input,
               db,
@@ -1719,6 +1720,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               ...(deliveredFileDirectories ? { deliveredFileDirectories } : {}),
               eagerOwnedSandboxSetup,
               unavailableSandboxFilesNote,
+              unavailableSandboxFileIds,
               runCredentialsNote,
               mcpAvailabilityNote,
               attendanceNote: attendanceChangeNote(session),

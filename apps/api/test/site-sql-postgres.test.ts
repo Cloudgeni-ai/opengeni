@@ -1599,6 +1599,24 @@ test("a Site's own agent gets the Site's data tools, pinned to the Site and acti
       expect(wishes.records.map((record: { owner: string }) => record.owner)).toEqual([
         viewer.principal,
       ]);
+      // What it writes in a turn sent with a limited credential is marked.
+      await shared.admin`insert into workspace_webhooks (account_id, workspace_id, url, secret_encrypted, event_types)
+        values (${f.accountId}, ${f.workspace.id}, 'https://example.test', 'sealed', array['app.record.added'])`;
+      const marks = [];
+      for (const limited of [false, true]) {
+        if (limited)
+          await shared.admin`update session_turns
+            set initiator_context = initiator_context || '{"opengeniLimitedCredential":true}'::jsonb
+            where id = ${String(agent.grant.metadata!.turnId)}`;
+        const key = crypto.randomUUID();
+        await ok("site_data_write", {
+          operations: [{ op: "put", collection: "wishes", key, data: { wish: kind } }],
+        });
+        const [fact] = await shared.admin`select limited_credential from workspace_activity_events
+          where workspace_id = ${f.workspace.id} and data->>'recordKey' = ${key}`;
+        marks.push(fact!.limited_credential);
+      }
+      expect({ kind, marks }).toEqual({ kind, marks: [null, true] });
       // Never another Site, never management.
       for (const tool of ["site_sql_run", "site_data_query"])
         expect(

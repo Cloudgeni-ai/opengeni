@@ -22,6 +22,8 @@ export type NormalizedEventInput = {
   gapBefore?: boolean;
   /** The chain depth of the automation run that caused it; 0 or absent when none did. */
   chainDepth?: number;
+  /** A credential limited to selected workspaces caused it, so the work it starts keeps that limit. */
+  limitedCredential?: boolean;
 };
 
 /** An event ready to store: every field fits its column. */
@@ -147,6 +149,7 @@ export function boundEvent(input: NormalizedEventInput, receivedAt: Date): Bound
       typeof input.chainDepth === "number" && Number.isFinite(input.chainDepth)
         ? Math.max(0, Math.min(32_767, Math.floor(input.chainDepth)))
         : 0,
+    ...(input.limitedCredential === true ? { limitedCredential: true } : {}),
   };
 }
 

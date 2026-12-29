@@ -8,10 +8,21 @@ import {
   type ToolReviewPartsOptions,
 } from "../src";
 import type { PendingApproval } from "../src/approvals";
-import { clearToolReviewDrafts, toolReviewDraftEdits } from "../src/tool-review-edit-model";
+import { toolReviewPartsText } from "@opengeni/contracts/tool-review-text";
+import {
+  clearToolReviewDrafts,
+  toolReviewDraftEdits,
+  useToolReviewEdit,
+} from "../src/tool-review-edit-model";
 import { clearUnsentToolReviews, unsentToolReviewCopyText } from "../src/tool-review-unsent-model";
 import { createOpenGeniText } from "../src/messages/runtime";
-import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
+import {
+  actRun,
+  registerDom,
+  renderComponent,
+  renderHook,
+  type RenderedComponent,
+} from "./render-hook";
 
 /*
  * A person edits an email on the card that approves it: exactly their version
@@ -251,6 +262,23 @@ describe("editing an email before approving it", () => {
     await type("to", "");
     await press("Done");
     expect(root().querySelector('[role="alert"]')?.textContent).toBe("Add at least one recipient.");
+  });
+
+  test("a field that reports the text it already has keeps the reason it can't be sent", async () => {
+    const review = email("a");
+    const view = await renderHook(() => useToolReviewEdit(review, { enabled: true }), undefined);
+    const edit = () => view.result.current!;
+    await actRun(() => edit().start());
+    await actRun(() => edit().set("to", ""));
+    await actRun(() => edit().finish());
+    expect(edit()).toMatchObject({ editing: true, problem: { code: "no_recipient" } });
+    // An iPhone does this for the field that loses focus when Done is pressed.
+    await actRun(() => edit().set("to", ""));
+    await actRun(() => edit().set("body", toolReviewPartsText(edit().draft.body)));
+    expect(edit().problem).toMatchObject({ code: "no_recipient" });
+    await actRun(() => edit().set("to", "anna@example.com"));
+    expect(edit().problem).toBeNull();
+    await view.unmount();
   });
 
   test("a decision that fails keeps the text, and Try again sends what the card shows now", async () => {

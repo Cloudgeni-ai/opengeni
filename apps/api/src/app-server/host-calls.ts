@@ -534,6 +534,7 @@ export async function handleAppServerHostCall(
               caller: {
                 ...authority.access.caller,
                 chainDepth: Math.max(APP_SERVER_CHAIN_DEPTH, claims.chainDepth ?? 0),
+                ...(claimed.limitedCredential ? { limitedCredential: true } : {}),
               },
             }),
             write.operations as SiteDataWriteOp[],

@@ -12,7 +12,7 @@ import {
   type ToolGatewayResult,
   isAppSyncServerCodeTool,
 } from "@opengeni/contracts";
-import { hasPermission } from "@opengeni/core";
+import { asLimitedCredentialGrant, hasPermission } from "@opengeni/core";
 import {
   APP_SYNC_SHARED_KEYS,
   DatabaseTransactionError,
@@ -31,6 +31,7 @@ import {
   listAppSyncSubscriptions,
   listDueAppSyncRuns,
   listMissingAppSyncKeys,
+  readScheduledTaskLimited,
   recordAppSyncKeys,
   recordAppSyncSubscriptionRun,
   renewAppSyncLease,
@@ -175,6 +176,7 @@ async function runServerCodeForSync(
   ).appServerRunAnswer(deps, grant, action.siteId, request, {
     chainDepth: context.chainDepth,
     ...(context.runId ? { syncRunId: context.runId } : {}),
+    ...(context.limitedCredential ? { limitedCredential: true } : {}),
   });
   // The code's error and body stay in its server runs, where only managers
   // who may use its tools read them; the sync's status is seen more widely.
@@ -213,13 +215,15 @@ async function runForPerson(
 ): Promise<PersonRun> {
   const summary = emptySummary();
   try {
-    const grant = await personGrant(deps, task, subjectId);
-    if (!grant)
+    const person = await personGrant(deps, task, subjectId);
+    if (!person)
       throw forbidden(
         action.mode === "shared"
           ? "The sync's owner is no longer in this workspace. Someone who manages the app should save the sync again."
           : "This person is no longer in the workspace.",
       );
+    // The tool may be one of Opengeni's own, so what it starts keeps the limit too.
+    const grant = context.limitedCredential ? asLimitedCredentialGrant(person) : person;
     // A sync of the app's own server code calls no connected tool. Its
     // answer is stored like the code's own writes: when the version may reach
     // the workspace's shared accounts (tools or vault secrets), only into a
@@ -487,7 +491,8 @@ export async function executeAppSync(
         task,
         action,
         person.subjectId,
-        context,
+        // Opted in with a limited credential: that limits this person's part only.
+        person.limitedCredential ? { ...context, limitedCredential: true } : context,
         person.account,
       );
       total.received += run.summary.received;
@@ -571,11 +576,19 @@ export async function executeQueuedAppSyncRun(
   if (!task) return await settle("skipped", "The sync was deleted.", null);
   if (task.status !== "active" && claimed.triggerType !== "manual")
     return await settle("skipped", "The sync is paused.", null);
+  const limitedCredential =
+    claimed.limitedCredential ||
+    (await readScheduledTaskLimited(deps.db, {
+      accountId: claimed.accountId,
+      workspaceId: claimed.workspaceId,
+      taskId: claimed.taskId,
+    }));
   const result = await executeAppSync(
     deps,
     task,
     {
       chainDepth: claimed.chainDepth,
+      limitedCredential,
       runId: claimed.runId,
       triggerType: claimed.triggerType,
       renew: async () =>
@@ -706,6 +719,7 @@ export async function runAppSyncNow(
     taskId: task.id,
     runId: run.id,
     chainDepth,
+    limitedCredential: access.caller.limitedCredential,
   });
   const result = await executeQueuedAppSyncRun(
     deps,

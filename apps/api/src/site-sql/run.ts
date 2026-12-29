@@ -68,6 +68,7 @@ async function recordSqlChange(
       automationId: caller.automationId ?? null,
       automationRunId: caller.automationRunId ?? null,
       chainDepth: caller.chainDepth ?? 0,
+      limitedCredential: caller.limitedCredential,
     },
     { query, rowsWritten: response.rowsWritten },
   );

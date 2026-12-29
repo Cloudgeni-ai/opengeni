@@ -150,14 +150,16 @@ function mailChangeReader(call: MicrosoftReviewCall, method: string): MicrosoftR
   if (folder && (action ? method !== "post" : method !== "patch" && method !== "delete"))
     return null;
   const moves = method === "post" && (action === "move" || action === "copy");
-  const [target] = moves
+  const targets = moves
     ? Object.entries(isRecord(call.body) ? call.body : {}).filter(
         ([key]) => key.toLowerCase() === "destinationid",
       )
     : [];
+  // Spelled more than once, nothing says which one Graph follows.
+  const target = targets.length === 1 ? targets[0]![1] : undefined;
   const ids = [
     ...pathIds(call, "message-id", "mailFolder-id"),
-    ...(target ? [`/body/${target[0]}`] : []),
+    ...targets.map(([key]) => `/body/${key}`),
   ];
   const namedInWords = ids.length > 0 ? { detailsOnly: ids } : {};
   const id = message ? decodeURIComponent(message[2]!) : "";
@@ -173,7 +175,7 @@ function mailChangeReader(call: MicrosoftReviewCall, method: string): MicrosoftR
       else facts.push({ label, value, shared: value });
     };
     if (folder) say("Folder", name);
-    if (target) say("To folder", destination);
+    if (targets.length > 0) say("To folder", destination);
     return {
       ...(message ? reviewEmailSamples([email ?? { id, unread: "message" }]) : {}),
       ...(facts.length + unread.length > 0
@@ -202,13 +204,11 @@ function mailChangeReader(call: MicrosoftReviewCall, method: string): MicrosoftR
               name = found;
             },
           ),
-        typeof target?.[1] === "string" &&
-          FOLDER_ID.test(target[1]) &&
-          readFolder(get, `/me/mailFolders/${encodeURIComponent(target[1])}`, false).then(
-            (found) => {
-              destination = found;
-            },
-          ),
+        typeof target === "string" &&
+          FOLDER_ID.test(target) &&
+          readFolder(get, `/me/mailFolders/${encodeURIComponent(target)}`, false).then((found) => {
+            destination = found;
+          }),
       ]);
       return context();
     },

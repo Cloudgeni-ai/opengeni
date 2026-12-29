@@ -531,6 +531,25 @@ describe("the Outlook email or folder a change is about", () => {
     ).toEqual({ facts: [], unread: ["Folder"] });
   });
 
+  test("a destination spelled twice names no folder: nothing says which one is used", async () => {
+    const { review, requests } = graph(mail, {
+      "/me/messages/m1": original,
+      "/me/mailFolders/archive": { displayName: "Archive" },
+      "/me/mailFolders/deleteditems": { displayName: "Deleted Items" },
+    });
+    expect(
+      await review("mail_move", {
+        ...args,
+        body: { DestinationId: "archive", destinationId: "deleteditems" },
+      }),
+    ).toMatchObject({
+      samples: [named],
+      affected: { facts: [], unread: ["To folder"] },
+      detailsOnly: ["/path/message-id", "/body/DestinationId", "/body/destinationId"],
+    });
+    expect(requests).toHaveLength(1);
+  });
+
   test("an email that can't be read says so where its subject would stand", async () => {
     for (const status of [401, 403, 404, 429, 500])
       expect(await graph(mail, { "/me/messages/m1": status }).review("mail_delete", args)).toEqual({

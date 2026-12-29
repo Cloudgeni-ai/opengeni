@@ -257,6 +257,8 @@ export const automationsMessages = {
   "automations.run.error.chatGone": "The chat it runs in no longer exists.",
   "automations.run.error.chatUnavailable":
     "The chat it runs in, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time.",
+  "automations.run.error.slackUnavailable":
+    "The Slack bot it uses isn't connected. Reconnect that bot, or choose another one.",
   "automations.run.error.duplicateAgentRun":
     "Skipped because another automation of the same agent took this event.",
   "automations.run.error.ownerOnlyEvent":
@@ -271,6 +273,7 @@ export const automationsMessages = {
     "Its model is no longer available. Edit the automation and choose another model.",
   "automations.run.error.monthlyCostLimit": "The monthly model cost limit was reached.",
   "automations.run.error.monthlyRunLimit": "The monthly run limit was reached.",
+  "automations.run.error.noModelProvider": "Skipped because no model provider is ready to use.",
   "automations.run.error.outOfCredits": "The workspace is out of credits.",
   "automations.run.error.replacedByNewerRun":
     "Replaced by a newer run while it was waiting to start.",

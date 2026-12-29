@@ -13,10 +13,12 @@ import {
   BEDROCK_MODEL_ID_PREFIX,
   builtinModelResidency,
   configuredProviders,
+  isRemovedOpenRouterModelId,
   modelRouteMeetsResidencyRequirement,
   organizationCompatibleConnectionIdOf,
   providerSendsDeclaredReasoning,
   resolveModelProvider,
+  TurnExecutionPolicyModelUnavailableError,
 } from "@opengeni/config";
 import {
   InferenceRegionRestrictedError,
@@ -1041,6 +1043,14 @@ export class MultiProviderModelProvider implements ModelProvider {
       // default provider, which would send the prompt to another host.
       if (modelName.startsWith(BEDROCK_MODEL_ID_PREFIX)) {
         throw new Error(`Amazon Bedrock is not available for ${modelName}`);
+      }
+      // The free OpenRouter model was removed: its id is not an OpenAI model
+      // or an Azure deployment.
+      if (isRemovedOpenRouterModelId(this.settings, modelName)) {
+        throw new TurnExecutionPolicyModelUnavailableError(
+          "The selected model is no longer available",
+          modelName,
+        );
       }
     }
     if (

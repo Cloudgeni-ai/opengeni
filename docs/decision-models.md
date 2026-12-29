@@ -150,7 +150,7 @@ and the same instance as `runCodeSearch({decisionModel, ...})`.
 
 A live GPT-Live voice that is asked to be quiet sometimes goes on with its answer,
 whatever its instructions say. With `OPENGENI_VOICE_SPOKEN_STOP_MODE` set to
-`opt_in` or `default_on`, the web client asks the API whether words spoken over
+`opt_in` or `default_on`, the client asks the API whether words spoken over
 the voice only ask it to be quiet, and mutes the voice itself. The workspace
 setting `voiceSpokenStopEnabled` turns it on or off for one workspace. With the
 mode `off` (the default) nothing is checked and no API answer changes.
@@ -168,11 +168,11 @@ while someone speaks over the voice, and at most ten words each.
 - The voice is heard again for the reply to something else, for an answer,
   question or approval once the old answer has been silent for three seconds, or
   when the connection is replaced.
-- It reads how loud the muted voice is, so it works where the browser has
-  `AudioContext`. Other clients, React Native included, behave as before. While
-  the level can't be read (Safari may refuse it without a recent click), time
-  decides: the voice is heard again half a second after other words, or for an
-  answer ten seconds after the mute, and some of the old answer may be heard.
+- It reads how loud the muted voice is where the browser has `AudioContext`.
+  While the level can't be read (Safari may refuse it without a recent click, and
+  React Native notices silence too late for it to help), time decides: the voice
+  is heard again half a second after other words, or for an answer ten seconds
+  after the mute, and some of the old answer may be heard.
 - Words are judged and forgotten. The metrics carry none:
   `opengeni_realtime_spoken_stop_checks_total`, `_check_seconds`,
   `_mutes_total` by what ended the mute (`button_quick` within five seconds is the

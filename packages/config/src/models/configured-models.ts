@@ -3,6 +3,7 @@ import { CODEX_MODEL_ID_PREFIX } from "@opengeni/codex/constants";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
 import { BEDROCK_MODEL_ID_PREFIX, bedrockModelsRevision } from "../bedrock";
 import { configuredModelPricingSchedules } from "../billing/pricing-schedules";
+import { defaultModelPricing } from "../billing/reviewed-pricing";
 import { splitCsv, uniqueValues } from "../settings/env-values";
 import { copyPlainData, memoizedSettingsJson } from "../settings/json-cache";
 import type { Settings } from "../settings/schema";
@@ -31,6 +32,7 @@ import { definitionVersionFor } from "./definition-versions";
 import {
   configuredGatewayCatalogModels,
   gatewayRequestPolicyForUpstreamModel,
+  isRemovedOpenRouterModelId,
 } from "./gateway-catalogs";
 import { applyLiveModelDefinition } from "./live-definitions";
 import { legacyModelCapabilities } from "./model-capabilities";
@@ -162,6 +164,7 @@ export function deriveConfiguredModels(settings: Settings): ConfiguredModel[] {
     // `bedrock/` ids belong to Bedrock (or a registry provider that lists
     // them); the built-in OpenAI provider never claims one.
     id.startsWith(BEDROCK_MODEL_ID_PREFIX) ||
+    isRemovedOpenRouterModelId(settings, id) ||
     registryAliases.has(id) ||
     (id.includes("/") && registryOwnedIds.has(id));
   const builtinProvider = providerById.get(builtinId);
@@ -373,6 +376,11 @@ export function resolveModelProvider(
   if (!provider) {
     return undefined;
   }
-  // The catalog is shared; the caller gets a model of its own.
-  return { provider, model: copyPlainData(model, new Map(), false) as ConfiguredModel };
+  // The catalog is shared; the caller gets a model of its own. Only a built-in
+  // price stays the same object: that is how `definitionPricing` tells it from
+  // an operator's equal price when an older definition is recomputed.
+  const shared = new Map<object, unknown>();
+  if (model.pricing && Object.values(defaultModelPricing).includes(model.pricing))
+    shared.set(model.pricing, model.pricing);
+  return { provider, model: copyPlainData(model, shared, false) as ConfiguredModel };
 }
