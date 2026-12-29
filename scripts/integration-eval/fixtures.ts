@@ -11,7 +11,7 @@
  *   VERIFY_POSTHOG_API_KEY, VERIFY_POSTHOG_PROJECT_ID
  *   VERIFY_CLOUDFLARE_API_TOKEN, VERIFY_CLOUDFLARE_ACCOUNT_ID
  *   VERIFY_SUPABASE_PROJECT_REF, VERIFY_SUPABASE_SERVICE_KEY
- *   VERIFY_SENTRY_DSN, VERIFY_SENTRY_TOKEN, VERIFY_SENTRY_ORG, VERIFY_SENTRY_PROJECT
+ *   VERIFY_SENTRY_DSN, VERIFY_SENTRY_TOKEN, VERIFY_SENTRY_ORG
  *
  * `VERIFY_<SERVICE>_API_URL` points a service somewhere else (another region,
  * or a local server in tests).
@@ -50,10 +50,34 @@ class ServiceFailure extends Error {
   constructor(
     readonly status: number,
     text: string,
+    /** An earlier attempt of this request may have taken effect. */
+    readonly afterUnknownSend: boolean,
   ) {
     super(text);
   }
+
+  /** The service refused the request, so it changed nothing. */
+  get refused(): boolean {
+    return !this.afterUnknownSend && this.status >= 400 && this.status < 500 && this.status !== 408;
+  }
 }
+
+/**
+ * How long something that began at `since` may still turn up: an object whose
+ * create got no answer, or a late charge. Null once that time is over; an
+ * unreadable time counts as now.
+ */
+export function doubtUntil(since: string | undefined): Date | null {
+  const grace = Number(process.env.OPENGENI_EVAL_GRACE_MS || 10 * 60_000);
+  const began = Date.parse(since ?? "");
+  const until =
+    (Number.isFinite(began) ? began : Date.now()) + (Number.isFinite(grace) ? grace : 10 * 60_000);
+  return until > Date.now() ? new Date(until) : null;
+}
+
+/** `HH:MM UTC`, rounded up to the next minute. */
+export const clock = (at: Date) =>
+  `${new Date(at.getTime() + 59_999).toISOString().slice(11, 16)} UTC`;
 
 /**
  * One service request. Everything but a create repeats safely, so those retry
@@ -66,6 +90,7 @@ async function request<T>(
   const { once, ...rest } = init;
   const what = `${rest.method ?? "GET"} ${url.host}${url.pathname}`;
   let last: unknown;
+  let unknownSend = false;
   for (let attempt = 0; attempt < (once ? 1 : 4); attempt += 1) {
     if (attempt > 0) await sleep(pollMs() * attempt);
     try {
@@ -79,10 +104,13 @@ async function request<T>(
       last = new ServiceFailure(
         response.status,
         `${what} -> ${response.status} ${raw.slice(0, 200)}`,
+        unknownSend,
       );
       if (response.status !== 429 && response.status < 500) break;
+      if (response.status >= 500) unknownSend = true;
     } catch (error) {
       last = new Error(`${what} failed: ${message(error)}`);
+      unknownSend = true;
     }
   }
   throw last;
@@ -129,7 +157,17 @@ function tagged(spec: Tagged): Fixture {
     setup: async (ctx) => {
       const before = await spec.find(ctx);
       if (before.length > 0) throw new Error(`${spec.what} ${before[0]!.label} already exists`);
-      if (spec.seed) ctx.save("seededId", await spec.seed(ctx));
+      if (!spec.seed) return;
+      ctx.save("seeding", new Date().toISOString());
+      let id: string;
+      try {
+        id = await spec.seed(ctx);
+      } catch (error) {
+        if (error instanceof ServiceFailure && error.refused) ctx.save("seeding", "");
+        throw error;
+      }
+      if (!id) throw new Error(`${spec.what} was created without an id`);
+      ctx.save("seededId", id);
     },
     verify: async (ctx) => {
       let found: Found[] = [];
@@ -158,6 +196,8 @@ function tagged(spec: Tagged): Fixture {
     },
     cleanup: async (ctx) => {
       const seeded = ctx.vars.seededId;
+      // Whether an object was made isn't known, so one empty look proves nothing.
+      const doubt = ctx.vars.writeUnknown || (seeded ? "" : ctx.vars.seeding);
       const removed = new Set<string>();
       try {
         if (seeded) {
@@ -169,13 +209,19 @@ function tagged(spec: Tagged): Fixture {
           if (attempt > 0) await sleep(pollMs() * attempt);
           left = await spec.find(ctx);
           const mine = left.filter((item) => item.own);
-          if (mine.length === 0) break;
+          if (mine.length === 0 && (!doubt || removed.size > 0 || left.length > 0)) break;
           for (const item of mine) {
             await spec.remove(item.id, ctx);
             removed.add(item.id);
           }
         }
         const did = removed.size > 0 ? `removed ${[...removed].join(", ")}` : "nothing to remove";
+        const until = doubt && removed.size === 0 && left.length === 0 ? doubtUntil(doubt) : null;
+        if (until)
+          return {
+            ok: false,
+            detail: `${spec.what} may still appear; run cleanup again after ${clock(until)}`,
+          };
         return left.length === 0
           ? { ok: true, detail: did }
           : {
@@ -431,7 +477,7 @@ async function findSentryIssue(ctx: FixtureContext): Promise<SentryIssue | null>
   const query = part(`halcyon_eval:${ctx.run}`);
   const issues = await sentry<SentryIssue[]>(
     ctx,
-    `/projects/${part(ctx.env.VERIFY_SENTRY_ORG)}/${part(ctx.env.VERIFY_SENTRY_PROJECT)}/issues/?query=${query}`,
+    `/organizations/${part(ctx.env.VERIFY_SENTRY_ORG)}/issues/?project=${part(ctx.vars.projectId)}&query=${query}`,
   );
   return issues.find((issue) => isSeeded(issue, ctx.run)) ?? null;
 }
@@ -449,10 +495,16 @@ async function awaitSentryIssue(
   return null;
 }
 
-async function sendSentryEvent(ctx: FixtureContext): Promise<void> {
-  const dsn = new URL(ctx.env.VERIFY_SENTRY_DSN!);
-  const project = dsn.pathname.replace(/^\/+|\/+$/g, "");
-  if (!dsn.username || !/^\d+$/.test(project)) throw new Error("VERIFY_SENTRY_DSN is not a DSN");
+type Dsn = { origin: string; key: string; project: string };
+
+function sentryDsn(env: PolicyEnv): Dsn {
+  const dsn = URL.canParse(env.VERIFY_SENTRY_DSN!) ? new URL(env.VERIFY_SENTRY_DSN!) : null;
+  const project = dsn?.pathname.replace(/^\/+|\/+$/g, "") ?? "";
+  if (!dsn?.username || !/^\d+$/.test(project)) throw new Error("VERIFY_SENTRY_DSN is not a DSN");
+  return { origin: `${dsn.protocol}//${dsn.host}`, key: dsn.username, project };
+}
+
+async function sendSentryEvent(ctx: FixtureContext, dsn: Dsn): Promise<void> {
   const eventId = randomBytes(16).toString("hex");
   const at = new Date().toISOString();
   const event = {
@@ -467,11 +519,11 @@ async function sendSentryEvent(ctx: FixtureContext): Promise<void> {
       values: [{ type: sentryErrorName(ctx.run), value: `Synthetic error of eval run ${ctx.run}` }],
     },
   };
-  await request(new URL(`${dsn.protocol}//${dsn.host}/api/${project}/envelope/`), {
+  await request(new URL(`${dsn.origin}/api/${dsn.project}/envelope/`), {
     method: "POST",
     headers: {
       "content-type": "application/x-sentry-envelope",
-      "x-sentry-auth": `Sentry sentry_version=7, sentry_client=halcyon-eval/1.0, sentry_key=${dsn.username}`,
+      "x-sentry-auth": `Sentry sentry_version=7, sentry_client=halcyon-eval/1.0, sentry_key=${dsn.key}`,
     },
     body: [{ event_id: eventId, sent_at: at }, { type: "event" }, event]
       .map((line) => `${JSON.stringify(line)}\n`)
@@ -480,11 +532,18 @@ async function sendSentryEvent(ctx: FixtureContext): Promise<void> {
 }
 
 const sentryIssue: Fixture = {
-  needs: ["VERIFY_SENTRY_DSN", "VERIFY_SENTRY_TOKEN", "VERIFY_SENTRY_ORG", "VERIFY_SENTRY_PROJECT"],
+  needs: ["VERIFY_SENTRY_DSN", "VERIFY_SENTRY_TOKEN", "VERIFY_SENTRY_ORG"],
   setup: async (ctx) => {
+    const dsn = sentryDsn(ctx.env);
+    ctx.save("projectId", dsn.project);
     if (await findSentryIssue(ctx)) throw new Error("the run's Sentry issue already exists");
-    ctx.save("eventSent", "yes");
-    await sendSentryEvent(ctx);
+    ctx.save("eventSent", new Date().toISOString());
+    try {
+      await sendSentryEvent(ctx, dsn);
+    } catch (error) {
+      if (error instanceof ServiceFailure && error.refused) ctx.save("eventSent", "");
+      throw error;
+    }
     const issue = await awaitSentryIssue(ctx, 20);
     if (!issue) throw new Error("the seeded Sentry event did not become an issue in time");
     ctx.save("issueId", String(issue.id));
@@ -510,11 +569,15 @@ const sentryIssue: Fixture = {
       let id = ctx.vars.issueId;
       if (!id && !ctx.vars.eventSent) return { ok: true, detail: "nothing to remove" };
       id ??= (await awaitSentryIssue(ctx, 5))?.id;
-      if (!id)
-        return {
-          ok: false,
-          detail: "an event was sent but its issue never appeared; check Sentry",
-        };
+      if (!id) {
+        const until = doubtUntil(ctx.vars.eventSent);
+        return until
+          ? {
+              ok: false,
+              detail: `the event's issue may still appear; run cleanup again after ${clock(until)}`,
+            }
+          : { ok: true, detail: "the event never became an issue" };
+      }
       const path = sentryIssuePath(ctx, id);
       const state = async (): Promise<SentryIssue | null> => {
         try {

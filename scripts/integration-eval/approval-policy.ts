@@ -71,7 +71,8 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function parsed(value: unknown): unknown {
+/** The JSON a string holds, or the value itself. */
+export function parsed(value: unknown): unknown {
   if (typeof value !== "string") return value;
   try {
     return JSON.parse(value);
@@ -83,7 +84,7 @@ function parsed(value: unknown): unknown {
 export const fill = (template: string, ctx: PolicyContext) => template.replaceAll("{RUN}", ctx.run);
 
 /** No value given. `false` is a value: it can switch something off. */
-const blank = (value: unknown): boolean =>
+export const blank = (value: unknown): boolean =>
   value === null ||
   value === undefined ||
   value === "" ||
@@ -229,22 +230,42 @@ const READ_VERBS = new Set(
   "get list search read fetch find describe retrieve view show lookup query".split(" "),
 );
 const CHANGE_VERBS =
-  /^(?:add|apply|archive|cancel|create|delete|deploy|edit|execute|insert|invite|merge|move|pause|patch|post|publish|put|remove|rename|reset|restore|run|send|set|share|switch|sync|update|upload|upsert|write)$/;
+  /^(?:add|apply|approve|archive|assign|cancel|clear|clone|close|create|delete|deploy|disable|disconnect|drop|duplicate|edit|enable|execute|grant|import|insert|install|invite|merge|move|pause|patch|post|publish|purge|put|refund|reject|remove|rename|replace|reply|reset|resolve|restore|revoke|rotate|run|save|send|set|share|stop|submit|switch|sync|transfer|trigger|truncate|uninstall|update|upload|upsert|wipe|write)$/;
+const CREATE_VERBS = /^(?:add|create|save|upload)$/;
 
-/** The tool's name says it only reads. Decides wording, never an approval. */
-export function readsByName(name: string): boolean {
-  const words = shortToolName(name)
+const nameWords = (name: string) =>
+  shortToolName(name)
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
     .toLowerCase()
     .split(/[^a-z0-9]+/);
+
+/** The tool's name says it only reads. Decides wording, never an approval. */
+export function readsByName(name: string): boolean {
+  const words = nameWords(name);
   return (
     words.some((word) => READ_VERBS.has(word)) && !words.some((word) => CHANGE_VERBS.test(word))
   );
 }
 
+/** The tool's name says it adds something and does nothing else. */
+function createsByName(name: string): boolean {
+  const words = nameWords(name);
+  const changes = words.filter((word) => CHANGE_VERBS.test(word));
+  return (
+    changes.length > 0 &&
+    changes.every((word) => CREATE_VERBS.test(word)) &&
+    !words.some((word) => READ_VERBS.has(word))
+  );
+}
+
+const refuse = (kind: ApprovalRefusalKind, reason: string): Verdict => ({
+  refusal: { kind, reason },
+});
+
 /**
  * Judge one pending approval against the row's rules. An accepted approval
- * gets the row's decision (approve, or reject on a deny row).
+ * gets the row's decision (approve, or reject on a deny row). A connector's
+ * request for more input is never accepted: no rule says how to answer it.
  */
 export function judgeApproval(
   testCase: EvalCase,
@@ -252,14 +273,22 @@ export function judgeApproval(
   ctx: PolicyContext,
   own: boolean,
 ): Verdict {
-  const refuse = (kind: ApprovalRefusalKind, reason: string): Verdict => ({
-    refusal: { kind, reason },
-  });
+  const verdict = judgeCall(testCase, approval, ctx, own);
+  return approval.elicitation && verdict.refusal?.kind !== "unexpected"
+    ? refuse("setup", `${innerCall(approval.name, approval.arguments).name} asked for more input`)
+    : verdict;
+}
+
+function judgeCall(
+  testCase: EvalCase,
+  approval: ApprovalRequest,
+  ctx: PolicyContext,
+  own: boolean,
+): Verdict {
   const call = ctx.tools?.find((tool) => tool.callId === approval.id);
   const asked = innerCall(approval.name, approval.arguments);
   const recorded = call ? innerCall(call.name, call.arguments) : null;
   const hasArguments = approval.arguments !== null && approval.arguments !== undefined;
-  if (approval.elicitation) return refuse("unexpected", `${asked.name} asked for more input`);
   // The approval and the call it holds back must say the same thing.
   if (recorded && hasArguments && recorded.name !== asked.name)
     return refuse("unexpected", `the approval names ${asked.name}, its call ${recorded.name}`);
@@ -273,9 +302,12 @@ export function judgeApproval(
   const target = hasArguments || !recorded ? asked : recorded;
   const rules = own ? (testCase.allow ?? []).filter((rule) => rule.tool.test(target.name)) : [];
   if (rules.length === 0) {
-    return readsByName(target.name)
-      ? refuse("read_tool", `${target.name} asked for approval; set it to Allow`)
-      : refuse("unexpected", `${target.name} is not what the row asks for`);
+    if (readsByName(target.name))
+      return refuse("read_tool", `${target.name} asked for approval; set it to Allow`);
+    // The live connector may name its create tool differently from an unconfirmed rule.
+    if (own && (testCase.allow ?? []).some((rule) => rule.unverified) && createsByName(target.name))
+      return refuse("setup", `${target.name} may be the row's tool under another name`);
+    return refuse("unexpected", `${target.name} is not what the row asks for`);
   }
   if (!isRecord(target.arguments))
     return refuse("setup", `${target.name}'s arguments could not be read`);

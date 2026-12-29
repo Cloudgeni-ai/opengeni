@@ -9,7 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync } fro
 import { join } from "node:path";
 import type { SessionEvent } from "./api";
 import { openTurns, type Settled } from "./drive";
-import type { Cleanup } from "./fixtures";
+import { clock, doubtUntil, type Cleanup } from "./fixtures";
 import type { Receipts, RunRecord } from "./types";
 
 export type Charge = NonNullable<RunRecord["charge"]>;
@@ -144,6 +144,66 @@ export function lockDirectory(outDir: string): () => void {
   };
 }
 
+const fields = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+
+/** The credits a recorded model response cost, or null when that can't be read. */
+function responseMicros(payload: Record<string, unknown>): number | null {
+  const settlement = fields(payload.settlement);
+  const charges = fields(settlement.charges);
+  const known = (value: unknown) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  if (settlement.version !== 1) return null;
+  // A customer's own key costs only the platform fee.
+  if (settlement.chargesOpenGeniCredits === false)
+    return charges.byokPlatformFeeMicros === undefined || charges.byokPlatformFeeMicros === null
+      ? 0
+      : known(charges.byokPlatformFeeMicros);
+  if (settlement.chargesOpenGeniCredits !== true) return null;
+  const model = known(charges.creditCostMicros);
+  const search = charges.hostedWebSearch ? known(fields(charges.hostedWebSearch).creditMicros) : 0;
+  return model === null || search === null ? null : model + search;
+}
+
+/**
+ * Model responses that arrived after their turn had ended (a stopped turn's
+ * last one, usually). They are charged, but the turn's own total misses them.
+ */
+function lateMicros(events: readonly SessionEvent[]): number | null {
+  const ends = lastEnds(events);
+  const key = (event: SessionEvent, payload: Record<string, unknown>) =>
+    `${event.turnId}:${String(payload.sourceKey)}`;
+  const counted = new Set(
+    events
+      .filter((event) => event.type === "agent.model.usage")
+      .map((event) => key(event, fields(event.payload))),
+  );
+  let total = 0;
+  for (const event of events) {
+    if (event.type !== "turn.event.rejected_late") continue;
+    const { rejectedType, rejectedPayload } = fields(event.payload);
+    if (rejectedType !== "agent.model.usage") continue;
+    if (event.sequence < (ends.get(event.turnId ?? "")?.sequence ?? 0)) continue;
+    const payload = fields(rejectedPayload);
+    if (typeof payload.sourceKey !== "string") return null;
+    if (counted.has(key(event, payload))) continue;
+    counted.add(key(event, payload));
+    const micros = responseMicros(payload);
+    if (micros === null) return null;
+    total += micros;
+  }
+  return total;
+}
+
+/** Each turn's latest end, which carries the total charged until then. */
+function lastEnds(events: readonly SessionEvent[]): Map<string, SessionEvent> {
+  const ends = new Map<string, SessionEvent>();
+  for (const event of events)
+    if (/^turn\.(completed|failed|cancelled|superseded)$/.test(event.type))
+      ends.set(event.turnId ?? "", event);
+  return ends;
+}
+
 /** What a chat was billed, or why that isn't known. An unknown charge is never taken as 0. */
 export function chargeOf(
   events: readonly SessionEvent[],
@@ -158,7 +218,25 @@ export function chargeOf(
   const open = openTurns(events).length;
   if (open > 0) return unknown(`${open} turn(s) never reported their end`);
   if (usage.unpricedTurns > 0) return unknown(`${usage.unpricedTurns} turn(s) have no price`);
-  return { micros: usage.costMicros ?? 0 };
+  for (const end of lastEnds(events).values()) {
+    const until = end.type === "turn.cancelled" ? doubtUntil(end.createdAt) : null;
+    if (until)
+      return unknown(
+        `a stopped turn may still be charged until ${clock(until)}; \`cleanup\` settles it after that`,
+      );
+  }
+  const late = lateMicros(events);
+  if (late === null) return unknown("a late model response has no readable price");
+  return { micros: (usage.costMicros ?? 0) + late };
+}
+
+/** The sum, or the first charge that isn't known. */
+export function totalCharge(charges: readonly Charge[]): Charge {
+  return (
+    charges.find((charge) => charge.micros === null) ?? {
+      micros: charges.reduce((sum, charge) => sum + charge.micros!, 0),
+    }
+  );
 }
 
 /** A record's charge, including records from before charges were recorded. */

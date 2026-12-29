@@ -187,6 +187,8 @@ export type ApprovalReceipt = {
   arguments?: unknown;
   /** The connector's server asked the person for input rather than for a tool call. */
   elicitation?: boolean;
+  /** Which of the call's requests for input this is; none for the call's own approval. */
+  round?: number;
 };
 
 /** "Account: <label> — <account> · Yours|Shared", as shown with an integration's tools. */
@@ -271,6 +273,8 @@ export type ApprovalRefusalKind = "setup" | "read_tool" | "unexpected";
 
 export type ApprovalAttempt = {
   approvalId: string;
+  /** The connector's request for more input this answered, if it was one. */
+  round?: number;
   /** The tool the approval was for. */
   tool?: string;
   key: "main" | "workspace";

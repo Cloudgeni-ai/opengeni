@@ -178,6 +178,13 @@ export function mcpServerName(output: string | null): string | null {
 }
 
 /**
+ * One question to the person. A connector that asks for more input while its
+ * approved call runs reuses the call's approval id with a round number.
+ */
+export const approvalKey = (approvalId: string, round?: number) =>
+  round === undefined ? approvalId : `${approvalId}#${round}`;
+
+/**
  * Rebuild tool calls, approvals, connect cards and the answer from a
  * session's forensic events. The events are the source of truth: grading
  * never trusts the answer text alone.
@@ -224,7 +231,9 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
         for (const raw of list) {
           const approval = record(raw);
           const approvalId = typeof approval.id === "string" ? approval.id : null;
-          if (!approvalId || approvalById.has(approvalId)) continue;
+          const asks = record(approval.elicitation);
+          const round = typeof asks.round === "number" ? asks.round : undefined;
+          if (!approvalId || approvalById.has(approvalKey(approvalId, round))) continue;
           const name = typeof approval.name === "string" ? approval.name : "tool";
           // Approvals carry the connector's display metadata; it names the
           // integration even when no matching tool call was recorded.
@@ -246,9 +255,10 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
             sequence: event.sequence,
             ...(shown === undefined ? {} : { arguments: parseJson(shown) }),
             ...(approval.elicitation ? { elicitation: true } : {}),
+            ...(round === undefined ? {} : { round }),
           };
           approvals.push(receipt);
-          approvalById.set(approvalId, receipt);
+          approvalById.set(approvalKey(approvalId, round), receipt);
         }
         break;
       }
@@ -256,7 +266,12 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
         const approvalId = typeof payload.approvalId === "string" ? payload.approvalId : null;
         const decision =
           payload.decision === "approve" || payload.decision === "reject" ? payload.decision : null;
-        const receipt = approvalId ? approvalById.get(approvalId) : undefined;
+        const round =
+          typeof payload.elicitationRound === "number" ? payload.elicitationRound : undefined;
+        const receipt = approvalId
+          ? (approvalById.get(approvalKey(approvalId, round)) ??
+            [...approvals].reverse().find((approval) => approval.approvalId === approvalId))
+          : undefined;
         if (receipt) receipt.decision = decision;
         break;
       }

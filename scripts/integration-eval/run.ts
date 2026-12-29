@@ -29,20 +29,26 @@
  * --budget-usd stops starting chats once the credits charged to every run in
  * DIR reach N, or once a charge isn't known. Chats already running finish, so
  * the total can pass N by what those (at most --concurrency) chats cost.
- * Models on a connected subscription or a customer key cost no credits, so it
- * does not limit them.
+ * Models on a connected subscription cost no credits and a customer's own key
+ * only the platform fee, so it does not limit what those providers charge.
  */
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { authFromEnv, OpengeniApi, sleep } from "./api";
 import { CASES, DEFAULT_SCOPE } from "./catalogue";
-import { countFlag, isSettled } from "./drive";
+import { countFlag } from "./drive";
 import { missingNeeds } from "./fixtures";
 import { INTEGRATIONS } from "./integrations";
 import { cleanupRun, NOT_STOPPED, runJob, unfinishedRuns, type Job } from "./job";
-import { Budget, chargeOf, lockDirectory, parseBudget, readLedger, readLines } from "./ledger";
+import { Budget, lockDirectory, parseBudget, readLedger, readLines } from "./ledger";
 import { gradeEvents, stalledOnCapacity, stoppedAtDeadline } from "./outcome";
-import { parseReceipts } from "./receipts";
 import type { EvalCase, RunRecord } from "./types";
 
 export { countFlag, errorCode } from "./drive";
@@ -50,18 +56,53 @@ export { gradeEvents, stalledOnCapacity, stoppedAtDeadline } from "./outcome";
 
 type Cell = Job["cell"];
 
+/** Each command's options. */
+const FLAGS: Record<string, readonly string[]> = {
+  list: ["cases", "include"],
+  models: ["cells"],
+  run: [
+    "out",
+    "cells",
+    "cases",
+    "repeats",
+    "concurrency",
+    "skip-integrations",
+    "include",
+    "integration-concurrency",
+    "rerun",
+    "failed-only",
+    "budget-usd",
+    "dry-run",
+  ],
+  cleanup: ["out"],
+  regrade: ["out"],
+  report: ["out"],
+};
+const SWITCHES: ReadonlySet<string> = new Set(["dry-run", "failed-only"]);
+
+/** Anything it can't read is an error: a misspelled limit must not start an unlimited run. */
 function args(argv: string[]): { command: string; flags: Map<string, string> } {
   const [command = "help", ...rest] = argv;
   const flags = new Map<string, string>();
+  const known = FLAGS[command];
+  if (!known) return { command: "help", flags };
   for (let index = 0; index < rest.length; index += 1) {
-    const key = rest[index]!;
-    if (!key.startsWith("--")) continue;
+    const token = rest[index]!;
+    const name = token.slice(2);
+    if (!token.startsWith("--"))
+      throw new Error(`"${token}" is not an option or an option's value`);
+    if (!known.includes(name))
+      throw new Error(`${command} has no option ${token} (write values as "--name value")`);
     const next = rest[index + 1];
-    if (next === undefined || next.startsWith("--")) flags.set(key.slice(2), "true");
-    else {
-      flags.set(key.slice(2), next);
-      index += 1;
+    if (SWITCHES.has(name)) {
+      const given = next === "true" || next === "false";
+      flags.set(name, given ? next : "true");
+      if (given) index += 1;
+      continue;
     }
+    if (next === undefined || next.startsWith("--")) throw new Error(`${token} needs a value`);
+    flags.set(name, next);
+    index += 1;
   }
   return { command, flags };
 }
@@ -73,6 +114,14 @@ function env(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`set ${name}`);
   return value;
+}
+
+/** The directory of an earlier run; a misspelled one must not look like a clean one. */
+function resultsDirectory(flags: Map<string, string>): string {
+  const outDir = flags.get("out") ?? env("OPENGENI_EVAL_OUT");
+  if (!["results.jsonl", "ledger.jsonl"].some((name) => existsSync(join(outDir, name))))
+    throw new Error(`${outDir} holds no eval runs`);
+  return outDir;
 }
 
 /**
@@ -248,17 +297,7 @@ async function workspaceApprovalKey(baseUrl: string): Promise<OpengeniApi | unde
   return apiKey ? new OpengeniApi(baseUrl, { apiKey }).init() : undefined;
 }
 
-const RUN_FLAGS = new Set(
-  "out cells cases repeats concurrency skip-integrations include integration-concurrency rerun failed-only budget-usd dry-run".split(
-    " ",
-  ),
-);
-
 async function runAll(flags: Map<string, string>) {
-  // A misspelled --budget-usd must not start an unlimited run.
-  const unknown = [...flags.keys()].filter((flag) => !RUN_FLAGS.has(flag));
-  if (unknown.length > 0)
-    throw new Error(`unknown option --${unknown.join(", --")} (write values as "--name value")`);
   const limit = parseBudget(flags.get("budget-usd"));
   const outDir =
     flags.get("out") ??
@@ -399,8 +438,15 @@ async function runLocked(flags: Map<string, string>, outDir: string, limit: numb
   // Checked before every start, with nothing awaited in between, so no worker
   // starts a chat after another has recorded the spend that ends the run.
   let stopped: string | null = null;
+  let interruptedAt: number | null = null;
   const interrupt = () => {
-    if (stopped === "interrupted") process.exit(130);
+    // One Ctrl-C can arrive twice: from the terminal and passed on by `bun run`.
+    if (interruptedAt !== null && Date.now() - interruptedAt < 1_000) return;
+    if (interruptedAt !== null) {
+      console.warn(`left the running chats; run \`cleanup --out ${outDir}\` to stop them`);
+      process.exit(130);
+    }
+    interruptedAt = Date.now();
     stopped = "interrupted";
     console.warn("stopping once the running chats finish; press Ctrl-C again to leave them");
   };
@@ -455,24 +501,28 @@ async function runLocked(flags: Map<string, string>, outDir: string, limit: numb
  * is unknown: stops the chat, removes the run's object and settles its cost.
  */
 async function cleanupAll(flags: Map<string, string>) {
-  const outDir = flags.get("out") ?? env("OPENGENI_EVAL_OUT");
+  const outDir = resultsDirectory(flags);
   const release = lockDirectory(outDir);
   try {
     const runs = unfinishedRuns(outDir);
     const api = await new OpengeniApi(env("OPENGENI_EVAL_API_URL"), authFromEnv()).init();
     let failed = 0;
+    let unpriced = 0;
     for (const run of runs) {
       const { ok, detail, charge } = await cleanupRun(api, outDir, run);
-      if (!ok) failed += 1;
+      if (charge.micros === null) unpriced += 1;
+      if (!ok || charge.micros === null) failed += 1;
       const cost =
         charge.micros === null
           ? `cost unknown: ${charge.reason}`
           : `cost $${(charge.micros / 1e6).toFixed(4)}`;
       console.log(
-        `${ok ? "OK" : "FAIL"} ${run.start.runId} ${run.start.caseId} ${detail} (${cost})`,
+        `${ok && charge.micros !== null ? "OK" : "FAIL"} ${run.start.runId} ${run.start.caseId} ${detail} (${cost})`,
       );
     }
     console.log(`${runs.length} runs to clean up; ${failed} still need attention`);
+    if (unpriced > 0)
+      console.log("if a cost stays unknown, use a new directory for runs with --budget-usd");
     writeReport(outDir);
     if (failed > 0) process.exitCode = 1;
   } finally {
@@ -487,7 +537,7 @@ async function cleanupAll(flags: Map<string, string>) {
  * earlier attempts, whose cost still counts.
  */
 async function regradeAll(flags: Map<string, string>) {
-  const outDir = flags.get("out") ?? env("OPENGENI_EVAL_OUT");
+  const outDir = resultsDirectory(flags);
   const release = lockDirectory(outDir);
   try {
     await regradeLocked(outDir);
@@ -541,17 +591,12 @@ async function regradeLocked(outDir: string) {
         complete,
         record.approvalAttempts ?? [],
       );
-      const settled = isSettled(await api.session(record.workspaceId, record.sessionId));
-      const charge = settled
-        ? chargeOf(events, parseReceipts(events).usage, "settled", complete)
-        : record.charge;
       if (graded.grade.pass !== record.grade.pass) changed += 1;
       updated.push(
         JSON.stringify({
           ...record,
           ...graded,
           error: graded.grade.pass ? null : record.error,
-          ...(charge ? { charge } : {}),
         }),
       );
     } catch (error) {
@@ -600,6 +645,16 @@ const csv = (value: unknown) => {
   const text = String(value ?? "");
   return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 };
+
+/** Blank when it isn't known: a partial sum is not the cost. */
+function costText(record: RunRecord, charge: RunRecord["charge"]): string {
+  const micros = charge
+    ? charge.micros
+    : record.usage.unpricedTurns > 0
+      ? null
+      : record.usage.costMicros;
+  return micros === null ? "" : (micros / 1e6).toFixed(4);
+}
 
 export function writeReport(outDir: string) {
   const records = latestRecords(readRecords(join(outDir, "results.jsonl")));
@@ -693,10 +748,7 @@ export function writeReport(outDir: string) {
     record.cards.join(" "),
     record.approvals.join(" "),
     Math.round(record.durationMs / 1000),
-    // A partial sum is not the cost: leave it blank when a turn had no price.
-    record.usage.costMicros === null || record.usage.unpricedTurns > 0
-      ? ""
-      : (record.usage.costMicros / 1e6).toFixed(4),
+    costText(record, ledger.get(record.runId)?.cleanup?.charge ?? record.charge),
     record.chatUrl ?? "",
     record.error ?? "",
     cleanupText(cleanupOf(record)),
@@ -783,7 +835,7 @@ async function main() {
   if (command === "run") return runAll(flags);
   if (command === "cleanup") return cleanupAll(flags);
   if (command === "regrade") return regradeAll(flags);
-  if (command === "report") return writeReport(flags.get("out") ?? env("OPENGENI_EVAL_OUT"));
+  if (command === "report") return writeReport(resultsDirectory(flags));
   console.log(readFileSync(new URL(import.meta.url), "utf8").split("*/")[0]);
 }
 

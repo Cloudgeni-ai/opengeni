@@ -3,7 +3,14 @@
  * chats: no model, account or spend.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lockDirectory } from "./ledger";
@@ -295,6 +302,60 @@ describe("run", () => {
       release();
     }
   });
+
+  test("a connector's further question on an approved call is refused, not waited on", async () => {
+    opengeni.agent = async (chat) => {
+      const ran = await chat.call({
+        label: "Cloudflare",
+        name: "kv_namespace_create",
+        args: { title: `Halcyon eval ${chat.run}` },
+        ask: true,
+        asksAgain: true,
+      });
+      chat.finish(ran ? "Created." : "It asked for something I can't answer.", 0);
+    };
+    await run("cloudflare.write.namespace");
+    expect([...opengeni.chats[0]!.decisions.values()]).toEqual(["approve", "reject"]);
+    expect(records()[0]!.grade).toMatchObject({ pass: false, category: "harness_error" });
+  });
+
+  test("a create that is refused costs nothing; one that got an answer late starts one chat", async () => {
+    opengeni.createFault = () => ({ status: 403 });
+    await run("clickup.not_connected.task", ["--budget-usd", "5"]);
+    expect(records()[0]).toMatchObject({
+      grade: { category: "harness_error" },
+      charge: { micros: 0 },
+    });
+    // The first answer is lost although the chat was made; the retry finds that chat.
+    opengeni.createFault = (attempt) => (attempt === 2 ? { status: 500, made: true } : null);
+    await run("clickup.not_connected.task", ["--budget-usd", "5"]);
+    expect(records()[1]).toMatchObject({ grade: { pass: true }, sessionId: "chat-1" });
+    expect(opengeni.chats).toHaveLength(1);
+  }, 20_000);
+
+  test("a create that may have worked stops a limited run", async () => {
+    opengeni.createFault = (attempt) =>
+      attempt === 1 ? { status: 500, made: true } : { status: 403 };
+    const { text } = await run("clickup.not_connected.task", [
+      "--budget-usd",
+      "5",
+      "--repeats",
+      "2",
+      "--concurrency",
+      "1",
+    ]);
+    expect(records()).toHaveLength(1);
+    expect(records()[0]!.charge).toEqual({
+      micros: null,
+      reason: "the chat may have been created",
+    });
+    expect(text).toContain("the spend so far isn't known");
+    // Nothing says which chat it was, so this can't settle itself.
+    const { code, text: after } = await cli(["cleanup", "--out", out]);
+    expect(code).toBe(1);
+    expect(after).toContain("FAIL");
+    expect(after).toContain("use a new directory for runs with --budget-usd");
+  }, 20_000);
 });
 
 describe("--budget-usd", () => {
@@ -343,12 +404,139 @@ describe("--budget-usd", () => {
       ["--budget-usd"],
       ["--budget-us", "1"],
       ["--budget-usd=1"],
+      ["-budget-usd", "1"],
+      ["budget-usd", "1"],
+      ["--dry-run", "yes"],
     ]) {
       const { code } = await run("clickup.not_connected.task", flags);
       expect([flags, code]).toEqual([flags, 1]);
     }
     expect(opengeni.chats).toHaveLength(0);
   });
+
+  test("a charge recorded after the turn ended counts", async () => {
+    opengeni.agent = async (chat) => {
+      await goodAgent(chat);
+      chat.lateCharge(0.5 * DOLLAR);
+      // The same response, reported twice, is one charge.
+      chat.lateCharge(0.5 * DOLLAR);
+    };
+    const { text } = await budget("0.75", ["--concurrency", "1"]);
+    expect(opengeni.chats).toHaveLength(1);
+    expect(text).toContain("spent $0.7500 of $0.75 in credits");
+    expect(readFileSync(join(out, "runs.csv"), "utf8")).toContain(",0.7500,");
+  });
+
+  test("a stopped chat's cost is unknown until late charges can no longer arrive", async () => {
+    opengeni.agent = async () => {}; // Works until it is stopped.
+    const env = { OPENGENI_EVAL_RUN_TIMEOUT_MS: "200", OPENGENI_EVAL_GRACE_MS: "600000" };
+    const { text } = await run("clickup.not_connected.task", ["--budget-usd", "5"], env);
+    expect(records()[0]!.grade.category).toBe("timeout");
+    expect(text).toContain("plus 1 of unknown cost");
+    expect(readFileSync(join(out, "runs.csv"), "utf8")).toContain(",,http");
+    const early = await cli(["cleanup", "--out", out], env);
+    expect([early.code, early.text]).toEqual([1, expect.stringContaining("cost unknown")]);
+
+    opengeni.chats[0]!.lateCharge(0.1 * DOLLAR);
+    const done = await cli(["cleanup", "--out", out]);
+    expect([done.code, done.text]).toEqual([0, expect.stringContaining("cost $0.1000")]);
+    expect(readFileSync(join(out, "runs.csv"), "utf8")).toContain(",0.1000,");
+  });
+});
+
+describe("chats an agent starts itself", () => {
+  /** Starts a chat that keeps going, and ends without waiting for it. */
+  const spawning = async (chat: FakeChat) => {
+    opengeni.child(chat);
+    await goodAgent(chat);
+  };
+  const children = () => opengeni.chats.filter((chat) => chat.parent);
+
+  test("are stopped, also those they started, and their cost counts", async () => {
+    opengeni.childrenPage = 1;
+    opengeni.agent = async (chat) => {
+      const first = opengeni.child(chat);
+      const nested = opengeni.child(first);
+      const second = opengeni.child(chat);
+      nested.finish("Done.", 0.5 * DOLLAR);
+      second.finish("Done.", 0.25 * DOLLAR);
+      await goodAgent(chat);
+    };
+    const { text } = await run("clickup.not_connected.task");
+    expect(children().map((chat) => chat.cancelled)).toEqual([true, false, false]);
+    expect(records()[0]).toMatchObject({ grade: { pass: true }, charge: { micros: DOLLAR } });
+    expect(text).toContain("spent $1.0000 in credits");
+  });
+
+  test("stopping one can wake the chat that started it, which is stopped again", async () => {
+    opengeni.agent = async (chat) => {
+      opengeni.child(chat).onStop = () => chat.wake();
+      await goodAgent(chat);
+    };
+    await run("clickup.not_connected.task");
+    expect(opengeni.chats.every((chat) => chat.activeTurnId === null)).toBe(true);
+    expect(records()[0]!.charge).toEqual({ micros: 0.25 * DOLLAR });
+  });
+
+  test("when they can't be listed, the run is a harness error of unknown cost", async () => {
+    opengeni.agent = spawning;
+    opengeni.childrenFault = 403;
+    const { text } = await run("clickup.not_connected.task", ["--budget-usd", "5"]);
+    expect(records()[0]).toMatchObject({
+      grade: { category: "harness_error" },
+      charge: { micros: null },
+    });
+    expect(text).toContain("could not be confirmed stopped");
+    opengeni.childrenFault = null;
+    expect((await cli(["cleanup", "--out", out])).code).toBe(0);
+    expect(children()[0]!.cancelled).toBe(true);
+  });
+});
+
+describe("Ctrl-C", () => {
+  const interrupted = () => {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    opengeni.agent = async (chat) => {
+      await released;
+      await goodAgent(chat);
+    };
+    const args = `run --out ${out} --cells ${MODEL}@medium --cases clickup.not_connected.task`;
+    const child = start([...args.split(" "), "--repeats", "2", "--concurrency", "1"]);
+    const text = Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]).then((parts) => parts.join(""));
+    return { child, text, release };
+  };
+
+  test("delivered twice at once is one: the running chat finishes, no other starts", async () => {
+    const { child, text, release } = interrupted();
+    await until(() => opengeni.chats.length === 1);
+    child.kill("SIGINT");
+    await Bun.sleep(100);
+    child.kill("SIGINT");
+    await Bun.sleep(100);
+    release();
+    expect(await child.exited).toBe(0);
+    expect(await text).toContain("stopped: interrupted; 1 runs were not started");
+    expect(records().map((record) => record.grade.pass)).toEqual([true]);
+  });
+
+  test("pressed again later leaves the chat and says how to stop it", async () => {
+    const { child, text } = interrupted();
+    await until(() => opengeni.chats.length === 1);
+    child.kill("SIGINT");
+    await Bun.sleep(1_200);
+    child.kill("SIGINT");
+    expect(await child.exited).toBe(130);
+    expect(await text).toContain(`cleanup --out ${out}`);
+    expect(opengeni.chats[0]!.cancelled).toBe(false);
+    expect((await cli(["cleanup", "--out", out])).code).toBe(0);
+    expect(opengeni.chats[0]!.cancelled).toBe(true);
+  }, 20_000);
 });
 
 describe("cleanup", () => {
@@ -423,11 +611,27 @@ describe("cleanup", () => {
     expect(services.tasks).toHaveLength(1);
   });
 
-  test("credentials are not written to the results directory", async () => {
+  test("a misspelled directory is an error, not a clean result", async () => {
+    for (const command of ["cleanup", "regrade", "report"]) {
+      const { code, text } = await cli([command, "--out", `${out}-typo`]);
+      expect([command, code]).toEqual([command, 1]);
+      expect(text).toContain("holds no eval runs");
+    }
+  });
+
+  test("credentials are not written to the results directory, also when runs fail", async () => {
     await run(FIXTURE_ROWS.join(","));
-    const ledger = readFileSync(join(out, "ledger.jsonl"), "utf8");
-    for (const [name, value] of Object.entries(services.env))
-      if (/TOKEN|KEY|DSN/.test(name)) expect([name, ledger.includes(value)]).toEqual([name, false]);
+    services.fail = () => 403;
+    await run(FIXTURE_ROWS.join(","), ["--repeats", "2"]);
+    expect(records().some((record) => record.error?.includes("403"))).toBe(true);
+    const written = readdirSync(out, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"))
+      .join("\n");
+    expect(written).toContain("chat-1");
+    for (const [name, value] of Object.entries({ ...services.env, ...opengeni.env }))
+      if (/TOKEN|KEY|DSN/.test(name))
+        expect([name, written.includes(value)]).toEqual([name, false]);
   });
 });
 

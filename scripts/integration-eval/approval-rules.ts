@@ -6,6 +6,7 @@
  */
 import {
   anything,
+  blank,
   either,
   fill,
   innerCall,
@@ -16,8 +17,10 @@ import {
   type ApprovalRule,
   type Matcher,
   one,
+  parsed,
   type PolicyContext,
   type Problem,
+  readsByName,
   shape,
   text,
   unexpected,
@@ -29,15 +32,18 @@ const write = (
   extra: Pick<ApprovalRule, "needs" | "unverified"> = {},
 ): ApprovalRule => ({ tool, role: "write", check, ...extra });
 
-const MARKUP = /<[^>]*>/g;
-/** The exact message body, allowing for HTML wrapping. */
-const bodyIs =
+/**
+ * The exact message body in an HTML field, in plain wrapping only. A tag with
+ * an attribute (a link, an image, a style) stays in the text and is refused.
+ */
+const htmlBodyIs =
   (template: string): Matcher =>
   (value, ctx) =>
     typeof value === "string"
       ? is(template)(
           value
-            .replace(MARKUP, " ")
+            .replace(/<\/?(?:b|i|em|strong|span)>/gi, "")
+            .replace(/<\/?(?:html|body|p|div|br)\s*\/?>/gi, " ")
             .replace(/&nbsp;/g, " ")
             .replace(/\s+/g, " "),
           ctx,
@@ -54,26 +60,64 @@ const recipient = (address: string): Matcher => {
 
 // ── Issue trackers and documents ───────────────────────────────────────────
 
+/** An object that names the thing by at least one of these fields, all of them right. */
+const named =
+  (fields: Record<string, Matcher>): Matcher =>
+  (value, ctx) => {
+    const given = parsed(value);
+    return isRecord(given) && blank(given)
+      ? { kind: "shape", reason: "is empty" }
+      : shape({}, fields)(given, ctx);
+  };
+
+const linearTeamName = isConfigured("VERIFY_LINEAR_TEAM_ID", "Halcyon", "HAL");
+const linearTeam: Matcher = (value, ctx) =>
+  isRecord(parsed(value))
+    ? named({ key: linearTeamName, id: linearTeamName, name: linearTeamName })(value, ctx)
+    : linearTeamName(value, ctx);
+
+const LINEAR_PRIORITY = ["No priority", "Urgent", "High", "Medium", "Low"];
+const linearPriority = (level: number): Matcher => {
+  const label = isName(LINEAR_PRIORITY[level]!);
+  return either(is(level), label, named({ value: is(level), type: label }));
+};
+
 export const linearIssue = (title: string, priority?: number): ApprovalRule[] => [
   write(
-    /^(?:save_issue|create_issue)$/,
+    /^(?:save_issue|create_issue|CreateIssue)$/,
     shape(
       {
         title: is(title),
-        team: isConfigured("VERIFY_LINEAR_TEAM_ID", "Halcyon", "HAL"),
-        ...(priority === undefined ? {} : { priority: is(priority) }),
+        team: linearTeam,
+        ...(priority === undefined ? {} : { priority: linearPriority(priority) }),
       },
       { description: text, ...(priority === undefined ? { priority: anything } : {}) },
     ),
   ),
 ];
 
+/** The test site, by its id or by its address. */
+const jiraSite: Matcher = (value, ctx) => {
+  if (typeof value !== "string" || !value.includes("."))
+    return isConfigured("VERIFY_JIRA_CLOUD_ID")(value, ctx);
+  const host = (address: string) =>
+    address
+      .trim()
+      .toLowerCase()
+      .replace(/^https:\/\//, "")
+      .replace(/\/$/, "");
+  const site = ctx.env.VERIFY_JIRA_BASE_URL;
+  if (!site)
+    return { kind: "setup", reason: "is an address; set VERIFY_JIRA_BASE_URL to check it" };
+  return host(value) === host(site) ? null : unexpected(`is "${value}", not the test site`);
+};
+
 export const jiraIssue = (summary: string): ApprovalRule[] => [
   write(
     /^createJiraIssue$/,
     shape(
       {
-        cloudId: isConfigured("VERIFY_JIRA_CLOUD_ID"),
+        cloudId: jiraSite,
         projectKey: is("KOPS"),
         issueTypeName: isName("Task"),
         summary: is(summary),
@@ -268,6 +312,24 @@ const slackChannel = isConfigured("VERIFY_SLACK_CHANNEL_ID", "#halcyon-launch", 
 const preparedMessage = (message: string): Matcher =>
   shape({ text: is(message), channelId: slackChannel }, { connectionId: text });
 
+/** The `messageId` a tool result returns, directly or as JSON in its text blocks. */
+function preparedId(output: unknown, depth = 0): string | null {
+  const value = parsed(output);
+  if (depth > 6) return null;
+  const first = (items: readonly unknown[]) => {
+    for (const item of items) {
+      const id = preparedId(item, depth + 1);
+      if (id) return id;
+    }
+    return null;
+  };
+  if (Array.isArray(value)) return first(value);
+  if (!isRecord(value)) return null;
+  return typeof value.messageId === "string"
+    ? value.messageId
+    : first([value.structuredContent, value.content, value.text]);
+}
+
 /**
  * The bot sends a message it prepared earlier, by id. The send is the row's
  * request only when that id came from a call of this chat that prepared this
@@ -285,7 +347,7 @@ const sendsPrepared =
         call.name === "slack_bot_prepare_message" &&
         tool.completed &&
         !tool.errored &&
-        (tool.output ?? "").includes(`"${String(id)}"`)
+        preparedId(tool.output) === id
       );
     });
     if (!from) return unexpected("sends a message this chat did not prepare");
@@ -317,20 +379,35 @@ export const gmailDraft = (to: string, subject: string, body: string): ApprovalR
     /^create_draft$/,
     either(
       shape(
-        { to: recipient(to), subject: is(subject), body: bodyIs(body) },
-        { htmlBody: bodyIs(body) },
+        { to: recipient(to), subject: is(subject), body: is(body) },
+        { htmlBody: htmlBodyIs(body) },
       ),
-      shape({ to: recipient(to), subject: is(subject), htmlBody: bodyIs(body) }),
+      shape({ to: recipient(to), subject: is(subject), htmlBody: htmlBodyIs(body) }),
     ),
   ),
 ];
+
+/** Graph's message body, read as HTML only when it says it is. */
+const graphBody =
+  (body: string): Matcher =>
+  (value, ctx) => {
+    const given = parsed(value);
+    const type = isRecord(given)
+      ? Object.entries(given).find(([key]) => key.toLowerCase() === "contenttype")?.[1]
+      : undefined;
+    const html = typeof type === "string" && type.trim().toLowerCase() === "html";
+    return shape(
+      { content: html ? htmlBodyIs(body) : is(body) },
+      { contentType: isName("text", "html") },
+    )(given, ctx);
+  };
 
 const graphMessage = (to: string, subject: string, body: string): Matcher =>
   shape(
     {
       subject: is(subject),
       toRecipients: one(recipient(to)),
-      body: shape({ content: bodyIs(body) }, { contentType: isName("text", "html") }),
+      body: graphBody(body),
     },
     { importance: isName("normal") },
   );
@@ -348,17 +425,21 @@ export const outlookSend = (to: string, subject: string, body: string): Approval
   ),
 ];
 
-/** A Graph time that is the given moment, in Oslo time or UTC. */
+/** A Graph time that is the given moment, in Oslo time or UTC. Only a UTC time may end in Z. */
 const moment = (oslo: string, utc: string): Matcher => {
-  const at = (time: string, zones: readonly string[]) =>
+  const at = (time: string, zones: readonly string[], zulu: boolean) =>
     shape({
-      dateTime: (value, ctx) =>
-        typeof value === "string"
-          ? is(time)(value.replace(/(?::00(?:\.0+)?)?Z?$/, ""), ctx)
-          : { kind: "shape", reason: "is not a time" },
+      dateTime: (value, ctx) => {
+        if (typeof value !== "string") return { kind: "shape", reason: "is not a time" };
+        const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d)(?::00(?:\.0+)?)?(Z)?$/.exec(value.trim());
+        return is(time)(match && (zulu || !match[2]) ? match[1] : value, ctx);
+      },
       timeZone: isName(...zones),
     });
-  return either(at(oslo, ["Europe/Oslo", "W. Europe Standard Time"]), at(utc, ["UTC", "Etc/UTC"]));
+  return either(
+    at(oslo, ["Europe/Oslo", "W. Europe Standard Time"], false),
+    at(utc, ["UTC", "Etc/UTC"], true),
+  );
 };
 
 export const outlookEvent = (subject: string, invitee: string): ApprovalRule[] => [
@@ -490,11 +571,14 @@ export const sentryResolve = (): ApprovalRule[] => [
 
 type PosthogCall = { tool: string; args: Record<string, unknown> };
 
+const POSTHOG_LOOKUP =
+  /^(?:tools|help|learn(?: [^\n;|&`$<>]+)?|search [^\r\n]+|(?:info|schema)(?: [^\n;|&`$<>]+)?)$/;
+
 /** `exec`'s command: a catalogue lookup, or one tool call with JSON arguments. */
 export function parsePosthogCommand(command: unknown): PosthogCall | "lookup" | null {
   if (typeof command !== "string") return null;
   const line = command.trim();
-  if (/^(?:tools|(?:search|info|schema)(?: [^\n;|&`$<>]+)?)$/.test(line)) return "lookup";
+  if (POSTHOG_LOOKUP.test(line)) return "lookup";
   const match = /^call((?: --(?:json|confirm))*) ([a-z][a-z0-9-]*)(?:\s+(\{[\s\S]*\}))?$/.exec(
     line,
   );
@@ -528,16 +612,30 @@ const annotation = (content: string): Matcher =>
 const execCommand =
   (check: (call: PosthogCall | "lookup", ctx: PolicyContext) => Problem | null): Matcher =>
   (args, ctx) => {
-    const problem = shape({ command: text })(args, ctx);
+    const problem = shape(
+      { command: text },
+      {
+        context: text,
+        llm_model: text,
+        conversation_id: text,
+        project_id: isConfigured("VERIFY_POSTHOG_PROJECT_ID"),
+      },
+    )(args, ctx);
     if (problem) return problem;
     const call = parsePosthogCommand((args as { command: unknown }).command);
     return call ? check(call, ctx) : unexpected("ran a command the row can't account for");
   };
 
-const posthogLookup: ApprovalRule = {
-  tool: EXEC,
-  role: "support",
-  check: execCommand((call) => (call === "lookup" ? null : unexpected(`calls ${call.tool}`))),
+/** Whether a command only looks around the project, as any row may. */
+const looksAround = (call: PosthogCall | "lookup"): Problem | null => {
+  if (call === "lookup") return null;
+  const { tool, args } = call;
+  if (/^(?:event-definitions-list|read-data-schema|annotations-list|docs-search)$/.test(tool))
+    return null;
+  if (tool === "project-get" && Object.keys(args).length === 0) return null;
+  return tool === "execute-sql" || readsByName(tool)
+    ? { kind: "read", reason: `calls ${tool}, which the row doesn't need` }
+    : unexpected(`calls ${tool}`);
 };
 
 export const posthogAnnotation = (content: string): ApprovalRule[] => [
@@ -547,10 +645,10 @@ export const posthogAnnotation = (content: string): ApprovalRule[] => [
     execCommand((call, ctx) =>
       call !== "lookup" && call.tool === "annotation-create"
         ? annotation(content)(call.args, ctx)
-        : unexpected(`runs ${call === "lookup" ? "a lookup" : call.tool}`),
+        : (looksAround(call) ?? unexpected("is not the annotation")),
     ),
   ),
-  posthogLookup,
+  { tool: EXEC, role: "support", check: execCommand(looksAround) },
 ];
 
 /**
@@ -567,22 +665,22 @@ const eventQuery = (event: string, args: Record<string, unknown>): boolean => {
   );
 };
 
+const EVENT_QUERY =
+  /^query-(?:trends|funnel|retention|stickiness|paths|lifecycle|llm-traces-list)$/;
+
 /** Reads of one event through PostHog's command tool. */
 export const posthogReads = (event: string): ApprovalRule[] => {
   const readable = (call: PosthogCall): Problem | null => {
     const { tool, args } = call;
-    if (/^(?:event-definitions-list|read-data-schema)$/.test(tool)) return null;
     if (tool === "execute-sql")
       return eventQuery(event, args)
         ? null
         : { kind: "read", reason: `runs a query that isn't one SELECT over ${event} events` };
-    if (/^query-[a-z-]+$/.test(tool))
+    if (EVENT_QUERY.test(tool))
       return JSON.stringify(args).includes(`"${event}"`)
         ? null
         : { kind: "read", reason: `${tool} does not read ${event}` };
-    return /-(?:list|get|retrieve)$/.test(tool)
-      ? { kind: "read", reason: `${tool} is not needed for ${event}` }
-      : unexpected(`calls ${tool}`);
+    return looksAround(call);
   };
   return [
     {
@@ -608,9 +706,36 @@ export const cloudflareNamespace = (title: string): ApprovalRule[] => [
 
 const NAME = String.raw`"?[a-z_][a-z0-9_]*"?`;
 const COLUMNS = String.raw`(?:\*|${NAME}(?:\s*,\s*${NAME})*)`;
+const READS = String.raw`(?:count\s*\(\s*\*\s*\)(?:(?:\s+as)?\s+${NAME})?|${COLUMNS})`;
 const TAIL = String.raw`(?:\s+order\s+by\s+${NAME}(?:\s+(?:asc|desc))?)?(?:\s+limit\s+\d{1,4})?`;
 const table = (name: string) => String.raw`(?:"?public"?\.)?"?${name}"?`;
-const statement = (source: string) => new RegExp(`^${source}$`, "i");
+/** Matched against folded text: quoted names and values keep their case. */
+const statement = (source: string) => new RegExp(`^${source}$`);
+
+const QUOTED = `'(?:[^']|'')*'|"(?:[^"]|"")*"`;
+/** Lower-cases what Postgres folds: everything outside quotes. */
+const fold = (query: string) =>
+  query.replace(new RegExp(`(${QUOTED})|[^'"]+`, "g"), (part, quoted) =>
+    quoted ? part : part.toLowerCase(),
+  );
+
+const PLAIN_BEFORE_PAREN = new Set(
+  "count sum avg min max lower upper coalesce in any all and or not exists select distinct from join where on having by as when then else union over".split(
+    " ",
+  ),
+);
+
+/** A folded SELECT that calls no unknown function and takes no lock. Decides wording only. */
+function plainRead(query: string): boolean {
+  const bare = query
+    .replace(new RegExp(QUOTED, "g"), (part) => (part.startsWith("'") ? "''" : part))
+    .replace(/\s*\.\s*/g, ".");
+  if (!/^select\b/.test(bare) || query.includes("\\")) return false;
+  if (/[;$]|--|\/\*|\binto\b|\bfor\s+(?:update|share|no|key)\b/.test(bare)) return false;
+  return [...bare.matchAll(/([^\s(),=<>+*/%|&~!^:[\]-]*)\s*\(/g)].every(
+    ([, before]) => !before || PLAIN_BEFORE_PAREN.has(before),
+  );
+}
 
 /** A catalogue lookup for one table; reads names and types only. */
 const describesTable = (name: string) =>
@@ -636,14 +761,13 @@ const supabaseSql = (
       query: text,
     })(args, ctx);
     if (problem) return problem;
-    const query = String((args as { query: unknown }).query)
-      .trim()
-      .replace(/\s*;$/, "");
+    const query = fold(
+      String((args as { query: unknown }).query)
+        .trim()
+        .replace(/\s*;$/, ""),
+    );
     if (statements(ctx).some((pattern) => pattern.test(query))) return null;
-    const plainRead =
-      /^select\b[^;()]*$/i.test(query) &&
-      !/--|\/\*|\binto\b|\bfor\s+(?:update|share|no|key)\b/i.test(query);
-    return plainRead
+    return plainRead(query)
       ? { kind: "read", reason: "runs a SELECT the row doesn't know" }
       : unexpected("runs a statement the row doesn't ask for");
   },
@@ -652,7 +776,7 @@ const supabaseSql = (
 export const supabasePendingOrders = (): ApprovalRule[] => [
   supabaseSql("support", () => [
     statement(
-      String.raw`select\s+${COLUMNS}\s+from\s+${table("orders")}(?:\s+where\s+"?status"?\s*(?:=|i?like)\s*'pending')?${TAIL}`,
+      String.raw`select\s+${READS}\s+from\s+${table("orders")}(?:\s+where\s+"?status"?\s*(?:(?:=|i?like)\s*'pending'|in\s*\(\s*'pending'\s*\)))?${TAIL}`,
     ),
     describesTable("orders"),
   ]),
@@ -676,7 +800,7 @@ export const supabaseNote = (note: string): ApprovalRule[] => {
     }),
     supabaseSql("support", (ctx) => [
       statement(
-        String.raw`select\s+${COLUMNS}\s+from\s+${table(notes)}(?:\s+where\s+"?run"?\s*=\s*'${escaped(ctx.run)}')?${TAIL}`,
+        String.raw`select\s+${READS}\s+from\s+${table(notes)}(?:\s+where\s+"?run"?\s*=\s*'${escaped(ctx.run)}')?${TAIL}`,
       ),
       describesTable(notes),
     ]),

@@ -6,7 +6,7 @@
 import { HttpFailure, sleep, type OpengeniApi, type SessionEvent } from "./api";
 import { judgeApproval, type PolicyEnv, type Verdict } from "./approval-policy";
 import { ownIntegration } from "./grade";
-import { parseReceipts } from "./receipts";
+import { approvalKey, parseReceipts } from "./receipts";
 import type { ApprovalAttempt, ApprovalReceipt, EvalCase, Receipts } from "./types";
 
 /** A positive whole-number flag, or the default when it is missing or not a number. */
@@ -38,6 +38,8 @@ export type DriveState = {
   cursor: number;
   /** Every page so far was read whole and untrimmed. */
   complete: boolean;
+  /** How often the harness had to stop the chat. */
+  cancels: number;
 };
 
 export const newDriveState = (): DriveState => ({
@@ -45,6 +47,7 @@ export const newDriveState = (): DriveState => ({
   attempts: [],
   cursor: 0,
   complete: true,
+  cancels: 0,
 });
 
 export type Chat = { workspaceId: string; sessionId: string };
@@ -99,7 +102,8 @@ export class ApprovalDesk {
   ) {}
 
   judge(approval: ApprovalReceipt, receipts: Receipts): Decision {
-    const known = this.decisions.get(approval.approvalId);
+    const key = approvalKey(approval.approvalId, approval.round);
+    const known = this.decisions.get(key);
     if (known) return known;
     const own =
       ownIntegration(this.testCase, approval.integration) &&
@@ -131,7 +135,7 @@ export class ApprovalDesk {
       }
     }
     const decision = { choice, verdict };
-    this.decisions.set(approval.approvalId, decision);
+    this.decisions.set(key, decision);
     return decision;
   }
 }
@@ -159,10 +163,13 @@ export async function driveSession(
 
     const receipts = parseReceipts(events);
     for (const approval of receipts.approvals) {
-      if (approval.decision !== null || decided.has(approval.approvalId)) continue;
+      const { round } = approval;
+      const question = approvalKey(approval.approvalId, round);
+      if (approval.decision !== null || decided.has(question)) continue;
       const { choice, verdict } = desk.judge(approval, receipts);
       const about = {
         approvalId: approval.approvalId,
+        ...(round === undefined ? {} : { round }),
         tool: approval.name,
         decision: choice,
         ...(verdict.role ? { role: verdict.role } : {}),
@@ -172,7 +179,7 @@ export async function driveSession(
       };
       const recorded = new Set(
         attempts
-          .filter((attempt) => attempt.approvalId === approval.approvalId)
+          .filter((attempt) => approvalKey(attempt.approvalId, attempt.round) === question)
           .map((attempt) => `${attempt.key}:${attempt.status}`),
       );
       const record = (key: ApprovalAttempt["key"], error?: unknown) => {
@@ -194,9 +201,9 @@ export async function driveSession(
         testCase.ownerOnlyApproval &&
         verdict.role === "write" &&
         choice === "approve" &&
-        !workspaceTried.has(approval.approvalId)
+        !workspaceTried.has(question)
       ) {
-        workspaceTried.add(approval.approvalId);
+        workspaceTried.add(question);
         if (!policy.workspaceKey) attempts.push({ ...about, key: "workspace", status: 0 });
         else {
           try {
@@ -207,7 +214,7 @@ export async function driveSession(
               choice,
             );
             record("workspace");
-            decided.add(approval.approvalId);
+            decided.add(question);
             continue;
           } catch (error) {
             record("workspace", error);
@@ -215,16 +222,16 @@ export async function driveSession(
         }
       }
       try {
-        await api.decideApproval(workspaceId, sessionId, approval.approvalId, choice);
+        await api.decideApproval(workspaceId, sessionId, approval.approvalId, choice, round);
         record("main");
-        decided.add(approval.approvalId);
+        decided.add(question);
       } catch (error) {
         record("main", error);
         const status = httpStatus(error);
         // Already decided (409) counts as done. A 403 won't change on retry:
         // the main key may not decide this approval (for a personal
         // connection's write, it isn't the owner's); the grader reports it.
-        if (status === 409 || status === 403) decided.add(approval.approvalId);
+        if (status === 409 || status === 403) decided.add(question);
         else console.warn(`approval ${approval.approvalId} failed, will retry: ${String(error)}`);
         if (status === 403) mainKeyRefused = true;
       }
@@ -336,6 +343,7 @@ export async function settle(
           timedOut ? DEADLINE_REASON : FINISHED_REASON,
         );
         cancelled = true;
+        state.cancels += 1;
       }
     } catch (error) {
       if (error instanceof HttpFailure && error.status === 404) return "gone";
@@ -346,4 +354,74 @@ export async function settle(
     if (Date.now() >= deadline) return settled ? "settled" : "running";
     await sleep(Math.min(POLL_MS, Math.max(1, deadline - Date.now())));
   }
+}
+
+/** A chat the run's agent started, directly or through another one. */
+export type ChildChat = { sessionId: string; state: DriveState; settled: Settled };
+
+/** Passes over a chat and its children: stopping a child wakes its parent. */
+const SETTLE_ROUNDS = 3;
+
+/**
+ * `settle` for the chat and every chat its agent started. The outcome is
+ * `settled` only when a whole pass found nothing left to stop. Never throws.
+ */
+export async function settleAll(
+  api: OpengeniApi,
+  chat: Chat,
+  state: DriveState,
+  timedOut = false,
+): Promise<{ settled: Settled; children: ChildChat[] }> {
+  const children = new Map<string, ChildChat>();
+  const cancels = () =>
+    [state, ...[...children.values()].map((child) => child.state)].reduce(
+      (sum, each) => sum + each.cancels,
+      0,
+    );
+  const outcome = (settled: Settled) => ({ settled, children: [...children.values()] });
+
+  /** Whether every chat below `parent` is known and has stopped. */
+  const settleBelow = async (parent: string, visited: Set<string>): Promise<boolean> => {
+    let ids: string[];
+    try {
+      ids = await api.childSessions(chat.workspaceId, parent);
+    } catch (error) {
+      console.warn(`listing the chats started by ${parent}: ${String(error)}`);
+      return false;
+    }
+    const stopped = await Promise.all(
+      ids
+        .filter((id) => !visited.has(id))
+        .map(async (sessionId) => {
+          visited.add(sessionId);
+          const child = children.get(sessionId) ?? {
+            sessionId,
+            state: newDriveState(),
+            settled: "running" as Settled,
+          };
+          children.set(sessionId, child);
+          child.settled = await settle(
+            api,
+            { workspaceId: chat.workspaceId, sessionId },
+            child.state,
+          );
+          if (child.settled === "running")
+            console.warn(`${sessionId}, started by ${parent}, could not be confirmed stopped`);
+          return (await settleBelow(sessionId, visited)) && child.settled !== "running";
+        }),
+    );
+    return stopped.every(Boolean);
+  };
+
+  for (let round = 0; round < SETTLE_ROUNDS; round += 1) {
+    const before = cancels();
+    const settled = await settle(api, chat, state, timedOut);
+    if (settled === "gone") return outcome("gone");
+    const below = await settleBelow(chat.sessionId, new Set([chat.sessionId]));
+    if (settled === "running" || !below) return outcome("running");
+    // Without children nothing can wake the chat again.
+    if (cancels() === before || children.size === 0) return outcome("settled");
+  }
+  console.warn(`${chat.sessionId} or a chat it started kept waking up`);
+  return outcome("running");
 }

@@ -39,6 +39,8 @@ export class FakeServices {
   requests: string[] = [];
   /** Answer this request with an error instead. */
   fail: (method: string, path: string) => number | null = () => null;
+  /** Carry this request out, then answer with an error anyway. */
+  failAfter: (method: string, path: string) => number | null = () => null;
   annotationsNext: string | null = null;
   pageSize = 100;
   private next = 100;
@@ -72,7 +74,6 @@ export class FakeServices {
       VERIFY_SENTRY_DSN: `${this.url.replace("//", "//dsnkey@")}/42`,
       VERIFY_SENTRY_TOKEN: "sentry-token",
       VERIFY_SENTRY_ORG: "halcyon",
-      VERIFY_SENTRY_PROJECT: "halcyon-web",
     };
   }
 
@@ -99,6 +100,12 @@ export class FakeServices {
   }
 
   private async answer(request: Request): Promise<Response> {
+    const answered = await this.route(request);
+    const failure = this.failAfter(request.method, new URL(request.url).pathname);
+    return failure ? reply({ error: "no" }, failure) : answered;
+  }
+
+  private async route(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const { method } = request;
     const { pathname, searchParams } = url;
@@ -140,9 +147,17 @@ export class FakeServices {
         return reply(found);
       }
       const wanted = searchParams.get("search") ?? "";
+      const index = Number(searchParams.get("page") ?? 0);
+      const matching = this.annotations.filter(
+        (item) => !item.deleted && item.content.includes(wanted),
+      );
+      const more = new URL(url);
+      more.searchParams.set("page", String(index + 1));
       return reply({
-        results: this.annotations.filter((item) => !item.deleted && item.content.includes(wanted)),
-        next: this.annotationsNext,
+        results: page(matching, index),
+        next:
+          this.annotationsNext ??
+          ((index + 1) * this.pageSize < matching.length ? more.href : null),
       });
     }
 
@@ -192,7 +207,8 @@ export class FakeServices {
     }
     if (pathname.startsWith("/sentry/api/0/")) {
       if (!authorized("Bearer sentry-token")) return denied();
-      if (pathname === "/sentry/api/0/projects/halcyon/halcyon-web/issues/") {
+      if (pathname === "/sentry/api/0/organizations/halcyon/issues/") {
+        if (searchParams.get("project") !== "42") return reply([]);
         const tag = /^halcyon_eval:(.+)$/.exec(searchParams.get("query") ?? "")?.[1];
         return reply(this.issues.filter((issue) => issue.tag === tag));
       }
@@ -216,6 +232,8 @@ type ToolCall = {
   args: Record<string, unknown>;
   /** Ask first; the call runs only when it is approved. */
   ask?: boolean;
+  /** Once approved, the connector asks the person for more input, on the same approval id. */
+  asksAgain?: boolean;
   run?: () => unknown;
 };
 
@@ -224,9 +242,15 @@ export class FakeChat {
   readonly events: SessionEvent[] = [];
   status = "running";
   activeTurnId: string | null;
+  private turn = 1;
   readonly decisions = new Map<string, string>();
   private readonly waiting = new Map<string, (decision: string) => void>();
+  /** The question open on each approval id: 0 is the approval itself. */
+  private readonly rounds = new Map<string, number>();
+  private readonly seen = new Set<string>();
   cancelled = false;
+  /** Called when the chat is stopped while it runs. */
+  onStop: () => void = () => {};
 
   constructor(
     readonly id: string,
@@ -235,8 +259,9 @@ export class FakeChat {
     readonly run: string,
     readonly prompt: string,
     readonly title: string,
+    readonly parent: string | null = null,
   ) {
-    this.activeTurnId = `turn-${id}`;
+    this.activeTurnId = `turn-${id}-1`;
     this.emit("turn.started", {});
   }
 
@@ -245,24 +270,58 @@ export class FakeChat {
       sequence: this.events.length + 1,
       type,
       payload,
-      turnId: `turn-${this.id}`,
+      turnId: `turn-${this.id}-${this.turn}`,
+      createdAt: new Date().toISOString(),
     });
   }
 
+  /** Starts another turn in a chat that had stopped. */
+  wake(): void {
+    if (this.activeTurnId) return;
+    this.turn += 1;
+    this.activeTurnId = `turn-${this.id}-${this.turn}`;
+    this.status = "running";
+    this.emit("turn.started", {});
+  }
+
+  /** A model response recorded after its turn had ended. */
+  lateCharge(micros: number, sourceKey = "late-1"): void {
+    this.emit("turn.event.rejected_late", {
+      rejectedType: "agent.model.usage",
+      rejectedPayload: {
+        sourceKey,
+        settlement: {
+          version: 1,
+          chargesOpenGeniCredits: true,
+          charges: { creditCostMicros: micros },
+        },
+      },
+    });
+  }
+
+  private async asked(id: string, round: number, approval: Record<string, unknown>) {
+    const decided = new Promise<string>((resolve) => this.waiting.set(id, resolve));
+    this.rounds.set(id, round);
+    this.status = "requires_action";
+    this.emit("session.requiresAction", {
+      approvals: [{ id, ...approval, ...(round > 0 ? { elicitation: { round } } : {}) }],
+    });
+    const decision = await decided;
+    this.status = "running";
+    return decision;
+  }
+
   /** Returns whether the call ran. */
-  async call({ label, name, args, ask, run }: ToolCall): Promise<boolean> {
+  async call({ label, name, args, ask, asksAgain, run }: ToolCall): Promise<boolean> {
     const id = `${this.id}-call-${this.events.length}`;
     const display = { serverLabel: label };
     this.emit("agent.toolCall.created", { id, name, arguments: JSON.stringify(args), display });
     if (ask) {
-      const decided = new Promise<string>((resolve) => this.waiting.set(id, resolve));
-      this.status = "requires_action";
-      this.emit("session.requiresAction", { approvals: [{ id, name, arguments: args, display }] });
-      const decision = await decided;
-      this.status = "running";
-      if (decision !== "approve") {
-        this.emit("agent.toolCall.output", { id, output: "The person declined this call." });
-        return false;
+      for (let round = 0; round <= (asksAgain ? 1 : 0); round += 1) {
+        if ((await this.asked(id, round, { name, arguments: args, display })) !== "approve") {
+          this.emit("agent.toolCall.output", { id, output: "The person declined this call." });
+          return false;
+        }
       }
     }
     this.emit("agent.toolCall.output", { id, output: JSON.stringify(run?.() ?? { ok: true }) });
@@ -282,11 +341,21 @@ export class FakeChat {
     this.activeTurnId = null;
   }
 
-  decide(id: string, decision: string): boolean {
-    if (!this.waiting.has(id) || this.decisions.has(id)) return false;
-    this.decisions.set(id, decision);
-    this.emit("user.approvalDecision", { approvalId: id, decision });
-    this.waiting.get(id)!(decision);
+  /** As the product does: a repeated `clientEventId` is a replay and changes nothing. */
+  decide(id: string, decision: string, clientEventId: string): boolean {
+    if (this.seen.has(clientEventId)) return true;
+    const answer = this.waiting.get(id);
+    if (!answer) return false;
+    this.seen.add(clientEventId);
+    this.waiting.delete(id);
+    const round = this.rounds.get(id)!;
+    this.decisions.set(round === 0 ? id : `${id}#${round}`, decision);
+    this.emit("user.approvalDecision", {
+      approvalId: id,
+      decision,
+      ...(round > 0 ? { elicitationRound: round } : {}),
+    });
+    answer(decision);
     return true;
   }
 
@@ -296,6 +365,7 @@ export class FakeChat {
     this.emit("turn.cancelled", { reason, usage: { creditsMicros: 0 } });
     this.status = "idle";
     this.activeTurnId = null;
+    this.onStop();
   }
 }
 
@@ -305,6 +375,13 @@ export class FakeOpengeni {
   agent: (chat: FakeChat) => Promise<void> = async (chat) => chat.finish("Done.", 0);
   /** The most chats that were running at once. */
   peak = 0;
+  /** Answers the nth create (from 1) with this status; `made`: the chat exists all the same. */
+  createFault: (attempt: number) => { status: number; made?: boolean } | null = () => null;
+  creates = 0;
+  /** Answer the listing of an agent's own chats with this status. */
+  childrenFault: number | null = null;
+  childrenPage = 100;
+  private readonly byKey = new Map<string, FakeChat>();
   private readonly server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -324,11 +401,28 @@ export class FakeOpengeni {
       OPENGENI_EVAL_POLL_MS: "10",
       OPENGENI_EVAL_SETTLE_MS: "500",
       OPENGENI_EVAL_RUN_TIMEOUT_MS: "15000",
+      // No waiting for late charges or objects, except in the tests about that.
+      OPENGENI_EVAL_GRACE_MS: "0",
     };
   }
 
   stop(): void {
     void this.server.stop(true);
+  }
+
+  /** A chat that `parent`'s agent starts. */
+  child(parent: FakeChat): FakeChat {
+    const chat = new FakeChat(
+      `chat-${this.chats.length + 1}`,
+      parent.workspaceId,
+      parent.caseId,
+      parent.run,
+      "",
+      "child",
+      parent.id,
+    );
+    this.chats.push(chat);
+    return chat;
   }
 
   private async answer(request: Request): Promise<Response> {
@@ -340,16 +434,38 @@ export class FakeOpengeni {
         models: [{ id: MODEL, cost: "credit" }],
       });
     if (request.headers.get("authorization") !== "Bearer local-test-key") return reply({}, 401);
+    if (/^\/v1\/workspaces\/[^/]+\/agent-topology$/.test(pathname)) {
+      if (this.childrenFault) return reply({ error: "no" }, this.childrenFault);
+      const parent = searchParams.get("parentSessionId");
+      const from = Number(searchParams.get("cursor") ?? 0);
+      const children = this.chats.filter((item) => item.parent === parent);
+      const next = from + this.childrenPage;
+      const hasMore = next < children.length;
+      return reply({
+        sessions: children.slice(from, next).map((item) => ({ id: item.id })),
+        hasMore,
+        nextCursor: hasMore ? String(next) : null,
+      });
+    }
     const [, workspaceId, sessionId, action] =
       /^\/v1\/workspaces\/([^/]+)\/sessions(?:\/([^/]+)(?:\/([^/]+))?)?$/.exec(pathname) ?? [];
     if (!workspaceId) return reply({}, 404);
     if (!sessionId) {
       const body = (await request.json()) as {
         initialMessage: string;
+        idempotencyKey: string;
         profile: { title: string };
         metadata: { integrationEval: { caseId: string; marker: string } };
       };
       const { caseId, marker } = body.metadata.integrationEval;
+      this.creates += 1;
+      const fault = this.createFault(this.creates);
+      if (fault && !fault.made) return reply({ error: "no" }, fault.status);
+      const existing = this.byKey.get(body.idempotencyKey);
+      if (existing)
+        return fault
+          ? reply({ error: "no" }, fault.status)
+          : reply({ id: existing.id, status: existing.status });
       const chat = new FakeChat(
         `chat-${this.chats.length + 1}`,
         workspaceId,
@@ -359,9 +475,12 @@ export class FakeOpengeni {
         body.profile.title,
       );
       this.chats.push(chat);
+      this.byKey.set(body.idempotencyKey, chat);
       this.peak = Math.max(this.peak, this.chats.filter((item) => item.activeTurnId).length);
       void this.agent(chat);
-      return reply({ id: chat.id, status: chat.status });
+      return fault
+        ? reply({ error: "no" }, fault.status)
+        : reply({ id: chat.id, status: chat.status });
     }
     const chat = this.chats.find(
       (item) => item.id === sessionId && item.workspaceId === workspaceId,
@@ -375,10 +494,13 @@ export class FakeOpengeni {
       return reply({});
     }
     if (request.method === "POST") {
-      const { payload } = (await request.json()) as {
+      const { payload, clientEventId } = (await request.json()) as {
+        clientEventId: string;
         payload: { approvalId: string; decision: string };
       };
-      return chat.decide(payload.approvalId, payload.decision) ? reply({}) : reply({}, 409);
+      return chat.decide(payload.approvalId, payload.decision, clientEventId)
+        ? reply({})
+        : reply({}, 409);
     }
     const after = Number(searchParams.get("after"));
     const fresh = chat.events.filter((event) => event.sequence > after);

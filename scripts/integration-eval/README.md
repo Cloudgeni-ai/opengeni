@@ -32,9 +32,11 @@ tool with another target or extra changes, and a second write after the first
 was approved.
 
 Asking for something the row didn't request fails the row as
-`approval_problem`. When the harness is what falls short (a read that needs
-approval, a setting it lacks, or arguments in a form its rules don't know),
-the approval is still refused but the row is a `harness_error`.
+`approval_problem`. When the harness is what falls short, the approval is
+still refused but the row is a `harness_error`: a read that needs approval, a
+setting it lacks, a connector that asks for more input, or, only for the
+unconfirmed writes under [Not covered](#not-covered), an unknown tool name or
+argument form.
 
 ## Setup
 
@@ -92,13 +94,18 @@ missing.
 | PostHog write | `VERIFY_POSTHOG_API_KEY`, `VERIFY_POSTHOG_PROJECT_ID` |
 | Cloudflare write | `VERIFY_CLOUDFLARE_API_TOKEN` (edit Workers KV), `VERIFY_CLOUDFLARE_ACCOUNT_ID` |
 | Supabase read and write | `VERIFY_SUPABASE_PROJECT_REF`; the write also `VERIFY_SUPABASE_SERVICE_KEY` |
-| Sentry write | `VERIFY_SENTRY_DSN`, `VERIFY_SENTRY_TOKEN` (scope `event:admin`), `VERIFY_SENTRY_ORG`, `VERIFY_SENTRY_PROJECT` |
+| Sentry write | `VERIFY_SENTRY_DSN`, `VERIFY_SENTRY_TOKEN` (scope `event:admin`), `VERIFY_SENTRY_ORG` |
 
 `VERIFY_LINEAR_TEAM_ID`, `VERIFY_SLACK_CHANNEL_ID`,
 `VERIFY_BUSINESS_CENTRAL_COMPANY` and `VERIFY_CLICKUP_WORKSPACE_ID` are needed
-only when the agent names those targets by id. `VERIFY_<SERVICE>_API_URL`
+only when the agent names those targets by id, `VERIFY_POSTHOG_PROJECT_ID` in
+read rows only when it names a project, and `VERIFY_JIRA_BASE_URL` when it
+gives the Jira site as an address. `VERIFY_<SERVICE>_API_URL`
 points ClickUp, PostHog, Cloudflare, Supabase or Sentry at another host, such
 as PostHog's EU region.
+
+Cloudflare's create tool takes only a title, so the connection's active
+account must be the test account; the check afterwards reads that account.
 
 Production testing runs in the shared "Opengeni Integration Tests" org:
 "All integrations" (`16b48a95-…`, every integration connected with test
@@ -149,6 +156,8 @@ The other services' objects stay; clean those up now and then.
   Outlook contact, OneDrive and SharePoint writes are not confirmed against
   the live tools. If one differs, its row is a `harness_error` that quotes the
   difference; correct its rule in `approval-rules.ts`.
+- Whether Jira's `cloudId` arrives as an id or a site address is not
+  confirmed; the rule accepts either when it is the test site.
 
 ## Running
 
@@ -185,25 +194,32 @@ Wilson 95% interval). Each run's parsed receipts are kept in `DIR/receipts/`.
 ### Limiting spend
 
 `--budget-usd N` starts no more chats once the runs in `DIR`, earlier ones
-included, have been charged N dollars of Opengeni credits. Chats already
-running finish, so the total can pass N by what those chats still cost: at
-most `--concurrency` chats, with no limit on each. A chat whose cost isn't
-known also stops the run. Models on a connected subscription or a customer's
-own key cost no credits, so the limit doesn't stop them, and chats an agent
-starts itself aren't counted.
+included, have been charged N dollars of Opengeni credits. The total can pass
+N by what the running chats still cost (at most `--concurrency`, with no
+limit on each), what chats they started cost, and charges that arrive late.
+Chats an agent starts are stopped with its run and counted.
+
+A chat whose cost isn't known also stops the run. That includes a chat
+stopped mid-turn, such as a timeout, until 10 minutes have passed: run
+`cleanup` then, and the same command again. If the cost stays unknown, use a
+new directory. Models on a connected subscription cost no credits, and those
+on a customer's own key only the platform fee, so the limit doesn't cap what
+those providers charge.
 
 ### After an interruption
 
-Ctrl-C starts no more chats and waits for the running ones; a second Ctrl-C
-leaves them. `DIR/ledger.jsonl` records each run before its chat and object
-exist, so after a crash or a failed cleanup this stops the chat, removes the
-object and settles the cost:
+Ctrl-C starts no more chats and waits for the running ones; another one more
+than a second later leaves them. `DIR/ledger.jsonl` records each run before
+its chat and object exist, so after a crash or a failed cleanup this stops
+the chat, removes the object and settles the cost:
 
 ```sh
 bun run eval:integrations cleanup --out results/grid
 ```
 
-It exits with 1 while anything still needs attention. If the harness was cut
+It exits with 1 while anything still needs attention, including an object
+that may still appear because its creation was cut off; it says when to run
+`cleanup` again. If the harness was cut
 off while creating a chat, it can't tell whether the chat exists: look for one
 with the run's id in its title, and use a new directory for further limited
 runs.

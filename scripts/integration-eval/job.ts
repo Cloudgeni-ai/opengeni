@@ -5,7 +5,14 @@
  */
 import { randomBytes } from "node:crypto";
 import { HttpFailure, type OpengeniApi } from "./api";
-import { driveSession, newDriveState, settle, type Settled } from "./drive";
+import {
+  driveSession,
+  newDriveState,
+  settleAll,
+  type Chat,
+  type DriveState,
+  type Settled,
+} from "./drive";
 import {
   fixtureOf,
   missingNeeds,
@@ -14,7 +21,15 @@ import {
   type FixtureContext,
 } from "./fixtures";
 import type { Verification } from "./grade";
-import { append, chargeOf, readLedger, readLines, type Charge, type LedgerRun } from "./ledger";
+import {
+  append,
+  chargeOf,
+  readLedger,
+  readLines,
+  totalCharge,
+  type Charge,
+  type LedgerRun,
+} from "./ledger";
 import { parseReceipts } from "./receipts";
 import type { EvalCase, RunRecord } from "./types";
 import { verify } from "./verify";
@@ -74,9 +89,37 @@ function definitelyRefused(error: unknown): boolean {
     !error.afterUnknownSend &&
     error.status >= 400 &&
     error.status < 500 &&
-    error.status !== 408 &&
-    error.status !== 429
+    error.status !== 408
   );
+}
+
+/** Stops the run's chat and the chats its agent started; what all of them cost. */
+async function stopChat(
+  api: OpengeniApi,
+  chat: Chat,
+  state: DriveState,
+  timedOut = false,
+): Promise<{ settled: Settled; charge: Charge }> {
+  const { settled, children } = await settleAll(api, chat, state, timedOut);
+  const of = (each: DriveState, how: Settled) =>
+    chargeOf(each.events, parseReceipts(each.events).usage, how, each.complete);
+  return {
+    settled,
+    charge: totalCharge([
+      of(state, settled),
+      ...children.map((child) => of(child.state, child.settled)),
+    ]),
+  };
+}
+
+/** When the chat last did anything, if an approved call never reported its result. */
+function writeUnknownSince(events: DriveState["events"]): string | null {
+  const { approvals, tools } = parseReceipts(events);
+  const open = approvals.some(
+    ({ approvalId, decision }) =>
+      decision === "approve" && !tools.some((tool) => tool.callId === approvalId && tool.completed),
+  );
+  return open ? (events.at(-1)?.createdAt ?? new Date().toISOString()) : null;
 }
 
 async function removeFixture(
@@ -203,13 +246,10 @@ export async function runJob(ctx: JobContext, job: Job): Promise<RunRecord> {
 
   let settled: Settled | null = null;
   if (record.sessionId) {
-    settled = await settle(api, { workspaceId, sessionId: record.sessionId }, state, timedOut);
-    record.charge = chargeOf(
-      state.events,
-      parseReceipts(state.events).usage,
-      settled,
-      state.complete,
-    );
+    const chat = { workspaceId, sessionId: record.sessionId };
+    ({ settled, charge: record.charge } = await stopChat(api, chat, state, timedOut));
+    const since = fixture ? writeUnknownSince(state.events) : null;
+    if (since) fixtureCtx.save("writeUnknown", since);
   } else if (creating && !definitelyRefused(error)) {
     record.charge = { micros: null, reason: "the chat may have been created" };
   }
@@ -301,10 +341,15 @@ export async function cleanupRun(
     if (start.apiUrl !== api.baseUrl)
       return { ok: false, detail: `the run is on ${start.apiUrl}, not ${api.baseUrl}`, charge };
     let writing: string | null = null;
+    const vars = { ...run.vars };
     if (sessionId) {
       const state = newDriveState();
-      const settled = await settle(api, { workspaceId: start.workspaceId, sessionId }, state);
-      charge = chargeOf(state.events, parseReceipts(state.events).usage, settled, state.complete);
+      const chat = { workspaceId: start.workspaceId, sessionId };
+      const stopped = await stopChat(api, chat, state);
+      charge = stopped.charge;
+      const since = writeUnknownSince(state.events);
+      if (since) vars.writeUnknown = since;
+      const { settled } = stopped;
       if (settled === "running") writing = `${NOT_STOPPED}, so it may still write`;
     } else if (run.creating) {
       writing = `a chat titled with ${start.runId} may exist and still write`;
@@ -329,7 +374,7 @@ export async function cleanupRun(
       {
         run: start.runId,
         env: process.env,
-        vars: { ...run.vars },
+        vars,
         save: (name, value) => append(outDir, { type: "var", runId: start.runId, name, value }),
       },
       writing,

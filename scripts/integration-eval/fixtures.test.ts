@@ -7,16 +7,21 @@ const RUN = "k3x9q2ab";
 const OTHER = "zz81mm4c";
 let services: FakeServices;
 let poll: string | undefined;
+let grace: string | undefined;
 
 beforeEach(() => {
   services = new FakeServices();
   poll = process.env.VERIFY_POLL_MS;
+  grace = process.env.OPENGENI_EVAL_GRACE_MS;
   process.env.VERIFY_POLL_MS = "1";
+  delete process.env.OPENGENI_EVAL_GRACE_MS;
 });
 afterEach(() => {
   services.stop();
   if (poll === undefined) delete process.env.VERIFY_POLL_MS;
   else process.env.VERIFY_POLL_MS = poll;
+  if (grace === undefined) delete process.env.OPENGENI_EVAL_GRACE_MS;
+  else process.env.OPENGENI_EVAL_GRACE_MS = grace;
 });
 
 function context(run = RUN, env: Record<string, string> = {}): FixtureContext {
@@ -144,6 +149,45 @@ describe("objects a write row creates", () => {
     expect(await fixture("clickup_task").verify(context())).toMatchObject({ ok: true });
   });
 
+  test("PostHog's and Cloudflare's later pages are read too", async () => {
+    services.pageSize = 2;
+    for (let copy = 0; copy < 5; copy += 1) services.addAnnotation(`Halcyon eval ${RUN}`);
+    expect(await fixture("posthog_annotation").verify(context())).toMatchObject({ count: 5 });
+    // The Cloudflare page size is the 100 the request asks for.
+    services.pageSize = 100;
+    for (let other = 0; other < 100; other += 1)
+      services.namespaces.push({ id: services.id(), title: `other ${other}` });
+    services.namespaces.push({ id: services.id(), title: `Halcyon eval ${RUN}` });
+    expect(await fixture("cloudflare_namespace").verify(context())).toMatchObject({
+      ok: true,
+      count: 1,
+    });
+  });
+
+  test("an approved write without a result is looked for again before it counts as absent", async () => {
+    const unknown = () => {
+      const ctx = context();
+      ctx.vars.writeUnknown = new Date().toISOString();
+      return ctx;
+    };
+    const { cleanup } = fixture("cloudflare_namespace");
+    const early = await cleanup(unknown());
+    expect(early.ok).toBe(false);
+    expect(early.detail).toMatch(/may still appear; run cleanup again after \d\d:\d\d UTC/);
+    process.env.OPENGENI_EVAL_GRACE_MS = "0";
+    expect(await cleanup(unknown())).toMatchObject({ ok: true });
+
+    // The service lists the object only from the third look on.
+    let looks = 0;
+    services.fail = (method) => {
+      if (method === "GET" && (looks += 1) === 3)
+        services.namespaces.push({ id: services.id(), title: `Halcyon eval ${RUN}` });
+      return null;
+    };
+    expect((await cleanup(unknown())).detail).toContain("removed");
+    expect(services.namespaces).toEqual([]);
+  });
+
   test("PostHog's key is not sent to another host", async () => {
     services.annotationsNext = "https://elsewhere.example/next";
     const result = await fixture("posthog_annotation").verify(context());
@@ -177,6 +221,32 @@ describe("objects the harness seeds", () => {
     expect(services.tasks).toEqual([]);
   });
 
+  test("ClickUp: a create that made the task but reported an error is still removed", async () => {
+    const ctx = context();
+    const { setup, cleanup } = fixture("clickup_seed");
+    services.failAfter = (method) => (method === "POST" ? 500 : null);
+    await expect(setup(ctx)).rejects.toThrow("500");
+    expect(services.tasks).toHaveLength(1);
+    expect((await cleanup(ctx)).detail).toContain("removed");
+    expect(services.tasks).toEqual([]);
+  });
+
+  test("ClickUp: a create with an unknown outcome is in doubt for a while; a refused one is not", async () => {
+    const { setup, cleanup } = fixture("clickup_seed");
+    services.fail = (method) => (method === "POST" ? 500 : null);
+    const unknown = context();
+    await expect(setup(unknown)).rejects.toThrow("500");
+    expect((await cleanup(unknown)).detail).toContain("may still appear");
+    process.env.OPENGENI_EVAL_GRACE_MS = "0";
+    expect(await cleanup(unknown)).toMatchObject({ ok: true });
+    delete process.env.OPENGENI_EVAL_GRACE_MS;
+
+    services.fail = (method) => (method === "POST" ? 403 : null);
+    const denied = context();
+    await expect(setup(denied)).rejects.toThrow("403");
+    expect(await cleanup(denied)).toEqual({ ok: true, detail: "nothing to remove" });
+  });
+
   test("Sentry: runs side by side each resolve and remove only their own issue", async () => {
     const first = context();
     const second = context(OTHER);
@@ -204,14 +274,25 @@ describe("objects the harness seeds", () => {
     expect(services.issues).toHaveLength(1);
   });
 
-  test("Sentry: an event whose issue never appears fails setup and stays on the list", async () => {
+  test("Sentry: an event whose issue never appears is in doubt for a while, then settled", async () => {
     const ctx = context();
     const { setup, cleanup } = fixture("sentry_issue");
     const push = services.issues.push;
     services.issues.push = () => 0;
     await expect(setup(ctx)).rejects.toThrow("did not become an issue");
     services.issues.push = push;
-    expect(await cleanup(ctx)).toMatchObject({ ok: false });
+    const early = await cleanup(ctx);
+    expect([early.ok, early.detail]).toEqual([false, expect.stringContaining("may still appear")]);
+    process.env.OPENGENI_EVAL_GRACE_MS = "0";
+    expect(await cleanup(ctx)).toEqual({ ok: true, detail: "the event never became an issue" });
+  });
+
+  test("Sentry: a refused event leaves nothing to look for", async () => {
+    const ctx = context();
+    services.fail = (_method, path) => (path.endsWith("/envelope/") ? 403 : null);
+    const { setup, cleanup } = fixture("sentry_issue");
+    await expect(setup(ctx)).rejects.toThrow("403");
+    expect(await cleanup(ctx)).toEqual({ ok: true, detail: "nothing to remove" });
   });
 });
 
