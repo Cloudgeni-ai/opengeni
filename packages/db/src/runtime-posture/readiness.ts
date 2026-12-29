@@ -5,6 +5,7 @@ import {
   evaluateRuntimeDatabasePosture,
   ownerTriggerExecuteViolations,
 } from "./contract";
+import { separateFindingsByGrants, withRequiredRuntimeExecuteGranted } from "./granted-posture";
 import {
   type RuntimeDatabaseCatalogPostureCache,
   RuntimeDatabasePostureError,
@@ -12,13 +13,7 @@ import {
   inspectRuntimeDatabasePosture,
   sorted,
 } from "./inspection";
-import { runtimeRequiresPrivateRoutineExecute } from "./routine-privileges";
-import { RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES } from "./target-schema-routines";
-import type {
-  RuntimeDatabasePosture,
-  RuntimeDatabasePostureOptions,
-  RuntimeRoutinePosture,
-} from "./types";
+import type { RuntimeDatabasePosture, RuntimeDatabasePostureOptions } from "./types";
 
 export async function assertRuntimeDatabasePosture(
   db: Database,
@@ -50,43 +45,6 @@ export type RuntimeDatabasePostureFindings = {
   degraded: string[];
 };
 
-function countFindings(findings: readonly string[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const finding of findings) counts.set(finding, (counts.get(finding) ?? 0) + 1);
-  return counts;
-}
-
-/**
- * The posture with every EXECUTE grant the contract requires of the runtime
- * role present: declared private routines it must execute, and the
- * target-schema capabilities. Nothing else changes. Returns null when no such
- * grant is missing.
- */
-function withRequiredRuntimeExecuteGranted(
-  posture: RuntimeDatabasePosture,
-  options: RuntimeDatabasePostureOptions,
-): RuntimeDatabasePosture | null {
-  const targetCapabilities = new Set<string>(
-    options.targetSchemaCapabilityRoutines ?? RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES,
-  );
-  let changed = false;
-  const grant = <T extends RuntimeRoutinePosture>(routine: T, required: boolean): T => {
-    if (routine.execute || !required) return routine;
-    changed = true;
-    return { ...routine, execute: true };
-  };
-  const granted = {
-    ...posture,
-    privateRoutines: posture.privateRoutines.map((routine) =>
-      grant(routine, runtimeRequiresPrivateRoutineExecute(routine)),
-    ),
-    targetRoutines: posture.targetRoutines.map((routine) =>
-      grant(routine, targetCapabilities.has(routine.name)),
-    ),
-  };
-  return changed ? granted : null;
-}
-
 /**
  * Classifies the strict findings for runtime startup and readiness. A finding
  * is degraded only when granting the missing contract-required EXECUTE grants
@@ -109,23 +67,8 @@ export function classifyRuntimeDatabasePosture(
   if (findings.length === 0) return { fatal: [], degraded: triggerExecute };
   const granted = withRequiredRuntimeExecuteGranted(posture, options);
   if (!granted) return { fatal: findings, degraded: triggerExecute };
-  const strict = countFindings(findings);
-  const remaining = countFindings(evaluateRuntimeDatabaseContract(granted, options));
-  for (const [finding, count] of remaining) {
-    if (count > (strict.get(finding) ?? 0)) return { fatal: findings, degraded: triggerExecute };
-  }
-  const fatal: string[] = [];
-  const degraded: string[] = [];
-  for (const finding of findings) {
-    const count = remaining.get(finding) ?? 0;
-    if (count > 0) {
-      fatal.push(finding);
-      remaining.set(finding, count - 1);
-    } else {
-      degraded.push(finding);
-    }
-  }
-  return { fatal, degraded: [...degraded, ...triggerExecute] };
+  const { remaining, resolved } = separateFindingsByGrants(findings, granted, options);
+  return { fatal: remaining, degraded: [...resolved, ...triggerExecute] };
 }
 
 /**

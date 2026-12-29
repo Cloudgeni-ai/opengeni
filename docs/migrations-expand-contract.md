@@ -664,6 +664,32 @@ checking out shallow history. A legitimate incompatible maintenance change
 will fail this rolling-readiness proof and needs an explicitly coordinated
 compatibility release, not an automatic pin refresh or a skipped test.
 
+### An older release's upgrade job on a newer database
+
+An older job can run on a database a newer release has upgraded: a chart
+installed at an older tag, a retried deployment, or a hotfix from an older line.
+Role provisioning replaces permissions with its own release's list, which is
+wrong there both ways: it revokes grants on objects it doesn't know, and grants
+private functions it doesn't know to withhold. So `provisionRoles` compares
+`schema_migrations` with the files it ships, under the upgrade lock. If it finds
+a migration it doesn't know, it changes no permission and only checks that its
+roles can work (`packages/db/src/newer-database.ts`). Ordinals can't decide
+this, because migrations often merge out of order.
+
+This sets two rules:
+
+- **A change to what provisioning grants or withholds ships with a migration**,
+  even when it needs no schema change. Without one, an older job can't tell that
+  the database is newer and undoes the change.
+- **A migration grants its own new objects** to
+  `opengeni.migration_application_roles`. A hotfix job on a newer database adds
+  no grants afterwards.
+
+Releases from before this check can't be protected.
+`packages/db/test/upgrade-job-previous-release-postgres.test.ts` runs the pinned
+release's job on this release's database and requires this release's own job to
+restore every permission.
+
 ### Migration declaration checks
 
 `bun run check:migration-deployment-mode` (`scripts/check-migration-deployment-mode.ts`)

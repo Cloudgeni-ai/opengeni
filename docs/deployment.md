@@ -1854,6 +1854,25 @@ finish.` Releases without this message do not take the lock. If an upgrade or
 role provisioning fails while one of them provisions roles, run the failed one
 again.
 
+On a database that a newer release has upgraded, `db:provision-roles` changes no
+permission. The database is newer when `schema_migrations` lists a migration
+this release doesn't know. The command first checks that this release's roles
+can work with the permissions in place, then sets logins and passwords, and logs
+that existing permissions were kept. If the check fails, it stops before
+changing any role, password or permission, and says why:
+
+- **A permission is missing**, for example for a login role that is new to this
+  database. Run the newest release's upgrade job with the same role settings,
+  then retry.
+- **An object is gone or has changed.** This release can't run on the database,
+  and no upgrade job can help. Deploy the release that last upgraded it, or a
+  newer one.
+
+The command also stops, unchanged, if Opengeni is installed but the list of
+applied migrations is missing or unreadable. A development database that once
+ran a migration later renamed or dropped looks newer too: delete that row from
+`schema_migrations`.
+
 Point `OPENGENI_MIGRATIONS_DATABASE_URL` directly at PostgreSQL, not at a
 transaction-mode pooler such as PgBouncer. Such a pooler can move the upgrade to
 a server session without the lock, which stops it, and can keep the lock on a
@@ -4737,11 +4756,15 @@ reload described below.
 
 Still roll back with `helm rollback`, not with a `helm upgrade` to the older
 tag. The chart's database job is a `post-install,pre-upgrade` hook, so
-`helm rollback` doesn't run it, while the upgrade runs the older release's
-migrations and role provisioning against the newer database. That can leave
-both releases failing their startup permission checks. A deployment tool that
-applies the older tag as an upgrade does the same. `helm rollback` doesn't
-undo database changes either: use it only to return to the release just
+`helm rollback` doesn't run it, while the upgrade, or a deployment tool that
+applies the older tag as one, runs the older release's job against the newer
+database. A job that logs `Existing permissions were kept` did no harm. Jobs of
+releases without that message replace the newer release's permissions with their
+own. That can leave both releases failing their startup permission checks, and
+gives the application role functions the newer release withholds. Those releases
+can't be fixed afterwards; if one of their jobs has run, run the newest
+release's upgrade job to restore its permissions. `helm rollback` doesn't undo
+database changes either: use it only to return to the release just
 before, and only when the notes for the newer release don't rule it out.
 Otherwise fix forward or restore the backup from before the upgrade
 ([self-hosting guide](self-hosting.md#roll-back)).

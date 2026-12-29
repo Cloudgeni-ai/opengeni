@@ -1605,6 +1605,9 @@ Standalone uses `createDb(settings.databaseUrl)` and no search-path override. Em
 
 - `runMigrations(adminConnection, targetSchema)` / `migrate(databaseUrl, schema)` to apply the SQL chain under a caller-selected schema.
 - `provisionRoles(adminConnection, { targetSchema, rlsStrategy })` for app/Temporal role setup.
+  It reads the package's `drizzle` folder, so keep that folder if you bundle the package. On a
+  database upgraded by a newer `@opengeni/db`, it keeps the existing permissions, or throws before
+  changing anything if this version can't run with them.
 - `createDb(databaseUrl, { searchPath, rlsStrategy, userLookup, max })` for postgres-js handles.
 - `registerDbBinding(db, { rlsStrategy, userLookup })` for an externally constructed Drizzle handle.
 
