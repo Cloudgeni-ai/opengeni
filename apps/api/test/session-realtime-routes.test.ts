@@ -765,7 +765,7 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
     expect(await replay.text()).toContain("rotate with a new operation");
   });
 
-  test("a start the provider refuses for what it says is not to be retried", async () => {
+  test("a start the provider refuses for what it says is not to be retried; a replacement is, for older SDKs", async () => {
     const value = await fixture();
     const base = `http://x/v1/workspaces/${value.workspaceId}/sessions/${value.sessionId}/realtime`;
     const owner = {
@@ -786,16 +786,18 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
       param: "session.instructions",
     };
     try {
-      const refused = await post(`${base}/webrtc`, {
-        realtimeId: started.mode.id,
-        operationId: crypto.randomUUID(),
-        ...owner,
-        expectedVersion: started.mode.version,
-        expectedConnectionEpoch: 1,
-        rotate: false,
-        sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
-        version: "v3",
-      });
+      const negotiate = (rotate: boolean) =>
+        post(`${base}/webrtc`, {
+          realtimeId: started.mode.id,
+          operationId: crypto.randomUUID(),
+          ...owner,
+          expectedVersion: started.mode.version,
+          expectedConnectionEpoch: 1,
+          rotate,
+          sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+          version: "v3",
+        });
+      const refused = await negotiate(false);
       expect(refused.status).toBe(422);
       expect(await refused.json()).toEqual({
         error: {
@@ -806,6 +808,13 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
           retryable: false,
           details: { reason: "invalid_request", providerStatus: 400 },
         },
+      });
+      // Older SDKs keep the microphone on after a replacement that can't be
+      // retried, so they go on until they end the call by themselves.
+      const replacement = await negotiate(true);
+      expect(replacement.status).toBe(422);
+      expect(await replacement.json()).toMatchObject({
+        error: { retryable: true, details: { reason: "invalid_request", providerStatus: 400 } },
       });
     } finally {
       azureBadRequest = undefined;

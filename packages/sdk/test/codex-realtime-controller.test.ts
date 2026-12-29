@@ -2328,7 +2328,7 @@ describe("Codex realtime browser controller", () => {
     negotiateTerminal?: boolean;
     negotiateIncompatible?: boolean;
     /** Every connection after the first is refused for what it says. */
-    replacementRefused?: boolean;
+    replacementRefused?: { retryable: boolean };
     beginConflict?: boolean;
   }) {
     const browser = rotatingBrowserFixture();
@@ -2381,7 +2381,7 @@ describe("Codex realtime browser controller", () => {
                   status: 422,
                   code: "validation_failed",
                   message: "Voice calls don't work in this chat right now.",
-                  retryable: false,
+                  retryable: options.replacementRefused.retryable,
                   details: { reason: "invalid_request" },
                 },
               }),
@@ -2544,24 +2544,30 @@ describe("Codex realtime browser controller", () => {
     });
   });
 
-  test("a lost call whose new connection is refused for what it says ends at once", async () => {
-    const { controller, ends, browser, timers } = refusalController({ replacementRefused: true });
-    await controller.start();
-    browser.peers[0]!.setState("failed");
-    timers.runTimeout(10);
-    await eventually(() => controller.snapshot().status === "error", "the call went on");
-    expect(controller.snapshot()).toMatchObject({
-      status: "error",
-      mode: null,
-      failureCode: "invalid_request",
-    });
-    // The server hears it in the background.
-    await eventually(() => ends.length > 0, "the server was never told");
-    expect(ends).toEqual(["user_stop"]);
-    expect(browser.calls).toContain("track.0.stop");
-    // No further reconnect (10 ms here) is planned.
-    expect(timers.timeoutDelays()).not.toContain(10);
-  });
+  // The server says retryable, for older SDKs; the reason alone decides here.
+  test.each([true, false])(
+    "a lost call whose new connection is refused for what it says ends at once (retryable: %p)",
+    async (retryable) => {
+      const { controller, ends, browser, timers } = refusalController({
+        replacementRefused: { retryable },
+      });
+      await controller.start();
+      browser.peers[0]!.setState("failed");
+      timers.runTimeout(10);
+      await eventually(() => controller.snapshot().status === "error", "the call went on");
+      expect(controller.snapshot()).toMatchObject({
+        status: "error",
+        mode: null,
+        failureCode: "invalid_request",
+      });
+      // The server hears it in the background.
+      await eventually(() => ends.length > 0, "the server was never told");
+      expect(ends).toEqual(["user_stop"]);
+      expect(browser.calls).toContain("track.0.stop");
+      // No further reconnect (10 ms here) is planned.
+      expect(timers.timeoutDelays()).not.toContain(10);
+    },
+  );
 
   test("a used-up allowance keeps its code, scope and reset on every try", async () => {
     const resetsAt = "2027-01-01T00:00:00.000Z";
