@@ -9,7 +9,8 @@ import { createOpenGeniText, OpenGeniMessagesProvider } from "../src/messages/ru
 // stopped for the reason in the address, in a column as wide as it says. With
 // `live` it stops on the page's `stop-answer` event, and with `earlier` the chat
 // is longer than its view. `work` says what the answer did before it stopped:
-// steps, steps this chat, opened again, hasn't loaded ("unloaded"), or "none".
+// steps, steps this chat, opened again, hasn't loaded ("unloaded"; "steered"
+// when a new message came in just before it stopped), or "none".
 const asked = new URLSearchParams(location.search);
 const reason = asked.get("reason") ?? "";
 const rolling = asked.get("rolling") !== "no";
@@ -52,6 +53,9 @@ const events = [
         event("agent.toolCall.output", { id: "call-1", output: "ok" }),
       ]
     : []),
+  ...(work === "steered"
+    ? [event("user.message", { text: "Bruk den nye tegningen", delivery: "steer" }, null)]
+    : []),
 ];
 const stopped = [
   ...events,
@@ -74,7 +78,11 @@ function Chat() {
   }, []);
   return (
     <MessageTimeline
-      items={buildTimeline(text, over ? stopped : events, work === "unloaded" ? unloaded : {})}
+      items={buildTimeline(
+        text,
+        over ? stopped : events,
+        work === "unloaded" || work === "steered" ? unloaded : {},
+      )}
       turnSummary={{ rolling }}
     />
   );

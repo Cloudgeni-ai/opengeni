@@ -478,6 +478,47 @@ describe("a chat opened again, before its steps are loaded", () => {
     });
   }
 
+  // The new message ends the part of the turn a header could fold.
+  for (const [name, end, text] of [
+    ["failed", failed, ERROR],
+    ["was stopped", stopped, "Stopped."],
+  ] as const) {
+    test(`an answer that ${name} right after a new message says so, in either view`, () => {
+      const steer = () =>
+        event("user.message", { text: "Use the other file", delivery: "steer" }, null);
+      for (const [events, state] of [
+        [chat(...work(), steer(), end()), undefined],
+        [chat(steer(), end()), "idle"],
+        [chat(...work(), steer(), end()), "complete"],
+      ] as const) {
+        expect([state, tellers(events, false, state)]).toEqual([state, ["box"]]);
+        expect([state, tellers(events, true, state)]).toEqual([state, ["row"]]);
+        const items = buildTimeline(t, events, state && stepsIn(state));
+        const folded = groupTimeline(t, items);
+        expect(JSON.stringify(folded.at(-1))).toContain(text);
+        // The host's own banner is then the one place.
+        if (name === "failed")
+          expect(
+            JSON.stringify(
+              groupTimeline(t, items, { presentedFailureEventIds: [events.at(-1)!.id] }),
+            ),
+          ).not.toContain(text);
+      }
+    });
+  }
+
+  test("a step that failed just before a new message doesn't repeat why the answer failed", () => {
+    const events = chat(
+      event("agent.toolCall.created", { id: "c", name: "exec_command", arguments: {} }),
+      event("agent.toolCall.output", { id: "c", output: "no", failed: true }),
+      event("user.message", { text: "Use the other file", delivery: "steer" }, null),
+      failed(),
+    );
+    const groups = groupTimeline(t, buildTimeline(t, events));
+    expect(groups.find((group) => group.kind === "activity")).toMatchObject({ outcome: "failed" });
+    expect(occurrences(JSON.stringify(groups), ERROR)).toBe(1);
+  });
+
   test("a credit stop after some work says so on the row only", () => {
     const credits = () =>
       event("turn.completed", {

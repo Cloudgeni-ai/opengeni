@@ -177,6 +177,8 @@ for (const [engine, launch] of Object.entries(engines)) {
               ["steps", "row"],
               ["unloaded", "row"],
               ["none", "box"],
+              // Without the rolling view, the new message ends what a header can fold.
+              ["steered", rolling === "yes" ? "row" : "box"],
             ] as const) {
               const address = { reason, width: String(width), rolling, work };
               await page.goto(`${server.url}?${new URLSearchParams(address)}`);
