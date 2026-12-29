@@ -61,7 +61,7 @@ export async function finalizeRecording(
   input: FinalizeRecordingInput,
 ): Promise<{ recording: Recording; version: RecordingTranscriptVersion; finalized: boolean }> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
     const tracks = await tx
       .select()

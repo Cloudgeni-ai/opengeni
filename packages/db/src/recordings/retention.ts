@@ -3,7 +3,7 @@ import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
 import { saveUnrecordedStretches } from "./chunks";
 import { RecordingConflictError, RecordingForbiddenError, RecordingNotFoundError } from "./errors";
-import { type RecordingActor, insertEvent, lockRecording } from "./rows";
+import { type RecordingActor, insertEvent, keepRecordingLimit, lockRecording } from "./rows";
 import { recordingSpeakerScanObjectKey } from "./track-audio";
 
 /** Work the recovery sweep restarts: a transcript version or a deletion. */
@@ -106,7 +106,7 @@ export async function endAbandonedRecordingCapture(
   input: RecordingActor & { recordingId: string; now?: Date },
 ): Promise<{ objectKeys: string[]; errorCode: string } | null> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     if (recording.purpose !== "meeting" || recording.state !== "capturing") return null;
     const quietSince = new Date(
       (input.now ?? new Date()).getTime() - RECORDING_ABANDONED_CAPTURE_MILLISECONDS,
@@ -281,6 +281,7 @@ export async function beginRecordingAudioExpiry(
         )
         .limit(1);
       if (pending) return nothingToDo(() => audioInUseError());
+      await keepRecordingLimit(tx, input, row);
       await tx
         .update(schema.recordings)
         .set({ audioDeletedAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()` })

@@ -31,7 +31,7 @@ export async function setRecordingTrackPrepared(
   },
 ): Promise<void> {
   await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     const duration = Math.max(0, Math.round(input.durationMilliseconds));
     const updated = await tx
       .update(schema.recordingTracks)

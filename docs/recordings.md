@@ -1772,6 +1772,12 @@ with `versionId: null`, `interrupted: true` and its `errorCode`
 (`capture_interrupted` or `no_audio_received`); see
 [When the device never comes back](#when-the-device-never-comes-back).
 
+A recording made or changed with a personal key or connected agent limited to
+selected workspaces is marked so, and its events from then on carry the mark,
+also after someone else changes it. An automation such an event starts never
+uses a chat's [full access](mcp-surfaces.md). Neither the API nor a webhook
+shows the mark, and recordings from before the upgrade have none.
+
 ## Dictation
 
 Composer dictation (the microphone button in a message box) is a recording

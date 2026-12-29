@@ -23,6 +23,7 @@ import {
   type RecordingTranscriptVersion,
 } from "@opengeni/contracts";
 import {
+  callerHasLimitedCredential,
   creationInitiatorForGrant,
   hasPermission,
   siteViewerForGrant,
@@ -499,7 +500,12 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     /** Shared with this workspace to read: only its owner changes it. */
     readOnly?: boolean;
   }> {
-    const who = await actor();
+    const who = {
+      ...(await actor()),
+      // What a limited credential's turn changes is marked so; a read needs no answer.
+      limitedCredential:
+        permission === "sessions:create" && (await callerHasLimitedCredential(deps.db, grant)),
+    };
     // A meeting-summary chat reaches its one meeting, here, and nothing else.
     if (who.only) return { who, recordedIn: null };
     if (await recordingVisible(deps.db, { ...who, recordingId: meetingId })) {

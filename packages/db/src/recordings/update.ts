@@ -65,7 +65,7 @@ export async function updateRecording(
   input: UpdateRecordingInput,
 ): Promise<Recording> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const row = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const row = await lockRecording(tx, input, input.recordingId);
     const visibility = input.visibility === undefined ? undefined : toVisibility(input.visibility);
     if (visibility !== undefined && visibility !== row.visibility) {
       if (row.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
@@ -174,7 +174,7 @@ export async function nameRecording(
 ): Promise<{ renamed: boolean; recording: Recording }> {
   const title = input.title.replace(/\s+/gu, " ").trim().slice(0, 300).trim();
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const row = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const row = await lockRecording(tx, input, input.recordingId);
     const renamed =
       title.length > 0 &&
       row.purpose === "meeting" &&

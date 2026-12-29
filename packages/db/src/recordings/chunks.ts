@@ -52,7 +52,7 @@ export async function reserveRecordingChunks(
   input: ReserveRecordingChunksInput,
 ): Promise<RecordingChunk[]> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
     if (recording.state !== "capturing") {
       throw new RecordingConflictError("This recording is no longer capturing", "not_capturing");
@@ -225,7 +225,7 @@ export async function fillRecordingUnrecordedStretches(
   input: RecordingActor & { recordingId: string },
 ): Promise<boolean> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     if (recording.state === "capturing") return false;
     const [unfilled] = await tx
       .select({ trackNumber: schema.recordingTracks.trackNumber })
@@ -280,7 +280,7 @@ export async function markRecordingChunksUploaded(
 ): Promise<RecordingChunk[]> {
   if (input.chunkNumbers.length === 0) return [];
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
     if (recording.state !== "capturing") {
       throw new RecordingConflictError("This recording is no longer capturing", "not_capturing");

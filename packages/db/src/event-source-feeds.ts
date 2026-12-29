@@ -432,6 +432,8 @@ export type WorkspaceRecordingEvent = {
    * else only its owner sees, and a run it causes is an Only me chat.
    */
   sharedWithWorkspace: boolean;
+  /** A credential limited to selected workspaces caused it (migration 2316). */
+  limitedCredential: boolean;
 };
 
 export type WorkspaceRecordingEventsRead = WorkspaceFeedReadMark & {
@@ -469,12 +471,13 @@ export async function listWorkspaceRecordingEventsForSource(
       title: string | null;
       purpose: string | null;
       shared: boolean;
+      limited_credential: boolean | null;
       writer_xact_id: string | null;
       stamp_us: string;
     }>(
       tx,
       sql`select event.id, event.recording_id, event.type, event.data, event.occurred_at,
-          recording.title, recording.purpose, event.writer_xact_id::text as writer_xact_id,
+          recording.title, recording.purpose, event.limited_credential, event.writer_xact_id::text as writer_xact_id,
           (extract(epoch from event.occurred_at) * 1000000)::bigint::text as stamp_us,
           (event.visibility = 'workspace_shared'
             and coalesce(recording.visibility, event.visibility) = 'workspace_shared') as shared
@@ -505,6 +508,7 @@ export async function listWorkspaceRecordingEventsForSource(
         title: row.title,
         purpose: row.purpose,
         sharedWithWorkspace: row.shared === true,
+        limitedCredential: row.limited_credential === true,
       })),
     };
   });

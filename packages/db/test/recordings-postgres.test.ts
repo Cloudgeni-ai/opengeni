@@ -158,12 +158,14 @@ const transcription = { providerId: "elevenlabs", model: "scribe_v2", options: {
 async function finalizedRecording(
   scope: Awaited<ReturnType<typeof workspace>>,
   visibility: "private" | "workspace",
+  limit: { limitedCredential?: boolean } = {},
 ) {
   const db = client!.db;
   const recordingId = crypto.randomUUID();
   const actor = { workspaceId: scope.workspaceId, subjectId: scope.owner };
   await createRecording(db, {
     ...actor,
+    ...limit,
     accountId: scope.accountId,
     recordingId,
     title: "Weekly sync",
@@ -958,6 +960,138 @@ describe("recordings", () => {
       "recording.finished",
       "recording.deleted",
     ]);
+  });
+
+  describe("made or changed with a credential limited to selected workspaces", () => {
+    /** The mark on the recording, and on each of its events, oldest first. */
+    async function marks(recordingId: string) {
+      const [row] = await shared!.admin<{ limited_credential: boolean | null }[]>`
+        select limited_credential from recordings where id = ${recordingId}`;
+      const events = await shared!.admin<
+        { type: string; limited_credential: boolean | null; data: Record<string, unknown> }[]
+      >`
+        select type, limited_credential, data from recording_events
+        where recording_id = ${recordingId} order by occurred_at, id`;
+      expect(JSON.stringify(events.map((event) => event.data))).not.toContain("imited");
+      return {
+        recording: row!.limited_credential,
+        events: Object.fromEntries(events.map((event) => [event.type, event.limited_credential])),
+      };
+    }
+
+    test("its events carry the mark, also those the worker writes and a later person's", async () => {
+      if (!client || !shared) return;
+      const db = client.db;
+      const scope = await workspace();
+      const [hook] = await shared.admin<{ id: string }[]>`
+        insert into workspace_webhooks (account_id, workspace_id, url, secret_encrypted, event_types, enabled)
+        values (${scope.accountId}, ${scope.workspaceId}, 'https://hooks.example.test/ws', 'x',
+          array['recording.finished'], true)
+        returning id`;
+      const { recordingId, versionId, actor } = await finalizedRecording(scope, "private", {
+        limitedCredential: true,
+      });
+      const processingOwner = crypto.randomUUID();
+      const version = { ...actor, versionId, processingOwner };
+      await claimRecordingTranscriptVersion(db, { ...version, leaseSeconds: 600 });
+      await failRecordingTranscriptVersion(db, { ...version, errorCode: "provider_rejected" });
+      expect(await marks(recordingId)).toEqual({
+        recording: true,
+        events: {
+          "recording.started": true,
+          "recording.finished": true,
+          "recording.transcript.failed": true,
+        },
+      });
+      // Neither the recording nor a webhook's delivery shows it.
+      expect(JSON.stringify(await getRecording(db, { ...actor, recordingId }))).not.toContain(
+        "imitedCredential",
+      );
+      const [delivery] = await shared.admin<{ payload: unknown }[]>`
+        select payload from workspace_webhook_deliveries where webhook_id = ${hook!.id}`;
+      expect(delivery!.payload).toBeTruthy();
+      expect(JSON.stringify(delivery!.payload)).not.toMatch(/limited_?credential/i);
+      await markRecordingDeleting(db, { ...actor, recordingId });
+      expect((await marks(recordingId)).events["recording.deleted"]).toBe(true);
+    });
+
+    test("a later change marks what follows, and what came before stays as it was", async () => {
+      if (!client || !shared) return;
+      const db = client.db;
+      const scope = await workspace();
+      const { recordingId, actor } = await finalizedRecording(scope, "private");
+      const save = (body: string, expectedRevision: number, limitedCredential?: boolean) =>
+        saveRecordingNote(db, {
+          ...actor,
+          limitedCredential,
+          recordingId,
+          kind: "notes",
+          body,
+          expectedRevision,
+        });
+      const first = await save("First", 0, false);
+      const before = await marks(recordingId);
+      expect(before.recording).toBeNull();
+      expect(Object.values(before.events).every((mark) => mark === null)).toBe(true);
+      const second = await save("Second", first.revision, true);
+      // Saved signed in again: the recording still holds what the credential wrote.
+      await save("Third", second.revision, false);
+      const notes = await shared.admin<{ limited_credential: boolean | null }[]>`
+        select limited_credential from recording_events
+        where recording_id = ${recordingId} and type = 'recording.notes.updated'
+        order by occurred_at, id`;
+      expect(notes.map((event) => event.limited_credential)).toEqual([null, true, true]);
+      const after = await marks(recordingId);
+      expect(after.recording).toBe(true);
+      expect(after.events["recording.finished"]).toBeNull();
+    });
+
+    test("deleting one, or its audio, marks it", async () => {
+      if (!client || !shared) return;
+      const db = client.db;
+      const scope = await workspace();
+      const kept = await finalizedRecording(scope, "private");
+      await markRecordingDeleting(db, {
+        ...kept.actor,
+        limitedCredential: true,
+        recordingId: kept.recordingId,
+      });
+      expect((await marks(kept.recordingId)).events).toMatchObject({
+        "recording.finished": null,
+        "recording.deleted": true,
+      });
+      const cleared = await finalizedRecording(scope, "private");
+      const { recordingId, versionId, actor } = cleared;
+      const version = { ...actor, versionId, processingOwner: crypto.randomUUID() };
+      await claimRecordingTranscriptVersion(db, { ...version, leaseSeconds: 600 });
+      await failRecordingTranscriptVersion(db, { ...version, errorCode: "provider_rejected" });
+      await beginRecordingAudioExpiry(db, {
+        ...actor,
+        limitedCredential: true,
+        recordingId,
+        requested: true,
+      });
+      expect((await marks(recordingId)).recording).toBe(true);
+    });
+
+    test("a browser recording keeps it", async () => {
+      if (!client || !shared) return;
+      const db = client.db;
+      const scope = await workspace();
+      const recordingId = crypto.randomUUID();
+      const actor = { workspaceId: scope.workspaceId, subjectId: scope.owner };
+      await createBrowserRecording(db, {
+        ...actor,
+        limitedCredential: true,
+        accountId: scope.accountId,
+        recordingId,
+        visibility: "private",
+        startedAt: new Date("2026-10-24T08:00:00.000Z"),
+        durationMilliseconds: 1_000,
+        bundle: { byteLength: 4_096, sha256: sha("e") },
+      });
+      expect((await marks(recordingId)).recording).toBe(true);
+    });
   });
 
   test("deleting hides the recording at once, lists its media, then purges its rows", async () => {

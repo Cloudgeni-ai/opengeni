@@ -352,7 +352,7 @@ export async function completeRecordingTranscriptVersion(
     ) {
       return null;
     }
-    const recording = await lockRecording(tx, input.workspaceId, version.recordingId);
+    const recording = await lockRecording(tx, input, version.recordingId);
     const ordered = [...input.segments].sort(
       (left, right) =>
         left.startMilliseconds - right.startMilliseconds ||

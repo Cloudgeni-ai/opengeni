@@ -215,6 +215,8 @@ export type SessionWorkflowClient = {
     startedAt: string;
     durationMilliseconds: number;
     bundle: { byteLength: number; sha256: string };
+    /** Saved with a credential limited to selected workspaces. */
+    limitedCredential?: boolean;
   }) => Promise<void>;
   check?: () => Promise<void>;
   /**
