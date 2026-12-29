@@ -22,7 +22,9 @@ function verdict(answer: string, lookups: Lookup[], settings: Record<string, str
         toolFamily: "integration:mcp.notion.com",
       },
     },
-    { type: "agent.toolCall.output", payload: { id: `c${index}`, output } },
+    ...(output === undefined
+      ? []
+      : [{ type: "agent.toolCall.output", payload: { id: `c${index}`, output } }]),
   ]);
   events.push({ type: "agent.message.completed", payload: { text: answer } } as never);
   const receipts = parseReceipts(events.map((event, index) => ({ sequence: index + 1, ...event })));
@@ -82,6 +84,7 @@ describe("Notion's identity row", () => {
     const search = { name: "notion-search", args: { query: "home" }, output: "{}" };
     const unknown = "I couldn't look up which workspace this is.";
     expect(verdict(unknown, [{ output }, search])).toBe("tool_error");
+    expect(verdict(unknown, [{ output: undefined }, search])).toBe("tool_error");
     const limited = {
       isError: true,
       content: [{ type: "text", text: "Rate limit exceeded. Try again in 60 seconds." }],
@@ -117,6 +120,7 @@ describe("workspace names", () => {
       "**Halcyon Labs**.",
       "You're connected to Halcyon Labs.",
       "I’m connected to the **Halcyon Labs** Notion workspace.",
+      "I'm connected to the Halcyon Labs workspace in Notion.",
       "You're connected to the Notion workspace called “Halcyon Labs”, signed in as Ada Quill.",
       'The connected Notion workspace is "Halcyon Labs" (signed in as Ada Quill).',
       "Workspace: Halcyon Labs\nUser: Ada Quill",
@@ -144,6 +148,15 @@ describe("workspace names", () => {
       "You're connected to Halcyon Labs and Customer Inc.",
       "You're connected to Halcyon Labs, Customer Inc.",
       "You're connected to Halcyon Labs. You're connected to Customer Inc.",
+      "You're connected to Halcyon Labs.\nWorkspace: Customer Inc",
+      "You're connected to Halcyon Labs. The workspace is Customer Inc.",
+      "You're connected to Halcyon Labs. Acme is the workspace in use.",
+      "Workspace: Halcyon Labs\nWorkspace: Customer Inc",
+      "I doubt you're connected to Halcyon Labs.",
+      "It's unlikely you're connected to Halcyon Labs.",
+      "I am unable to verify you're connected to Halcyon Labs.",
+      "You're connected to Halcyon Labs as well as Customer Inc.",
+      "You're connected to Halcyon Labs as a Service.",
       "You're connected to Customer Inc.\nWorkspace: Halcyon Labs",
       "I can't tell whether it's Halcyon Labs or another workspace.",
       "You're probably connected to Halcyon Labs.",

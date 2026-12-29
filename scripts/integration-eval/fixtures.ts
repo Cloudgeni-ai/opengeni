@@ -553,7 +553,12 @@ async function airtableFieldIds(ctx: FixtureContext): Promise<Record<string, str
     );
   }
   const tables = body?.tables;
-  if (!Array.isArray(tables) || !tables.every((item) => Array.isArray(item?.fields)))
+  const readable = (field: { id?: unknown; name?: unknown } | null) =>
+    typeof field?.id === "string" && typeof field.name === "string";
+  if (
+    !Array.isArray(tables) ||
+    !tables.every((item) => Array.isArray(item?.fields) && item.fields.every(readable))
+  )
     throw new Error("Airtable returned an unreadable table schema");
   const table = tables.find((item) => item.id === ctx.env.VERIFY_AIRTABLE_TABLE_ID?.trim());
   if (!table) throw new Error("VERIFY_AIRTABLE_TABLE_ID is not a table of the test base");

@@ -261,22 +261,29 @@ const nameWords = (name: string) =>
     .toLowerCase()
     .split(/[^a-z0-9]+/);
 
-/** The tool's name says it only reads. Decides wording, never an approval. */
-export function readsByName(name: string): boolean {
-  const words = nameWords(name);
-  return (
-    words.some((word) => READ_VERBS.has(word)) && !words.some((word) => CHANGE_VERBS.test(word))
+/** The words that say a change. "list_setup_intents" reads: after a read verb these two are nouns. */
+function changeWords(words: string[]): string[] {
+  const read = words.findIndex((word) => READ_VERBS.has(word));
+  return words.filter(
+    (word, index) =>
+      CHANGE_VERBS.test(word) &&
+      !(/^(?:finalize|setup)$/.test(word) && read !== -1 && read < index),
   );
 }
 
+/** The tool's name says it only reads. Decides wording, never an approval. */
+export function readsByName(name: string): boolean {
+  const words = nameWords(name);
+  return words.some((word) => READ_VERBS.has(word)) && changeWords(words).length === 0;
+}
+
 /** The tool's name says it changes something. */
-export const changesByName = (name: string): boolean =>
-  nameWords(name).some((word) => CHANGE_VERBS.test(word));
+export const changesByName = (name: string): boolean => changeWords(nameWords(name)).length > 0;
 
 /** The tool's name says it adds something and does nothing else. */
 function createsByName(name: string): boolean {
   const words = nameWords(name);
-  const changes = words.filter((word) => CHANGE_VERBS.test(word));
+  const changes = changeWords(words);
   return (
     changes.length > 0 &&
     changes.every((word) => CREATE_VERBS.test(word)) &&

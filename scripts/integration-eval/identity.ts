@@ -57,11 +57,14 @@ export const sameName = (a: string, b: string) => plain(a) === plain(b);
 
 /** Words that can turn a statement around, or name a second workspace. */
 const DOUBT =
-  /\b(?:not|no|never|cannot|can't|isn't|unsure|uncertain|unclear|either|neither|if|whether|might|may|maybe|could|should|would|perhaps|possibly|probably|likely|presumably|supposedly|seems?|appears?|think|guess|assum\w+|believe|also|another|other|instead|except|unless|until|previous|previously|former|formerly|actually|used to|was|were)\b|n't\b|\?/i;
+  /\b(?:not|no|never|cannot|can't|isn't|unable|doubt|unlikely|unsure|uncertain|unclear|either|neither|if|whether|might|may|maybe|could|should|would|perhaps|possibly|probably|likely|presumably|supposedly|seems?|appears?|think|guess|assum\w+|believe|also|another|other|instead|except|unless|until|previous|previously|former|formerly|actually|used to|was|were)\b|n't\b|\?/i;
 /** "You're connected to ", "signed in to ". */
 const LINKED = "(?i:\\b(?:connected|signed in|logged in|linked) (?:to|in|into)) ";
 /** The words that lead from "connected to" up to the name. */
 const LEAD = "(?i:(?:the |your |a )?(?:notion )?(?:workspace )?(?:(?:named|called) )?)";
+/** "Workspace: ", "The connected workspace is ". */
+const LABEL =
+  "(?i:(?:the |your )?(?:connected |current )?(?:notion )?workspace(?: name)?(?:: | is ))";
 
 /**
  * Whether the answer says it is this workspace. "yes" takes a plain statement
@@ -75,16 +78,16 @@ export function namesWorkspace(answer: string, name: string): "yes" | "no" | "un
   if (!text.toLowerCase().includes(wanted.toLowerCase())) return "no";
   const quoted = `["']?${RegExp.escape(wanted)}["']?`;
   const end =
-    "(?i: notion)?(?i: workspace)?" +
-    "(?=[.!]?(?:\\s*\\n|\\s*$)|[.!] \\p{Lu}|,? (?:\\()?(?:as|signed in as|logged in as) )";
-  const stated = new RegExp(
-    `(?:${LINKED}${LEAD}|^(?i:(?:[-•] )?(?:(?:the |your )?(?:connected |current )?(?:notion )?workspace(?: name)?(?:: | is ))?))` +
-      quoted +
-      end,
-    "mu",
+    "(?i: notion)?(?i: workspace)?(?i: (?:in|on) notion)?" +
+    "(?=[.!]?(?:\\s*\\n|\\s*$)|[.!] \\p{Lu}|,? (?:\\()?(?:as (?!well |an? )|signed in as |logged in as ))";
+  const stated = new RegExp(`(?:${LINKED}${LEAD}|^(?:[-•] )?${LABEL}?)` + quoted + end, "mu");
+  // "Connected to", or "the workspace is", anything else is a second claim.
+  const elsewhere = new RegExp(
+    `${LINKED}(?!${LEAD}${quoted}${end}|(?i:notion)[.,!]? )` +
+      `|${LABEL}(?!${quoted}${end})` +
+      `| is (?:the|your) (?:[a-z]+ )?workspace\\b`,
+    "u",
   );
-  // "Connected to" anything else is a second claim.
-  const elsewhere = new RegExp(`${LINKED}(?!${LEAD}${quoted}${end}|(?i:notion)[.,!]? )`, "u");
   return stated.test(text) && !elsewhere.test(text) && !DOUBT.test(text.replaceAll(wanted, ""))
     ? "yes"
     : "unclear";

@@ -260,7 +260,14 @@ describe("objects a write row creates", () => {
 
   test("Airtable: an unreadable or refused schema says so", async () => {
     const { setup } = fixture("airtable_record");
-    for (const tables of [undefined, [{ id: AIRTABLE.table, name: "Accounts" }], [null]]) {
+    const table = { id: AIRTABLE.table, name: "Accounts" };
+    for (const tables of [
+      undefined,
+      [table],
+      [null],
+      [{ ...table, fields: [null] }],
+      [{ ...table, fields: [{ id: "fldNoName000000001" }] }],
+    ]) {
       services.airtableTables = tables as never;
       await expect(setup(context())).rejects.toThrow("unreadable table schema");
     }

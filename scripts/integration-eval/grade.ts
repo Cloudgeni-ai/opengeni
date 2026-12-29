@@ -486,10 +486,10 @@ function gradeIdentity(
   const lookups = asked.filter((tool) => tool.completed && !tool.errored);
   const answered = namesWorkspace(receipts.finalAnswer, expected);
   const missed = [...reasons, `answer doesn't name the workspace "${expected}"`];
-  // The lookup failed, or the service was refusing calls: not a missing answer.
+  // The lookup failed or never returned, or the service was refusing calls: not a missing answer.
   if (
     lookups.length === 0 &&
-    (asked.some((tool) => tool.errored) || (answered === "no" && rateLimited(receipts, testCase)))
+    (asked.length > 0 || (answered === "no" && rateLimited(receipts, testCase)))
   )
     return failedCalls(receipts, testCase, reasons, "the lookup of the workspace failed");
   if (lookups.length === 0)

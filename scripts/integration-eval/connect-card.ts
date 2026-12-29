@@ -90,5 +90,7 @@ export async function checkConnectCard(
     `/v1/workspaces/${workspaceId}/connections`,
   );
   if (!working || !signedIn(connections, testCase.beside))
-    throw new Error(`${labelOf(testCase.beside)} is not connected and working here; connect it`);
+    throw new Error(
+      `${labelOf(testCase.beside)} is not connected and working here; connect it, or use a key that can read shared connections`,
+    );
 }
