@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use tracing::info;
 
+use v1::op_start::Op as Asked;
+
 const NAMESPACE: &str = "xfer-";
 
 /// The ID becomes part of the staged file's name.
@@ -29,7 +31,9 @@ pub fn is_transfer_id(id: &str) -> bool {
 /// Whether `request` belongs to a file transfer.
 pub fn handles(request: &v1::ControlRequest) -> bool {
     match &request.op {
-        Some(Op::OpStart(start)) => matches!(start.op, Some(v1::op_start::Op::FileFetch(_))),
+        Some(Op::OpStart(start)) => {
+            matches!(start.op, Some(Asked::FileFetch(_) | Asked::FileSend(_)))
+        }
         Some(Op::OpQuery(op)) => is_transfer_id(&op.op_id),
         Some(Op::OpCancel(op)) => is_transfer_id(&op.op_id),
         Some(Op::OpAttach(op)) => is_transfer_id(&op.op_id),
@@ -45,9 +49,9 @@ pub struct Transfers {
 }
 
 struct Job {
-    /// What was asked for, without the signed address. `None` if the operation
+    /// What was asked for, without the signed addresses. `None` if the operation
     /// was cancelled before it was started.
-    request: Option<v1::FileFetch>,
+    request: Option<Asked>,
     transfer: Arc<Transfer>,
     exit: Mutex<Option<v1::OpExit>>,
     ended: OnceLock<Instant>,
@@ -96,8 +100,8 @@ impl Transfers {
         held: impl Send + 'static,
     ) -> Result<ResultBody, v1::AgentError> {
         check_id(id)?;
-        let Some(v1::op_start::Op::FileFetch(request)) = &start.op else {
-            return Err(refusal(v1::ErrorCode::Protocol, "expected a FileFetch"));
+        let Some(request @ (Asked::FileFetch(_) | Asked::FileSend(_))) = &start.op else {
+            return Err(refusal(v1::ErrorCode::Protocol, "expected a file transfer"));
         };
         if start.window_bytes != 0 || start.deadline_ms != 0 {
             return Err(refusal(
@@ -105,11 +109,7 @@ impl Transfers {
                 "file transfers have no stream window or deadline",
             ));
         }
-        // The address may have been signed again since.
-        let asked = v1::FileFetch {
-            url: String::new(),
-            ..request.clone()
-        };
+        let asked = without_addresses(request);
         let mut jobs = self.jobs();
         jobs.retain(|_, job| job.is_remembered(Instant::now()));
         if let Some(job) = jobs.get(id) {
@@ -141,8 +141,8 @@ impl Transfers {
         let (platform, request) = (platform.clone(), request.clone());
         opengeni_agent_platform::spawn_blocking_reserved(move || {
             let _held = held;
-            let result = platform.file_fetch(&running.id, &request, &running.job.transfer);
-            running.end(&result);
+            let result = running.run(&*platform, &request);
+            running.end(result);
         });
         Ok(ResultBody::OpStart(v1::OpStarted {
             accepted: true,
@@ -232,17 +232,30 @@ struct Running {
 }
 
 impl Running {
-    fn end(&self, result: &PlatformResult<v1::FileFetchOutcome>) {
-        let mut exit = match (result, &self.job.request) {
-            (Ok(outcome), Some(request)) => v1::OpExit {
-                file_fetch_outcome: *outcome as i32,
-                digests: [("sha256".into(), request.sha256.clone())].into(),
-                totals: [("content".into(), request.size.unwrap_or_default())].into(),
-                ..Default::default()
-            },
-            (Err(error), _) => failed(error),
-            (Ok(_), None) => unreachable!("only a started transfer runs"),
+    fn run(&self, platform: &impl Platform, request: &Asked) -> PlatformResult<v1::OpExit> {
+        let content = |size: u64, sha256: String| v1::OpExit {
+            digests: [("sha256".into(), sha256)].into(),
+            totals: [("content".into(), size)].into(),
+            ..Default::default()
         };
+        match request {
+            Asked::FileFetch(fetch) => {
+                let outcome = platform.file_fetch(&self.id, fetch, &self.job.transfer)?;
+                Ok(v1::OpExit {
+                    file_fetch_outcome: outcome as i32,
+                    ..content(fetch.size.unwrap_or_default(), fetch.sha256.clone())
+                })
+            }
+            Asked::FileSend(send) => {
+                let sent_file = platform.file_send(send, &self.job.transfer)?;
+                Ok(content(sent_file.size, hex::encode(sent_file.sha256)))
+            }
+            _ => unreachable!("only file transfers are started"),
+        }
+    }
+
+    fn end(&self, result: PlatformResult<v1::OpExit>) {
+        let mut exit = result.unwrap_or_else(|error| failed(&error));
         exit.duration_ms = u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX);
         info!(
             operation = %self.id,
@@ -250,7 +263,7 @@ impl Running {
             duration_ms = exit.duration_ms,
             cancelled = exit.cancelled,
             failure = %exit.failure_code,
-            "file fetch ended"
+            "file transfer ended"
         );
         let _ = self.job.ended.set(Instant::now());
         *self.job.exit() = Some(exit);
@@ -293,6 +306,21 @@ fn failed(error: &PlatformError) -> v1::OpExit {
         failure_detail: detail,
         ..Default::default()
     }
+}
+
+/// `request` without its signed addresses, which may be signed again.
+fn without_addresses(request: &Asked) -> Asked {
+    let mut asked = request.clone();
+    match &mut asked {
+        Asked::FileFetch(fetch) => fetch.url.clear(),
+        Asked::FileSend(send) => {
+            for part in send.upload.iter_mut().flat_map(|upload| &mut upload.parts) {
+                part.url.clear();
+            }
+        }
+        _ => {}
+    }
+    asked
 }
 
 fn check_id(id: &str) -> Result<(), v1::AgentError> {

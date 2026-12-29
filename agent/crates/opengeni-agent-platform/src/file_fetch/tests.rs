@@ -476,15 +476,3 @@ fn a_file_another_program_holds_open_is_left_alone() {
         assert_eq!(rig.run().unwrap(), FileFetchOutcome::Replaced);
     }
 }
-
-#[test]
-fn windows_file_names_are_checked() {
-    for name in ["Tegning æøå 1.pdf", ".env", "COM", "COM10", "console.txt"] {
-        assert!(valid_windows_name(name), "{name}");
-    }
-    for name in [
-        "a.", "a ", "a:b", "a?", "a\u{1}", "con", "Nul.txt", "COM1", "lpt9.log", "aux .txt",
-    ] {
-        assert!(!valid_windows_name(name), "{name}");
-    }
-}

@@ -553,14 +553,16 @@ fn extract_exec(
     use v1::op_start::Op;
     match op {
         Some(Op::Exec(exec)) => Ok(exec),
-        Some(Op::FsRead(_) | Op::FsWrite(_) | Op::FileFetch(_)) => Err(Box::new(error_reply(
-            request_id.to_string(),
-            ErrorCode::Unsupported,
-            "filesystem operations do not use the exec stream pump; transactional \
+        Some(Op::FsRead(_) | Op::FsWrite(_) | Op::FileFetch(_) | Op::FileSend(_)) => {
+            Err(Box::new(error_reply(
+                request_id.to_string(),
+                ErrorCode::Unsupported,
+                "filesystem operations do not use the exec stream pump; transactional \
              writes and file transfers require their separately advertised \
              capability and route",
-            false,
-        ))),
+                false,
+            )))
+        }
         None => Err(Box::new(error_reply(
             request_id.to_string(),
             ErrorCode::Protocol,
