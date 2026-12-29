@@ -30,6 +30,8 @@ import {
   type DbClient,
 } from "@opengeni/db";
 import { OBJECT_VISIBILITY_RETRY_DELAYS_MS, type ObjectStorage } from "@opengeni/storage";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
@@ -37,6 +39,7 @@ import {
   USER_CONTENT_SECURITY_POLICY,
   USER_MEDIA_CONTENT_SECURITY_POLICY,
 } from "../src/http/user-content";
+import { buildFilesMcpServer } from "../src/mcp/files";
 import { registerFileRoutes } from "../src/routes/files";
 import {
   markFileUploadFailed,
@@ -561,6 +564,35 @@ describe("retained artifact metadata and bounded content", () => {
     );
     expect(content.status).toBe(206);
     expect(new Uint8Array(await content.arrayBuffer())).toEqual(bytes.slice(1, 3));
+  });
+
+  test("a generated image's artifactId is a fileId for files_get_download_url", async () => {
+    if (!available) return;
+    const workspace = await workspaceFixture();
+    const fixture = storageFixture();
+    const generated = await createGeneratedImageArtifact(workspace, { bytes: new Uint8Array(4) });
+    const server = buildFilesMcpServer(
+      { db: client.db, objectStorage: fixture.storage } as unknown as ApiRouteDeps,
+      {
+        accountId: workspace.accountId,
+        workspaceId: workspace.workspaceId,
+        subjectId: workspace.subjectId,
+        principalKind: "human_session",
+        permissions: ["files:read"],
+      },
+    );
+    const mcp = new Client({ name: "generated-image-test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), mcp.connect(clientTransport)]);
+    const result = await mcp.callTool({
+      name: "files_get_download_url",
+      arguments: { fileId: generated.artifactId },
+    });
+    await mcp.close();
+    await server.close();
+    expect(result.isError).not.toBe(true);
+    expect(JSON.stringify(result)).toContain("https://storage.example.test/");
+    expect(fixture.signedGetCalls).toEqual([generated.objectKey]);
   });
 
   test("mints a short-lived Range playback source for a distinct generated-video artifact", async () => {

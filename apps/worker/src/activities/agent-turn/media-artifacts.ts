@@ -11,7 +11,10 @@ import {
   type TurnToolCancellationFence,
 } from "@opengeni/runtime";
 import { retainedImageWorkspaceQuotaBytes, type Settings } from "@opengeni/config";
-import type { RetainedSessionScreenshotKind } from "@opengeni/contracts";
+import {
+  GENERATED_IMAGE_COPY_FAILED_NOTICE,
+  type RetainedSessionScreenshotKind,
+} from "@opengeni/contracts";
 import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
 import type { SharedActivityServices } from "../types";
 import {
@@ -217,8 +220,19 @@ export class TurnMediaArtifacts {
     }
   };
 
-  materializeGeneratedImage = async (receipt: GeneratedImageReceipt): Promise<boolean> => {
-    if (this.sandboxFileDownloadBackend === "none") return false;
+  /** Copies a new image into the sandbox and returns the receipt the agent
+   * reads: the same one, or one that says the copy failed. A sandbox that has
+   * not started yet gets the image when it does, so that is no failure. */
+  materializeGeneratedImage = async (
+    receipt: GeneratedImageReceipt,
+  ): Promise<GeneratedImageReceipt> => {
+    const copied = await this.copyGeneratedImage(receipt);
+    return copied === false ? { ...receipt, notice: GENERATED_IMAGE_COPY_FAILED_NOTICE } : receipt;
+  };
+
+  /** Null when there is no sandbox to copy to (yet). */
+  private copyGeneratedImage = async (receipt: GeneratedImageReceipt): Promise<boolean | null> => {
+    if (this.sandboxFileDownloadBackend === "none") return null;
     const resolvedSandbox = this.deps.getResolvedSandbox();
     const setupBoxSession = this.deps.getSetupBoxSession();
     if (resolvedSandbox && setupBoxSession) {
@@ -234,7 +248,7 @@ export class TurnMediaArtifacts {
         this.sdkOwnedSandboxSession,
       );
     }
-    return false;
+    return null;
   };
 
   retainNativeGeneratedImage = async (
@@ -261,10 +275,11 @@ export class TurnMediaArtifacts {
       providerBindingHash: context.providerBindingHash,
       output,
     });
-    this.generatedImageReceiptsByProviderItemId.set(output.providerItemId, retained.receipt);
     this.rememberGeneratedImageCreatedThisTurn(retained.receipt);
-    await this.materializeGeneratedImage(retained.receipt);
-    return retained.receipt;
+    const receipt = await this.materializeGeneratedImage(retained.receipt);
+    // History and events are written from this map: only the final receipt goes in.
+    this.generatedImageReceiptsByProviderItemId.set(output.providerItemId, receipt);
+    return receipt;
   };
 
   retainNativeGeneratedImagesFromHistory = async (

@@ -518,6 +518,7 @@ function generatedImageModelFact(receipt: GeneratedImageReceipt): string {
     `Sandbox path: ${sandboxShellPath(receipt.sandboxPath)}`,
     `Format: ${receipt.artifact.contentType}`,
     `Dimensions: ${receipt.artifact.dimensions?.width ?? "?"}x${receipt.artifact.dimensions?.height ?? "?"}`,
+    ...(receipt.notice ? [receipt.notice] : []),
   ].join("\n");
 }
 

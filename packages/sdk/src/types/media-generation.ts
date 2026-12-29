@@ -5,6 +5,8 @@ export type GeneratedImageReceipt = {
   type: "generated_image";
   artifact: RetainedArtifactReference;
   sandboxPath: string;
+  /** Set when the image could not be copied to `sandboxPath`: how to get the file instead. */
+  notice?: string;
 };
 
 export type VideoGenerationSourceMode =

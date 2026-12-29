@@ -77,6 +77,10 @@ describe("retained generated image wire validation", () => {
     };
     expect(parseGeneratedImageReceipt(receipt, workspaceId)).toEqual(receipt);
     expect(parseGeneratedImageReceipt(JSON.stringify(receipt), workspaceId)).toEqual(receipt);
+    const noticed = { ...receipt, notice: "The image could not be copied into the sandbox." };
+    expect(parseGeneratedImageReceipt(noticed, workspaceId)).toEqual(noticed);
+    expect(parseGeneratedImageReceipt({ ...receipt, notice: "" })).toBeNull();
+    expect(parseGeneratedImageReceipt({ ...receipt, notice: undefined })).toBeNull();
     expect(parseGeneratedImageReceipt({ ...receipt, provider: "openai" })).toBeNull();
     expect(
       parseGeneratedImageReceipt({

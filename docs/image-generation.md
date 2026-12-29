@@ -159,7 +159,11 @@ After retention, the worker materializes the exact file at
 creating turn has a sandbox (cwd-relative `generated-images/...` in
 model-facing facts, because Connected Machines have no `/workspace` directory).
 The object write is already durable, so a transient
-sandbox copy failure cannot replay generation. Later turns keep the receipt and
+sandbox copy failure cannot replay generation. The receipt then also has a
+`notice` that tells the agent the image is not at its `sandboxPath` and how to
+download it; the same line ends the fact of a retained native hosted item. A
+sandbox that has not started yet gets the image when it does, so that is not a
+failed copy. A stored receipt never changes afterwards. Later turns keep the receipt and
 do not eagerly inspect or restore historical images; an agent that needs the
 bytes retrieves the permanent workspace file explicitly.
 
