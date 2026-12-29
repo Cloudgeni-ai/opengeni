@@ -33,6 +33,7 @@ export {
 export { AnthropicSchemaEnforcementError } from "./anthropic-messages/errors";
 export {
   runSingleModelCall,
+  SingleModelCallFailedAnswerError,
   SingleModelCallProviderError,
   SingleModelCallUnsupportedError,
   type SingleModelCallContentPart,
