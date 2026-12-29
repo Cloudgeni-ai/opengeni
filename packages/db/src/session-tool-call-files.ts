@@ -110,8 +110,14 @@ export const sessionToolCallFiles = chatFiles<StoredToolCall>({
     });
     const [taken] = await rawRows<{ moved: number }>(
       tx,
+      // Older rows have neither name nor call ID: the trigger session_events_fill_tool_identity
+      // fills them in at the first update, and then as the whole payload gives them.
       sql`with same as materialized (
-          select e.id, e.sequence, e.tool_name, e.tool_call_id,
+          select e.id, e.sequence,
+            coalesce(e.tool_name, case when e.type = 'agent.toolCall.created'
+              then e.payload ->> 'name' end) as tool_name,
+            coalesce(e.tool_call_id, e.payload ->> 'callId', e.payload ->> 'call_id',
+              e.payload ->> 'id') as tool_call_id,
             octet_length(e.payload::text) as bytes, ${SHORTENED} as short,
             e.type = 'agent.toolCall.output'
               and ${toolOutputIsJson(sql`e.payload -> 'output'`)} as json

@@ -47,6 +47,20 @@ const REST_OF_ITEM = sql`jsonb_strip_nulls(jsonb_build_object(
     then jsonb_build_object('callId', kept.item #> '{providerData,callId}',
       'call_id', kept.item #> '{providerData,call_id}') end))::json`;
 
+/**
+ * The call ID that the trigger of migration 1979 derives from the whole item.
+ * Rows from before it have none until the first update of their item.
+ */
+const CALL_ID_OF_ITEM = sql`case when kept.item ->> 'type' in ('function_call',
+    'function_call_result', 'computer_call', 'computer_call_result', 'shell_call',
+    'shell_call_output', 'apply_patch_call', 'apply_patch_call_output', 'tool_search_call',
+    'tool_search_output')
+  then (select named.id #>> '{}' from (values (1, kept.item -> 'callId'),
+      (2, kept.item -> 'call_id'), (3, kept.item #> '{providerData,callId}'),
+      (4, kept.item #> '{providerData,call_id}'), (5, kept.item -> 'id')) as named(place, id)
+    where jsonb_typeof(named.id) = 'string' and named.id <> '""'::jsonb
+    order by named.place limit 1) end`;
+
 export const sessionHistoryFiles = chatFiles<StoredHistoryItem>({
   files: "session_history_files",
   progress: "session_history_storage",
@@ -76,7 +90,8 @@ export const sessionHistoryFiles = chatFiles<StoredHistoryItem>({
           from same kept
           where h.workspace_id = ${scope.workspaceId}::uuid
             and h.session_id = ${scope.sessionId}::uuid and h.id = kept.id
-          returning h.tool_call_id is not distinct from kept.tool_call_id as recognized
+          returning h.tool_call_id is not distinct from
+            coalesce(kept.tool_call_id, ${CALL_ID_OF_ITEM}) as recognized
         )
         select count(*) filter (where recognized)::integer as moved from moved`,
     );

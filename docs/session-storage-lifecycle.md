@@ -909,7 +909,9 @@ PostgreSQL once they are old. It is off by default:
 
 An item moves when its row holds more than 2,000 bytes as stored. The row stays,
 names the file in `item_file_id`, and keeps the item's type, role, name, status and
-IDs in `item_ordered`. These stay whole:
+IDs in `item_ordered`. Tool call rows from before migration 1979 have an empty
+`tool_call_id`; it is filled in then, with the ID that the whole item gives. A row whose
+ID would change stays, and so does its file. These stay whole:
 
 - every item from the first one that the model is still sent
 - items of a turn that has not ended for good two weeks ago, and of a failed turn,
@@ -967,6 +969,8 @@ of it. The event stays, with its ID, sequence and time:
   which readers of old rows look at.
 - The payload names its file and full size in `opengeniStoredPayload`. No reader ever
   returns that key.
+- The oldest rows have no `tool_name` and `tool_call_id`. They are filled in then, as the
+  whole payload gives them. A row where either would change stays, and so does its file.
 
 These stay whole: calls of a turn that has not ended for good, calls that the conversation
 shows itself (images, published files, app actions), and results whose preview would lose

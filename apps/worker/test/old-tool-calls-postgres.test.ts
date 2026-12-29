@@ -293,6 +293,49 @@ describe("old tool calls", () => {
     expect(await shortened(chat)).toHaveLength(LARGE);
   }, 120_000);
 
+  test("older rows without a name and call ID move, and get those of their payload", async () => {
+    const chat = await chatWith([
+      ...large(),
+      ["agent.toolCall.created", { callId: "a", call_id: "b", id: "c", arguments: long("x") }],
+      ["agent.toolCall.output", { call_id: "b", id: "c", name: "read", output: long("x") }],
+    ]);
+    const calls = async () => (await rowsOf(chat)).filter((row) => /toolCall/.test(row.type));
+    const identity = (rows: Row[]) => rows.map((row) => [row.tool, row.call]);
+    const before = await calls();
+    expect(identity(before).slice(-2)).toEqual([
+      [null, "a"],
+      [null, "b"],
+    ]);
+    await old.direct(async (sql) => {
+      await sql`update session_events set tool_name = null, tool_call_id = null
+        where session_id = ${chat.sessionId}`;
+    });
+    const { storage } = memoryStorage();
+    expect(await worker("move", storage).pass()).toMatchObject({
+      movedRows: LARGE + 2,
+      differentRows: 0,
+      failedChats: 0,
+    });
+    expect(identity(await calls())).toEqual(identity(before));
+    await reader(storage).read(chat);
+    expect(await calls()).toEqual(before);
+  }, 120_000);
+
+  test("a call whose ID would change keeps its file from moving", async () => {
+    const chat = await chatWith();
+    await old.direct(async (sql) => {
+      await sql`update session_events set tool_call_id = 'other'
+        where session_id = ${chat.sessionId} and tool_call_id = 'c1'
+          and type = 'agent.toolCall.created'`;
+    });
+    const before = await contents(chat);
+    const { storage } = memoryStorage();
+    const { movedRows, differentRows } = await worker("move", storage).pass();
+    expect(movedRows).toBe(0);
+    expect(differentRows).toBeGreaterThan(0);
+    expect(await contents(chat)).toEqual(before);
+  }, 120_000);
+
   test("only a full read puts the content back; the event is then exactly what it was", async () => {
     const chat = await chatWith();
     const before = await contents(chat);
