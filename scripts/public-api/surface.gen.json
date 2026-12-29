@@ -47249,6 +47249,7 @@
       "ProviderRecoveryNoticeProps": "type",
       "providerRecoveryRetryingText": "value",
       "providerRecoverySubject": "value",
+      "ProviderRecoveryTextOptions": "type",
       "ProviderVaultMeta": "type",
       "QueuedPromptRecallOutcome": "type",
       "QueueMutationKind": "type",

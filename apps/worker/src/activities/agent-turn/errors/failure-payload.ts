@@ -121,6 +121,7 @@ import {
   classifyMcpTransportTimeoutError,
   classifyProviderQuotaExhaustionError,
   isFunctionToolProviderFailure,
+  isCodexAnswerBlockedError,
   isProviderOverloadError,
   isTransportTimeoutError,
   providerHttpStatus,
@@ -252,7 +253,11 @@ function withProviderCondition(
   if (failure.timeoutClass) return { ...failure, providerCondition: "unresponsive" };
   return {
     ...failure,
-    providerCondition: isProviderOverloadError(error) ? "overloaded" : "unavailable",
+    providerCondition: isCodexAnswerBlockedError(error)
+      ? "blocked"
+      : isProviderOverloadError(error)
+        ? "overloaded"
+        : "unavailable",
   };
 }
 

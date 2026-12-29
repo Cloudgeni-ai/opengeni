@@ -6,12 +6,25 @@ import { type OpenGeniText } from "../messages/runtime";
  * the worker owns retry authority, pacing and the recovery budget. The worker
  * (`apps/worker/src/activities/agent-turn/provider-recovery-copy.ts`) writes
  * the same exhausted sentence into `turn.failed.error`; keep the two in step.
+ * Only `blocked` differs: the recorded sentence is the outage one, because
+ * products that embed the chat show it, and `nameProviderBlocks` words it here.
  */
 export type ProviderRecoveryCondition =
   | "overloaded"
   | "unavailable"
   | "unresponsive"
-  | "rate_limited";
+  | "rate_limited"
+  /** OpenAI stopped its own answer part-way without saying why. */
+  | "blocked";
+
+export type ProviderRecoveryTextOptions = {
+  /**
+   * Say that OpenAI blocked the answer. Off by default, so a product that
+   * embeds the chat never names a provider here: a blocked answer then reads
+   * as the model being temporarily unavailable.
+   */
+  nameProviderBlocks?: boolean | undefined;
+};
 
 export type ProviderRecoveryFacts = {
   /** Recorded worker failure code (`provider_unavailable`, `mcp_transport_timeout`, ...). */
@@ -96,7 +109,8 @@ function condition(
     recorded === "overloaded" ||
     recorded === "unavailable" ||
     recorded === "unresponsive" ||
-    recorded === "rate_limited"
+    recorded === "rate_limited" ||
+    recorded === "blocked"
   )
     return recorded;
   if (code === "provider_rate_limited") return "rate_limited";
@@ -208,11 +222,25 @@ export function providerRecoverySubject(t: OpenGeniText, facts: ProviderRecovery
   }
 }
 
+/** Whether to say OpenAI blocked this answer, instead of the general outage text. */
+function namesProviderBlock(
+  facts: ProviderRecoveryFacts,
+  options: ProviderRecoveryTextOptions | undefined,
+): boolean {
+  return (
+    options?.nameProviderBlocks === true &&
+    facts.code === "provider_unavailable" &&
+    facts.condition === "blocked"
+  );
+}
+
 /** Live status while the same turn waits for its next automatic retry. */
 export function providerRecoveryRetryingText(
   t: OpenGeniText,
   facts: ProviderRecoveryFacts,
+  options?: ProviderRecoveryTextOptions,
 ): string {
+  if (namesProviderBlock(facts, options)) return t("lib.providerRecovery.openAiBlockedRetrying");
   if (facts.sandboxWait) return `${providerRecoverySubject(t, facts)}…`;
   const subject = providerRecoverySubject(t, facts);
   return facts.attempt !== null && facts.maxAttempts !== null
@@ -228,7 +256,9 @@ export function providerRecoveryRetryingText(
 export function providerRecoveryExhaustedText(
   t: OpenGeniText,
   facts: ProviderRecoveryFacts,
+  options?: ProviderRecoveryTextOptions,
 ): string {
+  if (namesProviderBlock(facts, options)) return t("lib.providerRecovery.openAiBlockedEveryTry");
   const spent = facts.attempt ?? facts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const retried = t("lib.providerRecovery.opengeniRetriedTimesWithoutSuccess", { count: spent });
   const remedy = facts.modelRoute

@@ -1,6 +1,10 @@
 import { OpenGeniApiError } from "@opengeni/sdk";
 import { errorMessageText } from "./error-message-text";
-import { parseProviderRecovery, providerRecoveryExhaustedText } from "./provider-recovery";
+import {
+  parseProviderRecovery,
+  providerRecoveryExhaustedText,
+  type ProviderRecoveryTextOptions,
+} from "./provider-recovery";
 import { SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES } from "@opengeni/contracts/subscription-capacity-wait";
 import { subscriptionFailureText } from "./subscription-failure-text";
 import { type OpenGeniText } from "../messages/runtime";
@@ -715,6 +719,7 @@ export function presentFailure(
   t: OpenGeniText,
   payload: Record<string, unknown>,
   showPurchasePrompts = true,
+  recoveryText?: ProviderRecoveryTextOptions,
 ): {
   reason: string | null;
   safetyRefusal: boolean;
@@ -792,7 +797,7 @@ export function presentFailure(
   const recovery = parseProviderRecovery(payload);
   if (recovery && payload.recoveryExhausted === true) {
     return {
-      reason: providerRecoveryExhaustedText(t, recovery),
+      reason: providerRecoveryExhaustedText(t, recovery, recoveryText),
       safetyRefusal: false,
       diagnostic: false,
     };

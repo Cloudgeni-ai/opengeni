@@ -3,7 +3,7 @@ import {
   antigravityQuotaResetAt,
   isAntigravitySubscriptionTransportError,
 } from "@opengeni/antigravity-subscription";
-import { isCodexTransportError } from "@opengeni/codex";
+import { CodexStreamingTerminalError, isCodexTransportError } from "@opengeni/codex";
 import { errorMessage } from "@opengeni/contracts/values";
 import { AntigravityReloginRequired } from "@opengeni/db";
 import type { ProviderAccountRefusal } from "@opengeni/observability";
@@ -36,14 +36,29 @@ import {
   PROVIDER_OVERLOAD_RECOVERY_CODE,
   PROVIDER_UNREACHABLE_RECOVERY_CODE,
 } from "../provider-recovery-policy";
-import { causeChain, structuredRecoveryCauseGraph } from "./causes";
+import { causeChain, findInCauseChain, structuredRecoveryCauseGraph } from "./causes";
 
 export function isProviderCondition(value: unknown): value is ProviderCondition {
   return (
     value === "overloaded" ||
     value === "unavailable" ||
     value === "unresponsive" ||
-    value === "rate_limited"
+    value === "rate_limited" ||
+    value === "blocked"
+  );
+}
+
+/**
+ * OpenAI ended a Codex answer it had already begun with a bare "Request
+ * blocked." and no reason. The same request often passes when sent again, so
+ * it stays a retryable failure; only the text people see differs.
+ */
+export function isCodexAnswerBlockedError(error: unknown): boolean {
+  const terminal = findInCauseChain(error, CodexStreamingTerminalError);
+  return (
+    terminal !== null &&
+    terminal.type === "invalid_request_error" &&
+    terminal.message.trim() === "Request blocked."
   );
 }
 

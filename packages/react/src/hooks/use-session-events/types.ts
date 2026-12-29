@@ -13,6 +13,8 @@ export type UseSessionEventsOptions = EmbeddedSessionClientOverride<ChatClient> 
   replay?: "windowed" | "full" | undefined;
   /** Pause the stream without unmounting (e.g. hidden tab). Defaults to true. */
   enabled?: boolean | undefined;
+  /** Say in the timeline when OpenAI blocked an answer. Off by default. */
+  nameProviderBlocks?: boolean | undefined;
 };
 
 export type UseSessionEventsResult = {

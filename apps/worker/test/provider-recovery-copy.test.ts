@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CODEX_TRANSPORT_ERROR_HEADER, CodexStreamingTerminalError } from "@opengeni/codex";
 import { AnthropicRequestError, ModelStreamIdleTimeoutError } from "@opengeni/runtime";
 import {
   agentRunFailurePayload,
@@ -67,6 +68,59 @@ test("HTTP 529 and provider overload wording classify as overloaded; other 5xx s
   expect(
     agentRunFailurePayload(Object.assign(new Error("overloaded"), { status: 400 })),
   ).not.toHaveProperty("providerCondition");
+});
+
+const codexTerminal = (message: string, type = "invalid_request_error") =>
+  new CodexStreamingTerminalError({
+    status: 502,
+    headers: new Headers({ [CODEX_TRANSPORT_ERROR_HEADER]: "1" }),
+    error: { type, code: type, message },
+  });
+
+test("an answer OpenAI blocked is named, and retried exactly like any other outage", () => {
+  const blocked = agentRunFailurePayload(codexTerminal("Request blocked."), { isCodexTurn: true });
+  const outage = agentRunFailurePayload(codexTerminal("Bad gateway", "server_error"), {
+    isCodexTurn: true,
+  });
+  expect(blocked).toMatchObject({
+    code: "provider_unavailable",
+    retryable: true,
+    providerCondition: "blocked",
+  });
+  expect({ code: blocked.code, retryable: blocked.retryable }).toEqual({
+    code: outage.code,
+    retryable: outage.retryable,
+  });
+  expect(outage.providerCondition).toBe("unavailable");
+  const wrapped = new Error("SDK wrapper", { cause: codexTerminal("Request blocked.") });
+  expect(agentRunFailurePayload(wrapped, { isCodexTurn: true })).toMatchObject({
+    providerCondition: "blocked",
+  });
+
+  const failure = providerRecoveryExhaustedFailure(blocked, exhausted());
+  expect(failure).toMatchObject({
+    // Products that embed the chat show this sentence, so it stays the general one.
+    error: providerRecoveryExhaustedFailure(outage, exhausted()).error,
+    code: "provider_unavailable",
+    providerCondition: "blocked",
+    recoveryExhausted: true,
+    maxProviderRecoveryCount: 5,
+    lastRetryableError: "Request blocked.",
+  });
+  expect(failure.error).toContain("is temporarily unavailable at the provider");
+});
+
+test("only OpenAI's own block is called one", () => {
+  for (const error of [
+    Object.assign(new Error("503 Request blocked."), { status: 503 }),
+    Object.assign(new Error("Request blocked."), { status: 503 }),
+    codexTerminal("Request blocked by a proxy."),
+    codexTerminal("Request blocked.", "server_error"),
+  ]) {
+    expect(agentRunFailurePayload(error, { isCodexTurn: true }).providerCondition).not.toBe(
+      "blocked",
+    );
+  }
 });
 
 test("a silent provider stream is unresponsive, not overloaded", () => {
