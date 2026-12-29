@@ -470,6 +470,24 @@ describe("secret output redaction", () => {
     expect(results[1]).toBe(`${MARKER} row\n`.repeat(5_000));
   });
 
+  test("many texts of any length are worked through in steps", () => {
+    const key = new SecretRedactionKey("test-server-secret").scoped("workspace");
+    const redactor = new SecretOutputRedactor(
+      key,
+      secretRedactionEntriesFor(key, [resolved(SECRET)]),
+    );
+    for (const length of [40, 1_000, 1_025, 2_000, 4_000, 4_096, 5_000]) {
+      const texts = Array.from({ length: Math.ceil(400_000 / length) }, () => "x".repeat(length));
+      const steps = redactor.redactSteps({ texts });
+      let count = 0;
+      let next = steps.next();
+      for (; !next.done; next = steps.next()) count += 1;
+      expect(next.value.texts).toBe(texts);
+      // At most two steps' worth of text between yields.
+      expect(count).toBeGreaterThan(400_000 / (2 * 4_096));
+    }
+  });
+
   test("a work limit cuts no value in two, and leaves ordinary text whole", () => {
     const key = new SecretRedactionKey("test-server-secret").scoped("workspace");
     const entries = secretRedactionEntriesFor(key, [resolved(SECRET)]);

@@ -105,15 +105,24 @@ export class McpSentCredentials {
   private readonly redactors = new Map<SentValueUse, SecretOutputRedactor>();
 
   private readonly ownServer: boolean;
+  private readonly secretHeaders: boolean;
   private readonly configuredHeaders: ReadonlySet<string> | undefined;
 
   /**
    * `ownServer`: one of Opengeni's own, whose address holds only ids.
+   * `secretHeaders`: every header is a credential, whatever its name or value.
    * `configuredHeaders`: for a connected account, the headers that come from
    * the server's settings; its sign-in supplies the others, under any name.
    */
-  constructor(options: { ownServer?: boolean; configuredHeaders?: readonly string[] } = {}) {
+  constructor(
+    options: {
+      ownServer?: boolean;
+      secretHeaders?: boolean;
+      configuredHeaders?: readonly string[];
+    } = {},
+  ) {
     this.ownServer = options.ownServer ?? false;
+    this.secretHeaders = options.secretHeaders ?? false;
     this.configuredHeaders =
       options.configuredHeaders &&
       new Set(options.configuredHeaders.map((name) => name.toLowerCase()));
@@ -130,7 +139,7 @@ export class McpSentCredentials {
     for (const [name, value] of new Headers(headers)) {
       if (PLAIN_HEADERS.has(name) || name.startsWith(ARGUMENT_HEADER_PREFIX)) continue;
       if (name === "cookie") {
-        this.add(value, "sent");
+        this.add(value, this.secretHeaders ? "credential" : "sent");
         for (const pair of value.split(";")) this.addCookie(pair);
         continue;
       }
@@ -139,7 +148,8 @@ export class McpSentCredentials {
         this.configuredHeaders?.has(name) === false &&
         !SUPPLIED_PLAIN_NAME.test(name) &&
         OPAQUE_VALUE.test(value);
-      const use: SentValueUse = isCredentialName(name, value) || supplied ? "credential" : "sent";
+      const use: SentValueUse =
+        this.secretHeaders || isCredentialName(name, value) || supplied ? "credential" : "sent";
       const scheme = AUTH_SCHEME.exec(value)?.[0] ?? "";
       const credential = value.slice(scheme.length).trim();
       // `Bearer` and the like stay readable, unless what follows is too short to match alone.
@@ -199,7 +209,8 @@ export class McpSentCredentials {
     const cut = pair.indexOf("=");
     const name = pair.slice(0, Math.max(cut, 0)).trim();
     const value = pair.slice(cut + 1).trim();
-    const credential = isCredentialName(name, value) || SESSION_COOKIE.test(name);
+    const credential =
+      this.secretHeaders || isCredentialName(name, value) || SESSION_COOKIE.test(name);
     this.add(value, credential ? "credential" : "sent");
   }
 

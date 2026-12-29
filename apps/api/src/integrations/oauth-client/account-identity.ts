@@ -5,6 +5,7 @@ import {
   type McpStreamableHttpClient,
   legacyMcpClientError,
   listOwnConnectionMetadata,
+  mcpClientSentCredentials,
   withMcpStreamableHttpClient,
 } from "@opengeni/core";
 import {
@@ -76,7 +77,7 @@ async function verifyMcpToolsList(
   tools: Array<{ name: string; description?: string }>;
   identityCheck?: AccountIdentityCheck;
 }> {
-  const { listed, identityCheck } = await withMcpStreamableHttpClient(
+  const { tools, identityCheck } = await withMcpStreamableHttpClient(
     {
       url: resource,
       clientName: "opengeni-integration-verify",
@@ -126,16 +127,18 @@ async function verifyMcpToolsList(
               signal,
             )
           : undefined;
-      return { listed: toolsResult, identityCheck: toolIdentity };
+      // The connection keeps these, and people in its workspace can read them.
+      const listed = toolsResult.tools.map((tool) => ({
+        name: tool.name,
+        ...(tool.description ? { description: tool.description } : {}),
+      }));
+      return {
+        tools: (await mcpClientSentCredentials(client)?.redactTools(listed)) ?? listed,
+        identityCheck: toolIdentity,
+      };
     },
   );
-  return {
-    tools: listed.tools.map((tool) => ({
-      name: tool.name,
-      ...(tool.description ? { description: tool.description } : {}),
-    })),
-    ...(identityCheck ? { identityCheck } : {}),
-  };
+  return { tools, ...(identityCheck ? { identityCheck } : {}) };
 }
 
 /** A verified identity, or the reason it stayed unknown (logged, never fatal). */

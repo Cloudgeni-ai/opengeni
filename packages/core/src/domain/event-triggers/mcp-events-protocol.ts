@@ -187,8 +187,19 @@ export async function serverOffersMcpEvents(
 const MAX_EVENT_TYPE_PAGES = 20;
 const MAX_EVENT_TYPES = 500;
 
-/** Every event type the server offers, across pages. Malformed entries are left out. */
+/**
+ * Every event type the server offers, across pages. Malformed entries are left
+ * out, and descriptions and schemas lose a credential of this client's they repeat.
+ */
 export async function listMcpEventTypes(
+  client: McpStreamableHttpClient,
+  options: RequestOptions,
+): Promise<McpEventType[]> {
+  const types = await readMcpEventTypes(client, options);
+  return (await mcpClientSentCredentials(client)?.redactTools(types)) ?? types;
+}
+
+async function readMcpEventTypes(
   client: McpStreamableHttpClient,
   options: RequestOptions,
 ): Promise<McpEventType[]> {

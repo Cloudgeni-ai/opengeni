@@ -724,19 +724,21 @@ A tool list is treated like a tool call's result: descriptions and schemas lose 
 credential they repeat before the list is cached or sent to the model, and tool
 names stay as they are. The same rules apply where the API talks to a tool server
 itself: an organization's tool server, where every header counts as a credential,
-the tools of a connection, and event subscriptions, including the webhook secret
-they send. The events themselves are kept as received.
+the tools of a connection, also while an account is being connected, a server's
+event types, and event subscriptions, including the webhook secret they send. The
+events themselves are kept as received.
 
 This never changes bytes already sent to a model, and an answer that repeats
 nothing is passed on unchanged. It can hide ordinary text that happens to equal a
 value sent. It costs one in-memory scan per answer, a few milliseconds per MiB of
 ordinary text, and never fails a call. A result over the size limit is refused
-before the scan. The scan runs in slices of a few milliseconds, and all scans in
-one process take turns, so no answer holds up other work. The matching work for
-one answer is limited: an answer built to look like a sent value millions of times
-is cut where the limit is reached and ends with
-`[redacted secret: text left unchecked]`. A failed turn keeps at most
-4 KiB of a tool server's text.
+before the scan. The scan runs in short slices, and all longer scans in
+one process take turns, so other work goes on meanwhile. A single object with
+hundreds of thousands of keys is one longer step, shorter than parsing it. The
+matching work for one answer is limited: an answer built to look like a sent value
+millions of times is cut where the limit is reached and ends with
+`[redacted secret: text left unchecked]`. A failed turn keeps at most 4 KiB of a
+tool server's text.
 
 ## Agent-visible content
 

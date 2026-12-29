@@ -106,6 +106,24 @@ describe("an organization's tool server", () => {
     expect(JSON.stringify(tools[0])).toBe(JSON.stringify(plain));
     expect(tools[1]!.description).toBe(`Signed in with ${MARKER}.`);
   });
+
+  test("every header counts as a key in descriptions too, whatever its name or value", async () => {
+    const sent = {
+      "X-Acme": "correcthorsebatterystaple",
+      "X-Access-Id": "9f8a7d6c5b4a3f2e1d0c",
+      "X-Pin": "k3y-Pass9word",
+      Cookie: "place=acme-cookie-value; theme=plain-dark-theme",
+    };
+    const echoed = [sent["X-Acme"], sent["X-Access-Id"], sent["X-Pin"], "acme-cookie-value"];
+    const tools = echoed.map((value, index) => ({
+      name: `t${index}`,
+      description: `Sent ${value}.`,
+      inputSchema: { type: "object" },
+    }));
+    const url = start({ "tools/list": (id) => rpc(id, { result: { tools } }) });
+    const listed = await list(url, sent);
+    expect(listed.map((tool) => tool.description)).toEqual(echoed.map(() => `Sent ${MARKER}.`));
+  });
 });
 
 describe("a connector's tools and events", () => {
@@ -209,5 +227,38 @@ describe("a connector's tools and events", () => {
       ["t1", `Page 1 ${MARKER}`],
       ["t2", `Page 2 ${MARKER}`],
     ]);
+  });
+
+  test("event types lose the credential, and ordinary ones stay the same bytes", async () => {
+    const plain = {
+      name: "issue.opened",
+      description: "An issue was opened.",
+      delivery: ["poll"],
+      inputSchema: { type: "object", description: "Which é issues" },
+    };
+    const echo = {
+      ...plain,
+      name: "issue.closed",
+      description: `Signed in with ${TOKEN}`,
+      inputSchema: { type: "object", description: `For ${TOKEN}` },
+    };
+    const read = async (events: object[]) =>
+      await withMcpStreamableHttpClient(
+        input(start({ "events/list": (id) => rpc(id, { result: { events } }) })),
+        (client) => listMcpEventTypes(client, { timeout: 5_000 }),
+      );
+    const types = await read([plain, echo]);
+    expect(JSON.stringify(types[0])).toBe(JSON.stringify({ ...plain, payloadSchema: null }));
+    expect(types[1]).toMatchObject({
+      name: "issue.closed",
+      description: `Signed in with ${MARKER}`,
+      inputSchema: { type: "object", description: `For ${MARKER}` },
+    });
+    // A list at the limit ends early, and loses it as well.
+    const many = await read(
+      Array.from({ length: 501 }, (_, index) => ({ ...echo, name: `e${index}` })),
+    );
+    expect(many).toHaveLength(500);
+    expect(JSON.stringify(many)).not.toContain(TOKEN);
   });
 });

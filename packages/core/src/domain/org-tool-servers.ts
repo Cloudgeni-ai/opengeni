@@ -59,8 +59,8 @@ export const fetchOrgToolServerTools: OrgToolServerToolFetcher = async ({
       clientVersion: "0.1.0",
       timeoutMs: LIST_TIMEOUT_MS,
       requestInit: { headers },
-      // Every header is the organization's key or a login, whatever its name.
-      sentCredentials: new McpSentCredentials({ configuredHeaders: [] }),
+      // Every header is the organization's key or a login, and is stored as a secret.
+      sentCredentials: new McpSentCredentials({ secretHeaders: true }),
       fetch: async (target, init) =>
         boundMcpResponseBody(
           await pinned.fetch(target.toString(), {

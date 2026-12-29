@@ -72,8 +72,9 @@ function nextTurn(): Promise<void> {
 /**
  * Run `work` to its end without holding the event loop: it yields often, and
  * whenever a slice is used up everything else gets a turn before it goes on.
- * All work run this way takes turns, one slice per turn of the loop, so many
- * at once hold it no longer than one. Returns null when `signal` aborts first.
+ * Work that needs more than one slice takes turns, one slice per turn of the
+ * loop, so many at once hold it about as long as one. Work that ends within
+ * its first slice runs at once. Returns null when `signal` aborts first.
  */
 export async function runInEventLoopSlices<T>(
   step: string,

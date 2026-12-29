@@ -930,7 +930,10 @@ export class SecretOutputRedactor {
   ): Generator<void, SecretRedactionSpan[], void> {
     if (this.count === 0 || text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return [];
     const scan = startScan(text, merged);
+    const before = pass.spent;
     while (!this.scanOn(scan, pass)) yield;
+    // Many texts that each fit in one step must still add up to a yield.
+    pass.sinceYield += Math.min(text.length, STEP_WORK) + pass.spent - before;
     return this.scanned(scan);
   }
 
