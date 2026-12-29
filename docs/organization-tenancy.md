@@ -1835,6 +1835,10 @@ covers them. Existing keys are never
 narrowed by this rule. Recorded as a security exception in
 [the API compatibility policy](design/api-compatibility-policy.md#exception-log).
 
+A chat message sent with a limited credential doesn't use the chat's full
+access, and neither does the work it leads to (see
+[MCP surfaces](mcp-surfaces.md)).
+
 An agent's token also never exercises an organization power beyond what the
 one who started its turn holds in the organization right now. When a token
 carries any (`account:read`, `account:admin`, `workspace:create`,

@@ -14,6 +14,7 @@ import {
   workspaceControlUtf8Bytes,
 } from "@opengeni/contracts";
 import {
+  callerHasLimitedCredential,
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
   acceptSessionUserMessage,
@@ -384,6 +385,7 @@ export function registerSessionCommandRoutes(
           personSignedIn:
             authorization.canonicalManagedHumanSession || authorization.canonicalLocalHumanSession,
           respondedByKind: childRequiresActionRespondedByKindForGrant(grant),
+          limitedCredential: await callerHasLimitedCredential(db, grant),
           clientEventId: event.clientEventId ?? null,
           mcpCredentialUpdates,
         });

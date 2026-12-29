@@ -2033,6 +2033,15 @@ describe("contracts", () => {
     ).toBe(content);
 
     const scheduledTaskId = "14141414-1414-4414-8414-141414141414";
+    // The server's own marker in the lineage changes nothing the model reads.
+    const parentSessionId = "17171717-1717-4717-8717-171717171717";
+    const rendered = (lineage: Record<string, unknown>) =>
+      renderSessionSystemUpdateBatch([{ ...update, lineage }]);
+    expect(rendered({ parentSessionId, opengeniLimitedCredential: true })).toBe(
+      rendered({ parentSessionId }),
+    );
+    expect(rendered({ parentSessionId })).toContain(`"lineage":{"parentSessionId"`);
+
     const scheduledTaskRunId = "15151515-1515-4515-8515-151515151515";
     const scheduled = sessionSystemUpdateBatchHistoryItem(
       [

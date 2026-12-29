@@ -10,9 +10,10 @@ import {
   getSessionTurnForAttempt,
   manualScheduledTaskRunBillingOrigin,
   markScheduledTaskApiBilled,
+  sentWithLimitedCredentialContext,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { isDeveloperSetupGrant } from "../../access";
+import { grantFromLimitedCredential, isDeveloperSetupGrant } from "../../access";
 import { fundedBillingOrigin, resolveTurnBillingOrigin } from "../../billing-origin";
 import type { SessionWorkflowClient } from "../../dependencies";
 import { assertOwnerlessRunsWithinMemberAllowance } from "../scheduled-task-run-as";
@@ -73,25 +74,29 @@ export async function triggerScheduledTaskForGrant(
     await assertScheduledTaskMutationOwner(tx, grant, input.task.id);
     refuseUnrunnable();
     const actor = creationInitiatorForGrant(grant).actor ?? null;
-    const restriction = await scheduledTaskCredentialRestrictionForGrant(tx, grant, actor);
+    const caller = await scheduledTaskCallerLimits(tx, grant, actor);
     // A caller cannot supply or clear the trusted ceiling. Ownerless and
     // same-human schedules can be triggered by a different credential than
     // their creator; restrict that accepted run, not the durable task.
-    const { credentialRestriction: _untrustedRestriction, ...trigger } = input;
-    await workflowClient.triggerScheduledTask({
-      ...trigger,
-      ...(restriction ? { credentialRestriction: restriction } : {}),
-    });
+    const {
+      credentialRestriction: _untrustedRestriction,
+      limitedCredential: _untrustedLimit,
+      ...trigger
+    } = input;
+    await workflowClient.triggerScheduledTask({ ...trigger, ...caller });
   });
 }
 
-async function scheduledTaskCredentialRestrictionForGrant(
+async function scheduledTaskCallerLimits(
   db: Database,
   grant: AccessGrant,
   actor: Extract<SessionCommandActor, { type: "agent_attempt" }> | null,
-): Promise<"developer_setup" | undefined> {
-  if (isDeveloperSetupGrant(grant)) return "developer_setup";
-  if (!actor) return undefined;
+): Promise<{ credentialRestriction?: "developer_setup"; limitedCredential?: true }> {
+  const limited = grantFromLimitedCredential(grant) ? { limitedCredential: true as const } : {};
+  if (isDeveloperSetupGrant(grant)) {
+    return { credentialRestriction: "developer_setup", ...limited };
+  }
+  if (!actor) return limited;
   const session = await getSession(db, grant.workspaceId, actor.sessionId);
   const turn = await getSessionTurnForAttempt(
     db,
@@ -106,12 +111,17 @@ async function scheduledTaskCredentialRestrictionForGrant(
     readTurnExecutionPolicyV1(turn.metadata),
     readTurnExecutionPolicyV1(session.metadata),
   ];
-  return policies.some(
+  const restricted = policies.some(
     (policy) =>
       policy.kind === "valid" && policy.policy.credentialRestriction === "developer_setup",
-  )
-    ? "developer_setup"
-    : undefined;
+  );
+  return {
+    ...(restricted ? { credentialRestriction: "developer_setup" as const } : {}),
+    ...limited,
+    ...(sentWithLimitedCredentialContext(turn.initiatorContext)
+      ? { limitedCredential: true as const }
+      : {}),
+  };
 }
 
 /**

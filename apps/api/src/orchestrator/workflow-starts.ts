@@ -92,6 +92,7 @@ export function createApiNonSessionWorkflowStarts(options: {
       triggerWorkflowId,
       initiator,
       credentialRestriction,
+      limitedCredential,
       triggerType = "manual",
     }) => {
       // Deterministic workflowId (derived from the trigger token by the
@@ -113,6 +114,7 @@ export function createApiNonSessionWorkflowStarts(options: {
               agentRunUsageIdempotencyKey,
               initiator,
               ...(credentialRestriction ? { credentialRestriction } : {}),
+              ...(limitedCredential ? { limitedCredential } : {}),
             },
           ],
         }),
