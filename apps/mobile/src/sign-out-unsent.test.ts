@@ -23,7 +23,7 @@ test("signing out deletes only that account's unsent messages and answers", asyn
     "opengeni:native:a12:opengeni.optimistic-sends.v1:w%00s",
     "opengeni:native:b2:opengeni.optimistic-sends.v1:w%00s",
   ]);
-  await forgetAccountUnsentMessages(device, "a1");
+  await forgetAccountUnsentMessages(device, { id: "a1", subjectId: "user:a" });
   expect(device.held).toEqual(
     new Set([
       "opengeni:native:a1:opengeni.something-else",
@@ -48,6 +48,6 @@ test("unreadable storage never stops a sign-out", async () => {
       },
       multiRemove: async () => undefined,
     },
-    "a1",
+    { id: "a1", subjectId: "user:a" },
   );
 });

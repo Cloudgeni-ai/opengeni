@@ -65,6 +65,8 @@ function NativeEmailField({
   const { theme, c, small } = useReviewText();
   const textFieldColors = useTextFieldSelectionColors();
   const text = field === "subject" || field === "body";
+  /** A card's draft goes to someone the agent named in its own words. */
+  const words = text || edit.plain;
   const value = text ? toolReviewPartsText(edit.draft[field]) : edit.draft[field];
   const { mirror, ...caret } = useCaretInView(value);
   const style: TextStyle = {
@@ -89,16 +91,16 @@ function NativeEmailField({
           editable={!disabled}
           value={value}
           onChangeText={(next) =>
-            edit.set(field, field === "body" ? next : next.replace(/[\r\n]+/gu, text ? " " : ", "))
+            edit.set(field, field === "body" ? next : next.replace(/[\r\n]+/gu, words ? " " : ", "))
           }
           multiline
           scrollEnabled={false}
           submitBehavior={field === "body" ? "newline" : "blurAndSubmit"}
           returnKeyType={field === "body" ? "default" : "done"}
-          autoCapitalize={text ? "sentences" : "none"}
-          autoCorrect={text}
-          {...(text ? {} : { spellCheck: false })}
-          keyboardType={text ? "default" : "email-address"}
+          autoCapitalize={words ? "sentences" : "none"}
+          autoCorrect={words}
+          {...(words ? {} : { spellCheck: false })}
+          keyboardType={words ? "default" : "email-address"}
           style={{
             ...style,
             color: c.fg,
@@ -121,8 +123,8 @@ function NativeEmailField({
   );
 }
 
-/** The email's own fields, in the order a mail app has them. */
-function NativeEmailEditor({
+/** The email's own fields, or those of a card's draft, in the order a mail app has them. */
+export function NativeEmailEditor({
   review,
   edit,
   disabled,
@@ -163,8 +165,8 @@ function NativeEmailEditor({
           <Text style={{ ...body, color: c.fg }}>{entry.preview}</Text>
         </View>
       ))}
-      {row("to")}
-      {showCopies ? (
+      {edit.fields.includes("to") ? row("to") : null}
+      {!edit.fields.includes("cc") ? null : showCopies ? (
         <>
           {row("cc")}
           {row("bcc")}
@@ -178,7 +180,7 @@ function NativeEmailEditor({
           />
         </View>
       )}
-      {row("subject")}
+      {edit.fields.includes("subject") ? row("subject") : null}
       {row("body")}
       {edit.references.length > 0 ? (
         <Text style={{ ...small, color: c["fg-muted"] }}>
@@ -190,7 +192,16 @@ function NativeEmailEditor({
 }
 
 /** What the person's version means for what goes out, and the way back. */
-function NativeEditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: boolean }) {
+export function NativeEditNotes({
+  edit,
+  disabled,
+  choices = false,
+}: {
+  edit: ToolReviewEdit;
+  disabled: boolean;
+  /** The draft of a card that is answered by a choice, which may not be to send it. */
+  choices?: boolean | undefined;
+}) {
   const t = useOpenGeniText();
   const { theme, c, small, body } = useReviewText();
   if (edit.earlier)
@@ -205,7 +216,7 @@ function NativeEditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: b
         }}
       >
         <Text accessibilityRole="alert" style={{ ...body, color: c.fg }}>
-          {t("toolActionReview.edit.earlier")}
+          {t(edit.plain ? "decisionCards.draftEarlier" : "toolActionReview.edit.earlier")}
         </Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
           <DecisionLink
@@ -232,7 +243,15 @@ function NativeEditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: b
   );
   return (
     <View testID="og-review-edited" style={{ gap: 4 }}>
-      <Text style={{ ...small, color: c["fg-muted"] }}>{t("toolActionReview.edit.changed")}</Text>
+      <Text style={{ ...small, color: c["fg-muted"] }}>
+        {t(
+          !edit.plain
+            ? "toolActionReview.edit.changed"
+            : choices
+              ? "decisionCards.draftChangedChoices"
+              : "decisionCards.draftChanged",
+        )}
+      </Text>
       {edit.losesFormatting ? warning(t("toolActionReview.edit.losesFormatting")) : null}
       {edit.plainReference ? warning(t("toolActionReview.edit.plainReference")) : null}
       <View style={{ flexDirection: "row" }}>

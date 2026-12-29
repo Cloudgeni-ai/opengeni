@@ -2,6 +2,7 @@ import {
   type DecisionCardAnswerKind,
   type DecisionCardAssumed,
   type DecisionCardDraft,
+  type DecisionCardDraftVersion,
   type DecisionCardPriority,
   type DecisionCardPriorityReason,
   decisionCardContentOf,
@@ -483,6 +484,8 @@ export type SettleDecisionCardInput = DecisionCardScope & {
   answer: DecisionCardAnswerKind;
   choiceId?: string | null;
   said: string;
+  /** Their own version of the card's draft, when they changed it. */
+  draft?: DecisionCardDraftVersion | null;
   turnId?: string | null;
   now?: Date;
 };
@@ -525,6 +528,7 @@ export async function settleDecisionCardInTransaction(
       answer: input.answer,
       choiceId: input.choiceId ?? null,
       said: input.said,
+      draft: input.draft ?? null,
       turnId: input.turnId ?? null,
       createdAt: now,
     })

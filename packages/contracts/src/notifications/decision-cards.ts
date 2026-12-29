@@ -4,6 +4,10 @@ import { SessionAvatar } from "../bots";
 import { defineSchema } from "../define-schema";
 import { HumanInputQuestionKind, HumanInputResponse } from "../sessions/human-input";
 import { SkillReviewReference } from "../skills";
+import {
+  DECISION_CARD_DRAFT_LINE_MAX_CHARS,
+  DECISION_CARD_DRAFT_TEXT_MAX_CHARS,
+} from "../tool-review-text";
 
 // Decision cards (docs/decision-cards.md): what agents need a person for, as
 // one ordered stack across chats. A card is posted by an agent in its own
@@ -135,9 +139,9 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
       .default([]),
     draft: z
       .object({
-        to: line(200).optional(),
-        subject: line(200).optional(),
-        text: z.string().trim().min(1).max(8_000),
+        to: line(DECISION_CARD_DRAFT_LINE_MAX_CHARS).optional(),
+        subject: line(DECISION_CARD_DRAFT_LINE_MAX_CHARS).optional(),
+        text: z.string().trim().min(1).max(DECISION_CARD_DRAFT_TEXT_MAX_CHARS),
       })
       .nullable()
       .default(null),
@@ -288,6 +292,19 @@ export const DecisionCardAnswerKind = /* @__PURE__ */ defineSchema(() =>
 
 export type DecisionCardAnswerKind = z.infer<typeof DecisionCardAnswerKind>;
 
+/** The person's version of a card's draft: the parts the draft has, a subject they emptied as "". */
+export const DecisionCardDraftVersion = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      to: line(DECISION_CARD_DRAFT_LINE_MAX_CHARS).optional(),
+      subject: z.string().trim().max(DECISION_CARD_DRAFT_LINE_MAX_CHARS).optional(),
+      text: z.string().trim().min(1).max(DECISION_CARD_DRAFT_TEXT_MAX_CHARS),
+    })
+    .strict(),
+);
+
+export type DecisionCardDraftVersion = z.infer<typeof DecisionCardDraftVersion>;
+
 export const DecisionCardAnswer = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,
@@ -301,6 +318,8 @@ export const DecisionCardAnswer = /* @__PURE__ */ defineSchema(() =>
     choiceId: primitives.nullableString,
     /** The words the agent got. */
     said: primitives.string,
+    /** Their version of the draft, when they changed it on the card; null when they didn't. */
+    draft: DecisionCardDraftVersion.nullable().default(null),
     createdAt: primitives.string,
     /** When the person took back an answer an agent had given for them. */
     takenBackAt: primitives.nullableString.default(null),
@@ -389,6 +408,8 @@ export const DecisionCard = /* @__PURE__ */ defineSchema(() =>
     /** Send it back with an answer: a card that changed since is not answered. */
     revision: primitives.positiveInteger,
     awayUntil: primitives.nullableString,
+    /** Whether an answer can carry the person's own version of the draft. */
+    draftEditable: primitives.boolean.default(false),
     /** Whether the agent's turn on the latest answer failed. */
     failed: primitives.boolean,
     /** What the agent went on with; kept when the person answers it afterwards. */
@@ -499,6 +520,8 @@ export const AnswerDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
       fields: DecisionCardFields.optional(),
       /** The same in words, as the person saw it beside the button. */
       fieldsSaid: z.string().trim().max(DECISION_CARD_FIELDS_SAID_MAX_CHARS).optional(),
+      /** Their version of the draft, when they changed it: what goes out instead of the agent's. */
+      draft: DecisionCardDraftVersion.optional(),
       /** The dictations the text was spoken as. */
       dictationRecordingIds: z.array(primitives.uuid).max(20).optional(),
       /** The person's IANA time zone. */
