@@ -311,7 +311,8 @@ export type TurnToolCancellationFence = {
   /**
    * Run work that a turn owns but that is no command, such as a file transfer
    * the machine runs itself. Cancelling the turn aborts `signal`; the work then
-   * stops what it started and rejects, and the drain waits for that.
+   * stops what it started and rejects, and the drain waits for that, except
+   * under handOffRemoteOperations.
    */
   runCancellable?<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T>;
   /**

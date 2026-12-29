@@ -47,7 +47,8 @@ export type ChannelASession = ProviderCommandSession & {
   cancelDirectFileTransfer?: DirectFileTransfers["cancelDirectFileTransfer"];
   statFile?(args: { path: string; runAs?: string }): Promise<{
     exists: boolean;
-    entry?: { size: number; modifiedMs: number } | undefined;
+    /** Of a link itself, not of the file it leads to. */
+    entry?: { size: number; modifiedMs: number; isLink?: boolean } | undefined;
   }>;
   /** Commit a provider output page only after durable capture succeeds. */
   acknowledgeCommandOutput?(result: string): Promise<void>;

@@ -4,6 +4,8 @@ import {
   type DirectFileTransfers,
   type DirectTransferRequest,
   type DirectTransferState,
+  answerUnlessAborted,
+  confirmStop,
   directTransferFailureReason,
   stopDirectTransfer,
   waitUnlessAborted,
@@ -118,36 +120,71 @@ export class ChannelADirectTransfers extends ChannelAFiles {
       false,
     stopSignal?: AbortSignal,
   ): Promise<DirectTransferState> {
-    const signals = [this.signal, stopSignal].filter((signal) => signal !== undefined);
-    const signal = AbortSignal.any(signals);
-    for (let renewal = 0; ; renewal += 1) {
-      const opId = operationId(generation, renewalKind(kind, renewal));
-      let state = await machine.queryDirectFileTransfer(opId);
-      for (let pause = POLL_FIRST_MS; ; pause = Math.min(pause * 2, POLL_MAX_MS)) {
-        if (signal.aborted && (state.kind === "running" || state.kind === "unknown")) {
-          if (stopSignal?.aborted) {
-            // Closed first: a repeat then starts anew instead of joining this one.
-            await this.closeGeneration(machine, generation);
-            if (state.kind === "running") await stopDirectTransfer(machine, opId);
+    const signal = this.stoppedBy(stopSignal);
+    let opId = "";
+    try {
+      for (let renewal = 0; ; renewal += 1) {
+        opId = operationId(generation, renewalKind(kind, renewal));
+        let state = await answerUnlessAborted(machine.queryDirectFileTransfer(opId), signal);
+        for (let pause = POLL_FIRST_MS; ; pause = Math.min(pause * 2, POLL_MAX_MS)) {
+          if (state.kind === "running" || state.kind === "unknown") signal.throwIfAborted();
+          this.extendDeadline?.(60_000 + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS);
+          // Never started, or forgotten by a restarted agent.
+          if (state.kind === "unknown") {
+            if (await machine.claimDirectFileTransfer(opId)) {
+              const asked = await request(renewal);
+              signal.throwIfAborted();
+              state = await answerUnlessAborted(
+                machine.startDirectFileTransfer(opId, asked),
+                signal,
+              );
+            } else state = { kind: "running", transferredBytes: 0 };
           }
-          throw new TurnSandboxCommandCancelledError(signal.reason);
+          if (state.kind !== "running" && state.kind !== "unknown") break;
+          const left = deadline - Date.now();
+          if (left <= 0) return { ...state, kind: "running", transferredBytes: transferred(state) };
+          await waitUnlessAborted(Math.min(pause, left), signal);
+          state = await answerUnlessAborted(machine.queryDirectFileTransfer(opId), signal);
         }
-        this.extendDeadline?.(60_000 + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS);
-        // Never started, or forgotten by a restarted agent.
-        if (state.kind === "unknown") {
-          state = (await machine.claimDirectFileTransfer(opId))
-            ? await machine.startDirectFileTransfer(opId, await request(renewal))
-            : { kind: "running", transferredBytes: 0 };
-        }
-        if (state.kind !== "running" && state.kind !== "unknown") break;
-        const left = deadline - Date.now();
-        if (left <= 0) return { ...state, kind: "running", transferredBytes: transferred(state) };
-        await waitUnlessAborted(Math.min(pause, left), signal);
-        state = await machine.queryDirectFileTransfer(opId);
+        if (state.kind === "failed" && renews(state, renewal)) continue;
+        return state;
       }
-      if (state.kind === "failed" && renews(state, renewal)) continue;
-      return state;
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      if (stopSignal?.aborted)
+        // Closed first: a repeat then starts anew instead of joining this one.
+        await confirmStop(
+          this.closeGeneration(machine, generation).then(() => stopDirectTransfer(machine, opId)),
+        );
+      throw new TurnSandboxCommandCancelledError(signal.reason);
     }
+  }
+
+  private stoppedBy(stopSignal: AbortSignal | undefined): AbortSignal {
+    return AbortSignal.any([this.signal, stopSignal].filter((signal) => signal !== undefined));
+  }
+
+  /** What tells one content of the file from the next: the machine keeps the
+   * reading of a publication nobody followed to its end. A link's own size and
+   * time stay the same when its file changes, so that file is asked about. */
+  private async fileVersion(
+    machine: Machine,
+    path: string,
+    target: string,
+    linkedFile: () => Promise<string | null>,
+  ): Promise<{ version: string[]; sizeBytes: number | null }> {
+    const { entry } = await machine.statFile({
+      path: target,
+      ...(this.runAs ? { runAs: this.runAs } : {}),
+    });
+    if (!entry) throw new ChannelANotFoundError(`file not found: ${path}`);
+    // An unknown file behind a link is read anew each time.
+    if (entry.isLink)
+      return { version: ["link", (await linkedFile()) ?? crypto.randomUUID()], sizeBytes: null };
+    return {
+      version: [String(entry.size), String(entry.modifiedMs)],
+      sizeBytes: entry.size,
+    };
   }
 
   protected async directDigest(
@@ -155,18 +192,21 @@ export class ChannelADirectTransfers extends ChannelAFiles {
     transferKey: string,
     path: string,
     shell: boolean,
+    linkedFile: () => Promise<string | null>,
     waitMs?: number,
     stopSignal?: AbortSignal,
   ): Promise<WorkspaceFileDigestStep> {
     const target = this.machinePath(path);
-    const { entry } = await machine.statFile({
-      path: target,
-      ...(this.runAs ? { runAs: this.runAs } : {}),
-    });
-    if (!entry) throw new ChannelANotFoundError(`file not found: ${path}`);
-    const generation = await this.openGeneration(
-      machine,
-      transferBase("export", transferKey, target, String(entry.size), String(entry.modifiedMs)),
+    const signal = this.stoppedBy(stopSignal);
+    const locate = async () => {
+      const found = await this.fileVersion(machine, path, target, linkedFile);
+      const base = transferBase("export", transferKey, target, ...found.version);
+      return { file: found, generation: await this.openGeneration(machine, base) };
+    };
+    const { file, generation } = await answerUnlessAborted(locate(), signal).catch(
+      (error: unknown) => {
+        throw signal.aborted ? new TurnSandboxCommandCancelledError(signal.reason) : error;
+      },
     );
     const state = await this.runDirect(
       machine,
@@ -191,7 +231,7 @@ export class ChannelADirectTransfers extends ChannelAFiles {
     }
     if (state.kind === "running") {
       const { transferredBytes } = state;
-      return { state: "running", transferredBytes, sizeBytes: entry.size };
+      return { state: "running", transferredBytes, sizeBytes: file.sizeBytes };
     }
     await this.closeGeneration(machine, generation);
     throw exportError(state, path, "read");

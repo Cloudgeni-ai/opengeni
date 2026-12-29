@@ -15,6 +15,7 @@ import { withSandboxOperationPurpose } from "../sandbox/operation-purpose";
 import {
   type DirectFetchSource,
   type DirectFileTransfers,
+  type MachineContact,
   fetchDirectly,
 } from "../sandbox/selfhosted/direct-transfer";
 import {
@@ -251,11 +252,13 @@ async function fetchFilesDirectly(
   // Every outcome is carried out as a value: a failed file is not an
   // interrupted write to the workspace.
   const finished = await machine.withDirectFileFetches(async (transfers) => {
+    const contact: MachineContact = { answeredAt: Date.now() };
     try {
       const result = await runDownloadLanes(
         downloads,
         DIRECT_FILE_DOWNLOAD_CONCURRENCY,
-        async (download) => await fetchOneFileDirectly(transfers, download, workspaceRoot, context),
+        async (download) =>
+          await fetchOneFileDirectly(transfers, download, workspaceRoot, context, contact),
       );
       return { result };
     } catch (error) {
@@ -280,6 +283,7 @@ async function fetchOneFileDirectly(
   download: SandboxFileDownload,
   workspaceRoot: string,
   context: SandboxFileDownloadMaterializationContext,
+  contact: MachineContact,
 ): Promise<SandboxFileDownloadFailure | undefined> {
   const targetPath = sandboxDownloadLogicalPath(download, workspaceRoot);
   const payload = downloadEventPayload(download, targetPath);
@@ -299,6 +303,7 @@ async function fetchOneFileDirectly(
       },
       directFetchSource({ url: download.url!, expiresAt: download.expiresAt }),
       {
+        contact,
         ...(renewUrl ? { renew: async () => directFetchSource(await renewUrl()) } : {}),
         ...(signal ? { signal } : {}),
       },

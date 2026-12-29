@@ -647,7 +647,7 @@ export class SelfhostedFiles extends SelfhostedCalls {
   /** Stat a path on the machine. */
   async statFile(args: { path: string; runAs?: string }): Promise<{
     exists: boolean;
-    entry?: { size: number; modifiedMs: number };
+    entry?: { size: number; modifiedMs: number; isLink: boolean };
   }> {
     const result = await this.call({
       $case: "fsStat",
@@ -663,7 +663,13 @@ export class SelfhostedFiles extends SelfhostedCalls {
     return {
       exists,
       ...(exists && entry
-        ? { entry: { size: Number(entry.size), modifiedMs: Number(entry.modifiedMs) } }
+        ? {
+            entry: {
+              size: Number(entry.size),
+              modifiedMs: Number(entry.modifiedMs),
+              isLink: entry.kind === FsEntryKind.FS_ENTRY_KIND_SYMLINK,
+            },
+          }
         : {}),
     };
   }

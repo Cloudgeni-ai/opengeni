@@ -35,6 +35,10 @@ export abstract class TurnToolCalls {
   protected readonly remoteExecs = new Set<ActiveRemoteExec>();
   /** See handOffRemoteOperations. */
   protected remoteHandOff = false;
+  protected askRemoteHandOff: () => void = () => {};
+  protected readonly remoteHandOffAsked = new Promise<void>((resolve) => {
+    this.askRemoteHandOff = resolve;
+  });
   protected rawExecInvoke: FunctionToolInvoke | null = null;
   protected rawWriteInvoke: FunctionToolInvoke | null = null;
   protected drainPromise: Promise<void> | null = null;

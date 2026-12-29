@@ -37,7 +37,11 @@ function machine() {
   const state = {
     /** How the next started operations end; then `completed`. */
     outcomes: [] as DirectTransferState[],
-    file: { size: SIZE, modifiedMs: 1 } as { size: number; modifiedMs: number } | undefined,
+    file: { size: SIZE, modifiedMs: 1 } as
+      | { size: number; modifiedMs: number; isLink?: boolean }
+      | undefined,
+    /** What a command about the file behind a link prints. */
+    linked: null as string | null,
     commands: 0,
     supported: true,
   };
@@ -46,9 +50,12 @@ function machine() {
     return answer;
   };
   const session = {
-    exec: async () => {
+    exec: async ({ cmd }: { cmd: string }) => {
       state.commands += 1;
-      throw new Error("no command may run");
+      if (state.linked === null) throw new Error("no command may run");
+      const marker = /__OPENGENI_WORKSPACE_DIGEST_[0-9A-Za-z]+_OK__/u.exec(cmd)?.[0];
+      const output = marker ? `${marker}\t${state.linked}\n` : `${state.linked}\r\n`;
+      return { output, stdout: output, stderr: "", exitCode: state.linked ? 0 : 1 };
     },
     directFileTransfers: async () => ({ fetch: state.supported, send: state.supported }),
     claimDirectFileTransfer: async (opId: string) => places.claim("machine", opId),
@@ -73,13 +80,18 @@ function machine() {
       ...(state.file ? { entry: state.file } : {}),
     }),
   };
-  const service = (signal?: AbortSignal) =>
+  const service = (signal?: AbortSignal, workspaceRoot = ROOT) =>
     new SandboxChannelAService({
       session: session as never,
-      workspaceRoot: ROOT,
+      workspaceRoot,
       ...(signal ? { signal } : {}),
     });
-  return { state, jobs, starts, service };
+  const silence = () => {
+    const never = new Promise<never>(() => {});
+    session.queryDirectFileTransfer = async () => await never;
+    session.cancelDirectFileTransfer = async () => await never;
+  };
+  return { state, jobs, starts, service, silence };
 }
 
 let signatures = 0;
@@ -154,6 +166,45 @@ describe("files a machine uploads itself", () => {
     }
     expect(kinds(box.starts)).toHaveLength(12);
     expect(new Set(box.starts.map(({ opId }) => opId)).size).toBe(12);
+  });
+
+  test("a link is told apart by the file it leads to", async () => {
+    for (const root of [ROOT, "/home/user/prosjekt"]) {
+      const box = machine();
+      const publish = async () => {
+        const { fingerprint } = await digestOf(box.service(undefined, root));
+        return (await upload(box.service(undefined, root), fingerprint)).state;
+      };
+      // The link's own size and time never change. Neither publication is
+      // followed to its end, so the machine still knows how each one went.
+      box.state.file = { size: 8, modifiedMs: 1, isLink: true };
+      box.state.linked = "real.bin 12 one";
+      expect(await publish()).toBe("completed");
+      expect(await publish()).toBe("completed");
+      expect(kinds(box.starts)).toEqual(["digest", "upload"]);
+      box.state.linked = "real.bin 12 two";
+      expect(await publish()).toBe("completed");
+      expect(kinds(box.starts)).toEqual(["digest", "upload", "digest", "upload"]);
+      // A file nothing could be learnt about is read every time.
+      box.state.linked = "";
+      await publish();
+      await publish();
+      expect(box.starts).toHaveLength(8);
+    }
+  });
+
+  test("a silent machine does not hold up a stop", async () => {
+    const box = machine();
+    box.state.outcomes = [{ kind: "running", transferredBytes: 3 }];
+    const stop = new AbortController();
+    const reading = digestOf(box.service(), stop.signal).catch((error: Error) => error);
+    await Bun.sleep(80);
+    box.silence();
+    await Bun.sleep(200);
+    const stopped = Date.now();
+    stop.abort(new Error("stopped"));
+    expect(await reading).toMatchObject({ name: "TurnSandboxCommandCancelledError" });
+    expect(Date.now() - stopped).toBeWithin(2_500, 4_900);
   });
 
   test("a file that changed is refused, and read again next time", async () => {

@@ -22,6 +22,7 @@ export class TurnToolDrain extends TurnShellProcesses {
   handOffRemoteOperations(): void {
     // Running cancellation loops read this on their next custody request.
     this.remoteHandOff = true;
+    this.askRemoteHandOff();
   }
 
   /**

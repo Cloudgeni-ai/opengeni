@@ -47,7 +47,18 @@ import {
 /** Runs commands of the turn itself, not of the model. @internal */
 export class TurnSandboxCommands extends TurnToolDrain {
   runCancellable<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    return this.track(() => work(this.observationCancellation.signal));
+    return this.track(async () => {
+      const working = work(this.observationCancellation.signal);
+      void working.catch(() => undefined);
+      return await Promise.race([
+        working,
+        // The worker is going: the work goes on stopping what it started for as
+        // long as the process lives, but nothing waits for it.
+        this.remoteHandOffAsked.then((): never => {
+          throw cancellationError(this.reason);
+        }),
+      ]);
+    });
   }
 
   runSandboxCommand(

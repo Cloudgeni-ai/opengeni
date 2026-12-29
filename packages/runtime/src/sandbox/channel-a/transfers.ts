@@ -16,6 +16,11 @@ import {
   workspaceTransferPollScript,
   workspaceTransferRemoveScript,
 } from "../workspace-transfer-job";
+import { WINDOWS_EXEC_COMMAND_SHELL } from "../selfhosted/session/constants";
+import {
+  isWindowsConnectedMachinePath,
+  resolveConnectedMachinePath,
+} from "../selfhosted/workspace-path";
 import { internalBashCommand, isNonReplayableCommandFault } from "./commands";
 import {
   ChannelAConflictError,
@@ -42,6 +47,7 @@ import {
   CURL_TIMING_OUTPUT,
   type WorkspaceFileMarkers,
   throwWorkspaceFileMarkerError,
+  windowsLinkedFileScript,
   workspaceExportCurlConfig,
   workspaceExportPartsConfig,
   workspaceExportProgress,
@@ -345,6 +351,7 @@ export class ChannelATransfers extends ChannelADirectTransfers {
         req.transferKey,
         path,
         shell,
+        async () => await this.linkedFileIdentity(path, shell),
         options.waitMs,
         options.stopSignal,
       );
@@ -477,6 +484,23 @@ export class ChannelATransfers extends ChannelADirectTransfers {
     throwWorkspaceFileMarkerError(check, markers, path, "read");
     if (check.exitCode !== 0) return null;
     return check.stdout.split(`${markers.ok}\t`)[1]?.split("\n")[0]?.trim() || null;
+  }
+
+  /** Which file a link on a Connected Machine leads to, and its size and
+   * times; null when that cannot be told. */
+  private async linkedFileIdentity(path: string, shell: boolean): Promise<string | null> {
+    if (!isWindowsConnectedMachinePath(this.workspaceRoot)) {
+      const markers = workspaceFileMarkers("DIGEST", workspaceTransferFrame(crypto.randomUUID()));
+      return await this.workspaceFileFingerprint(path, markers, shell);
+    }
+    const link = resolveConnectedMachinePath(this.workspaceRoot, path);
+    const { exitCode, stdout } = await this.runReadOnly({
+      cmd: windowsLinkedFileScript(link),
+      shell: WINDOWS_EXEC_COMMAND_SHELL,
+      yieldTimeMs: 30_000,
+      maxOutputTokens: 2_048,
+    });
+    return exitCode === 0 ? stdout.trim() || null : null;
   }
 
   /** Size, SHA-256 and fingerprint of one regular workspace file, read to the

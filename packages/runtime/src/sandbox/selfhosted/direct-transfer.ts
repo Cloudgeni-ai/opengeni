@@ -191,6 +191,9 @@ export class MachineTransferPlaces {
 
 export const machineTransferPlaces = new MachineTransferPlaces();
 
+/** When the machine last answered about a batch of files. */
+export type MachineContact = { answeredAt: number };
+
 /** A signed address and when it stops working. */
 export type DirectFetchSource = { url: string; expiresAt: number };
 
@@ -208,11 +211,15 @@ export class DirectTransferFailedError extends Error {
 const ADDRESS_RENEWALS = 3;
 /** How long the machine may be away before a transfer it runs is given up. */
 const UNANSWERED_MS = 120_000;
+/** How long someone who stops a transfer waits for the machine to confirm it. */
+const STOP_ANSWER_MS = 3_000;
 const POLL_FIRST_MS = 100;
 const POLL_MAX_MS = 1_000;
 
-function reachable(error: unknown): boolean {
-  return !(error instanceof SelfhostedControlError && error.retryable);
+/** The machine did not answer: silent, offline, or its agent was replaced. A
+ * transfer's requests may all be repeated, also when one did arrive. */
+function unanswered(error: unknown): boolean {
+  return error instanceof SelfhostedControlError && (error.retryable || error.agentOffline);
 }
 
 /** Wait, but no longer once `signal` aborts. */
@@ -232,6 +239,35 @@ export async function waitUnlessAborted(
   });
 }
 
+/** The answer to one question, or `signal`'s reason as soon as it aborts. The
+ * question itself cannot be taken back; its late answer is ignored. */
+export async function answerUnlessAborted<T>(
+  question: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  if (!signal) return await question;
+  void question.catch(() => undefined);
+  signal.throwIfAborted();
+  let onAbort = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([question, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+/** Give the machine a few seconds to confirm a stop. One that is silent gets
+ * the request when it answers again, and never holds up whoever stopped. */
+export async function confirmStop(stopping: Promise<unknown>): Promise<void> {
+  const patience = new AbortController();
+  const confirmed = stopping.catch(() => undefined).then(() => patience.abort());
+  await Promise.race([confirmed, waitUnlessAborted(STOP_ANSWER_MS, patience.signal)]);
+}
+
 /** Stop a transfer and wait until the machine says it has ended. */
 export async function stopDirectTransfer(
   transfers: DirectFileTransfers,
@@ -248,15 +284,21 @@ export async function stopDirectTransfer(
  * Download one file to the machine and wait for its end. The machine works on
  * its own: a lost answer, a new connection or a restarted agent never loads the
  * file twice, and one that is already there is left alone. Aborting `signal`
- * stops the transfer on the machine and rejects with the signal's reason.
+ * stops the transfer on the machine and rejects with the signal's reason within
+ * seconds, also when the machine is silent. Files of one batch share `contact`,
+ * so a machine that stays away is waited for once.
  */
 export async function fetchDirectly(
   transfers: DirectFileTransfers,
   file: Omit<FileFetch, "url">,
   source: DirectFetchSource,
-  options: { renew?: () => Promise<DirectFetchSource>; signal?: AbortSignal } = {},
+  options: {
+    renew?: () => Promise<DirectFetchSource>;
+    signal?: AbortSignal;
+    contact?: MachineContact;
+  } = {},
 ): Promise<Extract<DirectTransferState, { kind: "completed" }>> {
-  const { renew, signal } = options;
+  const { renew, signal, contact = { answeredAt: Date.now() } } = options;
   let current = source;
   for (let renewals = 0; ; renewals += 1) {
     signal?.throwIfAborted();
@@ -266,30 +308,32 @@ export async function fetchDirectly(
       fileFetch: { ...file, url: current.url },
     };
     let state: DirectTransferState = { kind: "unknown" };
-    let started = false;
-    let answeredAt = Date.now();
+    let asked = false;
     for (let pause = POLL_FIRST_MS; ; pause = Math.min(pause * 2, POLL_MAX_MS)) {
       try {
+        signal?.throwIfAborted();
         // A machine that no longer knows the transfer has restarted.
-        if (state.kind !== "unknown") state = await transfers.queryDirectFileTransfer(opId);
-        else if (await transfers.claimDirectFileTransfer(opId)) {
-          state = await transfers.startDirectFileTransfer(opId, op);
-          started = true;
+        if (state.kind !== "unknown") {
+          state = await answerUnlessAborted(transfers.queryDirectFileTransfer(opId), signal);
+          contact.answeredAt = Date.now();
+        } else if (await transfers.claimDirectFileTransfer(opId)) {
+          asked = true;
+          state = await answerUnlessAborted(transfers.startDirectFileTransfer(opId, op), signal);
+          contact.answeredAt = Date.now();
         }
-        answeredAt = Date.now();
       } catch (error) {
-        if (!started || reachable(error) || Date.now() - answeredAt > UNANSWERED_MS) {
+        if (
+          signal?.aborted ||
+          !unanswered(error) ||
+          Date.now() - contact.answeredAt > UNANSWERED_MS
+        ) {
           // The start may have arrived although its answer did not.
-          await stopDirectTransfer(transfers, opId).catch(() => undefined);
+          if (asked) await confirmStop(stopDirectTransfer(transfers, opId));
           signal?.throwIfAborted();
           throw error;
         }
       }
       if (state.kind !== "running" && state.kind !== "unknown") break;
-      if (signal?.aborted) {
-        await stopDirectTransfer(transfers, opId);
-        signal.throwIfAborted();
-      }
       await waitUnlessAborted(pause, signal);
     }
     if (state.kind === "completed") return state;

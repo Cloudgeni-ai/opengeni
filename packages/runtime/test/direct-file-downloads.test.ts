@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { FileFetchOutcome } from "@opengeni/agent-proto";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
-import { SelfhostedControlError } from "../src/sandbox/selfhosted/control-rpc";
+import {
+  agentErrorToControlError,
+  connectionReplacedAgentError,
+  offlineAgentError,
+  timeoutAgentError,
+} from "../src/sandbox/selfhosted/control-rpc";
 import type {
   DirectFileTransfers,
   DirectTransferRequest,
@@ -80,11 +85,11 @@ function machine(answers: (DirectTransferState | Error)[], supported = true) {
   return { session: session as never, starts, cancelled, commands, mostActive: () => mostActive };
 }
 
-const offline = () =>
-  Object.assign(Object.create(SelfhostedControlError.prototype), {
-    message: "offline",
-    retryable: true,
-  }) as SelfhostedControlError;
+// What a session really throws while the machine's agent is away or restarts.
+const offline = () => agentErrorToControlError(offlineAgentError());
+const replaced = (neverSent: boolean) =>
+  agentErrorToControlError(connectionReplacedAgentError(neverSent));
+const silent = () => agentErrorToControlError(timeoutAgentError());
 
 describe("files a machine downloads itself", () => {
   test("a Windows machine gets every file without a command, two at a time", async () => {
@@ -184,12 +189,76 @@ describe("files a machine downloads itself", () => {
   });
 
   test("a lost connection and a restarted agent keep the same transfer", async () => {
-    const box = machine([running, offline(), offline(), { kind: "unknown" }, running, completed]);
-    expect(await materializeSandboxFileDownloads(box.session, [file("a")])).toEqual({
-      failures: [],
-    });
-    expect(box.starts).toHaveLength(2);
-    expect(new Set(box.starts.map(({ opId }) => opId)).size).toBe(1);
+    for (const answers of [
+      [running, offline(), replaced(true), { kind: "unknown" } as const, running, completed],
+      // The answer to the first start itself was lost.
+      [replaced(false), silent(), completed],
+    ]) {
+      const box = machine(answers);
+      expect(await materializeSandboxFileDownloads(box.session, [file("a")])).toEqual({
+        failures: [],
+      });
+      expect(box.cancelled).toEqual([]);
+      expect(new Set(box.starts.map(({ opId }) => opId)).size).toBe(1);
+    }
+  });
+
+  test("a machine that stays away is waited for once, not once for each file", async () => {
+    const now = Date.now;
+    let ahead = 0;
+    Date.now = () => now() + ahead;
+    try {
+      const box = machine([offline()]);
+      const outcome = materializeSandboxFileDownloads(
+        box.session,
+        ["a", "b", "c", "d"].map((id) => file(id)),
+      );
+      await Bun.sleep(150);
+      expect(new Set(box.starts.map(({ opId }) => opId)).size).toBe(2);
+      ahead = 121_000;
+      const began = now();
+      expect((await outcome).failures).toHaveLength(4);
+      expect(now() - began).toBeLessThan(2_000);
+    } finally {
+      Date.now = now;
+    }
+  });
+
+  test("a silent machine holds up neither Stop nor a worker that shuts down", async () => {
+    for (const shutdown of [false, true]) {
+      const box = machine([running]);
+      const never = new Promise<never>(() => {});
+      const cancelled: string[] = [];
+      (box.session as { withDirectFileFetches: unknown }).withDirectFileFetches = async (
+        work: (value: DirectFileTransfers) => Promise<unknown>,
+      ) => ({
+        result: await work({
+          directFileTransfers: async () => ({ fetch: true, send: true }),
+          claimDirectFileTransfer: async () => true,
+          startDirectFileTransfer: async () => running,
+          queryDirectFileTransfer: async () => await never,
+          cancelDirectFileTransfer: async (opId) => {
+            cancelled.push(opId);
+            return await never;
+          },
+        }),
+      });
+      const fence = createTurnToolCancellationController();
+      const outcome = materializeSandboxFileDownloads(box.session, [file("a")], {
+        runCancellable: fence.runCancellable!.bind(fence),
+      }).catch((error: unknown) => error);
+      await Bun.sleep(150);
+      const stopped = Date.now();
+      if (shutdown) fence.handOffRemoteOperations!();
+      fence.cancel("stopped");
+      await fence.waitForQuiescence();
+      const waited = Date.now() - stopped;
+      expect(((await outcome) as Error).name).toBe("TurnSandboxCommandCancelledError");
+      expect(((await outcome) as Error).message).toContain("stopped");
+      expect(cancelled).toHaveLength(1);
+      if (shutdown) expect(waited).toBeLessThan(1_000);
+      else expect(waited).toBeWithin(2_500, 4_900);
+    }
   });
 
   test("Stop ends the transfer on the machine and the batch", async () => {
