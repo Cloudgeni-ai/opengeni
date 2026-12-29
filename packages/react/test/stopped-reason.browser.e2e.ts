@@ -153,6 +153,39 @@ for (const [engine, launch] of Object.entries(engines)) {
       }, 30_000);
     }
 
+    test("the whole reason stands in one place, also before the steps are loaded", async () => {
+      /** Every place that shows all of it: not a line that cuts it. */
+      const places = (reason: string) =>
+        page.evaluate((words) => {
+          const holds = (node: Element) => node.textContent?.includes(words) ?? false;
+          return [...document.querySelectorAll<HTMLElement>("body *")]
+            .filter((node) => holds(node) && ![...node.children].some(holds))
+            .filter((node) => node.getBoundingClientRect().height > 0)
+            .filter((node) => {
+              const box = node.closest<HTMLElement>(".truncate");
+              if (!box) return true;
+              const text = document.createRange();
+              text.selectNodeContents(box);
+              return text.getBoundingClientRect().width <= box.getBoundingClientRect().width + 0.1;
+            })
+            .map((node) => (node.closest('[role="status"]') ? "box" : "row"));
+        }, reason);
+      for (const rolling of ["yes", "no"])
+        for (const width of [390, 768])
+          for (const reason of [NEXT_STEP, SHORT])
+            for (const [work, place] of [
+              ["steps", "row"],
+              ["unloaded", "row"],
+              ["none", "box"],
+            ] as const) {
+              const address = { reason, width: String(width), rolling, work };
+              await page.goto(`${server.url}?${new URLSearchParams(address)}`);
+              await page.getByText(reason).first().waitFor();
+              await page.evaluate(() => document.fonts.ready.then(() => undefined));
+              expect([address, await places(reason)]).toEqual([address, [place]]);
+            }
+    }, 60_000);
+
     test("a reason that fits leaves the row as it was", async () => {
       await open(SHORT, 390);
       expect(await shown(page)).toMatchObject({ below: null, lines: 0 });

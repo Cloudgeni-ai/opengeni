@@ -8,10 +8,12 @@ import { createOpenGeniText, OpenGeniMessagesProvider } from "../src/messages/ru
 // The page `stopped-reason.browser.e2e.ts` measures: a chat whose answer
 // stopped for the reason in the address, in a column as wide as it says. With
 // `live` it stops on the page's `stop-answer` event, and with `earlier` the chat
-// is longer than its view.
+// is longer than its view. `work` says what the answer did before it stopped:
+// steps, steps this chat, opened again, hasn't loaded ("unloaded"), or "none".
 const asked = new URLSearchParams(location.search);
 const reason = asked.get("reason") ?? "";
 const rolling = asked.get("rolling") !== "no";
+const work = asked.get("work") ?? "steps";
 const messages = {
   "timeline.turnSummary.workedFor": "Jobbet i",
   // A host words the failure itself, as here.
@@ -43,9 +45,13 @@ const events = [
     : []),
   event("user.message", { text: "Lag en kalkyle for badet i Storgata 4" }, null),
   event("turn.started", {}),
-  event("agent.message.completed", { text: "Jeg ser på tegningene først." }),
-  event("agent.toolCall.created", { id: "call-1", name: "read_drawing", arguments: {} }),
-  event("agent.toolCall.output", { id: "call-1", output: "ok" }),
+  ...(work === "steps"
+    ? [
+        event("agent.message.completed", { text: "Jeg ser på tegningene først." }),
+        event("agent.toolCall.created", { id: "call-1", name: "read_drawing", arguments: {} }),
+        event("agent.toolCall.output", { id: "call-1", output: "ok" }),
+      ]
+    : []),
 ];
 const stopped = [
   ...events,
@@ -53,6 +59,11 @@ const stopped = [
   event("session.status.changed", { status: "failed" }),
 ];
 const text = createOpenGeniText({ messages, locale: "nb-NO" });
+const unloaded = {
+  turnSteps: new Map([
+    ["turn-1", { state: "idle" as const, load: () => {}, retain: () => () => {} }],
+  ]),
+};
 
 function Chat() {
   const [over, setOver] = useState(asked.get("live") !== "yes");
@@ -63,7 +74,7 @@ function Chat() {
   }, []);
   return (
     <MessageTimeline
-      items={buildTimeline(text, over ? stopped : events)}
+      items={buildTimeline(text, over ? stopped : events, work === "unloaded" ? unloaded : {})}
       turnSummary={{ rolling }}
     />
   );

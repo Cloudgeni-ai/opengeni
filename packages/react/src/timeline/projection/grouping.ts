@@ -171,6 +171,19 @@ function retriedAttemptNotice(t: OpenGeniText, item: TurnEndItem): NoticeItem {
   };
 }
 
+/** A notice with nothing but how its turn ended: no reset time, button or next step of its own. */
+function onlyTellsTurnEnd(item: TimelineItem): item is NoticeItem {
+  return (
+    item.kind === "notice" &&
+    (item.tone === "failed" || item.tone === "cancelled") &&
+    !item.action &&
+    !item.allowance &&
+    !item.sessionUsageLimit &&
+    !item.learningRefusal &&
+    !item.cardRequired
+  );
+}
+
 /** Live prose stays primary; settled progress joins its own turn's work history. */
 function groupReadableTurns(
   t: OpenGeniText,
@@ -204,6 +217,8 @@ function groupReadableTurns(
   // the time between a failed attempt and the Retry that reopened the turn.
   const idleSpans = new Map<string, Array<{ startedAt: string; endedAt?: string }>>();
   const liveCapacityWaits = new Map<string, NoticeItem>();
+  // The turn each final failure or stop ended, by its event.
+  const endedTurns = new Map<string, string>();
   const inputs = new Map<string, Extract<TimelineItem, { kind: "machine-input-batch" }>>();
   const itemOrder = new Map(items.map((item, index) => [item.id, index]));
   // Turns that answer a person's message: the first turn after it, and a live
@@ -345,6 +360,7 @@ function groupReadableTurns(
           { startedAt: item.occurredAt, endedAt: item.resumedAt! },
         ]);
       } else {
+        endedTurns.set(item.id.replace(/-turn-end$/, ""), key);
         settlements.set(key, {
           endedAt: item.occurredAt,
           outcome: item.outcome,
@@ -551,6 +567,12 @@ function groupReadableTurns(
     turns.delete(key);
     groups = groups.filter((entry) => entry !== group);
   }
+  // A turn with a row says there why it ended; its notice would only repeat it.
+  groups = groups.filter((entry) => {
+    if (entry.kind !== "item" || !onlyTellsTurnEnd(entry.item)) return true;
+    const key = endedTurns.get(entry.item.id);
+    return key === undefined || turns.get(key)?.outcome !== entry.item.tone;
+  });
   // A declared answer starts the response clock immediately. Without a phase,
   // only settlement identifies the last response; text length never does.
   const beforeRows = new Map<TimelineGroup, Work>();

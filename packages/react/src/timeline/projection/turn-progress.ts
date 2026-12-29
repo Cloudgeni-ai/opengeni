@@ -343,6 +343,17 @@ export function onTurnCompleted(
   }
 }
 
+/**
+ * Whether this turn did any work. In a chat opened again its steps are not
+ * loaded yet; those count, so its end reads as it did for someone watching.
+ */
+function turnDidWork(timeline: TimelineBuild, turnId: string | null): boolean {
+  const steps = turnId === null ? undefined : timeline.options.turnSteps?.get(turnId);
+  return (
+    (steps !== undefined && steps.state !== "complete") || hasTurnActivity(timeline.items, turnId)
+  );
+}
+
 /** A turn that failed. */
 export function onTurnFailed(
   timeline: TimelineBuild,
@@ -354,7 +365,7 @@ export function onTurnFailed(
   endApprovalWaits(timeline, event, turnId);
   takeAgentResponse(timeline, turnId);
   takePendingWaitOutcome(timeline, turnId);
-  const hadActivity = hasTurnActivity(timeline.items, turnId);
+  const hadActivity = turnDidWork(timeline, turnId);
   // Credit death can hide behind fields `presentFailure` doesn't read
   // (detail/segmentLimit), so classify the whole payload before falling
   // back to the generic error/message extraction.
@@ -571,7 +582,7 @@ export function onTurnCancelled(
   timeline.steerBubblesAwaitingHandover = [];
   takeAgentResponse(timeline, turnId);
   takePendingWaitOutcome(timeline, turnId);
-  const hadActivity = hasTurnActivity(timeline.items, turnId);
+  const hadActivity = turnDidWork(timeline, turnId);
   // Stop says so calmly, where it happened.
   const stopped = event.type === "turn.cancelled" && payload.reason === "stopped";
   finalizeOpen(timeline, turnId, "cancelled", event.occurredAt);

@@ -420,6 +420,110 @@ function refusedRetry(): SessionEvent[] {
   ];
 }
 
+describe("a chat opened again, before its steps are loaded", () => {
+  type StepState = "idle" | "loading" | "partial" | "complete" | "error";
+  const stepsIn = (state: StepState) => ({
+    turnSteps: new Map([["turn-1", { state, load: () => {}, retain: () => () => {} }]]),
+  });
+  const work = () => [
+    event("agent.toolCall.created", { id: "c", name: "exec_command", arguments: {} }),
+    event("agent.toolCall.output", { id: "c", output: "ok" }),
+  ];
+  const prose = () => event("agent.message.completed", { text: "I will look at it." });
+  /** Numbered as they stand here, not as their arguments were made. */
+  const chat = (...rest: SessionEvent[]) =>
+    [event("user.message", { text: "Go" }, null), event("turn.started", {}), ...rest].map(
+      (each, index) => ({ ...each, sequence: index + 1 }),
+    );
+  const failed = () => event("turn.failed", { error: ERROR, detail: DETAIL });
+  const stopped = () => event("turn.cancelled", { reason: "stopped" });
+  /** Who tells how the turn ended: its row or header, a box, or both. */
+  const tellers = (events: SessionEvent[], readableTurns: boolean, state?: StepState) => {
+    const groups = groupTimeline(t, buildTimeline(t, events, state && stepsIn(state)), {
+      readableTurns,
+    });
+    return groups.flatMap((group) =>
+      group.kind === "item"
+        ? group.item.kind === "notice"
+          ? ["box"]
+          : []
+        : (readableTurns ? group.outcome : group.outcome === "cancelled" || group.failureText)
+          ? ["row"]
+          : [],
+    );
+  };
+
+  for (const [name, end] of [
+    ["failed", failed],
+    ["was stopped", stopped],
+  ] as const) {
+    for (const readableTurns of [true, false]) {
+      test(`an answer that ${name} after some work says so on its row only (readable: ${readableTurns})`, () => {
+        // Watched to its end, and opened again.
+        expect(tellers(chat(...work(), end()), readableTurns)).toEqual(["row"]);
+        for (const state of ["idle", "loading", "error"] as const)
+          expect([state, tellers(chat(end()), readableTurns, state)]).toEqual([state, ["row"]]);
+        for (const state of ["partial", "complete"] as const)
+          expect(tellers(chat(...work(), end()), readableTurns, state)).toEqual(["row"]);
+      });
+
+      test(`an answer that ${name} before any work keeps its box alone (readable: ${readableTurns})`, () => {
+        expect(tellers(chat(end()), readableTurns)).toEqual(["box"]);
+      });
+    }
+
+    test(`an answer that ${name} after only writing says so once, watched or opened again`, () => {
+      for (const state of [undefined, "idle", "complete"] as const)
+        expect([state, tellers(chat(prose(), end()), true, state)]).toEqual([state, ["row"]]);
+    });
+  }
+
+  test("a credit stop after some work says so on the row only", () => {
+    const credits = () =>
+      event("turn.completed", {
+        detail: "insufficient workspace credits",
+        output: "",
+        segmentLimit: "budget_exhausted",
+      });
+    expect(tellers(chat(...work(), credits()), true)).toEqual(["row"]);
+    expect(tellers(chat(credits()), true, "idle")).toEqual(["row"]);
+    expect(tellers(chat(credits()), true)).toEqual(["box"]);
+  });
+
+  test("a usage limit keeps its own row, which says when it resets", () => {
+    const limit = event("turn.failed", {
+      error: "Usage allowance exhausted",
+      code: "allowance_exhausted",
+      message: "Usage allowance exhausted",
+      scope: "workspace",
+      resetsAt: "2026-11-11T00:00:00.000Z",
+    });
+    const items = buildTimeline(t, chat(limit), stepsIn("idle"));
+    const notices = flatten(groupTimeline(t, items, { readableTurns: true })).filter(
+      (item) => item.kind === "notice",
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ allowance: expect.anything() });
+  });
+
+  test("an attempt a Retry replaced is a quiet step inside the row, as while watching", () => {
+    const events = chat(
+      failed(),
+      event("turn.recovery.requested", { reason: "human_retry" }),
+      event("session.status.changed", { status: "running" }),
+      failed(),
+    );
+    const groups = groupTimeline(t, buildTimeline(t, events, stepsIn("idle")), {
+      readableTurns: true,
+    });
+    expect(groups.filter((group) => group.kind === "item").map((group) => group.item.kind)).toEqual(
+      ["user-message"],
+    );
+    const details = workRows(groups)[0]!.work!.details;
+    expect(flatten(details)).toMatchObject([{ kind: "notice", retriedAttempt: true }]);
+  });
+});
+
 describe("the rendered timeline (web and the desktop app)", () => {
   test("with the failed banner, the error text appears only behind the retried attempt", async () => {
     const { events, finalFailureId } = retriedTwice();
