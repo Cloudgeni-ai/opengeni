@@ -105,7 +105,8 @@ export class ChannelADirectTransfers extends ChannelAFiles {
   }
 
   /** Start or join a transfer and follow it to its end or `deadline`. Aborting
-   * `signal` stops it on the machine. */
+   * `stopSignal` stops it on the machine; when only the request itself is gone,
+   * it goes on and the next one joins it. */
   private async runDirect(
     machine: Machine,
     generation: Generation,
@@ -114,16 +115,20 @@ export class ChannelADirectTransfers extends ChannelAFiles {
     request: (renewal: number) => Promise<DirectTransferRequest>,
     renews: (state: DirectTransferState & { kind: "failed" }, renewal: number) => boolean = () =>
       false,
-    signal?: AbortSignal,
+    stopSignal?: AbortSignal,
   ): Promise<DirectTransferState> {
+    const signals = [this.signal, stopSignal].filter((signal) => signal !== undefined);
+    const signal = AbortSignal.any(signals);
     for (let renewal = 0; ; renewal += 1) {
       const opId = operationId(generation, renewalKind(kind, renewal));
       let state = await machine.queryDirectFileTransfer(opId);
       for (let pause = POLL_FIRST_MS; ; pause = Math.min(pause * 2, POLL_MAX_MS)) {
-        if (signal?.aborted && (state.kind === "running" || state.kind === "unknown")) {
-          // Closed first: a repeat then starts anew instead of joining this one.
-          await this.closeGeneration(machine, generation);
-          if (state.kind === "running") await stopDirectTransfer(machine, opId);
+        if (signal.aborted && (state.kind === "running" || state.kind === "unknown")) {
+          if (stopSignal?.aborted) {
+            // Closed first: a repeat then starts anew instead of joining this one.
+            await this.closeGeneration(machine, generation);
+            if (state.kind === "running") await stopDirectTransfer(machine, opId);
+          }
           throw new TurnSandboxCommandCancelledError(signal.reason);
         }
         this.extendDeadline?.(60_000 + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS);
@@ -150,6 +155,7 @@ export class ChannelADirectTransfers extends ChannelAFiles {
     path: string,
     shell: boolean,
     waitMs?: number,
+    stopSignal?: AbortSignal,
   ): Promise<WorkspaceFileDigestStep> {
     const target = this.machinePath(path);
     const { entry } = await machine.statFile({
@@ -168,7 +174,7 @@ export class ChannelADirectTransfers extends ChannelAFiles {
       deadlineOf(waitMs),
       async () => this.sendRequest(target, shell),
       undefined,
-      this.signal,
+      stopSignal,
     );
     if (state.kind === "completed") {
       const { sizeBytes, sha256 } = state;
@@ -202,6 +208,7 @@ export class ChannelADirectTransfers extends ChannelAFiles {
     },
     shell: boolean,
     waitMs?: number,
+    stopSignal?: AbortSignal,
   ): Promise<WorkspaceFileExportStep> {
     const generation = this.fingerprintGeneration(req.fingerprint);
     const target = this.machinePath(req.path);
@@ -213,9 +220,7 @@ export class ChannelADirectTransfers extends ChannelAFiles {
       deadlineOf(waitMs),
       async () => this.sendRequest(target, shell, req),
       needsRenewal,
-      // Nobody makes an upload durable that its request no longer follows. A
-      // download is of use without its request, so that one goes on.
-      this.signal,
+      stopSignal,
     );
     if (state.kind === "completed") {
       if (state.sizeBytes !== req.sizeBytes || state.sha256 !== req.sha256)

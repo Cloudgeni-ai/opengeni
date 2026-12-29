@@ -361,3 +361,12 @@ export type SandboxChannelAServiceOptions = {
    * shell loop elsewhere; `shell` always uses the shell loop (tests). */
   untrackedSnapshotReader?: "auto" | "shell";
 };
+
+/** How a request follows a file on its way from the workspace to storage. */
+export type WorkspaceFilePublishOptions = SandboxFilePathOptions & {
+  /** Return the progress after this long instead of waiting for the end. */
+  waitMs?: number;
+  /** Aborted when the work the file is published for was stopped: a machine
+   * that moves the file itself then stops too. */
+  stopSignal?: AbortSignal | undefined;
+};

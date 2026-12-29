@@ -58,6 +58,7 @@ import type {
   WorkspaceFileDigestStep,
   WorkspaceFileExportRequest,
   WorkspaceFileExportStep,
+  WorkspaceFilePublishOptions,
   WorkspaceFileImportOptions,
   WorkspaceFileImportReceipt,
   WorkspaceFileImportRequest,
@@ -331,7 +332,7 @@ export class ChannelATransfers extends ChannelADirectTransfers {
    */
   async beginWorkspaceFileDigest(
     req: { transferKey: string; path: string },
-    options: SandboxFilePathOptions & { waitMs?: number } = {},
+    options: WorkspaceFilePublishOptions = {},
   ): Promise<WorkspaceFileDigestStep> {
     const shell = options.pathScope === "shell";
     const path = shell
@@ -339,7 +340,14 @@ export class ChannelATransfers extends ChannelADirectTransfers {
       : assertSafeRelPath(req.path, this.workspaceRoot);
     const machine = await this.directMachine("send");
     if (machine)
-      return await this.directDigest(machine, req.transferKey, path, shell, options.waitMs);
+      return await this.directDigest(
+        machine,
+        req.transferKey,
+        path,
+        shell,
+        options.waitMs,
+        options.stopSignal,
+      );
     let dir: string;
     try {
       dir = workspaceTransferDirectory("digest", req.transferKey);
@@ -538,7 +546,7 @@ export class ChannelATransfers extends ChannelADirectTransfers {
       fingerprint: string;
       upload: () => Promise<WorkspaceFileExportRequest["upload"]>;
     },
-    options: SandboxFilePathOptions & { waitMs?: number } = {},
+    options: WorkspaceFilePublishOptions = {},
   ): Promise<WorkspaceFileExportStep> {
     const shell = options.pathScope === "shell";
     const path = shell
@@ -561,6 +569,7 @@ export class ChannelATransfers extends ChannelADirectTransfers {
         { ...req, path, sha256: expectedSha256, fingerprint },
         shell,
         options.waitMs,
+        options.stopSignal,
       );
     }
     let dir: string;

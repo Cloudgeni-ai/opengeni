@@ -1844,13 +1844,35 @@ on menu changes the machine, not the folder. Historical attachments are not
 restaged automatically; retrieve them explicitly through Files or attach them
 to a new message when needed.
 
-A file is copied to a macOS or Linux machine by a verified download command
-written for a POSIX shell. Windows has no such command, so none is sent there:
-every attached file is reported to the model as not copied, with its file ID,
-the reason and how to download it. Generated images, generated videos and stored
-tool results are copied by the same step
-(`packages/runtime/src/sandbox-setup/file-downloads.ts`), so they are not copied
-to Windows either.
+A machine whose agent is 0.1.185 or newer moves files itself, straight between it
+and object storage, on macOS, Linux and Windows alike
+([`agent/FILE-TRANSFERS.md`](../agent/FILE-TRANSFERS.md)). The server signs the
+addresses, starts the transfer over the control connection and asks how it goes;
+the file's bytes never pass through the server. It is used for attached files,
+generated images, generated videos and stored tool results copied at the start of
+a turn (`packages/runtime/src/sandbox-setup/file-downloads.ts`), files saved into
+the workspace, and files an agent publishes
+(`packages/runtime/src/sandbox/channel-a/direct-transfers.ts`).
+
+- Each server process moves at most two files at a time on one machine.
+- An address storage refuses is signed again, as is one that expired while storage
+  could not be reached. A signed address is never put in an error, an event or
+  anything the model reads.
+- The machine checks the size and SHA-256 of what it downloads before the file gets
+  its name. Of an upload it first reads and hashes the file, then uploads exactly
+  those bytes or fails if the file changed. S3 storage also checks a file sent in
+  one request against a signed SHA-256. The server asks storage whether the upload is
+  complete before the file is ready.
+- Stop ends the transfer on the machine, except for a file being saved into the
+  workspace by a request of its own, which goes on and is joined by a repeat.
+  The parts of an upload that ended halfway are deleted when the same file is
+  published again, or else by the cleanup of expired uploads.
+
+With an older agent, a file is copied to macOS or Linux by a verified download
+command written for a POSIX shell, and published files are read over the control
+connection or uploaded by a shell command. Windows has no such download command,
+so none is sent there: every file is reported to the model as not copied, with its
+file ID, the reason and how to download it.
 
 While a machine still reports `/` (an older agent without a usable home), staging an attachment, stored tool result copy or generated
 image into it usually still fails. When the turn's effective backend is a

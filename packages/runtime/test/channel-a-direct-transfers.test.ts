@@ -89,19 +89,20 @@ const signed = async () => ({
   expiresAt: new Date(Date.now() + 60_000).toISOString(),
 });
 const read = { transferKey: "publish-1", path: "ut/Tegning.pdf" };
-const digestOf = async (service: SandboxChannelAService) => {
-  const step = await service.beginWorkspaceFileDigest(read);
+const digestOf = async (service: SandboxChannelAService, stopSignal?: AbortSignal) => {
+  const step = await service.beginWorkspaceFileDigest(read, { stopSignal });
   if (step.state !== "completed") throw new Error("still reading");
   return step.digest;
 };
-const upload = async (service: SandboxChannelAService, fingerprint: string) =>
-  await service.beginWorkspaceFileExport({
-    ...read,
-    sizeBytes: SIZE,
-    sha256: SHA,
-    fingerprint,
-    upload: signed as never,
-  });
+const upload = async (
+  service: SandboxChannelAService,
+  fingerprint: string,
+  stopSignal?: AbortSignal,
+) =>
+  await service.beginWorkspaceFileExport(
+    { ...read, sizeBytes: SIZE, sha256: SHA, fingerprint, upload: signed as never },
+    { stopSignal },
+  );
 const download = (operationId: string, extra: Record<string, unknown> = {}) => ({
   operationId,
   destinationPath: "inn/Tegning.pdf",
@@ -200,21 +201,21 @@ describe("files a machine uploads itself", () => {
     });
   });
 
-  test("a stopped request ends its upload on the machine, and a repeat uploads again", async () => {
+  test("a stopped call ends its upload on the machine, and a repeat uploads again", async () => {
     const running: DirectTransferState = { kind: "running", transferredBytes: 3 };
     const stopped = { name: "TurnSandboxCommandCancelledError" };
     for (const during of ["digest", "upload"] as const) {
       const box = machine();
       const stop = new AbortController();
-      const service = box.service(stop.signal);
+      const service = box.service();
       const work = async () => {
         if (during === "digest") {
           box.state.outcomes = [running];
-          return await digestOf(service);
+          return await digestOf(service, stop.signal);
         }
         const { fingerprint } = await digestOf(service);
         box.state.outcomes = [running];
-        return await upload(service, fingerprint);
+        return await upload(service, fingerprint, stop.signal);
       };
       const ended = expect(work()).rejects.toMatchObject(stopped);
       await Bun.sleep(80);
@@ -240,6 +241,19 @@ describe("files a machine uploads itself", () => {
       );
     expect(step).toMatchObject({ state: "running", transferredBytes: 3 });
     expect(box.jobs.get(box.starts.at(-1)!.opId)).toMatchObject({ kind: "running" });
+
+    // A page that goes away is no stop either: the next request joins.
+    const page = new AbortController();
+    const gone = expect(upload(box.service(page.signal), fingerprint)).rejects.toMatchObject({
+      name: "TurnSandboxCommandCancelledError",
+    });
+    await Bun.sleep(20);
+    page.abort(new Error("page closed"));
+    await gone;
+    expect(box.jobs.get(box.starts.at(-1)!.opId)).toMatchObject({ kind: "running" });
+    box.jobs.set(box.starts.at(-1)!.opId, completed);
+    expect((await upload(box.service(), fingerprint)).state).toBe("completed");
+    expect(kinds(box.starts)).toEqual(["digest", "upload"]);
   });
 
   test("a third file waits until one of the two before it is done", async () => {

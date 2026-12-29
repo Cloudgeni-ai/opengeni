@@ -156,6 +156,9 @@ export async function publishSandboxFileArtifact(
     /** The machine the calling code runs on (see {@link codemodeCallExecutionMachine}). */
     executionMachine?: RunOnMachine | null | undefined;
     signal?: AbortSignal | undefined;
+    /** Aborted when the agent's call was stopped, not just its connection to a
+     * page: nobody follows the upload any more, so a machine ends it. */
+    stopSignal?: AbortSignal | undefined;
     /**
      * Return the upload's progress if a large file is still uploading after
      * this long, instead of waiting for it. Publishing the same path again
@@ -286,6 +289,7 @@ async function publishSandboxFileArtifactInScope(
     person: string | null;
     privateOwnerSubjectId: string | null;
     signal?: AbortSignal | undefined;
+    stopSignal?: AbortSignal | undefined;
     waitMs?: number | undefined;
   },
 ): Promise<SandboxFileArtifactReceipt | SandboxFileArtifactUploadProgress> {
@@ -403,7 +407,7 @@ async function publishSandboxFileArtifactInScope(
       // joins it, and one that outlasts its wait returns the read's progress.
       return await service.beginWorkspaceFileDigest(
         { transferKey, path },
-        { pathScope, ...remainingWaitMs() },
+        { pathScope, ...remainingWaitMs(), stopSignal: input.stopSignal },
       );
     });
     if (step.state === "running") {
@@ -574,7 +578,7 @@ async function publishSandboxFileArtifactInScope(
                 return signedUploadTarget(upload);
               },
             },
-            { pathScope, ...remainingWaitMs() },
+            { pathScope, ...remainingWaitMs(), stopSignal: input.stopSignal },
           ),
         );
       } catch (error) {
