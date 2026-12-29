@@ -128,6 +128,7 @@ export function registerSandboxFileArtifactTool(
         visibility,
         executionMachine,
         waitMs: SANDBOX_FILE_PUBLISH_TOOL_WAIT_MS,
+        stopSignal: extra?.signal,
       });
       if (receipt.type === "sandbox_file_upload") {
         return json({

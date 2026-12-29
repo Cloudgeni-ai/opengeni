@@ -9,6 +9,20 @@ import { shellQuote } from "./shell-functions";
 import type { WorkspaceTransferTiming } from "./transfer-messages";
 import type { WorkspaceFileExportRequest } from "./types";
 
+/** PowerShell that prints the file a Windows link leads to, with its size and
+ * modification time. */
+export function windowsLinkedFileScript(link: string): string {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$file = Get-Item -Force -LiteralPath '${link.replaceAll("'", "''")}'`,
+    "for ($left = 40; $file.LinkType -eq 'SymbolicLink'; $left -= 1) { " +
+      "if ($left -eq 0) { exit 1 }; $to = @($file.Target)[0]; " +
+      "if (-not [IO.Path]::IsPathRooted($to)) { $to = Join-Path $file.DirectoryName $to }; " +
+      "$file = Get-Item -Force -LiteralPath $to }",
+    "'{0}|{1}|{2}' -f $file.FullName, $file.Length, $file.LastWriteTimeUtc.Ticks",
+  ].join("; ");
+}
+
 export function workspaceImportOperationId(value: unknown): string {
   if (
     typeof value !== "string" ||

@@ -1,3 +1,4 @@
+import type { DirectFileTransfers } from "../selfhosted/direct-transfer";
 import type { FileSystemRouteIdentity, SessionEventType } from "@opengeni/contracts";
 import type { RemoteOperationObservation } from "../op-correlation";
 import type { ProviderCommandSession } from "../provider-command-session";
@@ -37,6 +38,18 @@ export type ChannelAEditor = {
 export type ChannelASession = ProviderCommandSession & {
   /** Trusted native SDK stream capture; never inferred from presentation text. */
   getSynchronousCommandOutput?(result: unknown): SynchronousCommandPage | null;
+  /** Files a Connected Machine moves straight between it and storage, once its
+   * live agent says it can. Absent or false on every other backend. */
+  directFileTransfers?: DirectFileTransfers["directFileTransfers"];
+  claimDirectFileTransfer?: DirectFileTransfers["claimDirectFileTransfer"];
+  startDirectFileTransfer?: DirectFileTransfers["startDirectFileTransfer"];
+  queryDirectFileTransfer?: DirectFileTransfers["queryDirectFileTransfer"];
+  cancelDirectFileTransfer?: DirectFileTransfers["cancelDirectFileTransfer"];
+  statFile?(args: { path: string; runAs?: string }): Promise<{
+    exists: boolean;
+    /** Of a link itself, not of the file it leads to. */
+    entry?: { size: number; modifiedMs: number; isLink?: boolean } | undefined;
+  }>;
   /** Commit a provider output page only after durable capture succeeds. */
   acknowledgeCommandOutput?(result: string): Promise<void>;
   exec?(args: ChannelAExecArgs): Promise<ChannelAExecResult>;
@@ -158,6 +171,8 @@ export type WorkspaceFileImportRequest = {
   source: {
     url: string;
     expiresAt: string;
+    /** Sign a new address once this one has expired. */
+    renew?: () => Promise<{ url: string; expiresAt: string }>;
   };
 };
 
@@ -346,4 +361,13 @@ export type SandboxChannelAServiceOptions = {
    * single-process reader where the runtime interpreter runs and the portable
    * shell loop elsewhere; `shell` always uses the shell loop (tests). */
   untrackedSnapshotReader?: "auto" | "shell";
+};
+
+/** How a request follows a file on its way from the workspace to storage. */
+export type WorkspaceFilePublishOptions = SandboxFilePathOptions & {
+  /** Return the progress after this long instead of waiting for the end. */
+  waitMs?: number;
+  /** Aborted when the work the file is published for was stopped: a machine
+   * that moves the file itself then stops too. */
+  stopSignal?: AbortSignal | undefined;
 };

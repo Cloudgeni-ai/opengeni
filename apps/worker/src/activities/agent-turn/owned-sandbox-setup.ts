@@ -197,6 +197,7 @@ export async function runEagerOwnedSandboxSetup(
             ...(setupCommandFence
               ? {
                   commandRunner: setupCommandFence.runSandboxCommand.bind(setupCommandFence),
+                  runCancellable: setupCommandFence.runCancellable?.bind(setupCommandFence),
                 }
               : {}),
             ...(sandboxState.sandboxGroupId && sandboxState.sandboxHolderId

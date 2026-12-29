@@ -25,6 +25,7 @@ export const RUNTIME_SOURCE_FILES = [
   "packages/runtime/src/sandbox/selfhosted/capabilities.ts",
   "packages/runtime/src/sandbox/selfhosted/control-replay.ts",
   "packages/runtime/src/sandbox/selfhosted/control-rpc.ts",
+  "packages/runtime/src/sandbox/selfhosted/direct-transfer.ts",
   "packages/runtime/src/sandbox/selfhosted/fault-rendering.ts",
   "packages/runtime/src/sandbox/selfhosted/file-transfer.ts",
   "packages/runtime/src/sandbox/selfhosted/github-gateway.ts",

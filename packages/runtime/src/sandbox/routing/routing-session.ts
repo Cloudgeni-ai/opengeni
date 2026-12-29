@@ -44,6 +44,11 @@ import {
   admittedProviderCommandHandle,
   withoutProviderCommandHandle,
 } from "../provider-command-session";
+import type {
+  DirectFileTransfers,
+  DirectTransferRequest,
+  DirectTransferState,
+} from "../selfhosted/direct-transfer";
 import {
   isConnectedMachineAbsolutePath,
   resolveConnectedMachinePath,
@@ -204,6 +209,71 @@ export class RoutingSandboxSession extends RoutingCommands implements RoutableBa
       });
       return await channel.importWorkspaceFiles(input.requests);
     });
+  }
+
+  /** What the active backend moves straight between it and storage itself. */
+  async directFileTransfers(): Promise<{ fetch: boolean; send: boolean }> {
+    return await this.dispatch("directFileTransfers", false, async (session) =>
+      session.directFileTransfers
+        ? await session.directFileTransfers()
+        : { fetch: false, send: false },
+    );
+  }
+
+  async claimDirectFileTransfer(opId: string): Promise<boolean> {
+    return await this.onDirectBackend("claimFileTransfer", false, (s) =>
+      s.claimDirectFileTransfer?.(opId),
+    );
+  }
+
+  async startDirectFileTransfer(
+    opId: string,
+    op: DirectTransferRequest,
+  ): Promise<DirectTransferState> {
+    return await this.onDirectBackend("startFileTransfer", op.$case === "fileFetch", (s) =>
+      s.startDirectFileTransfer?.(opId, op),
+    );
+  }
+
+  async queryDirectFileTransfer(opId: string): Promise<DirectTransferState> {
+    return await this.onDirectBackend("queryFileTransfer", false, (s) =>
+      s.queryDirectFileTransfer?.(opId),
+    );
+  }
+
+  async cancelDirectFileTransfer(opId: string): Promise<DirectTransferState> {
+    return await this.onDirectBackend("cancelFileTransfer", false, (s) =>
+      s.cancelDirectFileTransfer?.(opId),
+    );
+  }
+
+  async statFile(args: { path: string; runAs?: string }) {
+    return await this.onDirectBackend("statFile", false, (s) => s.statFile?.(args));
+  }
+
+  private async onDirectBackend<T>(
+    op: string,
+    mutates: boolean,
+    ask: (session: RoutableBackendSession) => Promise<T> | undefined,
+  ): Promise<T> {
+    return await this.dispatch(op, mutates, async (session, backend) => {
+      const answer = ask(session);
+      if (!answer) throw new RoutingUnsupportedError(op, backend.kind);
+      return await answer;
+    });
+  }
+
+  /** Files the machine downloads itself, all on the one resolved backend and
+   * under one mutation settlement. Null, with nothing done, on a backend whose
+   * agent has no such transfers. */
+  async withDirectFileFetches<T>(
+    work: (transfers: DirectFileTransfers) => Promise<T>,
+  ): Promise<{ result: T } | null> {
+    const backend = await this.resolve();
+    if (!backend.session.withDirectFileFetches) return null;
+    return await this.dispatch("fetchFiles", true, async (session) =>
+      session.withDirectFileFetches ? await session.withDirectFileFetches(work) : null,
+    );
   }
 
   private synchronousCompositeSession(

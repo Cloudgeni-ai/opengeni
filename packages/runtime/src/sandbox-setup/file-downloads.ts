@@ -13,11 +13,20 @@ import { posix as posixPath } from "node:path";
 import { sandboxCommandExitCode, sandboxCommandOutput } from "../sandbox/command-result";
 import { withSandboxOperationPurpose } from "../sandbox/operation-purpose";
 import {
+  type DirectFetchSource,
+  type DirectFileTransfers,
+  type MachineContact,
+  fetchDirectly,
+} from "../sandbox/selfhosted/direct-transfer";
+import {
   isConnectedMachineAbsolutePath,
   isWindowsConnectedMachinePath,
   resolveConnectedMachinePath,
 } from "../sandbox/selfhosted/workspace-path";
-import { TurnSandboxCommandCancelledError } from "../sandbox/turn-tool-cancellation/types";
+import {
+  TurnSandboxCommandCancelledError,
+  type TurnToolCancellationFence,
+} from "../sandbox/turn-tool-cancellation/types";
 import {
   SANDBOX_LIFECYCLE_COMMAND_TIMEOUT_MS,
   type SandboxLifecycleHookContext,
@@ -36,6 +45,8 @@ export type SandboxFileDownload = {
   sizeBytes?: number;
   /** Finalized lowercase SHA-256 hex for integrity verification when available. */
   sha256?: string;
+  /** Sign a new address for the same content, after the first one expired. */
+  renewUrl?: () => Promise<{ url: string; expiresAt: Date | string }>;
 };
 
 export type SandboxFileDownloadFailure = {
@@ -135,6 +146,8 @@ export type SandboxFileDownloadMaterializationContext = Pick<
   /** The turn's effective sandbox backend. Only `selfhosted` (a Connected
    * Machine) receives working-directory guidance on a failed staging command. */
   sandboxBackend?: Settings["sandboxBackend"] | undefined;
+  /** Lets Stop reach the downloads a machine runs itself. */
+  runCancellable?: TurnToolCancellationFence["runCancellable"] | undefined;
 };
 
 export async function materializeSandboxFileDownloads(
@@ -157,6 +170,21 @@ async function materializeSandboxFileDownloadsUnscoped(
     return { failures: [] };
   }
   const workspaceRoot = sandboxSessionWorkspaceRoot(session);
+  const direct = await fetchFilesDirectly(session, normalizedDownloads, workspaceRoot, context);
+  if (direct) return direct;
+  return await runDownloadLanes(
+    normalizedDownloads,
+    SANDBOX_FILE_DOWNLOAD_CONCURRENCY,
+    async (download) =>
+      await materializeOneSandboxFileDownload(session, download, workspaceRoot, context),
+  );
+}
+
+async function runDownloadLanes(
+  normalizedDownloads: SandboxFileDownload[],
+  concurrency: number,
+  materialize: (download: SandboxFileDownload) => Promise<SandboxFileDownloadFailure | undefined>,
+): Promise<SandboxFileDownloadMaterializationResult> {
   // Each download is one sandbox command whose cost is dominated by the
   // provider's per-command round trip, not by the transfer. Run independent
   // targets concurrently; downloads that share a target path stay ordered in
@@ -177,12 +205,7 @@ async function materializeSandboxFileDownloadsUnscoped(
       for (const index of lane) {
         if (cancellation) return;
         try {
-          failuresByIndex[index] = await materializeOneSandboxFileDownload(
-            session,
-            normalizedDownloads[index]!,
-            workspaceRoot,
-            context,
-          );
+          failuresByIndex[index] = await materialize(normalizedDownloads[index]!);
         } catch (error) {
           cancellation ??= { error };
           return;
@@ -190,9 +213,7 @@ async function materializeSandboxFileDownloadsUnscoped(
       }
     }
   };
-  await Promise.all(
-    Array.from({ length: Math.min(SANDBOX_FILE_DOWNLOAD_CONCURRENCY, lanes.size) }, runLanes),
-  );
+  await Promise.all(Array.from({ length: Math.min(concurrency, lanes.size) }, runLanes));
   if (cancellation) throw cancellation.error;
   return {
     failures: failuresByIndex.filter(
@@ -202,6 +223,122 @@ async function materializeSandboxFileDownloadsUnscoped(
 }
 
 const SANDBOX_FILE_DOWNLOAD_CONCURRENCY = 6;
+/** A machine's own line is shared by everything the person does on it. */
+const DIRECT_FILE_DOWNLOAD_CONCURRENCY = 2;
+
+type DirectDownloadSession = {
+  withDirectFileFetches?<T>(
+    work: (transfers: DirectFileTransfers) => Promise<T>,
+  ): Promise<{ result: T } | null>;
+};
+
+/** Have the machine download the files itself, straight from storage and
+ * without a shell. Null when this session or its agent cannot, or when a file
+ * lacks the size or SHA-256 the agent verifies: nothing has been done then. */
+async function fetchFilesDirectly(
+  session: SandboxSessionLike,
+  downloads: SandboxFileDownload[],
+  workspaceRoot: string,
+  context: SandboxFileDownloadMaterializationContext,
+): Promise<SandboxFileDownloadMaterializationResult | null> {
+  const machine = session as SandboxSessionLike & DirectDownloadSession;
+  if (!machine.withDirectFileFetches) return null;
+  if (
+    !downloads.every(
+      (download) => download.url && download.sizeBytes !== undefined && download.sha256,
+    )
+  )
+    return null;
+  // Every outcome is carried out as a value: a failed file is not an
+  // interrupted write to the workspace.
+  const finished = await machine.withDirectFileFetches(async (transfers) => {
+    const contact: MachineContact = {};
+    try {
+      const result = await runDownloadLanes(
+        downloads,
+        DIRECT_FILE_DOWNLOAD_CONCURRENCY,
+        async (download) =>
+          await fetchOneFileDirectly(transfers, download, workspaceRoot, context, contact),
+      );
+      return { result };
+    } catch (error) {
+      return { error };
+    }
+  });
+  if (!finished) return null;
+  if ("error" in finished.result) throw finished.result.error;
+  return finished.result.result;
+}
+
+function directFetchSource(signed: {
+  url: string;
+  expiresAt?: Date | string | undefined;
+}): DirectFetchSource {
+  const expiresAt = signed.expiresAt ? new Date(signed.expiresAt).getTime() : Infinity;
+  return { url: signed.url, expiresAt };
+}
+
+async function fetchOneFileDirectly(
+  transfers: DirectFileTransfers,
+  download: SandboxFileDownload,
+  workspaceRoot: string,
+  context: SandboxFileDownloadMaterializationContext,
+  contact: MachineContact,
+): Promise<SandboxFileDownloadFailure | undefined> {
+  const targetPath = sandboxDownloadLogicalPath(download, workspaceRoot);
+  const payload = downloadEventPayload(download, targetPath);
+  await context.onRuntimeEvent?.({ type: "sandbox.operation.started", payload });
+  const { renewUrl } = download;
+  const transfer = async (signal?: AbortSignal) =>
+    await fetchDirectly(
+      transfers,
+      {
+        path: targetPath,
+        size: String(download.sizeBytes!),
+        sha256: download.sha256!,
+        replace: true,
+        createParents: true,
+        within: workspaceRoot,
+        runAs: context.runAs ?? "",
+      },
+      directFetchSource({ url: download.url!, expiresAt: download.expiresAt }),
+      {
+        contact,
+        ...(renewUrl ? { renew: async () => directFetchSource(await renewUrl()) } : {}),
+        ...(signal ? { signal } : {}),
+      },
+    );
+  try {
+    await (context.runCancellable ? context.runCancellable(transfer) : transfer());
+  } catch (error) {
+    if (error instanceof TurnSandboxCommandCancelledError) throw error;
+    const failure = explainConnectedMachineRootDownloadFailure(
+      sandboxFileDownloadFailure(download, targetPath, error),
+      {
+        sandboxBackend: context.sandboxBackend,
+        workspaceRoot,
+        targetRelativePath: sandboxDownloadRelativePath(download),
+      },
+    );
+    await context.onRuntimeEvent?.({
+      type: "sandbox.operation.failed",
+      payload: { ...payload, error: failure.reason },
+    });
+    return failure;
+  }
+  await context.onRuntimeEvent?.({ type: "sandbox.operation.completed", payload });
+  return undefined;
+}
+
+function downloadEventPayload(download: SandboxFileDownload, targetPath: string) {
+  return {
+    name: "file-resource-download",
+    fileId: download.fileId,
+    path: targetPath,
+    sizeBytes: download.sizeBytes ?? null,
+    expiresAt: download.expiresAt ? new Date(download.expiresAt).toISOString() : null,
+  };
+}
 
 /** Download one file into the sandbox. Resolves to its failure (or undefined on
  * success); rejects only for turn cancellation or a runtime-event publication

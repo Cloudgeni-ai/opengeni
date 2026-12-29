@@ -15,6 +15,15 @@ import {
   fileContentDigest,
   transferEditorFile,
 } from "../file-transfer";
+import {
+  type DirectFileTransfers,
+  type DirectTransferRequest,
+  type DirectTransferState,
+  cancelDirectTransfer,
+  machineTransferPlaces,
+  queryDirectTransfer,
+  startDirectTransfer,
+} from "../direct-transfer";
 import type { SelfhostedSession } from "../session";
 import {
   isConnectedMachineAbsolutePath,
@@ -416,6 +425,83 @@ export class SelfhostedFiles extends SelfhostedCalls {
     };
   }
 
+  /** Which file transfers the live agent runs itself, straight between the
+   * machine and storage. Neither for an agent before 0.1.185. */
+  async directFileTransfers(): Promise<{ fetch: boolean; send: boolean }> {
+    const live = await this.admitOperation(false);
+    return { fetch: live.fileFetchSupported, send: live.fileSendSupported };
+  }
+
+  /** See RoutingSandboxSession.withDirectFileFetches. */
+  async withDirectFileFetches<T>(
+    work: (transfers: DirectFileTransfers) => Promise<T>,
+  ): Promise<{ result: T } | null> {
+    if (!(await this.directFileTransfers()).fetch) return null;
+    return { result: await work(this) };
+  }
+
+  /** Start a file transfer on the machine, or join the one with this ID. */
+  async startDirectFileTransfer(
+    opId: string,
+    op: DirectTransferRequest,
+  ): Promise<DirectTransferState> {
+    return this.observed(opId, await startDirectTransfer(this.directTransferCall, opId, op));
+  }
+
+  async queryDirectFileTransfer(opId: string): Promise<DirectTransferState> {
+    return this.observed(opId, await queryDirectTransfer(this.directTransferCall, opId));
+  }
+
+  async claimDirectFileTransfer(opId: string): Promise<boolean> {
+    return machineTransferPlaces.claim(this.agentId, opId);
+  }
+
+  private observed(opId: string, state: DirectTransferState): DirectTransferState {
+    machineTransferPlaces.observe(this.agentId, opId, state);
+    return state;
+  }
+
+  async cancelDirectFileTransfer(opId: string): Promise<DirectTransferState> {
+    machineTransferPlaces.release(this.agentId, opId);
+    return this.observed(opId, await cancelDirectTransfer(this.directTransferCall, opId));
+  }
+
+  /** Every request is admitted to the agent's current connection. A transfer
+   * outlives the connection it was started on, so asking about it on the next
+   * one of the same machine is right; the session's own checks still refuse
+   * another machine, workspace root or authority. */
+  private readonly directTransferCall = async (
+    requestId: string,
+    op: NonNullable<ControlRequest["op"]>,
+  ): Promise<ControlResponse> => {
+    const startedAt = Date.now();
+    const observed = (error?: SelfhostedControlError) =>
+      this.emitOp({
+        op: op.$case,
+        outcome: error ? "failed" : "ok",
+        healed: false,
+        retries: 0,
+        durationMs: Date.now() - startedAt,
+        machineId: this.agentId,
+        ...(error
+          ? { code: error.code, reason: error.reason, faultClass: selfhostedFaultClass(error) }
+          : {}),
+      });
+    const current = await this.admitOperation(false);
+    if (requestedRunAs(op) !== "" && !current.runAsSupported)
+      throw runAsUnsupportedError(writesFiles(op));
+    const connectionCurrent = this.connectionCurrentFor(current);
+    const response = await this.controlRpc.request(
+      current.subject,
+      { requestId, epoch: this.epoch, op, resourcePolicy: undefined },
+      { timeoutMs: this.timeoutMs, ...(connectionCurrent ? { connectionCurrent } : {}) },
+    );
+    if (response.requestId !== requestId)
+      throw new Error("The machine returned a mismatched file-transfer response identity.");
+    observed(response.error ? agentErrorToControlError(response.error, requestId) : undefined);
+    return response;
+  };
+
   private supportsFileTransfer(
     admission: Awaited<ReturnType<SelfhostedSession["admitOperation"]>>,
   ): boolean {
@@ -560,7 +646,10 @@ export class SelfhostedFiles extends SelfhostedCalls {
   }
 
   /** Stat a path on the machine. */
-  async statFile(args: { path: string; runAs?: string }): Promise<{ exists: boolean }> {
+  async statFile(args: { path: string; runAs?: string }): Promise<{
+    exists: boolean;
+    entry?: { size: number; modifiedMs: number; isLink: boolean };
+  }> {
     const result = await this.call({
       $case: "fsStat",
       fsStat: {
@@ -571,6 +660,18 @@ export class SelfhostedFiles extends SelfhostedCalls {
     if (result.$case !== "fsStat") {
       throw new Error(`selfhosted statFile: unexpected result ${result.$case}`);
     }
-    return { exists: result.fsStat.exists };
+    const { exists, entry } = result.fsStat;
+    return {
+      exists,
+      ...(exists && entry
+        ? {
+            entry: {
+              size: Number(entry.size),
+              modifiedMs: Number(entry.modifiedMs),
+              isLink: entry.kind === FsEntryKind.FS_ENTRY_KIND_SYMLINK,
+            },
+          }
+        : {}),
+    };
   }
 }

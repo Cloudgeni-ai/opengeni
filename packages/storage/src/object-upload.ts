@@ -105,6 +105,11 @@ export type CreateObjectUploadArgs = {
   /** The uploader can send signed parts. Without it the plan is one PUT, and
    * an object larger than the backend's single PUT is refused. */
   allowMultipart?: boolean;
+  /** Have the backend itself check a single PUT against `sha256`, where it can
+   * (S3). The uploader must send every one of `requiredHeaders`. */
+  verifySha256?: boolean;
+  /** At most this many signed parts, with larger parts when needed. */
+  maxSignedParts?: number;
   /** The plan this key already has. Planning parts again reuses its part
    * upload when the backend still has it, and signs every part again; a part
    * uploaded again replaces the earlier copy. */

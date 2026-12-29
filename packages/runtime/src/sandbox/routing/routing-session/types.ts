@@ -1,3 +1,5 @@
+import type { ChannelASession } from "../../channel-a/types";
+import type { DirectFileTransfers } from "../../selfhosted/direct-transfer";
 import type { SandboxProviderCommand } from "@opengeni/contracts";
 import type { SynchronousCommandRunner } from "../../channel-a/types";
 import type { RemoteOperationObservation } from "../../op-correlation";
@@ -42,6 +44,16 @@ export interface ActivePointer {
  * target may or may not implement it, and the proxy reflects that at call-time.
  */
 export interface RoutableBackendSession extends ProviderCommandSession {
+  directFileTransfers?: DirectFileTransfers["directFileTransfers"];
+  claimDirectFileTransfer?: DirectFileTransfers["claimDirectFileTransfer"];
+  startDirectFileTransfer?: DirectFileTransfers["startDirectFileTransfer"];
+  queryDirectFileTransfer?: DirectFileTransfers["queryDirectFileTransfer"];
+  cancelDirectFileTransfer?: DirectFileTransfers["cancelDirectFileTransfer"];
+  statFile?: ChannelASession["statFile"];
+  /** See RoutingSandboxSession.withDirectFileFetches. */
+  withDirectFileFetches?<T>(
+    work: (transfers: DirectFileTransfers) => Promise<T>,
+  ): Promise<{ result: T } | null>;
   getSynchronousCommandOutput?(result: unknown): SynchronousCommandPage | null;
   acknowledgeCommandOutput?(result: string): Promise<void>;
   refreshOwnedCommand?(commandId: string): Promise<boolean>;

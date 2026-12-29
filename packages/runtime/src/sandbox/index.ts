@@ -525,6 +525,7 @@ export {
 // Agent-loop-free, so the API-direct control plane imports it from this leaf.
 export { SynchronousCommandOutcomeUnknownError } from "./errors";
 export { SandboxChannelAService } from "./channel-a";
+export { isDirectFingerprint } from "./channel-a/direct-transfers";
 export {
   parseExecBannerSessionId,
   parseExecBannerExitCode,

@@ -48,6 +48,8 @@ export class SelfhostedSandboxClient {
   private readonly transactionalFsWriteSupported: boolean | undefined;
   private readonly transactionalFsWriteMachineSupported: boolean | undefined;
   private readonly browserControlHttpSupported: boolean | undefined;
+  private readonly fileFetchSupported: boolean | undefined;
+  private readonly fileSendSupported: boolean | undefined;
   private readonly runAsSupported: boolean | undefined;
   private readonly githubGatewayProxySupported: boolean | undefined;
   private readonly resolveOperationAdmission:
@@ -96,6 +98,8 @@ export class SelfhostedSandboxClient {
     transactionalFsWriteSupported?: boolean;
     transactionalFsWriteMachineSupported?: boolean;
     browserControlHttpSupported?: boolean;
+    fileFetchSupported?: boolean;
+    fileSendSupported?: boolean;
     runAsSupported?: boolean;
     githubGatewayProxySupported?: boolean;
     resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
@@ -137,6 +141,8 @@ export class SelfhostedSandboxClient {
     this.transactionalFsWriteSupported = opts.transactionalFsWriteSupported;
     this.transactionalFsWriteMachineSupported = opts.transactionalFsWriteMachineSupported;
     this.browserControlHttpSupported = opts.browserControlHttpSupported;
+    this.fileFetchSupported = opts.fileFetchSupported;
+    this.fileSendSupported = opts.fileSendSupported;
     this.runAsSupported = opts.runAsSupported;
     this.githubGatewayProxySupported = opts.githubGatewayProxySupported;
     this.resolveOperationAdmission = opts.resolveOperationAdmission;
@@ -188,6 +194,8 @@ export class SelfhostedSandboxClient {
       transactionalFsWriteSupported: this.transactionalFsWriteSupported === true,
       transactionalFsWriteMachineSupported: this.transactionalFsWriteMachineSupported === true,
       browserControlHttpSupported: this.browserControlHttpSupported === true,
+      fileFetchSupported: this.fileFetchSupported === true,
+      fileSendSupported: this.fileSendSupported === true,
       runAsSupported: this.runAsSupported === true,
       githubGatewayProxySupported: this.githubGatewayProxySupported === true,
       ...(this.resolveOperationAdmission !== undefined
@@ -322,6 +330,8 @@ export interface SelfhostedSessionBuild {
   transactionalFsWriteMachineSupported?: boolean;
   /** Exact live runner capability for in-process controller requests. */
   browserControlHttpSupported?: boolean;
+  fileFetchSupported?: boolean;
+  fileSendSupported?: boolean;
   /** Exact live runner capability for per-request run-as. */
   runAsSupported?: boolean;
   /** Exact live runner capability for the per-command GitHub gateway proxy. */
@@ -388,6 +398,8 @@ export async function buildSelfhostedBackendSession(
     transactionalFsWriteSupported: deps.transactionalFsWriteSupported === true,
     transactionalFsWriteMachineSupported: deps.transactionalFsWriteMachineSupported === true,
     browserControlHttpSupported: deps.browserControlHttpSupported === true,
+    fileFetchSupported: deps.fileFetchSupported === true,
+    fileSendSupported: deps.fileSendSupported === true,
     runAsSupported: deps.runAsSupported === true,
     githubGatewayProxySupported: deps.githubGatewayProxySupported === true,
     ...(deps.resolveOperationAdmission !== undefined

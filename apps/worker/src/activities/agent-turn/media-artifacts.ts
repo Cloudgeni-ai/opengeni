@@ -119,6 +119,7 @@ export class TurnMediaArtifacts {
         filename: file.safeFilename,
         url: signed.url,
         expiresAt: signed.expiresAt,
+        renewUrl: async () => await downloadStorage.createGetUrl({ key: file.objectKey }),
         sizeBytes: file.sizeBytes,
         ...(file.sha256 ? { sha256: file.sha256 } : {}),
       } satisfies SandboxFileDownload,
@@ -136,7 +137,12 @@ export class TurnMediaArtifacts {
       onRuntimeEvent: async (event) => {
         await publish?.([{ type: event.type, payload: event.payload }], true);
       },
-      ...(fence ? { commandRunner: fence.runSandboxCommand.bind(fence) } : {}),
+      ...(fence
+        ? {
+            commandRunner: fence.runSandboxCommand.bind(fence),
+            runCancellable: fence.runCancellable?.bind(fence),
+          }
+        : {}),
     });
     if (materialized.failures.length > 0) {
       throw new Error(materialized.failures[0]!.reason);

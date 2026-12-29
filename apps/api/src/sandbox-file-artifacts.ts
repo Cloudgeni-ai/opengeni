@@ -58,6 +58,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import {
   isConnectedMachineAbsolutePath,
+  isDirectFingerprint,
   relativeConnectedMachinePath,
   resolveConnectedMachinePath,
   WorkspaceTransferGoneError,
@@ -74,6 +75,8 @@ import { sanitizeFilename } from "./routes/files";
 
 const FILE_READ_SENTINEL_BYTES = 1;
 const UPLOAD_INTENT_TTL_MS = 60 * 60_000;
+/** Signed addresses that fit in one message to a machine. */
+const DIRECT_UPLOAD_MAX_PARTS = 300;
 /** Covers the longest box upload (three hours at the 1 MB/s floor) plus margin. */
 const SANDBOX_EXPORT_URL_TTL_SECONDS = 4 * 60 * 60;
 /** How long a publish request that asked not to wait (respondAsync=true)
@@ -153,6 +156,9 @@ export async function publishSandboxFileArtifact(
     /** The machine the calling code runs on (see {@link codemodeCallExecutionMachine}). */
     executionMachine?: RunOnMachine | null | undefined;
     signal?: AbortSignal | undefined;
+    /** Aborted when the agent's call was stopped, not just its connection to a
+     * page: nobody follows the upload any more, so a machine ends it. */
+    stopSignal?: AbortSignal | undefined;
     /**
      * Return the upload's progress if a large file is still uploading after
      * this long, instead of waiting for it. Publishing the same path again
@@ -283,6 +289,7 @@ async function publishSandboxFileArtifactInScope(
     person: string | null;
     privateOwnerSubjectId: string | null;
     signal?: AbortSignal | undefined;
+    stopSignal?: AbortSignal | undefined;
     waitMs?: number | undefined;
   },
 ): Promise<SandboxFileArtifactReceipt | SandboxFileArtifactUploadProgress> {
@@ -348,17 +355,19 @@ async function publishSandboxFileArtifactInScope(
   // Remove a transfer's finished jobs once its file is durable. Best effort:
   // a job left behind is removed by the next publish of the path, or once
   // its file changes, and only costs a few bytes in the box.
-  const finishSandboxExport = (transferKey: string) =>
-    onSandbox(false, ({ service }) => service.finishWorkspaceFileExport(transferKey)).catch(
-      () => undefined,
-    );
+  const finishSandboxExport = (transferKey: string, fingerprint: string) =>
+    onSandbox(false, ({ service }) =>
+      service.finishWorkspaceFileExport(transferKey, fingerprint),
+    ).catch(() => undefined);
   const remainingWaitMs = () =>
     waitDeadline !== null ? { waitMs: Math.max(0, waitDeadline - Date.now()) } : {};
   // Small files come through the API in one read. A larger file is hashed
   // where it lives and uploaded from there straight to object storage, so its
-  // bytes never cross the control plane.
+  // bytes never cross the control plane. A machine that uploads by itself does
+  // so for every file: its read only finds the file.
   const located = await onSandbox(true, async ({ service }) => {
-    const small = await readSandboxArtifactFile(service, input.path, readLimit, pathScope);
+    const limit = (await service.uploadsFilesDirectly()) ? 1 : readLimit;
+    const small = await readSandboxArtifactFile(service, input.path, limit, pathScope);
     if (!small.read.truncated && small.read.sizeBytes <= maxReadBytes) {
       return { ...small, content: sandboxArtifactBytes(small.read) };
     }
@@ -398,7 +407,7 @@ async function publishSandboxFileArtifactInScope(
       // joins it, and one that outlasts its wait returns the read's progress.
       return await service.beginWorkspaceFileDigest(
         { transferKey, path },
-        { pathScope, ...remainingWaitMs() },
+        { pathScope, ...remainingWaitMs(), stopSignal: input.stopSignal },
       );
     });
     if (step.state === "running") {
@@ -555,6 +564,11 @@ async function publishSandboxFileArtifactInScope(
                   ),
                   audience: lease ? "sandbox" : "public",
                   allowMultipart: true,
+                  // A machine that uploads by itself sends what the signature
+                  // asks for, and gets all addresses in one message.
+                  ...(isDirectFingerprint(box.fingerprint)
+                    ? { verifySha256: true, maxSignedParts: DIRECT_UPLOAD_MAX_PARTS }
+                    : {}),
                 });
                 await recordFileUploadObjectPlan(deps.db, {
                   workspaceId: input.grant.workspaceId,
@@ -564,7 +578,7 @@ async function publishSandboxFileArtifactInScope(
                 return signedUploadTarget(upload);
               },
             },
-            { pathScope, ...remainingWaitMs() },
+            { pathScope, ...remainingWaitMs(), stopSignal: input.stopSignal },
           ),
         );
       } catch (error) {
@@ -617,8 +631,8 @@ async function publishSandboxFileArtifactInScope(
       await assertVisibleSandboxArtifact(storage, target);
       file = await completeFileUpload(deps.db, input.grant.workspaceId, identity.uploadId);
     }
-    await finishSandboxExport(box.transferKey);
-    if (exportKey !== box.transferKey) await finishSandboxExport(exportKey);
+    await finishSandboxExport(box.transferKey, box.fingerprint);
+    if (exportKey !== box.transferKey) await finishSandboxExport(exportKey, box.fingerprint);
   } else if (file.status !== "ready" && content.kind === "bytes") {
     const existingObject = await storage.headObject(file.objectKey);
     if (existingObject) {
@@ -642,7 +656,7 @@ async function publishSandboxFileArtifactInScope(
     await assertVisibleSandboxArtifact(storage, file);
     // A file already published needs no upload; drop the digest (and any
     // finished upload job) this request kept in the box.
-    if (content.kind === "box") await finishSandboxExport(content.transferKey);
+    if (content.kind === "box") await finishSandboxExport(content.transferKey, content.fingerprint);
   }
 
   await recordWorkspaceUsage(deps, {

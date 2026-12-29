@@ -138,7 +138,7 @@ Common resource behavior:
 
 - Repository resources become git repo manifest entries, commonly under `repos/<owner>/<repo>`.
 - File resources become object-storage-backed mounts, commonly under `files/<file-id>`.
-- Uploaded files are read-only. Agents should copy them before modifying.
+- Agents should copy an uploaded file before changing it.
 - Bundled infrastructure skills may be made available under `.agents/` through the Agents SDK skills capability.
 
 Always trace resource flow end to end:

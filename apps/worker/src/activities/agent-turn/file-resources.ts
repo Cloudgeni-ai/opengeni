@@ -170,6 +170,7 @@ export async function sandboxFileDownloadsForRun(
       filename: file.safeFilename,
       url: url.url,
       expiresAt: url.expiresAt,
+      renewUrl: async () => await downloadStorage.createGetUrl({ key: file.objectKey }),
       sizeBytes: file.sizeBytes,
       ...(file.sha256 ? { sha256: file.sha256 } : {}),
     });

@@ -28,6 +28,10 @@ export function requestedRunAs(op: NonNullable<ControlRequest["op"]>): string {
           return op.opStart.op.fsRead.runAs;
         case "fsWrite":
           return op.opStart.op.fsWrite.runAs;
+        case "fileFetch":
+          return op.opStart.op.fileFetch.runAs;
+        case "fileSend":
+          return op.opStart.op.fileSend.runAs;
         default:
           return "";
       }
@@ -36,9 +40,12 @@ export function requestedRunAs(op: NonNullable<ControlRequest["op"]>): string {
   }
 }
 
-/** Whether an op writes files: a direct write or a transactional upload. */
+/** Whether an op writes files: a direct write, a transactional upload or a
+ * download from storage. */
 export function writesFiles(op: NonNullable<ControlRequest["op"]>): boolean {
-  return op.$case === "fsWrite" || (op.$case === "opStart" && op.opStart.op?.$case === "fsWrite");
+  if (op.$case === "fsWrite") return true;
+  if (op.$case !== "opStart") return false;
+  return op.opStart.op?.$case === "fsWrite" || op.opStart.op?.$case === "fileFetch";
 }
 
 export function runAsUnsupportedError(write: boolean): SelfhostedControlError {

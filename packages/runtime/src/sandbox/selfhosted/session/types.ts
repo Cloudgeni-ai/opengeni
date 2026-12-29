@@ -95,6 +95,8 @@ export interface SelfhostedOperationAdmission {
   transactionalFsWriteMachineSupported?: boolean;
   /** The live runner serves in-process browser/computer controller requests. */
   browserControlHttpSupported?: boolean;
+  fileFetchSupported?: boolean;
+  fileSendSupported?: boolean;
   /** The live runner honors per-request `runAs` (Hello `capabilities.run_as`). */
   runAsSupported?: boolean;
   /** The live runner runs a per-command GitHub gateway proxy on request (Hello
@@ -129,6 +131,8 @@ export interface SelfhostedSessionDeps {
   /** Exact live daemon capability; absent keeps controller requests on the
    * command transport. */
   browserControlHttpSupported?: boolean;
+  fileFetchSupported?: boolean;
+  fileSendSupported?: boolean;
   /** Exact live daemon capability; absent means a `runAs` is never sent (reads
    * and commands run as the agent's account, writes refuse it). */
   runAsSupported?: boolean;

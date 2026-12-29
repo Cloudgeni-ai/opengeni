@@ -244,6 +244,8 @@ export function createComputerPlacements(deps: ApiRouteDeps) {
         transactionalFsWriteMachineSupported:
           enrollment.agentCapabilities.transactionalFsWriteMachine === true,
         browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
+        fileFetchSupported: enrollment.agentCapabilities.fileFetch === true,
+        fileSendSupported: enrollment.agentCapabilities.fileSend === true,
         runAsSupported: enrollment.agentCapabilities.runAs === true,
         ...(enrollment.opStream === true && deps.bus.getOpStreamConnection
           ? {
