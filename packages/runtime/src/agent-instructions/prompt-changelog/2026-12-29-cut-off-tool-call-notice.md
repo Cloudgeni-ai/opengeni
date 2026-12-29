@@ -1,17 +1,17 @@
-# A tool call that was cut off before it was complete
+# A reply with tool calls that was cut off
 
-Claude's response can end in the middle of a tool call, for example when it copies a very large
-patch into one. That failed the turn. The turn now continues: the call keeps its id and name, its
-unfinished arguments are replaced with `{"_cut_off":true}`, the tool does not run, and the call's
-result is:
+Claude's reply can end in the middle of a tool call, for example when it copies a very large patch
+into one. That failed the turn. The turn now continues, and none of that reply's calls run: each
+keeps its id and name, its arguments are replaced with `{"_cut_off":true}`, and its result is:
 
-> Not run: this call was cut off before it was complete. Do the work in smaller parts.
+> Not run: your reply was cut off, so none of its calls ran. Make them again, with less in each
+> reply.
 
-The model sees this only after a cut-off. After three among the last ten responses with tool
+The model sees this only after a cut-off. After three among the last ten replies with tool
 calls, the turn ends with a message to the person, which stays in the chat's history:
 
-> Opengeni stopped this turn because the model was cut off 3 times while writing a call to the
-> exec command tool. Those calls did not run. Ask for the work in smaller parts.
+> Opengeni stopped this turn because 3 of the model's replies were cut off, so none of their tool
+> calls ran. Ask for the work in smaller parts.
 
 No system prompt or tool description changes.
 
@@ -21,9 +21,9 @@ Size in tokens, counted with o200k_base for GPT. Claude's was not counted.
 
 | Text, only after a cut-off | GPT |
 | --- | --- |
-| the arguments | 7 |
-| the result | 20 |
-| the message that ends the turn | 39 |
+| the arguments, per call | 7 |
+| the result, per call | 26 |
+| the message that ends the turn | 34 |
 
-Cache: ordinary requests are unchanged byte for byte. The call and its result are appended after
+Cache: ordinary requests are unchanged byte for byte. The calls and their results are appended after
 everything already sent, and replay the same on every later request.

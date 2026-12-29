@@ -583,15 +583,15 @@ export class AnthropicMessagesModel implements Model {
     let done = false;
     try {
       for await (const event of this.streamResponse(request, progress)) {
-        if (event.type === "response_done") {
-          done = true;
-          if (report && progress.recovered) await report(progress.recovered);
-        }
+        if (event.type === "response_done") done = true;
         yield event;
       }
     } finally {
+      // Reported after its response_done: a Steer that arrives while the report
+      // is written would otherwise end the response a second time.
+      if (report && done && progress.recovered) await report(progress.recovered);
       // A Steer's preemption ends with its own response_done.
-      if (report && !done && !isModelPreempted(request.signal)) {
+      else if (report && !done && !isModelPreempted(request.signal)) {
         const unsuccessful = unsuccessfulAnthropicResponse(progress);
         if (unsuccessful) await report(unsuccessful);
       }

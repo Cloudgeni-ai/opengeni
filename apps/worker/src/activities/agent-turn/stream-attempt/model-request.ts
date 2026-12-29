@@ -215,7 +215,7 @@ export async function runStreamOnce(
       onCutOffToolCall: ({ detail, requestId }) => {
         // Its usage was recorded as an unsuccessful response's.
         modelStream.streamSawPerResponseUsage = true;
-        observability.warn("Claude response cut off inside a tool call", {
+        observability.warn("Claude response with tool calls was cut off", {
           sessionId: input.sessionId,
           turnId: modelStream.run.activeTurnId,
           detail,

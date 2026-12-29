@@ -9,51 +9,49 @@ type BlockState =
 
 /** Where one request's content was cut off, by position in that content. */
 export type AnthropicCutOff = {
-  /** Tool calls whose arguments may be incomplete. */
-  calls: ReadonlySet<number>;
   /** Blocks Claude never closed. */
   open: ReadonlySet<number>;
   detail: string;
 };
 
 /**
- * Whether a response that reached `message_stop` was cut off around a tool
- * call: a call is still open, or the output limit stopped a response with
- * calls. At the output limit Claude closes the block it was writing, so a last
- * block that is a call counts as cut off even when its arguments parse.
- * Undefined when the response holds no tool call that needs this.
+ * Whether a response with tool calls that reached `message_stop` was cut off:
+ * a call is still open, or it stopped at the output limit. There Claude closes
+ * the block it was writing, so a call can be incomplete even when its
+ * arguments parse. Undefined when it was not, or holds no tool call.
  */
 export function anthropicCutOff(
   message: Json,
   states: readonly BlockState[],
   finalDelta: boolean,
 ): AnthropicCutOff | undefined {
-  const capped = message.stop_reason === "max_tokens";
-  const calls = new Set<number>();
   const open = new Set<number>();
   let anyCall = false;
+  let openCall = false;
   states.forEach(({ block, stopped }, position) => {
     if (!stopped) open.add(position);
     if (block.type !== "tool_use") return;
     anyCall = true;
-    if (!stopped || (capped && position === states.length - 1)) calls.add(position);
+    if (!stopped) openCall = true;
   });
-  if (calls.size === 0 && !(capped && anyCall)) return undefined;
-  return { calls, open, detail: anthropicStreamShape(message, states, finalDelta) };
+  if (!openCall && !(anyCall && message.stop_reason === "max_tokens")) return undefined;
+  return { open, detail: anthropicStreamShape(message, states, finalDelta) };
 }
 
 /**
  * The response a cut-off request leaves, as one that stopped for its tool
- * calls. Complete blocks stay as they are and so do their positions, which
- * name the text already streamed; a cut-off call keeps its id and name and
- * gets the marker as its arguments. `omitted` are the blocks Claude would not
- * accept back: unfinished thinking, blank text, and a search without a result.
+ * calls. Text and thinking stay as they are and so do all positions, which
+ * name the text already streamed. Every call keeps its id and name and gets
+ * the marker as its arguments, a finished one too: the response is not
+ * charged, so none of its work is done. `omitted` are the blocks Claude would
+ * not accept back: unfinished thinking, blank text, and a search without a
+ * result.
  */
 export function cutOffAnthropicMessage(
   merged: Json,
   /** Position of this request's first block in `merged`. */
   base: number,
-  { calls, open }: AnthropicCutOff,
+  { open }: AnthropicCutOff,
 ): { message: Json; omitted: ReadonlySet<number> } {
   const source = merged.content as Json[];
   const omitted = new Set<number>();
@@ -71,7 +69,7 @@ export function cutOffAnthropicMessage(
       (block.type === "server_tool_use" && !answeredSearches.has(block.id))
     )
       omitted.add(index);
-    return calls.has(index - base) ? { ...block, input: CUT_OFF_ARGUMENTS } : block;
+    return block.type === "tool_use" ? { ...block, input: CUT_OFF_ARGUMENTS } : block;
   });
   return { message: { ...merged, stop_reason: "tool_use", content }, omitted };
 }

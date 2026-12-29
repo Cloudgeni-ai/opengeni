@@ -27,11 +27,11 @@
  * "still running" from `command_read`, `session_wait` and the like) never
  * counts; its success still resets.
  *
- * A call cut off before it was complete (see `cut-off-tool-call.ts`) is
- * answered here instead of run. It counts as a failure and also has a lower
- * limit of its own, within the last model responses with tool calls, which
- * successes in between do not reset: each one took as long as the provider
- * allows and did nothing.
+ * The calls of a response that was cut off (see `cut-off-tool-call.ts`) are
+ * answered here instead of run. Such a response counts as a failure and also
+ * has a lower limit of its own, within the last model responses with tool
+ * calls, which successes in between do not reset: each one took as long as the
+ * provider allows, did nothing and is not charged.
  *
  * Each agent instance is one turn's attempt; its clones share the counts. A
  * response settles when the attempt's input-wait gate finishes its tools
@@ -258,7 +258,11 @@ const COUNTED_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
 /** What a failed call to a name that is not a tool name counts as; never a tool name itself. */
 export const UNKNOWN_TOOL_NAME = "(unknown tool)";
 
-/** Whether a result, live or from history, answers a cut-off call. A later wrapper may add to it. */
+/**
+ * Whether a result reads as the cut-off notice. A later wrapper may add to it.
+ * Any tool can return this text, so it only marks a failure; what counts as a
+ * cut-off is told by the call's own arguments.
+ */
 export function isCutOffNotice(output: unknown): boolean {
   return textOf(output)?.startsWith(CUT_OFF_NOTICE) ?? false;
 }
@@ -474,6 +478,7 @@ export function seedToolFailureLoopGuard(
   if (!guard || guard.seeded) return;
   guard.seeded = true;
   const invokedNames = new Map<string, string | null>();
+  const cutOffCalls = new Set<string>();
   let afterResult = true;
   for (const raw of items) {
     const entry = isToolFailureHistoryEntry(raw) ? raw : toolFailureHistoryEntry(raw);
@@ -482,10 +487,11 @@ export function seedToolFailureLoopGuard(
       if (afterResult) beginToolStep(guard);
       afterResult = false;
       if (entry.callId) invokedNames.set(entry.callId, entry.invokedName);
+      if (entry.callId && entry.cutOff) cutOffCalls.add(entry.callId);
       continue;
     }
     afterResult = true;
-    if (entry.cutOff) {
+    if (entry.callId && cutOffCalls.has(entry.callId)) {
       recordCutOffToolCall(guard, entry.toolName);
       continue;
     }
@@ -498,19 +504,13 @@ export function seedToolFailureLoopGuard(
 
 /**
  * One tool row of a turn's durable history, reduced to what the guard counts:
- * a call's id (and the tool a `tool_invoke` named), or a result's tool and
- * whether it failed. Replaying entries keeps no tool output or arguments.
+ * a call's id (with the tool a `tool_invoke` named, and whether its response
+ * was cut off), or a result's tool and whether it failed. Replaying entries
+ * keeps no tool output or arguments.
  */
 export type ToolFailureHistoryEntry =
-  | { kind: "call"; callId: string | null; invokedName: string | null }
-  | {
-      kind: "result";
-      callId: string | null;
-      toolName: string;
-      failed: boolean;
-      /** The call was cut off before it was complete. */
-      cutOff?: true;
-    };
+  | { kind: "call"; callId: string | null; invokedName: string | null; cutOff?: true }
+  | { kind: "result"; callId: string | null; toolName: string; failed: boolean };
 
 function isToolFailureHistoryEntry(
   value: Record<string, unknown> | ToolFailureHistoryEntry,
@@ -526,7 +526,12 @@ export function toolFailureHistoryEntry(
   if (item.type === "function_call") {
     const invokedName =
       item.name === TOOL_INVOKE_NAME ? countedToolName(TOOL_INVOKE_NAME, item.arguments) : null;
-    return { kind: "call", callId, invokedName };
+    return {
+      kind: "call",
+      callId,
+      invokedName,
+      ...(isCutOffToolCall(item.arguments) ? { cutOff: true as const } : {}),
+    };
   }
   if (item.type !== "function_call_result" || typeof item.name !== "string") return null;
   const failed = isFailedToolResult(item.name, item.output);
@@ -535,7 +540,6 @@ export function toolFailureHistoryEntry(
     callId,
     toolName: failed && namesNoTool(item.name, item.output) ? UNKNOWN_TOOL_NAME : item.name,
     failed,
-    ...(isCutOffNotice(item.output) ? { cutOff: true as const } : {}),
   };
 }
 
@@ -605,20 +609,17 @@ export async function readToolFailureHistory(
       const entry = toolFailureHistoryEntry(page[index]!.item);
       if (!entry) continue;
       if (pastSuccess) {
-        entries.push(
-          entry.kind === "result" && !entry.cutOff ? { ...entry, failed: false } : entry,
-        );
+        entries.push(entry.kind === "result" ? { ...entry, failed: false } : entry);
         continue;
       }
       if (entry.kind === "result" && previous === "call" && !finishResponse()) {
         return entries.reverse();
       }
       if (entry.kind === "result" && entry.failed) {
-        if (entry.cutOff) counts = true;
-        else if (entry.toolName === TOOL_INVOKE_NAME && entry.callId)
-          invokeFailures.add(entry.callId);
+        if (entry.toolName === TOOL_INVOKE_NAME && entry.callId) invokeFailures.add(entry.callId);
         else if (!POLLING_TOOLS.has(toolLeafName(entry.toolName))) counts = true;
       }
+      if (entry.kind === "call" && entry.cutOff) counts = true;
       if (entry.kind === "call" && entry.callId && invokeFailures.has(entry.callId)) {
         if (!POLLING_TOOLS.has(toolLeafName(entry.invokedName ?? TOOL_INVOKE_NAME))) counts = true;
       }
@@ -658,7 +659,7 @@ export function toolFailureStopMessage(
     : "an unknown tool";
   const what =
     stop.rule === "cut_off"
-      ? `Opengeni stopped this turn because the model was cut off ${stop.failures} times while writing a call to ${tool}. Those calls did not run. Ask for the work in smaller parts.`
+      ? `Opengeni stopped this turn because ${stop.failures} of the model's replies were cut off, so none of their tool calls ran. Ask for the work in smaller parts.`
       : stop.rule === "same_tool"
         ? `Opengeni stopped this turn because the model kept calling ${tool} and it failed ${stop.failures} times in a row.`
         : `Opengeni stopped this turn because the model's tool calls failed ${stop.failures} times in a row. The last one called ${tool}.`;

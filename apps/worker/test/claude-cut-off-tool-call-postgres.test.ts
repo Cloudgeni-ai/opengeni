@@ -27,7 +27,7 @@ import { createActivityTestHarness } from "../src/activities";
 
 const PRIVATE = "PRIVATE-PATCH-TEXT";
 const NOTICE =
-  "Not run: this call was cut off before it was complete. Do the work in smaller parts.";
+  "Not run: your reply was cut off, so none of its calls ran. Make them again, with less in each reply.";
 const TOOL = "opengeni__sandbox_file_publish";
 
 type Block = { block: Record<string, unknown>; delta: Record<string, unknown>; open?: boolean };
@@ -278,6 +278,10 @@ describe("a Claude response that ends before it is whole", () => {
           charged: Number(fact.priced_cost_micros),
         })),
         chargedMicros: Number(charged!.micros),
+        lastInputTokens: (
+          await shared.admin<Array<{ last_input_tokens: number | null }>>`
+            SELECT last_input_tokens FROM sessions WHERE id=${session.id}`
+        )[0]!.last_input_tokens,
       };
     };
     return { attempt, requests, published };
@@ -320,18 +324,34 @@ describe("a Claude response that ends before it is whole", () => {
     expect(JSON.stringify([actual.events, actual.history, requests])).not.toContain(PRIVATE);
   }, 60_000);
 
-  test("an output limit inside a tool call takes the same path", async () => {
-    const { attempt, published } = await chat([
-      { blocks: [call("t1", "whole.md"), cutCall("t2", false)], stop: "max_tokens" },
+  test("an output limit runs none of the reply's calls, then each once when made again", async () => {
+    const { attempt, requests, published } = await chat([
+      { blocks: [call("t1", "one.md"), cutCall("t2", false)], stop: "max_tokens" },
+      { blocks: [call("t3", "one.md"), call("t4", "two.md")], stop: "tool_use" },
       done,
     ]);
     const actual = await attempt();
     expect(actual.turn?.status).toBe("completed");
-    expect(published).toEqual(["whole.md"]);
+    expect(published.sort()).toEqual(["one.md", "two.md"]);
+    expect(JSON.stringify(requests[1]!.messages.at(-1)).split(NOTICE)).toHaveLength(3);
     expect(answers(actual.events)).toEqual(["Published in parts."]);
-    expect(actual.facts).toHaveLength(2);
-    expect(actual.chargedMicros).toBe(paid.charged);
+    expect(actual.facts).toHaveLength(3);
+    expect(actual.facts.filter((fact) => fact.charged === 0)).toMatchObject([{ input: 1_000 }]);
+    expect(actual.chargedMicros).toBe(2 * paid.charged);
     expect(JSON.stringify([actual.events, actual.history])).not.toContain(PRIVATE);
+  }, 60_000);
+
+  test("a turn that ends on cut-offs keeps the context size of its last whole response", async () => {
+    const { attempt } = await chat([
+      { blocks: [call("t0", "small.md")], stop: "tool_use" },
+      cut("t1"),
+      cut("t2"),
+      cut("t3"),
+    ]);
+    const actual = await attempt();
+    expect(actual.turn?.status).toBe("completed");
+    expect(actual.lastInputTokens).toBe(1_000);
+    expect(actual.chargedMicros).toBe(paid.charged);
   }, 60_000);
 
   test("three cut-off calls end the turn with a message a person can act on", async () => {
@@ -341,7 +361,7 @@ describe("a Claude response that ends before it is whole", () => {
     expect(published).toEqual([]);
     expect(actual.turn?.status).toBe("completed");
     expect(answers(actual.events)).toEqual([
-      "Opengeni stopped this turn because the model was cut off 3 times while writing a call to the sandbox file publish tool. Those calls did not run. Ask for the work in smaller parts.",
+      "Opengeni stopped this turn because 3 of the model's replies were cut off, so none of their tool calls ran. Ask for the work in smaller parts.",
     ]);
     expect(actual.facts).toEqual([unpaid, unpaid, unpaid]);
     expect(actual.chargedMicros).toBe(0);

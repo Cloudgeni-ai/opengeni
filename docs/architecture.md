@@ -2412,10 +2412,11 @@ tokens, plus the streamed output text. Reasoning the provider never streamed is
 not counted, and an attempt's first call has no cached estimate. The usage
 event and charge of a preempted response stay what the provider reported.
 
-A Claude response cut off inside a tool call lets its turn continue (see "Cut-off
-tool calls" in [run lifecycle](./run-lifecycle.md)), but gave it nothing for that
-call. Its usage is recorded as an `interrupted` response's, without a charge, and
-its `response_done` carries none.
+A Claude response with tool calls that was cut off lets its turn continue (see
+"Cut-off tool calls" in [run lifecycle](./run-lifecycle.md)), but none of its calls
+run. Its usage is recorded once as an unsuccessful response's, without a charge,
+and its `response_done` carries none. The session keeps the context size its last
+whole response reported.
 
 The control worker repairs missing call facts through the durable,
 input-paged bootstrap and commit-coupled arrival queue in

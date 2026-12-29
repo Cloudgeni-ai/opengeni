@@ -6316,18 +6316,20 @@ unchanged. No event type, field or migration is added.
 ### Cut-off tool calls
 
 A Claude response can reach `message_stop` with a tool call still open, or stop at
-its output limit inside one. The call's arguments are incomplete, so it never
-runs. In a turn the response still ends normally
-(`packages/runtime/src/cut-off-tool-call.ts`): its text, signed thinking and
-complete calls are kept, the complete calls run, and the cut-off call keeps its id
-and name with `{"_cut_off":true}` as its arguments. The failure guard answers that
-call instead of the tool, without asking for approval: "Not run: this call was cut
-off before it was complete. Do the work in smaller parts." At the output limit the
-last block counts as cut off when it is a call, even if its arguments parse.
+its output limit after it began one. Such a response is not charged, so none of its
+calls run, finished ones included. In a turn it still ends normally
+(`packages/runtime/src/cut-off-tool-call.ts`): its text and signed thinking are
+kept, and every call keeps its id and name with `{"_cut_off":true}` as its
+arguments. The failure guard answers each call instead of the tool, without asking
+for approval: "Not run: your reply was cut off, so none of its calls ran. Make them
+again, with less in each reply." No call starts before the response has ended, so
+none has run by then. This also holds when the output limit came in text after
+finished calls.
 
-Each cut-off counts as a failed call, and three among the last ten responses with
-tool calls end the turn with a notice that asks for the work in smaller parts.
-Successful calls in between do not reset that count. It is read back from history
+Each such response counts once as a failure, and three among the last ten responses
+with tool calls end the turn with a notice that asks for the work in smaller parts.
+Successful calls in between do not reset that count, which also bounds how much a
+turn can use without a charge. It is read back from the calls' arguments in history
 on a retried or resumed attempt; behind an earlier success only the rest of that
 history page is read, so an old cut-off can be missed there, never added.
 

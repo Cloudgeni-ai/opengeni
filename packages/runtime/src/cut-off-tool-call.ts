@@ -1,8 +1,9 @@
 /**
- * A tool call the model's response stopped in the middle of: its arguments
- * are incomplete, so it never runs. The transport replaces them with a marker
- * and ends the response normally, the call is answered with a short notice
- * (see `failureGuardedTool`), and the model continues in the same turn.
+ * The tool calls of a response that was cut off. One of them may be
+ * incomplete, so none runs, a finished one included. The transport replaces
+ * their arguments with a marker and ends the response normally, each call is
+ * answered with a short notice (see `failureGuardedTool`), and the model
+ * continues in the same turn and makes them again.
  *
  * Recovery is asked for per request. Only a turn whose failure guard can stop
  * it asks (see `runAgentStream`), so a title, a compaction or a public model
@@ -12,16 +13,26 @@ import type { ModelRequest } from "@openai/agents";
 
 const CUT_OFF_KEY = "_cut_off";
 
-/** What a cut-off call's arguments are replaced with; the partial ones are never kept. */
+/** What the arguments of a cut-off response's calls are replaced with; the originals are not kept. */
 export const CUT_OFF_ARGUMENTS = JSON.stringify({ [CUT_OFF_KEY]: true });
 
-/** The model-facing result of a cut-off call. */
+/** The model-facing result of each call of a cut-off response. */
 export const CUT_OFF_NOTICE =
-  "Not run: this call was cut off before it was complete. Do the work in smaller parts.";
+  "Not run: your reply was cut off, so none of its calls ran. Make them again, with less in each reply.";
 
-/** Whether a call's arguments, as text or already parsed, are the cut-off marker. */
+/**
+ * Whether a call's arguments are the cut-off marker. The SDK checks approval
+ * on parsed arguments and runs the tool on their text, so any text that parses
+ * to the marker is the marker: both always get the same answer.
+ */
 export function isCutOffToolCall(args: unknown): boolean {
-  if (typeof args === "string") return args === CUT_OFF_ARGUMENTS;
+  if (typeof args === "string") {
+    try {
+      return isCutOffToolCall(JSON.parse(args));
+    } catch {
+      return false;
+    }
+  }
   if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
   const keys = Object.keys(args);
   return (

@@ -59,8 +59,8 @@ export type ModelCallLifecycle = {
    */
   onUnsuccessfulModelResponse?: (response: UnsuccessfulModelResponse) => Promise<void>;
   /**
-   * Set when this run can answer a tool call whose arguments were cut off, so
-   * its model requests recover from one (see `cut-off-tool-call.ts`). Called
+   * Set when this run can answer the tool calls of a response that was cut off,
+   * so its model requests recover from one (see `cut-off-tool-call.ts`). Called
    * with what each such response held, never its content. Must not throw.
    */
   onCutOffToolCall?: CutOffToolCallReporter;

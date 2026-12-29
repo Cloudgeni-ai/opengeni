@@ -1449,7 +1449,12 @@ for (const wire of WIRES) {
       const chat = prefixChat(wire);
       await chat.turn(INITIAL_STATE, MESSAGE);
       chat.addToolBatch([
-        { callId: "call-whole", name: "exec_command", output: "Two files." },
+        {
+          callId: "call-whole",
+          name: "exec_command",
+          output: CUT_OFF_NOTICE,
+          arguments: CUT_OFF_ARGUMENTS,
+        },
         {
           callId: "call-cut-off",
           name: "exec_command",

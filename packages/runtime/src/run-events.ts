@@ -336,6 +336,8 @@ export type ModelTerminalResponse = {
    * carries them).
    */
   webSearchRequests?: number;
+  /** The response was cut off and its usage reported apart, so it says nothing about the context. */
+  cutOff?: true;
 };
 
 export const HUMAN_INPUT_TOOL_NAME = "request_human_input";
@@ -729,7 +731,8 @@ export function modelTerminalResponseFromSdkEvent(
   }
   const responseId = modelResponseIdFromResponse(response);
   // Its usage was already reported as an unsuccessful response's.
-  if (isCutOffResponse(response)) return { ...(responseId ? { responseId } : {}), usage: null };
+  if (isCutOffResponse(response))
+    return { ...(responseId ? { responseId } : {}), usage: null, cutOff: true };
   const webSearchRequests = webSearchRequestsFromResponse(response);
   return {
     ...(responseId ? { responseId } : {}),
@@ -759,7 +762,7 @@ export function modelResponseUsageFromResponse(response: unknown): ModelResponse
   };
 }
 
-/** A Claude response cut off inside a tool call that the run continued from. */
+/** A cut-off Claude response with tool calls that the run continued from. */
 function isCutOffResponse(response: unknown): boolean {
   return (
     (response as { providerData?: { anthropic?: { cutOff?: unknown } } } | null)?.providerData

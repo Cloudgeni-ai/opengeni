@@ -6,6 +6,7 @@ import { AnthropicMessagesModel } from "../src/anthropic-messages";
 import {
   CUT_OFF_ARGUMENTS,
   CUT_OFF_NOTICE,
+  isCutOffToolCall,
   withCutOffToolCallRecovery,
 } from "../src/cut-off-tool-call";
 import {
@@ -16,6 +17,8 @@ import {
   type UnsuccessfulModelResponse,
 } from "../src/index";
 import { modelTerminalResponseFromSdkEvent } from "../src/run-events";
+import { withModelCallLifecycle } from "../src/model-call-lifecycle";
+import { PREEMPTION_GRACE_MS, streamWithPreemption } from "../src/model-preemption";
 import {
   CUT_OFF_LIMIT,
   seedToolFailureLoopGuard,
@@ -23,9 +26,9 @@ import {
 } from "../src/tool-failure-loop-guard";
 
 // Claude responses that reach `message_stop` before they are whole: a block
-// never closed, no final `message_delta`, or an output limit inside a tool
-// call. The partial call must never run, the turn goes on, and a caller that
-// cannot answer the call still gets a failure that says what happened.
+// never closed, no final `message_delta`, or an output limit in a response
+// with tool calls. None of its calls may run, the turn goes on, and a caller
+// that cannot answer them still gets a failure that says what happened.
 
 setTracingDisabled(true);
 
@@ -218,7 +221,7 @@ describe("a caller that answers a cut-off call", () => {
         type: "raw_model_stream_event",
         data: events.find((event) => event.type === "response_done"),
       } as never),
-    ).toEqual({ responseId: "msg", usage: null });
+    ).toEqual({ responseId: "msg", usage: null, cutOff: true });
   });
 
   test("leaves out what Claude would not take back, and keeps text already shown", async () => {
@@ -252,21 +255,62 @@ describe("a caller that answers a cut-off call", () => {
     const kept = JSON.stringify(done.output);
     for (const id of ["s1", "s2"]) expect(kept.split(`"${id}"`).length).toBeGreaterThan(2);
     expect(kept).not.toContain('"s3"');
+    // Searches of a response that is not charged are not counted, as before.
+    const event = {
+      type: "raw_model_stream_event",
+      data: { type: "response_done", response: done },
+    };
+    expect(modelTerminalResponseFromSdkEvent(event as never)).toEqual({
+      responseId: "msg",
+      usage: null,
+      cutOff: true,
+    });
   });
 
-  test("an output limit marks the call it stopped in, and keeps the calls before it", async () => {
-    for (const last of [cutCall("t2", "write", false), call("t2", "write", '{"text":"a"}')]) {
-      const { done, error } = await respond(
-        [call("t1", "write", '{"text":"whole"}'), last],
-        "max_tokens",
-        true,
-      );
-      expect(error).toBeUndefined();
-      expect(done.output).toMatchObject([
-        { callId: "t1", arguments: '{"text":"whole"}' },
-        { callId: "t2", arguments: CUT_OFF_ARGUMENTS },
-      ]);
-    }
+  test("ends once when a Steer arrives while its usage is being recorded", async () => {
+    const steer = new AbortController();
+    const unsuccessful: UnsuccessfulModelResponse[] = [];
+    const model = new AnthropicMessagesModel(provider, "claude-opus-5-5", (async () =>
+      sse("msg", [text("Shown."), cutCall("t1")], null)) as unknown as typeof fetch);
+    const ends: any[] = [];
+    await withModelCallLifecycle(
+      {
+        onUnsuccessfulModelResponse: async (response) => {
+          unsuccessful.push(response);
+          steer.abort();
+          await Bun.sleep(PREEMPTION_GRACE_MS + 50);
+        },
+      },
+      async () => {
+        const sent = withCutOffToolCallRecovery(request(), () => {});
+        for await (const event of streamWithPreemption(sent, steer.signal, (inner) =>
+          model.getStreamedResponse(inner),
+        ))
+          if (event.type === "response_done") ends.push(event.response);
+      },
+    );
+    expect(ends.map((response) => response.id)).toEqual(["msg"]);
+    expect(ends[0].output).toMatchObject([{ content: [{ text: "Shown." }] }, { callId: "t1" }]);
+    expect(unsuccessful).toMatchObject([{ status: "interrupted", responseId: "msg" }]);
+  });
+
+  test.each([
+    ["still open", [cutCall("t2")], null],
+    ["at the output limit", [cutCall("t2", "write", false)], "max_tokens"],
+    ["at the output limit, though it parses", [call("t2", "write", '{"text":"a"}')], "max_tokens"],
+    ["at the output limit, in later text", [text("And th")], "max_tokens"],
+  ] as const)("marks the finished calls too: cut off %s", async (_name, last, stop) => {
+    const { done, error, reports } = await respond(
+      [call("t1", "write", '{"text":"whole"}'), ...last],
+      stop,
+      true,
+    );
+    expect(error).toBeUndefined();
+    expect(reports).toHaveLength(1);
+    const calls = done.output.filter((item: any) => item.type === "function_call");
+    expect(calls.map((item: any) => item.arguments)).toEqual(calls.map(() => CUT_OFF_ARGUMENTS));
+    expect(calls[0]).toMatchObject({ callId: "t1", name: "write" });
+    expect(JSON.stringify(done)).not.toContain("whole");
   });
 
   test("an ordinary response is the same with and without recovery", async () => {
@@ -384,6 +428,15 @@ async function chat(
 
 const cut = (id: string, name = WRITE) => ({ blocks: [cutCall(id, name)], stop: null });
 const done = { blocks: [text("Done.")], stop: "end_turn" };
+const cutOffHistory = (id: string, args = CUT_OFF_ARGUMENTS) => [
+  { type: "function_call", name: WRITE, callId: id, arguments: args },
+  {
+    type: "function_call_result",
+    name: WRITE,
+    callId: id,
+    output: { type: "text", text: CUT_OFF_NOTICE },
+  },
+];
 
 describe("a turn whose tool call was cut off", () => {
   test("tells the model it did not run and goes on, without running it", async () => {
@@ -413,17 +466,76 @@ describe("a turn whose tool call was cut off", () => {
     expect(actual.unsuccessful[0]).toMatchObject({ responseId: "msg_1" });
   });
 
-  test("an output limit runs the complete call and only answers the cut-off one", async () => {
-    const actual = await chat([
-      {
-        blocks: [call("t1", WRITE, '{"text":"whole"}'), cutCall("t2", WRITE, false)],
+  test.each([null, "max_tokens"])(
+    "runs none of the reply's calls, then each once when made again (stop %p)",
+    async (stop) => {
+      const actual = await chat([
+        {
+          blocks: [
+            thinking("Plan"),
+            call("t1", WRITE, '{"text":"one"}'),
+            call("t2", WRITE, '{"text":"two"}'),
+            cutCall("t3", WRITE, stop === null),
+          ],
+          stop,
+        },
+        {
+          blocks: [
+            call("t4", WRITE, '{"text":"one"}'),
+            call("t5", WRITE, '{"text":"two"}'),
+            call("t6", WRITE, '{"text":"three"}'),
+          ],
+          stop: "tool_use",
+        },
+        done,
+      ]);
+      expect(actual.executed.map(({ args }) => args)).toEqual([
+        { text: "one" },
+        { text: "two" },
+        { text: "three" },
+      ]);
+      // Claude is told of every call that it did not run, right after making them.
+      const [assistant, answer] = actual.bodies[1].messages.slice(-2);
+      expect(assistant.content.map((block: any) => block.id ?? block.type)).toEqual([
+        "thinking",
+        "t1",
+        "t2",
+        "t3",
+      ]);
+      expect(answer.content.map((block: any) => block.tool_use_id)).toEqual(["t1", "t2", "t3"]);
+      for (const block of answer.content) expect(JSON.stringify(block)).toContain(CUT_OFF_NOTICE);
+      expect(actual.finalOutput).toBe("Done.");
+      expect(actual.unsuccessful).toHaveLength(1);
+    },
+  );
+
+  test("finished calls before text at the output limit count toward the limit too", async () => {
+    const actual = await chat(
+      ["t1", "t2", "t3"].map((id) => ({
+        blocks: [
+          call(id, WRITE, '{"text":"a"}'),
+          call(`${id}b`, SHARE, '{"text":"b"}'),
+          text("And th"),
+        ],
         stop: "max_tokens",
-      },
-      done,
-    ]);
-    expect(actual.executed).toEqual([{ name: "write", args: { text: "whole" } }]);
-    expect(actual.finalOutput).toBe("Done.");
-    expect(actual.results).toHaveLength(2);
+      })),
+    );
+    expect(actual.executed).toEqual([]);
+    expect(actual.interruptions).toBe(0);
+    // One per response, however many calls it had.
+    expect(actual.stop).toMatchObject({ rule: "cut_off", failures: CUT_OFF_LIMIT });
+    expect(actual.unsuccessful).toHaveLength(3);
+  });
+
+  test("any spelling of the marker gets one answer, so none skips approval and then runs", async () => {
+    for (const spelled of ['{ "_cut_off": true }', '{"\\u005fcut_off":true}']) {
+      expect(isCutOffToolCall(spelled)).toBe(true);
+      const actual = await chat([{ blocks: [call("t1", SHARE, spelled)], stop: "tool_use" }, done]);
+      expect(actual.executed).toEqual([]);
+      expect(JSON.stringify(actual.results)).toContain(CUT_OFF_NOTICE);
+    }
+    for (const other of ['{"_cut_off":false}', '{"_cut_off":true,"text":"a"}', "[]", "{", ""])
+      expect(isCutOffToolCall(other)).toBe(false);
   });
 
   test.each([false, true])("nobody is asked about it (tool search %p)", async (toolSearch) => {
@@ -461,22 +573,21 @@ describe("a turn whose tool call was cut off", () => {
     expect(actual.stop).toMatchObject({ rule: "cut_off", failures: CUT_OFF_LIMIT });
     expect(actual.unsuccessful).toHaveLength(3);
     expect(toolFailureStopMessage(actual.stop!, { suggestAnotherModel: true })).toBe(
-      "Opengeni stopped this turn because the model was cut off 3 times while writing a call to the write tool. Those calls did not run. Ask for the work in smaller parts.",
+      "Opengeni stopped this turn because 3 of the model's replies were cut off, so none of their tool calls ran. Ask for the work in smaller parts.",
     );
   });
 
   test("a retried attempt keeps the cut-offs already in the turn's history", async () => {
-    const history = ["h1", "h2"].flatMap((callId) => [
-      { type: "function_call", name: WRITE, callId, arguments: CUT_OFF_ARGUMENTS },
-      {
-        type: "function_call_result",
-        name: WRITE,
-        callId,
-        output: { type: "text", text: CUT_OFF_NOTICE },
-      },
-    ]);
+    const history = ["h1", "h2"].flatMap((id) => cutOffHistory(id));
     const actual = await chat([cut("t1")], { history });
     expect(actual.bodies).toHaveLength(1);
     expect(actual.stop).toMatchObject({ rule: "cut_off", failures: CUT_OFF_LIMIT });
+  });
+
+  test("a tool that returns the notice's text is no cut-off", async () => {
+    const history = ["h1", "h2", "h3"].flatMap((id) => cutOffHistory(id, '{"text":"a"}'));
+    const actual = await chat([cut("t1"), done], { history });
+    expect(actual.stop ?? null).toBeNull();
+    expect(actual.finalOutput).toBe("Done.");
   });
 });
