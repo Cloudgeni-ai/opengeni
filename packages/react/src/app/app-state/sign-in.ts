@@ -341,6 +341,8 @@ export function useSignInActions({
       // Remove the revoked workspace/session deep link from browser history;
       // the earlier null transition is only a precommit hold and must not
       // navigate because its initiating mutation can still fail.
+      // An app's approval page names no workspace, and is still the page to
+      // return to after signing in, so its address stays.
       // Nobody is signed in any more, so forget what this tab kept for them.
       forgetSignedOutBrowserData();
       // Nobody here could be asked about recordings still on this device.
@@ -348,7 +350,9 @@ export function useSignInActions({
       authPrincipalIdRef.current = null;
       setAuthSession(null);
       setSession(null);
-      await navigate({ to: "/", replace: true });
+      if (!/^\/native-sign-in\/?$/.test(window.location.pathname)) {
+        await navigate({ to: "/", replace: true });
+      }
       return;
     }
     const acceptedPrincipal = principalTransitionIdentity.current;

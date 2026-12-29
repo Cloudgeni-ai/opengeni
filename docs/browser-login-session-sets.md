@@ -178,6 +178,9 @@ actor epoch so binding-private state cannot survive.
 - Return intents accept only exact query-free and fragment-free UUID route shapes
   for sessions and workspaces, capped at 2,048 UTF-8 bytes. Missing and forbidden
   resources are indistinguishable before switching.
+- With no account selected, the page goes home, so no revoked workspace address
+  stays in history. An app's approval page (`/native-sign-in`) keeps its address
+  in that tab and shows once the person has signed in. It is never a return intent.
 - Wildcard provider routes use a fixed method/path allowlist, strip ambient
   request cookies and authorization, and remove provider secrets from JSON
   responses. Broker mode clears provider cookies. With session-set authority,

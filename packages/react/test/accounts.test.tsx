@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { act, useEffect } from "react";
+import { act, useCallback, useEffect, useState } from "react";
 import type {
   BrowserAccountsClientLike,
   ManagedAuthLoginTransaction,
@@ -141,6 +141,129 @@ describe("BrowserAccountsProvider", () => {
     expect(accounts.current.projection?.selectedSlotId).toBe(SLOT_A);
     expect(bootstrapRequests).toHaveLength(1);
     expect(bootstrapRequests[0]?.expectedGeneration).toBe("1");
+    await accounts.unmount();
+  });
+
+  /**
+   * A host like the web app: it derives `bootstrapLegacySession` from the
+   * session its own actor transition clears and reads again.
+   */
+  async function renderHostWithSession(client: BrowserAccountsClientLike, signedIn: boolean) {
+    let current: BrowserAccountsContextValue | null = null;
+    let setSession!: (session: boolean) => void;
+    const transitions: BrowserAccountTransition[] = [];
+    function Probe() {
+      const accounts = useBrowserAccounts();
+      useEffect(() => {
+        current = accounts;
+      });
+      return null;
+    }
+    function Host() {
+      const [session, setSessionState] = useState(signedIn);
+      setSession = setSessionState;
+      const onActorTransition = useCallback(async (transition: BrowserAccountTransition) => {
+        transitions.push(transition);
+        setSessionState(false);
+        // Longer than one flush: React must render the cleared session before
+        // the host shows it again, as it does while a browser loads it.
+        await new Promise((resolve) => setTimeout(resolve, 12));
+        if (transition.to?.selectedSlotId) setSessionState(true);
+      }, []);
+      return (
+        <BrowserAccountsProvider
+          client={client}
+          onActorTransition={onActorTransition}
+          broadcastChannelName={null}
+          bootstrapLegacySession={session}
+        >
+          <Probe />
+        </BrowserAccountsProvider>
+      );
+    }
+    const rendered = await renderComponent(<Host />);
+    const settle = async () => {
+      for (let i = 0; i < 40; i++) await flush(5);
+    };
+    await settle();
+    return {
+      get current() {
+        if (!current) throw new Error("accounts probe did not render");
+        return current;
+      },
+      transitions,
+      settle,
+      setSession: (session: boolean) => actRun(() => setSession(session)),
+      unmount: rendered.unmount,
+    };
+  }
+
+  function legacySessionClient(adoption: () => Promise<void> = async () => undefined) {
+    const calls = { reads: 0, bootstraps: 0 };
+    let current = projection({ selectedSlotId: null, slotIds: [] });
+    const client = scriptedClient({
+      getSessionSet: async () => {
+        calls.reads += 1;
+        // The answer comes after the host has shown its session again.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return current;
+      },
+      bootstrapSessionSet: async () => {
+        calls.bootstraps += 1;
+        await adoption();
+        current = projection({ generation: "2", actorEpoch: "2" });
+        return current;
+      },
+    });
+    return { client, calls };
+  }
+
+  test("settles when the host resets its session during the transition", async () => {
+    const { client, calls } = legacySessionClient();
+    const accounts = await renderHostWithSession(client, true);
+
+    expect(accounts.current.phase).toBe("ready");
+    expect(accounts.current.projection?.selectedSlotId).toBe(SLOT_A);
+    // One read before adopting the session and one to confirm it.
+    expect(calls).toEqual({ reads: 2, bootstraps: 1 });
+    expect(accounts.transitions).toHaveLength(1);
+    await accounts.unmount();
+  });
+
+  test("adopts a legacy session that appears after an empty set, once", async () => {
+    const { client, calls } = legacySessionClient();
+    const accounts = await renderHostWithSession(client, false);
+    expect(accounts.current.phase).toBe("ready");
+    expect(accounts.current.projection?.selectedSlotId).toBeNull();
+    expect(calls).toEqual({ reads: 2, bootstraps: 0 });
+
+    await accounts.setSession(true);
+    await accounts.settle();
+    expect(accounts.current.phase).toBe("ready");
+    expect(accounts.current.projection?.selectedSlotId).toBe(SLOT_A);
+    expect(calls).toEqual({ reads: 4, bootstraps: 1 });
+    await accounts.unmount();
+  });
+
+  test("a refused adoption is shown with a retry and is not repeated by itself", async () => {
+    let refused = true;
+    const { client, calls } = legacySessionClient(async () => {
+      if (refused) throw Object.assign(new Error("refused"), { code: "not_available" });
+    });
+    const accounts = await renderHostWithSession(client, true);
+    expect(accounts.current.phase).toBe("recoverable_error");
+    expect(calls.bootstraps).toBe(1);
+
+    await accounts.setSession(false);
+    await accounts.setSession(true);
+    await accounts.settle();
+    expect(calls.bootstraps).toBe(1);
+
+    refused = false;
+    await actRun(() => accounts.current.refresh());
+    await accounts.settle();
+    expect(accounts.current.phase).toBe("ready");
+    expect(calls.bootstraps).toBe(2);
     await accounts.unmount();
   });
 

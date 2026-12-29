@@ -203,8 +203,13 @@ export function BrowserAccountsProvider({
   const transitionAbortRef = useRef<AbortController | null>(null);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const crossTabActorHoldsRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  // Read when a set turns out to be empty, never a reason to read it again: a
+  // host derives this from the sign-in its own actor transition resets.
+  const bootstrapLegacySessionRef = useRef(bootstrapLegacySession);
+  const bootstrapSkippedRef = useRef(false);
   projectionRef.current = projection;
   transactionRef.current = transaction;
+  bootstrapLegacySessionRef.current = bootstrapLegacySession;
 
   const inspectBlockers = useCallback((): BrowserAccountTransitionBlocker[] => {
     const current = [...blockerInspectorsRef.current.entries()]
@@ -329,12 +334,10 @@ export function BrowserAccountsProvider({
       setPhase("loading");
       let first = await client.reconcileSessionSetAuthority();
       if (sequenceRef.current !== sequence) return null;
-      if (
-        bootstrapLegacySession &&
-        first.mode === "dual" &&
-        first.selectedSlotId === null &&
-        first.slots.length === 0
-      ) {
+      const adoptable =
+        first.mode === "dual" && first.selectedSlotId === null && first.slots.length === 0;
+      bootstrapSkippedRef.current = adoptable && !bootstrapLegacySessionRef.current;
+      if (adoptable && bootstrapLegacySessionRef.current) {
         const bootstrapOperation =
           bootstrapOperationRef.current?.generation === first.generation
             ? bootstrapOperationRef.current.operationId
@@ -367,7 +370,7 @@ export function BrowserAccountsProvider({
       if (kind === "cross_tab") clearLoginTransactionState();
       return await settleActorTransition(kind, before, first, sequence, publish, true);
     },
-    [bootstrapLegacySession, clearLoginTransactionState, client, settleActorTransition],
+    [clearLoginTransactionState, client, settleActorTransition],
   );
 
   const fail = useCallback(
@@ -895,6 +898,14 @@ export function BrowserAccountsProvider({
       transitionAbort.current?.abort();
     };
   }, [client, refresh]);
+
+  // A legacy session that appears after an empty set was accepted without one.
+  useEffect(() => {
+    if (!bootstrapLegacySession || !bootstrapSkippedRef.current) return;
+    bootstrapSkippedRef.current = false;
+    // refresh() has already shown the failure and offers a retry.
+    void refresh().catch(() => undefined);
+  }, [bootstrapLegacySession, refresh]);
 
   useEffect(() => {
     if (!broadcastChannelName || typeof BroadcastChannel === "undefined") return;

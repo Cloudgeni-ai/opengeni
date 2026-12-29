@@ -1081,6 +1081,10 @@ export function createManagedAuth(
       // Better Auth ends the sessions it can see before it stores the password.
       // An app code exchanged meanwhile adds one it misses, so end them again:
       // one added later finds its approving session gone and is refused.
+      // Known limit: a sign-in that checked the old password before it changed
+      // can still store its session after this. Closing that takes another read
+      // on every sign-in, or a lock per account, which made sign-ins at the same
+      // time fail. Another reset ends it.
       onPasswordReset: async ({ user }) => {
         await pool.query("delete from auth_sessions where user_id = $1", [user.id]);
       },

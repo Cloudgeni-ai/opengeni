@@ -185,7 +185,9 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // Markdown and motion code: two files more than main's 176, bytes unchanged.
     // 24 Dec 2026: as chat opened directly, "Never archive automatically".
     // 24 Dec 2026: decision cards, as above.
-    measured: { raw: 5_930_325, gzip: 1_750_739, files: 183 },
+    // 29 Dec 2026: main had grown to 40 bytes under the gzip limit. Browser
+    // accounts settling after one read add 56 bytes raw (119 gzip), which left it.
+    measured: { raw: 5_984_753, gzip: 1_768_527, files: 181 },
   },
   {
     name: "sign-in page",
