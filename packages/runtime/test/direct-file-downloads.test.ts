@@ -289,7 +289,7 @@ describe("files a machine downloads itself", () => {
           expect(failures).toHaveLength(6);
           expect(new Set(failures.map(({ reason }) => reason)).size).toBe(1);
           expect(started.size).toBe(2);
-          expect(elapsed() - from).toBeWithin(118_000, 150_000);
+          expect(elapsed() - from).toBeWithin(118_000, 140_000);
         } else {
           expect(failures).toEqual([]);
           expect(elapsed() - from).toBeLessThan(90_000);

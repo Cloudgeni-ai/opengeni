@@ -252,7 +252,7 @@ async function fetchFilesDirectly(
   // Every outcome is carried out as a value: a failed file is not an
   // interrupted write to the workspace.
   const finished = await machine.withDirectFileFetches(async (transfers) => {
-    const contact: MachineContact = { answeredAt: Date.now() };
+    const contact: MachineContact = {};
     try {
       const result = await runDownloadLanes(
         downloads,

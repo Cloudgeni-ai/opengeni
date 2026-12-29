@@ -197,9 +197,9 @@ export class MachineTransferPlaces {
 
 export const machineTransferPlaces = new MachineTransferPlaces();
 
-/** When the machine last answered about a batch of files, and the error it was
- * given up with. The batch's other files then end too, unless it answers. */
-export type MachineContact = { answeredAt: number; lost?: unknown };
+/** Since when the machine has left a batch of files unanswered, and the error it
+ * was given up with. The batch's other files then end too, unless it answers. */
+export type MachineContact = { silentSince?: number; lost?: unknown };
 
 /** A signed address and when it stops working. */
 export type DirectFetchSource = { url: string; expiresAt: number };
@@ -270,11 +270,15 @@ export async function answerUnlessAborted<T>(
   }
 }
 
-/** The answer, or the ordinary timeout once `ANSWER_MS` have passed. */
-async function answerInTime<T>(question: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+/** The answer, or the ordinary timeout once `milliseconds` have passed. */
+async function answerWithin<T>(
+  milliseconds: number,
+  question: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(agentErrorToControlError(timeoutAgentError())), ANSWER_MS);
+    timer = setTimeout(() => reject(agentErrorToControlError(timeoutAgentError())), milliseconds);
   });
   try {
     return await answerUnlessAborted(Promise.race([question, late]), signal);
@@ -321,9 +325,13 @@ export async function fetchDirectly(
     contact?: MachineContact;
   } = {},
 ): Promise<Extract<DirectTransferState, { kind: "completed" }>> {
-  const { renew, signal, contact = { answeredAt: Date.now() } } = options;
-  const answered = (state: DirectTransferState): DirectTransferState => {
-    contact.answeredAt = Date.now();
+  const { renew, signal, contact = {} } = options;
+  /** Ask the machine, but not beyond the time a silent one is given. */
+  const askMachine = async (question: () => Promise<DirectTransferState>) => {
+    contact.silentSince ??= Date.now();
+    const left = Math.max(0, contact.silentSince + UNANSWERED_MS - Date.now());
+    const state = await answerWithin(Math.min(ANSWER_MS, left), question(), signal);
+    delete contact.silentSince;
     delete contact.lost;
     return state;
   };
@@ -343,14 +351,16 @@ export async function fetchDirectly(
         if (contact.lost) throw contact.lost;
         // A machine that no longer knows the transfer has restarted.
         if (state.kind !== "unknown") {
-          state = answered(await answerInTime(transfers.queryDirectFileTransfer(opId), signal));
+          state = await askMachine(() => transfers.queryDirectFileTransfer(opId));
         } else if (await transfers.claimDirectFileTransfer(opId)) {
           asked = true;
-          state = answered(await answerInTime(transfers.startDirectFileTransfer(opId, op), signal));
+          state = await askMachine(() => transfers.startDirectFileTransfer(opId, op));
         }
       } catch (error) {
         const away = !signal?.aborted && unanswered(error);
-        if (away && Date.now() - contact.answeredAt > UNANSWERED_MS) contact.lost = error;
+        if (!away) delete contact.silentSince;
+        else if (contact.silentSince && Date.now() - contact.silentSince >= UNANSWERED_MS)
+          contact.lost = error;
         if (!away || contact.lost) {
           // The start may have arrived although its answer did not.
           if (asked) await confirmStop(stopDirectTransfer(transfers, opId));
