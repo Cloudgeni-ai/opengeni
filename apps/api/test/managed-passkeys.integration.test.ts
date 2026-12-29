@@ -72,7 +72,7 @@ function runtime(overrides: Record<string, unknown> = {}) {
     managedAuthSessionAdapter: adapter,
     managedEmailTransport: transport,
     bus: new MemoryEventBus(),
-    workflowClient: {} as never,
+    workflowClient: { startAccountDeletion: async () => {} } as never,
   });
   return { app, auth, adapter, messages };
 }
@@ -538,6 +538,25 @@ async function passkeyFixture(rt: Runtime, domain?: string) {
   return { ...person, passkey, cookie: sessionCookie(signedIn.response) };
 }
 
+async function passwordResetToken(rt: Runtime, email: string) {
+  await post(rt, "/v1/auth/request-password-reset", { email });
+  // The reset email is sent after the answer.
+  await settleDeferredManagedAuthEmails();
+  return rt.messages
+    .find((message) => message.kind === "password_reset" && message.to === email)!
+    .text.match(/reset-password\/([^?\s]+)/u)![1]!;
+}
+
+/** Wait until a query like this waits for a lock, or the request has answered. */
+async function waitingForLock(query: string, request: Promise<unknown>) {
+  const answered = request.then(() => true);
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    const waiting = await admin`select 1 from pg_stat_activity
+      where datname=current_database() and wait_event_type='Lock' and query ilike ${query}`;
+    if (waiting.length > 0 || (await Promise.race([answered, Bun.sleep(10)]))) return;
+  }
+}
+
 async function appSessions(userId: string) {
   return await admin`select id from auth_sessions
     where user_id=${userId} and native_app_platform is not null`;
@@ -677,14 +696,8 @@ describe("signing in to the apps from a passkey session", () => {
     const rt = runtime();
     const reset = await passwordFixture();
     const resetPending = await approveApp(rt, await legacyCookie(rt, reset.token));
-    await post(rt, "/v1/auth/request-password-reset", { email: reset.email });
-    // The reset email is sent after the answer.
-    await settleDeferredManagedAuthEmails();
-    const link = rt.messages
-      .find((message) => message.kind === "password_reset" && message.to === reset.email)!
-      .text.match(/reset-password\/([^?\s]+)/u)!;
     const done = await post(rt, "/v1/auth/reset-password", {
-      token: link[1],
+      token: await passwordResetToken(rt, reset.email),
       newPassword: "fixture-password-456",
     });
     expect(done.status).toBe(200);
@@ -717,18 +730,75 @@ describe("signing in to the apps from a passkey session", () => {
       await transaction`delete from auth_sessions where user_id=${person.userId}`;
       exchange = pending.exchange!();
       // Commit only once the exchange has met the uncommitted change, or is done.
-      const answered = exchange.then(() => true);
-      for (let attempt = 0; attempt < 500; attempt += 1) {
-        const waiting = await admin`select 1 from pg_stat_activity
-          where datname=current_database() and wait_event_type='Lock'
-            and query like '%for share%' and query like '%auth_sessions%'`;
-        if (waiting.length > 0) break;
-        if (await Promise.race([answered, Bun.sleep(10)])) break;
-      }
+      await waitingForLock("%auth_sessions%for share%", exchange);
     });
     expect((await exchange!).status).toBe(403);
     expect(await appSessions(person.userId)).toHaveLength(0);
   }, 60_000);
+
+  test("a password reset leaves no app session behind, however a code exchange lands in it", async () => {
+    const rt = runtime();
+    const person = await passwordFixture();
+    const pending = await approveApp(rt, await legacyCookie(rt, person.token));
+    const token = await passwordResetToken(rt, person.email);
+    let reset: Promise<Response> | undefined;
+    let exchanged = 0;
+    // The reset ends the sessions it can see, then waits here for the approving
+    // one while the exchange adds another.
+    await admin.begin(async (transaction) => {
+      await transaction`select 1 from auth_sessions where user_id=${person.userId} for key share`;
+      reset = post(rt, "/v1/auth/reset-password", { token, newPassword: "fixture-password-456" });
+      await waitingForLock("%delete from%auth_sessions%", reset);
+      exchanged = (await pending.exchange!()).status;
+    });
+    expect((await reset!).status).toBe(200);
+    expect(exchanged).toBe(200);
+    expect(await appSessions(person.userId)).toHaveLength(0);
+  }, 60_000);
+
+  test("signing in, resetting and deleting an account at once never deadlock or leave an app session", async () => {
+    const rt = runtime();
+    const deadlocks = async () =>
+      Number(
+        (
+          await admin<{ count: string }[]>`select deadlocks::text as count from pg_stat_database
+            where datname=current_database()`
+        )[0]!.count,
+      );
+    const before = await deadlocks();
+    for (let round = 0; round < 12; round += 1) {
+      await admin`delete from auth_rate_limits`;
+      const person = await passwordFixture();
+      const cookie = await legacyCookie(rt, person.token);
+      const pending = await approveApp(rt, cookie);
+      const token = await passwordResetToken(rt, person.email);
+      const old = async () =>
+        await post(rt, "/v1/auth/sign-in/email", {
+          email: person.email,
+          password: "fixture-password-123",
+        });
+      const [reset, deleted, exchanged, ...signIns] = await Promise.all([
+        post(rt, "/v1/auth/reset-password", { token, newPassword: "fixture-password-456" }),
+        round % 2 === 0
+          ? post(
+              rt,
+              "/v1/me/account-deletion",
+              { confirm: "DELETE", operationId: crypto.randomUUID() },
+              { cookie },
+            )
+          : null,
+        pending.exchange!(),
+        old(),
+        old(),
+      ]);
+      expect(reset.status).toBeLessThan(500);
+      if (deleted) expect([202, 401, 409]).toContain(deleted.status);
+      // An account deleted meanwhile refuses the sign-ins in its own way.
+      else for (const { status } of [exchanged, ...signIns]) expect(status).toBeLessThan(500);
+      if (reset.status === 200) expect(await appSessions(person.userId)).toHaveLength(0);
+    }
+    expect(await deadlocks()).toBe(before);
+  }, 180_000);
 
   test("an approving session that ends just before the app session exists refuses the code", async () => {
     const rt = runtime();
