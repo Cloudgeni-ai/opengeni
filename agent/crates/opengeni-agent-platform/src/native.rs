@@ -466,6 +466,33 @@ impl Platform for NativePlatform {
         crate::run_as::begin_transactional_write(&identity, path, req.clone())
     }
 
+    fn file_fetch_supported(&self) -> bool {
+        true
+    }
+
+    fn file_fetch(
+        &self,
+        operation: &str,
+        req: &v1::FileFetch,
+        transfer: &Arc<crate::transfer::Transfer>,
+    ) -> PlatformResult<v1::FileFetchOutcome> {
+        let identity = crate::run_as::resolve(&req.run_as)?;
+        let resolve = |path: &str| self.resolve_path(path, identity.as_ref());
+        let fetch = crate::file_fetch::FileFetch::new(
+            operation,
+            req,
+            resolve(&req.path)?,
+            (!req.within.is_empty())
+                .then(|| resolve(&req.within))
+                .transpose()?,
+            transfer.clone(),
+        )?;
+        match identity {
+            None => fetch.run(),
+            Some(identity) => crate::run_as::on_identity_thread(&identity, move || fetch.run()),
+        }
+    }
+
     async fn fs_write(&self, req: &v1::FsWriteRequest) -> PlatformResult<v1::FsWriteResponse> {
         let identity = crate::run_as::resolve(&req.run_as)?;
         let path = self.resolve_path(&req.path, identity.as_ref())?;

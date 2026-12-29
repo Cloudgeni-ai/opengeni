@@ -62,6 +62,12 @@ mod known_folder;
 #[allow(unsafe_code)]
 mod package;
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod rename;
+#[cfg(windows)]
+pub use rename::rename_new;
+
 /// The install directory of the MSIX package this process runs in (where its
 /// `AppxManifest.xml` is), for an agent shipped inside an app's package.
 ///
