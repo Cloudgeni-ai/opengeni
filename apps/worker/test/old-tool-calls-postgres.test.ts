@@ -321,6 +321,40 @@ describe("old tool calls", () => {
     expect(await calls()).toEqual(before);
   }, 120_000);
 
+  test("older calls without a name that the conversation shows stay whole", async () => {
+    const shown = [
+      "x__sandbox_file_publish",
+      "generate_image",
+      "opengeni__knowledge_save",
+      "opengeni__admin_action_call",
+    ];
+    const chat = await chatWith([
+      ...large(),
+      ...shown.map((name, n) => created(`p${n}`, name, long("shown"))),
+    ]);
+    const named = (name: string | null) =>
+      old.direct(async (sql) => {
+        await sql`update session_events set tool_name = ${name}
+          where session_id = ${chat.sessionId} and payload ->> 'name' = any(${shown})`;
+      });
+    const { storage } = memoryStorage();
+    // Files that were written with the shown calls in them, as before they were recognized.
+    await named("other");
+    expect(await worker("compare", storage).pass()).toMatchObject({
+      comparedRows: LARGE + shown.length,
+    });
+    await named(null);
+    const { pass } = worker("move", storage);
+    const first = await pass();
+    expect(first).toMatchObject({ movedRows: LARGE, failedChats: 0 });
+    expect(first.differentRows).toBeGreaterThan(0);
+    const rows = await rowsOf(chat);
+    expect(rows.filter((row) => row.file)).toHaveLength(LARGE);
+    expect(rows.filter((row) => row.payload.includes("shown") && row.file)).toEqual([]);
+    await shared.admin`update session_tool_call_storage set check_after = now()`;
+    expect(await pass()).toMatchObject({ differentRows: 0, movedRows: 0, failedChats: 0 });
+  }, 120_000);
+
   test("a call whose ID would change keeps its file from moving", async () => {
     const chat = await chatWith();
     await old.direct(async (sql) => {
