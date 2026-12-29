@@ -13,7 +13,6 @@
  *   VERIFY_SLACK_TOKEN, VERIFY_SLACK_CHANNEL_ID
  *   VERIFY_GITHUB_TOKEN, VERIFY_GITHUB_REPO (owner/name)
  *   VERIFY_HUBSPOT_TOKEN
- *   VERIFY_SENTRY_TOKEN, VERIFY_SENTRY_ORG, VERIFY_SENTRY_PROJECT
  *   VERIFY_AIRTABLE_TOKEN, VERIFY_AIRTABLE_BASE_ID
  *   VERIFY_GRAPH_TENANT_ID, VERIFY_GRAPH_CLIENT_ID, VERIFY_GRAPH_CLIENT_SECRET (a read-only
  *     app in the Microsoft 365 test tenant), VERIFY_GRAPH_USER (the connected test user),
@@ -22,6 +21,8 @@
  *
  * The Microsoft 365 verifiers also check that the created object is correct:
  * recipients, body, time and attendees, and where a file was saved.
+ *
+ * Rows whose object the harness also removes are in fixtures.ts.
  */
 import type { Verification } from "./grade";
 
@@ -30,6 +31,12 @@ type Verifier = (run: string, env: Env) => Promise<Verification>;
 
 const skipped = (detail: string): Verification => ({ ran: false, ok: null, detail });
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Base wait between looks at a service; `VERIFY_POLL_MS` shortens it for local servers. */
+export function pollMs(): number {
+  const set = Number(process.env.VERIFY_POLL_MS);
+  return Number.isFinite(set) && set > 0 ? set : 4_000;
+}
 
 async function json(url: string, init: RequestInit = {}): Promise<unknown> {
   const response = await fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
@@ -54,7 +61,7 @@ async function poll(
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
     }
-    await sleep(4_000 * (attempt + 1));
+    await sleep(pollMs() * (attempt + 1));
   }
   return lastError
     ? { ran: false, ok: null, detail: `verifier error: ${lastError}`, error: true }
@@ -86,7 +93,7 @@ async function pollChecked(
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
     }
-    await sleep(4_000 * (attempt + 1));
+    await sleep(pollMs() * (attempt + 1));
   }
   if (wrong) {
     return {
@@ -537,48 +544,6 @@ const VERIFIERS: Record<string, Verifier> = {
       const contact = contacts[0];
       return contact ? { detail: `contact ${contact.id}`, count: contacts.length } : null;
     }, "HubSpot contact");
-  },
-
-  /**
-   * Checks the issue is resolved, then reopens it so the row can run again.
-   * Not scoped to a run marker, so the runner caps Sentry rows at one at a time.
-   */
-  sentry_payment_issue_resolved: async (_run, env) => {
-    const gap = need(env, "VERIFY_SENTRY_TOKEN", "VERIFY_SENTRY_ORG", "VERIFY_SENTRY_PROJECT");
-    if (gap) return skipped(gap);
-    const base = `https://sentry.io/api/0/projects/${env.VERIFY_SENTRY_ORG}/${env.VERIFY_SENTRY_PROJECT}/issues/`;
-    const headers = {
-      authorization: `Bearer ${env.VERIFY_SENTRY_TOKEN}`,
-      "content-type": "application/json",
-    };
-    const result = await poll(async () => {
-      const body = (await json(
-        `${base}?query=${encodeURIComponent("HalcyonPaymentError is:resolved")}`,
-        {
-          headers,
-        },
-      )) as { id: string; status: string }[];
-      const issue = body.find((item) => item.status === "resolved");
-      return issue ? `issue ${issue.id} resolved` : null;
-    }, "resolved HalcyonPaymentError issue");
-    try {
-      const resolved = (await json(
-        `${base}?query=${encodeURIComponent("HalcyonPaymentError is:resolved")}`,
-        {
-          headers,
-        },
-      )) as { id: string }[];
-      for (const issue of resolved) {
-        await json(`${base}?id=${issue.id}`, {
-          method: "PUT",
-          headers,
-          body: JSON.stringify({ status: "unresolved" }),
-        });
-      }
-    } catch {
-      // Reopening is best effort; the next run reports it if it stays resolved.
-    }
-    return result;
   },
 
   airtable_record_exists: async (run, env) => {

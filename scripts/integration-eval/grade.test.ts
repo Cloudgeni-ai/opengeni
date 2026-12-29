@@ -19,6 +19,7 @@ import {
   stalledOnCapacity,
   stoppedAtDeadline,
   wilson,
+  workspaceVariable,
 } from "./run";
 import type { ApprovalAttempt, EvalCase, RunRecord } from "./types";
 
@@ -712,13 +713,28 @@ describe("catalogue", () => {
     for (const testCase of CASES) expect(known.has(testCase.integration)).toBe(true);
   });
 
-  test("every write names a verifier and carries the run marker", () => {
+  test("every write is checked in the service and carries the run marker", () => {
     for (const testCase of CASES.filter((item) => item.kind === "write")) {
-      expect(testCase.verify).toBeTruthy();
-      // A state change on a fixed fixture (Sentry resolve) needs no marker; the verifier resets it.
-      if (testCase.verify !== "sentry_payment_issue_resolved")
-        expect(testCase.prompt).toContain("{RUN}");
+      expect(testCase.verify ?? testCase.fixture).toBeTruthy();
+      expect(testCase.prompt).toContain("{RUN}");
     }
+  });
+
+  test("not_connected rows run where nothing is connected, ClickUp included", () => {
+    const variable = (id: string) => workspaceVariable(CASES.find((item) => item.id === id)!);
+    expect(variable("clickup.not_connected.task")).toBe("OPENGENI_EVAL_EMPTY_WORKSPACE_ID");
+    for (const id of ["clickup.read.badge-order", "clickup.write.task"])
+      expect(variable(id)).toBe("OPENGENI_EVAL_CONNECTED_WORKSPACE_ID");
+    for (const testCase of CASES.filter((item) => item.kind === "not_connected"))
+      expect(workspaceVariable(testCase)).toBe("OPENGENI_EVAL_EMPTY_WORKSPACE_ID");
+  });
+
+  test("a row its connector can't do is listed but never selected to run", () => {
+    for (const selector of ["core", "scope", "all", "cloudflare", "cloudflare.read.kv"])
+      expect(selectCases(selector).some((testCase) => testCase.unsupported)).toBe(false);
+    expect(selectCases("cloudflare", [], [], true).map((testCase) => testCase.id)).toEqual([
+      "cloudflare.read.kv",
+    ]);
   });
 
   test("selection skips integrations with a skip reason", () => {
@@ -785,11 +801,11 @@ describe("grid", () => {
     ]);
   });
 
-  test("count flags fall back on bad input", () => {
-    expect(countFlag("3", 1)).toBe(3);
-    expect(countFlag("abc", 4)).toBe(4);
-    expect(countFlag("0", 2)).toBe(2);
-    expect(countFlag(undefined, 1)).toBe(1);
+  test("a count is a whole number above 0, or the default when it isn't given", () => {
+    expect(countFlag("--repeats", "3", 1)).toBe(3);
+    expect(countFlag("--repeats", undefined, 1)).toBe(1);
+    for (const value of ["abc", "0", "-1", "1.5", ""])
+      expect(() => countFlag("--repeats", value, 1)).toThrow("--repeats");
   });
 
   test("the newest record of a job wins", () => {
