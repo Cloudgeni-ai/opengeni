@@ -63,6 +63,14 @@ const SOUNDED_MS = 1_500;
 const SAYING_LENGTH = 120;
 /** A later answer is of no use: the voice has said much more by then. */
 const CHECK_TIMEOUT_MS = 1_500;
+/**
+ * "Stop" may go on as "stop the job", so a stop counts once the words are
+ * complete. The provider ends them with a piece of its own, a space or a full
+ * stop, 0.1 to 0.6 s after the last word. Without it, nothing more for this long
+ * will do: pauses within a sentence were up to 1 s.
+ */
+const ENDED = /[\s.!?…]$/u;
+const NO_MORE_WORDS_MS = 1_200;
 const POLL_MS = 100;
 /** Quieter than this is silence. Speech is some ten times louder or more. */
 const SILENCE_LEVEL = 0.003;
@@ -108,6 +116,9 @@ export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
   let saying = "";
   let sayingAt: number | null = null;
   let checking: AbortController | null = null;
+  /** The newest answer, and the words it is for. */
+  let answered: { utterance: number; words: string; stop: boolean } | null = null;
+  let completing: unknown = null;
   let quiet: Quiet | null = null;
 
   const voiceSpeaks = (): boolean => {
@@ -207,11 +218,30 @@ export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
     else quiet.openWhenSilent = true;
   };
 
+  /** What the end mark doesn't change. A question mark may. */
+  const words = (): string => said.trim().replace(/[\s.!…]+$/u, "");
+  const known = (): boolean | null =>
+    answered?.utterance === utterance && answered.words === words() ? answered.stop : null;
+
+  /** Mute once the words that ask for quiet are complete. */
+  const whenComplete = (): void => {
+    options.clearTimeout(completing);
+    completing = null;
+    if (closed || !known()) return;
+    const left = NO_MORE_WORDS_MS - (now() - (saidAt ?? 0));
+    if (quiet || ENDED.test(said) || left <= 0) judged(utterance, true);
+    else completing = options.setTimeout(whenComplete, left);
+  };
+
   const consider = (): void => {
     if (closed || checking || overruled || options.ownMute()) return;
     if (!quiet && !(overVoice ||= voiceSpeaks())) return;
     const text = said.trim();
     if (!/[\p{L}\p{N}]/u.test(text)) return;
+    if (known() !== null) {
+      whenComplete();
+      return;
+    }
     const of = utterance;
     if (text.split(/\s+/u).length > MAX_WORDS) {
       judged(of, false);
@@ -221,6 +251,7 @@ export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
     checking = abort;
     const timer = options.setTimeout(() => abort.abort(), CHECK_TIMEOUT_MS);
     const checked = said;
+    const checkedWords = words();
     const expired = new Promise<never>((_resolve, reject) => {
       abort.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
     });
@@ -233,7 +264,9 @@ export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
         options.clearTimeout(timer);
         checking = null;
         if (closed) return;
-        judged(of, stop);
+        if (stop !== null) answered = { utterance: of, words: checkedWords, stop };
+        if (stop) whenComplete();
+        else judged(of, stop);
         if (of !== utterance || checked !== said) consider();
       });
   };
@@ -264,7 +297,9 @@ export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
     },
     ownMuteChanged: () => {
       // Theirs takes over. When they lift it, they want to hear the voice.
-      if (options.ownMute()) open("own_mute");
+      if (!options.ownMute()) return;
+      overruled = true;
+      open("own_mute");
     },
     silentForMs: () => {
       if (!quiet) return null;
@@ -276,6 +311,7 @@ export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
       closed = true;
       unsubscribe();
       checking?.abort();
+      options.clearTimeout(completing);
       end(endedBy);
     },
   };
