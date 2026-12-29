@@ -15967,6 +15967,7 @@
         "$.eventType": "enum!=[\"\\\"billing.credits.cap_reached\\\"\",\"\\\"billing.credits.exhausted\\\"\",\"\\\"billing.credits.low_balance\\\"\",\"\\\"billing.credits.topup_failed\\\"\",\"\\\"billing.credits.topup_success\\\"\",\"\\\"billing.credits.unusual_spend\\\"\"]",
         "$.id": "string!",
         "$.kind": "ref(BillingCreditNotificationKind)!",
+        "$.pauseReason": "enum?=[\"\\\"dispute\\\"\",\"\\\"refund\\\"\"]",
         "$.read": "boolean!"
       }
     },
