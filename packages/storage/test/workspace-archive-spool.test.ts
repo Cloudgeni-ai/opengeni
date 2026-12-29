@@ -302,6 +302,40 @@ describe("workspace archive spool storage", () => {
     expect(failure).toMatchObject({ code: "archive_hash_mismatch", retryable: false });
   });
 
+  test("a provider may answer once it has every byte, before it asks for the end", async () => {
+    const { storage, ranges } = fixture();
+    storage.putObjectStream = async ({ chunks, byteSize }) => {
+      const reader = chunks[Symbol.asyncIterator]();
+      let received = 0;
+      while (received < byteSize) received += (await reader.next()).value!.byteLength;
+    };
+    const written: number[] = [];
+    await uploadWorkspaceArchiveSpool(storage, key, source(), {
+      onTransfer: ({ kind, bytes }) => {
+        if (kind === "write") written.push(bytes);
+      },
+    });
+    expect(written).toEqual([100, payload.length - 100]);
+    expect(ranges.length).toBeGreaterThan(0);
+  });
+
+  test("the last chunk is never sent from a source with other bytes", async () => {
+    const { storage } = fixture();
+    const spool = source();
+    spool.open = async function* () {
+      yield payload.subarray(0, 100);
+      yield new Uint8Array(payload.length - 100);
+    };
+    let received = 0;
+    storage.putObjectStream = async ({ chunks }) => {
+      for await (const chunk of chunks) received += chunk.byteLength;
+    };
+    await expect(uploadWorkspaceArchiveSpool(storage, key, spool)).rejects.toMatchObject({
+      code: "archive_hash_mismatch",
+    });
+    expect(received).toBe(100);
+  });
+
   for (const consumption of ["none", "partial", "swallowed-mismatch", "short", "long"] as const) {
     test(`rejects fresh upload with ${consumption} stream consumption`, async () => {
       const { storage } = fixture();
