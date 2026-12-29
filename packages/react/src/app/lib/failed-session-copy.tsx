@@ -263,7 +263,7 @@ export function failedSessionCopy(
    */
   stopRefusal?: CreditRefusalKind | null,
   showPurchasePrompts = true,
-  /** Say what the person can do after Claude refused (`SessionUiFeatures.refusalAdvice`). */
+  /** Name who refused or blocked, and what the person can do (`SessionUiFeatures.refusalAdvice`). */
   refusalAdvice = false,
 ): {
   reason: string;
@@ -329,6 +329,14 @@ export function failedSessionCopy(
       reason: recorded,
       unavailableModel: false,
       ...(detail && detail !== recorded ? { detail } : {}),
+    };
+  }
+  if (refusalAdvice && failure.blockedByOpenAi && !creditExhausted) {
+    return {
+      reason: t("lib.providerRecovery.openAiBlockedEveryTry"),
+      unavailableModel: false,
+      retryUnhelpful: false,
+      ...(diagnostic ? { detail: diagnostic } : {}),
     };
   }
   // Spent automatic recovery on a recorded model route: name the model and the

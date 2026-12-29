@@ -961,6 +961,7 @@ export {
   providerRecoverySubject,
   type ProviderRecoveryCondition,
   type ProviderRecoveryFacts,
+  type ProviderRecoveryTextOptions,
 } from "./lib/provider-recovery";
 export {
   ProviderRecoveryNotice,

@@ -363,7 +363,9 @@ export function onTurnFailed(
   const presented =
     allowance || creditExhausted
       ? null
-      : presentFailure(timeline.t, payload, timeline.options.showPurchasePrompts);
+      : presentFailure(timeline.t, payload, timeline.options.showPurchasePrompts, {
+          nameProviderBlocks: timeline.options.nameProviderBlocks,
+        });
   const failureText = allowance
     ? ALLOWANCE_TURN_END_TEXT(timeline.t)
     : creditExhausted

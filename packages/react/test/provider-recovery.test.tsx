@@ -209,6 +209,98 @@ test("legacy exhausted payloads lose the internal wrapper wording", () => {
   );
 });
 
+const blockedPayload = {
+  error: "Request blocked.",
+  code: "provider_unavailable",
+  retryable: true,
+  providerCondition: "blocked",
+  model: "codex/example",
+  modelLabel: "Example Model",
+  providerLabel: "OpenAI Codex",
+  providerRecoveryCount: 2,
+  maxProviderRecoveryCount: 5,
+  reason: "provider_unavailable",
+};
+const BLOCKED_RETRYING = "OpenAI blocked this answer before it was finished. Trying again.";
+const BLOCKED_EVERY_TRY =
+  "OpenAI blocked this answer and every new try. It doesn't say why, and it can be a mistake. Send a message to try again, or switch to another model.";
+const blockedExhausted = {
+  ...blockedPayload,
+  error: BLOCKED_EVERY_TRY,
+  retryable: false,
+  recoveryExhausted: true,
+  providerRecoveryCount: 5,
+  lastRetryableError: "Request blocked.",
+};
+
+test("a surface that asks for it says OpenAI blocked the answer", async () => {
+  const view = await renderComponent(
+    <ProviderRecoveryNotice nameProviderBlocks recovery={parseProviderRecovery(blockedPayload)} />,
+  );
+  try {
+    expect(view.container.querySelector('[role="status"] p')?.textContent).toBe(BLOCKED_RETRYING);
+  } finally {
+    await view.unmount();
+  }
+  const items = buildTimeline(englishText, [event("turn.failed", blockedExhausted)], {
+    nameProviderBlocks: true,
+  });
+  expect(items.find((item) => item.kind === "turn-end")).toMatchObject({
+    failureText: BLOCKED_EVERY_TRY,
+  });
+  const failure = summarizeSessionFailure([event("turn.failed", blockedExhausted)], "failed");
+  const copy = failedSessionCopy(failure, false, false, true, null, null, true, true);
+  expect(copy.reason).toBe(BLOCKED_EVERY_TRY);
+  expect(copy.retryUnhelpful).toBe(false);
+  // The detail read of a failed chat carries only the bounded facts.
+  const read = (payload: Record<string, unknown>) =>
+    failedSessionCopy(
+      summarizeSessionFailure([], "failed", {
+        eventId: "77777777-7777-4777-8777-777777777777",
+        sequence: 9,
+        turnId: TURN_ID,
+        occurredAt: "2026-12-29T00:00:00.000Z",
+        payload: { code: "provider_unavailable", providerCondition: "blocked", ...payload },
+      }),
+      false,
+      false,
+      true,
+      null,
+      null,
+      true,
+      true,
+    ).reason;
+  expect(read({ error: BLOCKED_EVERY_TRY, providerRecoveryCount: 5 })).toBe(BLOCKED_EVERY_TRY);
+  // Without a retry, "every new try" would be untrue.
+  expect(read({ error: "Request blocked.", providerRecoveryCount: null })).not.toMatch(/OpenAI/);
+});
+
+test("an embedding product reads a blocked answer exactly like an outage", async () => {
+  const outage = { ...blockedPayload, providerCondition: "unavailable" };
+  const live = providerRecoveryRetryingText(englishText, parseProviderRecovery(blockedPayload)!);
+  expect(live).toBe(providerRecoveryRetryingText(englishText, parseProviderRecovery(outage)!));
+  const view = await renderComponent(
+    <ProviderRecoveryNotice recovery={parseProviderRecovery(blockedPayload)} />,
+  );
+  try {
+    expect(view.container.textContent).toContain(live);
+    expect(view.container.textContent).not.toContain("blocked");
+  } finally {
+    await view.unmount();
+  }
+  // A product whose own catalog leaves names out shows none, also from the recorded text.
+  const hostText = createOpenGeniText({
+    messages: {
+      "lib.providerRecovery.modelIsTemporarilyUnavailableAt": "The assistant is unavailable",
+    },
+  });
+  const items = buildTimeline(hostText, [event("turn.failed", blockedExhausted)]);
+  expect(JSON.stringify(items)).toContain("The assistant is unavailable. ");
+  expect(JSON.stringify(items)).not.toMatch(/OpenAI|Example Model|blocked/i);
+  const failure = summarizeSessionFailure([event("turn.failed", blockedExhausted)], "failed");
+  expect(failedSessionCopy(failure, false, false, true).reason).not.toMatch(/blocked/);
+});
+
 test("the notice renders one live status and nothing without a recovery", async () => {
   const facts = parseProviderRecovery(recoveryPayload(3));
   const view = await renderComponent(<ProviderRecoveryNotice recovery={facts} />);

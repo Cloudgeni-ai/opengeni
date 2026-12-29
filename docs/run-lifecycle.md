@@ -2010,7 +2010,8 @@ the accepted route's public display labels (`model`, `modelLabel`,
 `turn.failed` event. `provider_unavailable` / `provider_rate_limited` also carry
 a closed `providerCondition` (`overloaded` for HTTP 529, Anthropic
 `overloaded_error` or provider "overloaded" wording; `unresponsive` for stream
-or transport timeouts; otherwise `unavailable` / `rate_limited`), and every
+or transport timeouts; `blocked` when OpenAI ends a Codex answer it had begun
+with a bare "Request blocked."; otherwise `unavailable` / `rate_limited`), and every
 recovery event carries `maxProviderRecoveryCount`. These presentation fields never
 grant retry authority. Free-text overload wording alone retains the default
 five-retry budget; only the structured Claude overload policy below changes
@@ -2023,6 +2024,10 @@ the live `ProviderRecoveryNotice` above the composer ("… — retrying (attempt
 of 5)…", shown only while the active turn is `recovering`, never as timeline
 rows) and for failure text, including legacy events without labels. Two indexed latest-event reads select this
 projection; detail polling never aggregates the session's lifetime event log.
+A `blocked` answer is retried exactly like `unavailable`. Opengeni's own web
+app says that OpenAI blocked it (`nameProviderBlocks`, from the `refusalAdvice`
+feature); embedded surfaces leave that off and show the "temporarily
+unavailable" text, so no product names a provider without choosing to.
 The same notice explains a turn parked behind a sandbox lifecycle transition
 (`turn.recovery.requested` reason `sandbox_deadline_rotation`,
 `sandbox_lifecycle_transition`, or `sandbox_lease_superseded` with a recorded
@@ -6166,7 +6171,8 @@ legacy authored credential rejection remains classified as rejected credentials.
 A closed
 `quotaScope` marker, on a quota turn failure or a quota-refused compaction, picks
 the daily, monthly, credits or quota copy directly; the `failureDiagnostics`
-projection carries it only as one of those four literals. Every
+projection carries it only as one of those four literals, and `providerCondition`
+only as one of its five. Every
 billing, access, limit and quota class points at the model picker ("Choose
 another model below.") while the session still has the failed model selected. A bare leading HTTP status is
 classified only for 401, 402, 403 and 429. Otherwise unknown uncoded or uncategorized preclaim failures

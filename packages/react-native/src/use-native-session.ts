@@ -183,6 +183,8 @@ type NativeSessionOptions<Client extends ChatClient = OpenGeniClient> = {
    * still go out.
    */
   readThrough?: number | null;
+  /** Say in the timeline when OpenAI blocked an answer. Off by default. */
+  nameProviderBlocks?: boolean | undefined;
 };
 
 export function useOpenGeniNativeSession(
@@ -199,6 +201,7 @@ export function useOpenGeniNativeSession(
     client: input.client,
     workspaceId: input.workspaceId,
     enabled: environment.active,
+    nameProviderBlocks: input.nameProviderBlocks,
   });
   const session = useSession(input.sessionId, {
     client: input.client,

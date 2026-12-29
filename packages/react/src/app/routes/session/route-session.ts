@@ -10,6 +10,7 @@ import {
 } from "../../../session";
 import type { AppContextValue } from "../../app-context";
 import { observeSessionTurnEvents } from "../../lib/analytics-observer";
+import { useSessionUiFeature } from "../../lib/session-ui-features";
 import { useReportSessionState } from "../../lib/app-host";
 import { useSessionRouteMemory } from "../../lib/last-session-memory";
 import { type NavigateFunction, useRouterState } from "../../lib/navigation";
@@ -43,6 +44,7 @@ export function useRouteSession({
   routed: boolean;
   navigate: NavigateFunction;
 }) {
+  const nameProviderBlocks = useSessionUiFeature("refusalAdvice");
   // Session record + live event log via @opengeni/react. Fresh opens load a
   // bounded tail, then stream live events with resume-by-sequence.
   const {
@@ -65,7 +67,7 @@ export function useRouteSession({
     jumpToSequence,
     error: streamError,
     serviceUpdating: streamServiceUpdating,
-  } = useSessionEvents(sessionId);
+  } = useSessionEvents(sessionId, { nameProviderBlocks });
   // Consented funnel telemetry: a session this page started reached its first
   // completed turn. Only event types are inspected.
   useEffect(() => observeSessionTurnEvents(sessionId, events), [events, sessionId]);

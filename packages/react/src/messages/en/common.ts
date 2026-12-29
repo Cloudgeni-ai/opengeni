@@ -284,6 +284,10 @@ export const commonMessages = {
   "lib.providerRecovery.modelStoppedRightAfterCompacting":
     "{model} stopped right after compacting the conversation",
   "lib.providerRecovery.noSandboxCapacityIsAvailable": "No sandbox capacity is available right now",
+  "lib.providerRecovery.openAiBlockedEveryTry":
+    "OpenAI blocked this answer and every new try. It doesn't say why, and it can be a mistake. Send a message to try again, or switch to another model.",
+  "lib.providerRecovery.openAiBlockedRetrying":
+    "OpenAI blocked this answer before it was finished. Trying again.",
   "lib.providerRecovery.opengeniCanTReachAn": "{product} can't reach an upstream service",
   "lib.providerRecovery.opengeniIsApplyingAConfiguration":
     "{product} is applying a configuration update",
