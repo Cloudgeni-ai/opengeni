@@ -21,7 +21,13 @@ import { Section } from "@opengeni/react/ui/section";
 import { SettingRow } from "@opengeni/react/ui/setting-row";
 import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ACCOUNT_DELETION_RECEIPT, createAccountDeletionApi } from "@/lib/account-deletion-api";
+import {
+  ACCOUNT_DELETION_RECEIPT,
+  clearAccountDeletionReturn,
+  createAccountDeletionApi,
+  isAccountDeletionReturn,
+  retainAccountDeletionReturn,
+} from "@/lib/account-deletion-api";
 
 function deletionError(error: unknown, submitted: boolean) {
   if (error instanceof OpenGeniApiError) {
@@ -42,16 +48,21 @@ function deletionError(error: unknown, submitted: boolean) {
 
 export function AccountDeletionSection({
   mode,
+  userId,
   emailAvailable,
+  onReauthenticate,
 }: {
   mode: "legacy" | "dual" | "broker";
+  userId: string;
   emailAvailable: boolean;
+  onReauthenticate: () => void;
 }) {
   const api = useMemo(() => createAccountDeletionApi(mode), [mode]);
   const field = useId();
   const operation = useRef<string | null>(null);
   const flight = useRef(false);
-  const [open, setOpen] = useState(false);
+  // Opens by itself for someone who just signed in again from here.
+  const [open, setOpen] = useState(() => isAccountDeletionReturn(userId));
   const [preview, setPreview] = useState<AccountDeletionPreview | null>(null);
   const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +93,7 @@ export function AccountDeletionSection({
   }, [api, open, reload]);
 
   function redirect() {
+    clearAccountDeletionReturn();
     try {
       sessionStorage.setItem(ACCOUNT_DELETION_RECEIPT, emailAvailable ? "email" : "no-email");
     } catch {
@@ -96,6 +108,7 @@ export function AccountDeletionSection({
       flight.current ||
       typed !== "DELETE" ||
       !preview ||
+      preview.signInAgainRequired ||
       preview.request ||
       preview.blockers.length > 0
     )
@@ -118,6 +131,13 @@ export function AccountDeletionSection({
         } else {
           setError("Transfer organization ownership before deleting your account.");
         }
+      } else if (
+        caught instanceof OpenGeniApiError &&
+        caught.details?.code === "SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED"
+      ) {
+        // The sign-in stopped being recent while the dialog was open.
+        setPreview({ ...preview, signInAgainRequired: true });
+        setTyped("");
       } else {
         setError(deletionError(caught, true));
       }
@@ -127,7 +147,9 @@ export function AccountDeletionSection({
     }
   }
 
-  const canConfirm = preview && preview.blockers.length === 0 && !preview.request && !unavailable;
+  const canContinue = preview && preview.blockers.length === 0 && !preview.request && !unavailable;
+  const signInNeeded = canContinue && preview.signInAgainRequired === true;
+  const canConfirm = canContinue && !signInNeeded;
   return (
     <div className="mt-8 min-w-0">
       <Dialog
@@ -135,6 +157,7 @@ export function AccountDeletionSection({
         onOpenChange={(value) => {
           if (flight.current) return;
           setOpen(value);
+          clearAccountDeletionReturn();
           setPreview(null);
           setError(null);
           setUnavailable(false);
@@ -189,7 +212,7 @@ export function AccountDeletionSection({
                 another member an owner before deleting your account.
               </Notice>
             )}
-            {canConfirm && (
+            {canContinue && (
               <div className="grid gap-3 text-sm text-fg-subtle">
                 <p>
                   Deletion usually takes a few minutes and can take up to 30 days.
@@ -225,19 +248,27 @@ export function AccountDeletionSection({
                   </div>
                 )}
                 <p>We keep billing records when required by law.</p>
-                <div className="grid gap-1.5">
-                  <Label htmlFor={field}>Type DELETE to confirm</Label>
-                  <Input
-                    id={field}
-                    value={typed}
-                    onChange={(event) => setTyped(event.target.value)}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    disabled={submitting}
-                  />
-                </div>
+                {canConfirm && (
+                  <div className="grid gap-1.5">
+                    <Label htmlFor={field}>Type DELETE to confirm</Label>
+                    <Input
+                      id={field}
+                      value={typed}
+                      onChange={(event) => setTyped(event.target.value)}
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      disabled={submitting}
+                    />
+                  </div>
+                )}
               </div>
+            )}
+            {signInNeeded && (
+              <Notice tone="info" title="Sign in again to delete your account.">
+                You’ll be signed out first. Can’t sign in? Stay signed in here, sign in to the
+                Opengeni app through this browser, and delete your account there.
+              </Notice>
             )}
             {error && (
               <div role="alert">
@@ -252,7 +283,7 @@ export function AccountDeletionSection({
                   className="pointer-coarse:h-11"
                   disabled={submitting}
                 >
-                  {canConfirm || (!preview && !unavailable) ? "Cancel" : "Close"}
+                  {canContinue || (!preview && !unavailable) ? "Cancel" : "Close"}
                 </Button>
               </DialogClose>
               {!preview && error && (
@@ -270,6 +301,18 @@ export function AccountDeletionSection({
               {preview?.request && (
                 <Button type="button" className="pointer-coarse:h-11" onClick={redirect}>
                   Continue
+                </Button>
+              )}
+              {signInNeeded && (
+                <Button
+                  type="button"
+                  className="pointer-coarse:h-11"
+                  onClick={() => {
+                    retainAccountDeletionReturn(userId);
+                    onReauthenticate();
+                  }}
+                >
+                  Sign in again
                 </Button>
               )}
               {canConfirm && (

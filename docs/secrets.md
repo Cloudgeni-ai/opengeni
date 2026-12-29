@@ -517,7 +517,8 @@ and field, never the value, and has no braces, so it can never resolve again.
 **What is matched.** Only exact text of concealed fields (or fields of unknown
 kind) the session's references resolved: usernames, emails, URLs, file fields
 and TOTP codes are not. A value matches when it appears trimmed, as written,
-JSON-escaped, percent-encoded (either hex case), or base64-encoded in the
+JSON-escaped (also as PHP writes `/` and Go writes `&`, `<` and `>`),
+percent-encoded (either hex case), or base64-encoded in the
 standard or URL alphabet: alone, inside longer encoded data at any byte
 offset (every bit of the value is confirmed, including the 2 or 4 bits in
 the character at each edge, and the marker covers those characters too), or
@@ -676,6 +677,54 @@ stored copy holding a marker of values this process doesn't know (another
 key) is compared more loosely, as the same chunk with some text replaced by
 markers.
 
+## Values sent to a tool server
+
+A tool server can repeat in its answer what Opengeni sent it: a sign-in header,
+a token, a credential in its URL. Those exact values are replaced with
+`[redacted secret: tool server credential]` in that server's own answers, once,
+before the answer is stored, logged, shown or sent to the model. The matching is
+the one above, with the same encodings and the same 8-character minimum; the
+values live only in the process that made the request. There are no patterns over
+the server's text, so a secret the server holds itself, which Opengeni never
+sent, stays.
+
+- **A failed setup** (connect, listing tools, close), which people read: every
+  header value except protocol headers such as `content-type`, the user name,
+  password and query values of the URL, and path segments of 16 characters or
+  more with both letters and digits (not for Opengeni's own servers).
+- **A tool call**, whose result the model reads: only credentials. A value is one
+  - by the last word of its header, parameter or cookie name, before any version
+    or number: `X-Auth-Token` and `X-Api-Key-V2`, but not `X-Token-Type`. The key
+    of an account, such as `X-Project-Key`, counts only when its value mixes
+    letters and digits like a generated key;
+  - as the password in the URL or a Basic header, or as the user name when the
+    password is a filler;
+  - in a published token format such as `ghp_…`;
+  - when a connected account's sign-in supplies it: 16 characters or more with
+    both letters and digits, unless the header's name ends in id, name, user,
+    email, url, uri, host, domain, region, version, type, workspace, space,
+    tenant, project, org, organization, account, customer, team, site, env or
+    environment.
+
+  Every other setting stays in the server's results: a tenant or project name, a
+  region, an address, an id in the URL's path. Tool arguments that the protocol
+  copies into `Mcp-Param-*` headers are never treated as credentials.
+
+So a secret in the URL's path, or in a configured header or cookie with an unusual
+name such as `X-Acme` or `cf_clearance`, is removed from a failed setup but not
+from a tool result. Also not found: a value split across two content parts,
+percent-encoded twice, in hexadecimal, inside an image, or used as an object key,
+and what a server writes in its tool descriptions.
+
+This never changes bytes already sent to a model, and an answer that repeats
+nothing is passed on unchanged. It can hide ordinary text that happens to equal a
+value sent. It costs one in-memory scan per answer, a few milliseconds per MiB of
+ordinary text, and never fails a call. A result over the size limit is refused
+before the scan. The matching work for one answer is limited: an answer built to
+look like a sent value millions of times is cut where the limit is reached and
+ends with `[redacted secret: text left unchecked]`. A failed turn keeps at most
+4 KiB of a tool server's text.
+
 ## Agent-visible content
 
 Opengeni never rewrites what an agent sees to hide secrets. These rules are
@@ -685,10 +734,11 @@ also in `docs/rules/content-and-secrets.md`:
    rewritten, re-masked or reordered later.
 2. Agent-visible content is never rewritten for secrecy: secrets flow by
    reference, delivery keeps values out of output, and leaks are removed by an
-   explicit operator scrub. The one exception is
+   explicit operator scrub. The exceptions are
    [Secret values in tool output](#secret-values-in-tool-output): exact values
    of saved secrets the session resolved are replaced in each tool result
-   once, as it is produced, before it is stored or sent.
+   once, as it is produced, before it is stored or sent; and
+   [Values sent to a tool server](#values-sent-to-a-tool-server).
 3. No heuristics that guess whether text is secret in the agent path.
 4. Protection may leave a field value out by standard markup; it never
    refuses an action the agent is authorized to take and never fails closed.

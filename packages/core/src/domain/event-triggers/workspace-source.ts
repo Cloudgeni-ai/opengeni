@@ -218,6 +218,7 @@ async function readWorkspaceFeed(
     title: event.title,
     purpose: event.purpose,
     sharedWithWorkspace: event.sharedWithWorkspace,
+    ...(event.limitedCredential ? { limitedCredential: true } : {}),
   }));
   const activity: WorkspaceActivityFact[] = activityRead.events.map((event) => ({
     id: event.id,

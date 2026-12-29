@@ -1,5 +1,5 @@
 import { isLegacyBillingAccount, voiceInputCreditBillingActive } from "@opengeni/config";
-import { type ApiRouteDeps, requireAccessGrant } from "@opengeni/core";
+import { type ApiRouteDeps, callerHasLimitedCredential, requireAccessGrant } from "@opengeni/core";
 import {
   type SpeechToTextDeployment,
   createSpeechToTextDeployment,
@@ -77,6 +77,9 @@ export function createRecordingRouteContext(
       accountId: grant.accountId,
       /** Who a deployment-funded transcript this request asks for is billed to. */
       creditAttribution: creditDebitAttributionForGrant(grant),
+      /** What a limited credential changes is marked so; a read needs no answer. */
+      limitedCredential:
+        permission === "sessions:create" && (await callerHasLimitedCredential(db, grant)),
       /** The workspace that stores the meeting, when it is another than this one. */
       sourceWorkspace: null as { id: string; name: string } | null,
     };

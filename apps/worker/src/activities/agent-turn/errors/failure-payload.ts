@@ -7,6 +7,7 @@ import {
   hasCodexUsageLimitType,
   isCodexTransportError,
 } from "@opengeni/codex";
+import { boundClientErrorText } from "@opengeni/contracts/client-error-report";
 import {
   PROVIDER_SAFETY_REFUSAL_CODE,
   type ProviderRefusal,
@@ -43,6 +44,7 @@ import {
   findAnthropicRequestSizeError,
   findInferenceRegionRestrictedError,
   isCustomerMcpAccessRefusal,
+  isCustomerMcpServerFailure,
   isMcpTransportConnectivityError,
   isModalCommandStartOutcomeUnknownError,
   isModalTaskExecStartPreDispatchUnavailableError,
@@ -119,6 +121,7 @@ import {
   classifyMcpTransportTimeoutError,
   classifyProviderQuotaExhaustionError,
   isFunctionToolProviderFailure,
+  isCodexAnswerBlockedError,
   isProviderOverloadError,
   isTransportTimeoutError,
   providerHttpStatus,
@@ -140,6 +143,8 @@ import {
   sandboxSetupAgentUnavailableFailure,
   uncertainMutationOutcome,
 } from "./sandbox-failures";
+
+const TOOL_SERVER_TEXT_MAX_BYTES = 4096;
 
 /** Mark a terminal failure with the closed provider-account refusal, if any. */
 function withProviderAccountRefusal(
@@ -248,7 +253,11 @@ function withProviderCondition(
   if (failure.timeoutClass) return { ...failure, providerCondition: "unresponsive" };
   return {
     ...failure,
-    providerCondition: isProviderOverloadError(error) ? "overloaded" : "unavailable",
+    providerCondition: isCodexAnswerBlockedError(error)
+      ? "blocked"
+      : isProviderOverloadError(error)
+        ? "overloaded"
+        : "unavailable",
   };
 }
 
@@ -857,7 +866,7 @@ export function baseAgentRunFailurePayload(
       code: "mcp_transport_timeout",
       retryable: true,
       ...(mcpTimeout.detail || mcpTimeout.message
-        ? { detail: mcpTimeout.detail ?? mcpTimeout.message }
+        ? { detail: toolServerText(mcpTimeout.detail ?? mcpTimeout.message) }
         : {}),
       ...(mcpTransportDiagnostic ? { mcpTransportDiagnostic } : {}),
     };
@@ -869,7 +878,7 @@ export function baseAgentRunFailurePayload(
         "A required MCP server was temporarily unreachable. The same turn will retry after a short delay.",
       code: "mcp_transport_unavailable",
       retryable: true,
-      detail: message,
+      detail: toolServerText(message),
       ...(mcpTransportDiagnostic ? { mcpTransportDiagnostic } : {}),
     };
   }
@@ -1047,10 +1056,17 @@ export function baseAgentRunFailurePayload(
       retryable: false,
       // A server with a credential in its URL is refused without its text,
       // which would only name the host and path.
-      ...(isRedactedCustomerMcpAccessRefusal(error) ? {} : { serverResponse: message }),
+      ...(isRedactedCustomerMcpAccessRefusal(error)
+        ? {}
+        : { serverResponse: toolServerText(message) }),
     };
   }
-  return { error: message };
+  return { error: isCustomerMcpServerFailure(error) ? toolServerText(message) : message };
+}
+
+/** A tool server's own words, with what we sent it already taken out, at a size to keep. */
+function toolServerText(text: string): string {
+  return boundClientErrorText(text, TOOL_SERVER_TEXT_MAX_BYTES);
 }
 
 /** The provider's own reason for a safety refusal, when it gave one. */

@@ -73,7 +73,7 @@ export async function saveRecordingNote(
 ): Promise<RecordingNote> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
     // The recording's row lock also orders saves of its notes.
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     const existing = await currentNote(tx, input, input.expectedRevision);
     return await writeNote(tx, recording, existing, input, input.body);
   });
@@ -96,7 +96,7 @@ export async function editRecordingNote(
   },
 ): Promise<RecordingNote> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     const existing = await currentNote(tx, input, input.expectedRevision);
     if (!existing) {
       throw new RecordingConflictError("These notes are empty; nothing to edit", "edit_not_found");

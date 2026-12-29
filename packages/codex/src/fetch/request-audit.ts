@@ -9,6 +9,7 @@ import type {
   CodexResponseTimeoutPolicy,
 } from "../request-context";
 import type { CodexResponseTimeoutError } from "../response-timeout";
+import { CodexStreamingTerminalError } from "./sse-failure";
 
 export type RequestAudit = {
   transport?: ModelRequestTransport;
@@ -95,12 +96,15 @@ export function requestFailureCause(
   };
   const errorName = field(error, "name");
   const errorCode = field(error, "code");
+  const provider =
+    error instanceof CodexStreamingTerminalError ? error.providerDiagnostics : undefined;
   const abortReasonName = kind === "caller_abort" ? field(abortReason, "name") : undefined;
   return {
     kind,
     ...(errorName ? { errorName } : {}),
     ...(errorCode ? { errorCode } : {}),
     ...(abortReasonName ? { abortReasonName } : {}),
+    ...(provider ? { provider } : {}),
   };
 }
 

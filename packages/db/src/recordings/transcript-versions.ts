@@ -54,7 +54,7 @@ export async function createRecordingTranscriptVersion(
   },
 ): Promise<RecordingTranscriptVersion> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     if (recording.purpose === "browser") {
       throw new RecordingConflictError(
         "Only meetings and dictations have transcripts",
@@ -284,6 +284,7 @@ export async function importRecordingTranscript(
         accountId: input.accountId,
         workspaceId: input.workspaceId,
         ownerSubjectId: input.subjectId,
+        limitedCredential: input.limitedCredential || null,
         purpose: "meeting",
         visibility: toVisibility(input.visibility),
         title: input.title ?? defaultTitle(startedAt),

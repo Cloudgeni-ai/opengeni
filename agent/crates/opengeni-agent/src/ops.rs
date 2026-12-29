@@ -110,6 +110,14 @@ pub async fn serve_op_start_scoped_with_policy<P: Platform>(
             false,
         );
     }
+    if crate::transfers::is_transfer_id(&request_id) {
+        return error_reply(
+            request_id,
+            ErrorCode::Protocol,
+            "xfer- operation IDs are reserved for file transfers",
+            false,
+        );
+    }
     crate::codemode::expose_native_client(&mut exec);
 
     // The op id is interpolated into the frame subject
@@ -276,7 +284,7 @@ fn cancelled_status(op_id: &str) -> v1::OpStatus {
             ..Default::default()
         }),
         lost_reason: v1::OpLostReason::Unspecified as i32,
-        write_offset: 0,
+        ..Default::default()
     }
 }
 
@@ -545,13 +553,16 @@ fn extract_exec(
     use v1::op_start::Op;
     match op {
         Some(Op::Exec(exec)) => Ok(exec),
-        Some(Op::FsRead(_) | Op::FsWrite(_)) => Err(Box::new(error_reply(
-            request_id.to_string(),
-            ErrorCode::Unsupported,
-            "filesystem operations do not use the exec stream pump; transactional \
-             writes require the separately advertised upload capability and route",
-            false,
-        ))),
+        Some(Op::FsRead(_) | Op::FsWrite(_) | Op::FileFetch(_) | Op::FileSend(_)) => {
+            Err(Box::new(error_reply(
+                request_id.to_string(),
+                ErrorCode::Unsupported,
+                "filesystem operations do not use the exec stream pump; transactional \
+             writes and file transfers require their separately advertised \
+             capability and route",
+                false,
+            )))
+        }
         None => Err(Box::new(error_reply(
             request_id.to_string(),
             ErrorCode::Protocol,
@@ -600,6 +611,7 @@ pub fn wire_exit(exit: &JobExit) -> v1::OpExit {
         cancelled: false,
         duration_ms: exit.duration_ms,
         background_children_stopped: exit.background_children_stopped,
+        file_fetch_outcome: 0,
         digests: [
             (
                 "stdout".to_string(),
@@ -723,7 +735,7 @@ fn op_status(
         next_seq,
         exit,
         lost_reason: lost.unwrap_or(v1::OpLostReason::Unspecified) as i32,
-        write_offset: 0,
+        ..Default::default()
     }
 }
 

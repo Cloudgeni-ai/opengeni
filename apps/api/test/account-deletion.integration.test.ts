@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { ApiRouteDeps, ManagedEmailMessage } from "@opengeni/core";
 import { dbSearchPath } from "@opengeni/config";
 import { AccountDeletionPreview, StartAccountDeletionResponse } from "@opengeni/contracts";
@@ -16,11 +16,14 @@ import {
   ensureWorkspaceByExternalIdentity,
   failOrganizationRetentionDeletion,
   finalizeOrganizationRetentionDeletion,
+  findEntraSsoPolicyForEmail,
   linkProviderVault,
   listOrganizationRetentionDeletionObjects,
   previewOrganizationRetentionDeletions,
   recordOrganizationRetentionObjectDeleted,
+  saveEntraSsoConnection,
   startAccountDeletion,
+  updateEntraSsoConnection,
   updateOrganizationMember,
   upsertBillingCustomer,
   withRlsContext,
@@ -40,7 +43,7 @@ import {
 import { z } from "zod";
 import { sql } from "drizzle-orm";
 import { createApp } from "../src/app";
-import { createManagedAuth } from "../src/auth/managed-auth";
+import { createManagedAuth, hashManagedAuthPassword } from "../src/auth/managed-auth";
 import { createBetterAuthSessionAdapter } from "../src/auth/managed-auth-session-adapter";
 import { dropSiteSqlDatabases } from "../src/site-sql/manage";
 import { getOrCreateStripeCustomer } from "../src/routes/billing-stripe";
@@ -63,7 +66,7 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 
-function runtime(overrides: Parameters<typeof testSettings>[0] = {}) {
+function runtime(overrides: Parameters<typeof testSettings>[0] = {}, routeDb = client.db) {
   const sent: ManagedEmailMessage[] = [];
   const deletedKeys: string[] = [];
   let sharedDeleteFailure = true;
@@ -93,7 +96,7 @@ function runtime(overrides: Parameters<typeof testSettings>[0] = {}) {
   const adapter = createBetterAuthSessionAdapter(auth, client.db);
   const app = createApp({
     settings,
-    db: client.db,
+    db: routeDb,
     managedAuth: auth,
     managedAuthSessionAdapter: adapter,
     managedEmailTransport: transport,
@@ -113,9 +116,18 @@ function runtime(overrides: Parameters<typeof testSettings>[0] = {}) {
   return { app, adapter, sent, deletedKeys };
 }
 
-async function human(rt: ReturnType<typeof runtime>, { apple = false, relay = false } = {}) {
+async function human(
+  rt: ReturnType<typeof runtime>,
+  {
+    apple = false,
+    relay = false,
+    provider = "credential",
+    domain = "example.test",
+    tenantId = null as string | null,
+  } = {},
+) {
   const userId = crypto.randomUUID();
-  const email = `${userId}@${relay ? "privaterelay.appleid.com" : "example.test"}`;
+  const email = `${userId}@${relay ? "privaterelay.appleid.com" : domain}`;
   await shared.admin`insert into auth_users(id,name,email,email_verified,image) values(${userId},'Example Human',${email},true,'https://example.test/avatar')`;
   const org = await completeSelfServiceOrganizationSetup(client.db, {
     authUserId: userId,
@@ -126,19 +138,19 @@ async function human(rt: ReturnType<typeof runtime>, { apple = false, relay = fa
   });
   const organizationId = org.organizationId;
   expect(organizationId).toBeTruthy();
-  await shared.admin`insert into auth_identities(id,user_id,provider_id,account_id) values(${crypto.randomUUID()},${userId},'credential',${userId})`;
+  await shared.admin`insert into auth_identities(id,user_id,provider_id,account_id) values(${crypto.randomUUID()},${userId},${provider},${tenantId ? `${tenantId}:${crypto.randomUUID()}` : userId})`;
   if (apple) {
     await shared.admin`insert into auth_identities(id,user_id,provider_id,account_id)
       values(${crypto.randomUUID()},${userId},'apple',${crypto.randomUUID()})`;
   }
   await synchronizeCanonicalHumanLoginBindings(client.db, userId);
   const projection = await getCanonicalHumanIdentityProjection(client.db, userId);
-  const binding = projection.loginBindings.find((item) => item.providerId === "credential")!;
+  const binding = projection.loginBindings.find((item) => item.providerId === provider)!;
   async function newSession() {
     const token = randomBytes(24).toString("hex");
     const sessionId = crypto.randomUUID();
-    await shared.admin`insert into auth_sessions(id,user_id,token,expires_at,identity_id,identity_revision,auth_revision,login_binding_id,login_binding_revision)
-      values(${sessionId},${userId},${token},now()+interval '1 hour',${projection.activeIdentity.id},${projection.activeIdentity.identityRevision},${projection.activeIdentity.authRevision},${binding.id},${binding.revision})`;
+    await shared.admin`insert into auth_sessions(id,user_id,token,expires_at,identity_id,identity_revision,auth_revision,login_binding_id,login_binding_revision,microsoft_tenant_id)
+      values(${sessionId},${userId},${token},now()+interval '1 hour',${projection.activeIdentity.id},${projection.activeIdentity.identityRevision},${projection.activeIdentity.authRevision},${binding.id},${binding.revision},${tenantId})`;
     return { sessionId, token };
   }
   const browser = await newSession();
@@ -1148,3 +1160,260 @@ test("last owner must transfer ownership; an ordinary member can leave without c
     await shared.admin`select 1 from organization_membership_operation_receipts where result->>'targetEmail'=${member.email}`,
   ).toHaveLength(0);
 }, 90_000);
+
+const signInAgain = {
+  error: {
+    code: "forbidden",
+    message: "Sign in again to delete your account.",
+    retryable: false,
+    details: { code: "SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED" },
+  },
+};
+
+async function ageSessions(userId: string) {
+  await shared.admin`update auth_sessions set created_at=now()-interval '10 minutes' where user_id=${userId}`;
+}
+
+async function signInAgainRequired(
+  rt: ReturnType<typeof runtime>,
+  headers: Record<string, string>,
+) {
+  const response = await request(rt, headers);
+  expect(response.status).toBe(200);
+  return AccountDeletionPreview.parse(await response.json()).signInAgainRequired;
+}
+
+test("on the web, deletion needs a sign-in from the last five minutes", async () => {
+  const rt = runtime();
+  const person = await human(rt);
+  const web = { cookie: person.cookie };
+  expect(await signInAgainRequired(rt, web)).toBe(false);
+  await ageSessions(person.userId);
+  expect(await signInAgainRequired(rt, web)).toBe(true);
+  const refused = await request(rt, web, crypto.randomUUID());
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toMatchObject(signInAgain);
+  // Nothing was requested and nobody was signed out.
+  expect(
+    await shared.admin`select id from account_deletion_requests where auth_user_id=${person.userId}`,
+  ).toHaveLength(0);
+  expect(
+    await shared.admin`select id from auth_sessions where user_id=${person.userId}`,
+  ).toHaveLength(2);
+  // Signing in again, on the same device, is all it takes.
+  await shared.admin`update auth_sessions set created_at=now() where id=${person.browser.sessionId}`;
+  expect(await signInAgainRequired(rt, web)).toBe(false);
+  expect((await request(rt, web, crypto.randomUUID())).status).toBe(202);
+});
+
+test("the apps delete without signing in again, whichever way their stored session names them", async () => {
+  const rt = runtime();
+  for (const [platform, userAgent] of [
+    ["ios", "Opengeni app (iOS)"],
+    ["android", "Opengeni app (Android; Pixel)"],
+    ["macos", "Opengeni app (macOS)"],
+    ["office", "Opengeni app (Office add-in)"],
+    // Sessions from before the platform was stored carry only the label.
+    [null, "Opengeni app (iOS; Example phone)"],
+    [null, "Opengeni app (Windows)"],
+    [null, "OpenGeni app (iOS)"],
+    [null, "OpenGeni app (Android; Pixel)"],
+  ] as const) {
+    const person = await human(rt);
+    await shared.admin`update auth_sessions set native_app_platform=${platform},user_agent=${userAgent}
+      where id=${person.native.sessionId}`;
+    await ageSessions(person.userId);
+    const app = { authorization: `Bearer ogapp_${person.native.token}` };
+    expect(await signInAgainRequired(rt, app)).toBe(false);
+    // The desktop app's window is signed in with the app's own session.
+    const signedIn = await rt.app.request("/v1/native-app/web-session", {
+      method: "POST",
+      headers: app,
+    });
+    expect(signedIn.status).toBe(200);
+    const window = {
+      cookie: signedIn.headers
+        .getSetCookie()
+        .map((value) => value.split(";", 1)[0])
+        .join("; "),
+    };
+    expect(await signInAgainRequired(rt, window)).toBe(false);
+    const accepted = await request(rt, platform === "macos" ? window : app, crypto.randomUUID());
+    expect(accepted.status).toBe(202);
+  }
+});
+
+test("a session that names no app counts as the web, whatever the request claims", async () => {
+  const rt = runtime();
+  for (const userAgent of [null, "Mozilla/5.0", "Opengeni app", "Opengeni app (Toaster)"]) {
+    const person = await human(rt);
+    await shared.admin`update auth_sessions set user_agent=${userAgent} where user_id=${person.userId}`;
+    await ageSessions(person.userId);
+    for (const headers of [
+      { cookie: person.cookie, "user-agent": "Opengeni app (iOS)" },
+      { authorization: `Bearer ogapp_${person.native.token}` },
+    ]) {
+      expect(await signInAgainRequired(rt, headers)).toBe(true);
+      const refused = await request(rt, headers, crypto.randomUUID());
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject(signInAgain);
+    }
+  }
+});
+
+test("a browser that calls itself an app still signs in as the web", async () => {
+  const rt = runtime();
+  const person = await human(rt);
+  await shared.admin`update auth_identities
+    set password=${await hashManagedAuthPassword("fixture-password-123")}
+    where user_id=${person.userId} and provider_id='credential'`;
+  for (const userAgent of ["Opengeni app (iOS)", "OpenGeni app (Android; Pixel)"]) {
+    const signedIn = await rt.app.request("/v1/auth/sign-in/email", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", "user-agent": userAgent },
+      body: JSON.stringify({ email: person.email, password: "fixture-password-123" }),
+    });
+    expect(signedIn.status).toBe(200);
+    const cookie = signedIn.headers
+      .getSetCookie()
+      .map((value) => value.split(";", 1)[0])
+      .join("; ");
+    await ageSessions(person.userId);
+    expect(await signInAgainRequired(rt, { cookie })).toBe(true);
+    expect((await request(rt, { cookie }, crypto.randomUUID())).status).toBe(403);
+  }
+});
+
+test("a session that ends while deletion is being checked is signed out, not asked to sign in again", async () => {
+  let ending: string | null = null;
+  const routeDb = new Proxy(client.db, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== "execute") return typeof value === "function" ? value.bind(target) : value;
+      return async (query: Parameters<typeof target.execute>[0]) => {
+        const text = JSON.stringify((query as { queryChunks?: unknown }).queryChunks);
+        if (ending && text?.includes("native_app_platform as")) {
+          await shared.admin`delete from auth_sessions where id=${ending}`;
+          ending = null;
+        }
+        return await target.execute(query);
+      };
+    },
+  });
+  const rt = runtime({}, routeDb);
+  const person = await human(rt);
+  await ageSessions(person.userId);
+  ending = person.browser.sessionId;
+  const refused = await request(rt, { cookie: person.cookie }, crypto.randomUUID());
+  expect(ending).toBeNull();
+  expect(refused.status).toBe(401);
+  expect(
+    await shared.admin`select id from account_deletion_requests where auth_user_id=${person.userId}`,
+  ).toHaveLength(0);
+});
+
+test("a server the released apps can't sign in to keeps deleting without a new sign-in", async () => {
+  const rt = runtime({ nativeAppSchemes: ["example"] });
+  const person = await human(rt);
+  await ageSessions(person.userId);
+  const web = { cookie: person.cookie };
+  expect(await signInAgainRequired(rt, web)).toBe(false);
+  expect((await request(rt, web, crypto.randomUUID())).status).toBe(202);
+});
+
+for (const managedAuthSessionSetMode of ["dual", "broker"] as const) {
+  test(`${managedAuthSessionSetMode} mode, where the browser can't approve an app, keeps deleting without a new sign-in`, async () => {
+    const rt = runtime({ managedAuthSessionSetMode });
+    const person = await human(rt);
+    await ageSessions(person.userId);
+    // A session that names no app, so it would count as the web.
+    const session = { authorization: `Bearer ogapp_${person.native.token}` };
+    expect(await signInAgainRequired(rt, session)).toBe(false);
+    expect((await request(rt, session, crypto.randomUUID())).status).toBe(202);
+  });
+}
+
+/** Approves an app from this browser session and returns the app's credential. */
+async function approveApp(rt: ReturnType<typeof runtime>, cookie: string) {
+  const redirectUri = "opengeni://auth/callback";
+  const codeVerifier = randomBytes(32).toString("base64url");
+  const approved = await rt.app.request("/v1/native-app/authorize", {
+    method: "POST",
+    headers: {
+      cookie,
+      origin,
+      "sec-fetch-site": "same-origin",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      redirectUri,
+      codeChallenge: createHash("sha256").update(codeVerifier).digest("base64url"),
+      codeChallengeMethod: "S256",
+      platform: "ios",
+    }),
+  });
+  expect(approved.status).toBe(200);
+  const { redirectUrl } = z.object({ redirectUrl: z.string() }).parse(await approved.json());
+  const exchanged = await rt.app.request("/v1/native-app/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      code: new URL(redirectUrl).searchParams.get("code"),
+      codeVerifier,
+      redirectUri,
+    }),
+  });
+  expect(exchanged.status).toBe(200);
+  return z.object({ accessToken: z.string() }).parse(await exchanged.json()).accessToken;
+}
+
+// Someone who can no longer use their sign-in method can't sign in again on
+// the web. Approving the app needs only the browser they are still signed in
+// to, so it is their way to delete: it must stay open for every method.
+async function expectDeletionInTheApp(
+  rt: ReturnType<typeof runtime>,
+  person: Awaited<ReturnType<typeof human>>,
+) {
+  await ageSessions(person.userId);
+  expect((await request(rt, { cookie: person.cookie }, crypto.randomUUID())).status).toBe(403);
+  const app = { authorization: `Bearer ${await approveApp(rt, person.cookie)}` };
+  // Even when the person takes longer than five minutes in the app.
+  await ageSessions(person.userId);
+  expect(await signInAgainRequired(rt, app)).toBe(false);
+  expect((await request(rt, app, crypto.randomUUID())).status).toBe(202);
+}
+
+for (const provider of ["credential", "google", "github", "apple", "microsoft", "passkey"]) {
+  test(`someone who can't sign in with ${provider} again can still delete in the app`, async () => {
+    const rt = runtime();
+    await expectDeletionInTheApp(rt, await human(rt, { provider }));
+  });
+}
+
+test("someone whose company requires its own sign-in can still delete in the app", async () => {
+  const rt = runtime();
+  const domain = `${crypto.randomUUID().slice(0, 8)}.example`;
+  const tenantId = crypto.randomUUID();
+  const owner = await human(rt, { domain });
+  await saveEntraSsoConnection(client.db, {
+    accountId: owner.organizationId!,
+    tenantId,
+    tenantName: null,
+    verifiedDomains: [domain],
+    connectedBySubjectId: `user:${owner.userId}`,
+    connectedByLabel: null,
+  });
+  await updateEntraSsoConnection(client.db, owner.organizationId!, {
+    expectedRevision: 1,
+    domains: [domain],
+    enabled: true,
+    requireSso: true,
+    emergencyOwnerSubjectId: `user:${owner.userId}`,
+  });
+  const person = await human(rt, { provider: "microsoft", domain, tenantId });
+  expect(await findEntraSsoPolicyForEmail(client.db, person.email)).toMatchObject({
+    tenantId,
+    requireSso: true,
+  });
+  await expectDeletionInTheApp(rt, person);
+});

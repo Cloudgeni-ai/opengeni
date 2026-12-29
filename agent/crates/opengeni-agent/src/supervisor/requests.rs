@@ -302,6 +302,21 @@ impl<P: Platform + 'static> Supervisor<P> {
             });
             return;
         }
+        if crate::transfers::handles(&request) {
+            let reservation = reservation.expect("transfer reservation");
+            // The transfer itself holds back an update, and a sandbox's sleep,
+            // until it ends. This answer does not wait for it.
+            let held = self.upload_activity.serve();
+            let response = opengeni_agent_platform::with_work_reservation_sync(
+                Some(reservation.clone()),
+                || link.transfers.serve(&link.platform, &request, held),
+            );
+            let client = client.clone();
+            spawn_admitted_rpc(rpc_tasks, reservation, async move {
+                publish_response(&client, reply, response, label, max_payload).await;
+            });
+            return;
+        }
         match route {
             Route::Liveness => {
                 debug!(request_id = %request_id, op = label, "serving liveness rpc outside admission");

@@ -82,6 +82,7 @@ export async function createBrowserRecording(
         accountId: input.accountId,
         workspaceId: input.workspaceId,
         ownerSubjectId: input.subjectId,
+        limitedCredential: input.limitedCredential || null,
         visibility: toVisibility(input.visibility),
         title: `Browser recording ${input.startedAt.toISOString().slice(0, 16).replace("T", " ")} UTC`,
         titleSource: "default",
@@ -205,7 +206,7 @@ export async function claimBrowserRecordingVideo(
   input: RecordingActor & { recordingId: string },
 ): Promise<{ recording: Recording; bundle: { objectKey: string; sha256: string } } | null> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const row = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const row = await lockRecording(tx, input, input.recordingId);
     if (row.purpose !== "browser" || row.state !== "processing") return null;
     const [chunk] = await tx
       .select({
@@ -244,7 +245,7 @@ export async function completeBrowserRecordingVideo(
   },
 ): Promise<boolean> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const row = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const row = await lockRecording(tx, input, input.recordingId);
     if (row.purpose !== "browser" || row.state !== "processing") return false;
     const duration = Math.max(0, Math.round(input.video.durationMilliseconds));
     await tx
@@ -288,7 +289,7 @@ export async function failBrowserRecordingVideo(
   input: RecordingActor & { recordingId: string; errorCode: string; errorMessage: string },
 ): Promise<boolean> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const row = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const row = await lockRecording(tx, input, input.recordingId);
     if (row.purpose !== "browser" || row.state !== "processing") return false;
     await tx
       .update(schema.recordings)

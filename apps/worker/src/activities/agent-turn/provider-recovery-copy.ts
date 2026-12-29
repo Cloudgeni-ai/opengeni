@@ -4,11 +4,19 @@
  *
  * `@opengeni/react` (`lib/provider-recovery.ts`) composes the same sentences
  * from the structured event fields, so live retry status and historical
- * failures read identically in every surface. Keep the two in step.
+ * failures read identically in every surface. Keep the two in step, except for
+ * `blocked`: products that embed the chat show the recorded sentence, so it
+ * reads as an outage here and only the UI can say that OpenAI blocked it.
  */
 
 /** Closed provider condition recorded on model-provider recovery payloads. */
-export type ProviderCondition = "overloaded" | "unavailable" | "unresponsive" | "rate_limited";
+export type ProviderCondition =
+  | "overloaded"
+  | "unavailable"
+  | "unresponsive"
+  | "rate_limited"
+  /** OpenAI stopped its own answer part-way ("Request blocked."). Retried like any outage. */
+  | "blocked";
 
 /** Failure codes whose transient condition belongs to the turn's model route. */
 export const MODEL_PROVIDER_RECOVERY_CODES: ReadonlySet<string> = new Set([

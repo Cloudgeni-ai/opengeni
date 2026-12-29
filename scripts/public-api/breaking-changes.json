@@ -510,5 +510,10 @@
     ],
     "securityException": true,
     "reason": "Authorization fix (PR9396): a credential limited to selected workspaces (an organization key, a personal key or a connected agent) is now limited to them on organization routes too, and answers 403 beyond them. Changing where a shared connection sends its stored credential needs a new credential. Removing an organization's 1Password connection through the general connection route needs organization administration and secrets:write, as its own route does. Revoking a workspace API key that doesn't exist answers 404. A chat message sent with a limited credential gets no organization administration in app actions. It never turns on app-action changes, and a limited organization key can't change an external user's membership. Apart from the token endpoint, 1Password removal and 404 changes, which apply to every caller, credentials for every workspace, signed-in people and what a person confirms in their own chat are unchanged. Recorded in docs/design/api-compatibility-policy.md."
+  },
+  {
+    "ids": ["semantic:POST /v1/me/account-deletion:web-session-needs-recent-sign-in"],
+    "securityException": true,
+    "reason": "Authorization fix (PR10046): an open web session was enough to permanently delete an account. A web session older than five minutes now gets 403 forbidden with details code SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED, the rule sign-in method changes already use; signing in again and repeating the request works. App sessions (ogapp_) are unchanged, and so are servers the released apps can't be approved on. Recorded in docs/design/api-compatibility-policy.md."
   }
 ]

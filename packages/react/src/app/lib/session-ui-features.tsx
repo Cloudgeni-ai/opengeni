@@ -53,7 +53,9 @@ export type SessionUiFeatures = Readonly<{
   /**
    * After Claude refused a request, the failed-chat banner names Claude, says
    * what the person can do and shows Claude's reason under Details. Off, it
-   * says only that the model provider declined the request.
+   * says only that the model provider declined the request. The same switch
+   * says that OpenAI blocked an answer; off, the model reads as temporarily
+   * unavailable.
    */
   refusalAdvice: boolean;
   /**

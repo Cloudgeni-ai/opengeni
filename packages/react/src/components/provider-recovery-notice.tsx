@@ -10,6 +10,8 @@ export type ProviderRecoveryNoticeProps = {
   /** Replaces the secondary line; `null` hides it. */
   detail?: string | null | undefined;
   className?: string | undefined;
+  /** Say when OpenAI blocked the answer. Off by default: the text then names no such block. */
+  nameProviderBlocks?: boolean | undefined;
 };
 
 export const PROVIDER_RECOVERY_NOTICE_DETAIL = (t: OpenGeniText) =>
@@ -35,6 +37,7 @@ export function ProviderRecoveryNotice({
   recovery,
   detail,
   className,
+  nameProviderBlocks,
 }: ProviderRecoveryNoticeProps) {
   const t = useOpenGeniText();
   if (!recovery) return null;
@@ -54,7 +57,9 @@ export function ProviderRecoveryNotice({
     >
       <Clock3Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
       <div className="min-w-0" role="status" aria-live="polite">
-        <p className="font-medium text-og-fg">{providerRecoveryRetryingText(t, recovery)}</p>
+        <p className="font-medium text-og-fg">
+          {providerRecoveryRetryingText(t, recovery, { nameProviderBlocks })}
+        </p>
         {secondary ? <p className="mt-0.5 text-og-xs">{secondary}</p> : null}
       </div>
     </div>

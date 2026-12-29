@@ -3,7 +3,9 @@ import { isPasskeyOnlyAccountEmail } from "@opengeni/contracts/managed-sign-in-m
 import type { ManagedSocialProvider } from "@/components/managed-social-auth-buttons";
 import { RefreshCwIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { apiBaseUrl } from "@/api";
+import { clearAccountDeletionReturn } from "@/lib/account-deletion-api";
 import {
   browserSupportsPasskeys,
   createPasskey,
@@ -102,24 +104,34 @@ export function PersonalSecurityRoute() {
 
 function LegacySecurity() {
   const context = usePersonalSecurityContext()!;
-  const [reauthError, setReauthError] = useState<string | null>(null);
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
   return (
     <SecurityController
       mode="legacy"
       userId={context.authSession!.user.id}
       email={context.authSession!.user.email}
-      reauthError={reauthError}
       onReauthenticate={() => {
         const returnPath = securityReauthenticationPath(window.location.search);
         // Sign out through the root's established principal transition before
         // presenting login. Never replace a managed cookie behind its back.
         void context
           .handleManagedSignOut()
-          .then(() => window.location.assign(returnPath))
+          .then(() => {
+            // Signing out takes this page down. Still here, the person chose to
+            // stay signed in until their recordings are uploaded.
+            if (shown.current) clearAccountDeletionReturn();
+            else window.location.assign(returnPath);
+          })
           .catch(() =>
-            setReauthError(
-              "Couldn't finish signing out. Try again before continuing with reauthentication.",
-            ),
+            toast.error("Couldn't sign out", {
+              description: "Try again, then sign in to continue.",
+            }),
           );
       }}
     />
@@ -432,7 +444,13 @@ export function SecurityController({
     <PersonalSettingsShell
       email={shownEmail(inventory?.email ?? email)}
       afterPrivacy={
-        <AccountDeletionSection key={userId} mode={mode} emailAvailable={!passkeyOnly} />
+        <AccountDeletionSection
+          key={userId}
+          mode={mode}
+          userId={userId}
+          emailAvailable={!passkeyOnly}
+          onReauthenticate={onReauthenticate}
+        />
       }
     >
       {committed ? (

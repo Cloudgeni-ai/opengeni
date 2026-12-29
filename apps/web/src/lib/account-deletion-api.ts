@@ -5,6 +5,40 @@ import { apiBaseUrl, currentManagedActorEpoch, managedActorFetch } from "@/api";
 
 export const ACCOUNT_DELETION_RECEIPT = "opengeni:account-deletion-requested";
 
+const RETURN_KEY = "opengeni:account-deletion-return";
+
+/** Brings the person back to the deletion dialog after signing in again. A UI hint, never authority. */
+export function retainAccountDeletionReturn(userId: string): void {
+  try {
+    sessionStorage.setItem(
+      RETURN_KEY,
+      JSON.stringify({ userId, expiresAt: Date.now() + 15 * 60_000 }),
+    );
+  } catch {
+    /* Storage may be blocked. The page still opens, without the dialog. */
+  }
+}
+
+export function isAccountDeletionReturn(userId: string): boolean {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(RETURN_KEY) ?? "null") as {
+      userId?: unknown;
+      expiresAt?: unknown;
+    } | null;
+    return value?.userId === userId && Number(value.expiresAt) > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+export function clearAccountDeletionReturn(): void {
+  try {
+    sessionStorage.removeItem(RETURN_KEY);
+  } catch {
+    /* Storage may be blocked. */
+  }
+}
+
 export function createAccountDeletionApi(mode: "legacy" | "dual" | "broker") {
   const actorEpoch = currentManagedActorEpoch();
   function assertActor() {

@@ -47,6 +47,8 @@ export type WorkspaceRecordingFact = {
   purpose: string | null;
   /** Absent in bodies stored before it existed: then `data.visibility` decides. */
   sharedWithWorkspace?: boolean | undefined;
+  /** A credential limited to selected workspaces caused it; absent when none did. */
+  limitedCredential?: boolean;
 };
 
 type CatalogEntry = { description: string };
@@ -484,6 +486,7 @@ export function workspaceRecordingEvent(
       ...(fact.purpose ? { purpose: fact.purpose } : {}),
       recordedByYou: viewerSubjectId !== null && fact.data.ownerSubjectId === viewerSubjectId,
     }),
+    ...(fact.limitedCredential ? { limitedCredential: true } : {}),
   };
 }
 
@@ -747,6 +750,7 @@ export function workspaceDeliveryEvents(
           ...(typeof fact.sharedWithWorkspace === "boolean"
             ? { sharedWithWorkspace: fact.sharedWithWorkspace }
             : {}),
+          ...(fact.limitedCredential === true ? { limitedCredential: true } : {}),
         },
         viewerSubjectId,
       ),

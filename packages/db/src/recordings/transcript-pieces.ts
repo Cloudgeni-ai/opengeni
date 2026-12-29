@@ -180,7 +180,7 @@ export async function failRecordingTranscriptVersion(
       .returning();
     if (!failed) return null;
     await deletePieceResults(tx, input.workspaceId, failed.id);
-    const recording = await lockRecording(tx, input.workspaceId, failed.recordingId);
+    const recording = await lockRecording(tx, input, failed.recordingId);
     const [current] = await tx
       .select({ id: schema.recordingTranscriptVersions.id })
       .from(schema.recordingTranscriptVersions)

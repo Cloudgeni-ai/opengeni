@@ -1,3 +1,4 @@
+import type { CodexTerminalDiagnostics } from "../request-context";
 import { CODEX_TRANSPORT_ERROR_HEADER } from "./transport-headers";
 import { CODEX_USAGE_LIMIT_ERROR_TYPE, codexUsageLimitResetSeconds } from "./usage-limit";
 
@@ -163,6 +164,8 @@ export class CodexStreamingTerminalError extends Error {
   readonly responseStatus?: string;
   readonly headers: Headers;
   readonly error: Record<string, unknown>;
+  /** For the request's diagnostic event. Not enumerable, so no log copies it. */
+  declare readonly providerDiagnostics?: CodexTerminalDiagnostics;
 
   constructor(projection: CodexSseFailureProjection) {
     super(projection.error.message);

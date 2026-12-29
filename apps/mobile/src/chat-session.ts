@@ -32,6 +32,7 @@ export function useChatSession(input: {
     offerQueue: true,
     offlineSendQueue: true,
     confirmStopBeyondReply: true,
+    nameProviderBlocks: true,
     readThrough: input.readThrough,
   });
 }

@@ -98,11 +98,33 @@ export type CodexModelRequestEvent = {
     errorName?: string;
     errorCode?: string;
     abortReasonName?: string;
+    /** What the provider's failure event inside the stream said. */
+    provider?: CodexTerminalDiagnostics;
   };
   /** Only true for a successful response with substantive assistant/tool output. */
   meaningfulOutput?: boolean;
   /** How the request was carried; reported once its response headers arrive. */
   transport?: CodexRequestTransport;
+};
+
+/** One of the provider's content filters that stopped a response. Names only. */
+export type CodexModerationBlock = {
+  /** The part it stopped, for example `prompt` or `tool_call`. */
+  part: string;
+  filter: string;
+  categories?: string[];
+};
+
+/** Content-free facts of a failure event; its message is never copied here. */
+export type CodexTerminalDiagnostics = {
+  eventType?: string;
+  errorType?: string;
+  /** Present only when the provider sent a code of its own. */
+  errorCode?: string;
+  errorParam?: string;
+  responseId?: string;
+  /** Absent when the stream carried no filter results; empty when none blocked. */
+  moderationBlocks?: CodexModerationBlock[];
 };
 
 export type CodexRequestOpaqueArtifacts = {

@@ -73,6 +73,7 @@ export async function createCallRecording(
         accountId: input.accountId,
         workspaceId: input.workspaceId,
         ownerSubjectId: input.subjectId,
+        limitedCredential: input.limitedCredential || null,
         purpose: "call",
         visibility: toVisibility("private"),
         title: CALL_RECORDING_TITLE,
