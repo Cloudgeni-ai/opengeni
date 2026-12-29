@@ -117,12 +117,12 @@ const labels = () =>
   [...document.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
 
 let calls!: ReturnType<typeof useNativeAgentCall>;
-async function startCall() {
+async function startCall({ hidesPill = true } = {}) {
   function Child() {
     calls = useNativeAgentCall();
     // As a chat does: its own call button returns to the call, not the pill.
     const { hidePillFor } = calls;
-    const onCall = calls.sessionId === "s";
+    const onCall = hidesPill && calls.sessionId === "s";
     useEffect(() => (onCall ? hidePillFor("s") : undefined), [hidePillFor, onCall]);
     return null;
   }
@@ -235,23 +235,20 @@ describe("a voice muted because the person asked it to be quiet", () => {
     await rendered.unmount();
   });
 
-  test("is explained beside the chat too, also where the chat hides the pill", async () => {
-    const rendered = await startCall();
-    await act(async () => setVoice(live));
-    await press("Back to chat");
-    let release!: () => void;
-    await act(async () => {
-      release = calls.hidePillFor("s");
+  for (const hidesPill of [true, false])
+    test(`is explained beside a chat that ${hidesPill ? "hides" : "shows"} the pill`, async () => {
+      const rendered = await startCall({ hidesPill });
+      await act(async () => setVoice(live));
+      await press("Back to chat");
+      const pill = text();
+      if (hidesPill) expect(pill).toBe("");
+      else expect(pill).toContain("Test session");
+      announced.length = 0;
+      await act(async () => setVoice({ ...live, voiceQuiet: true }));
+      expect(text()).toContain(line);
+      expect(announced).toEqual([line]);
+      await press("Turn on");
+      expect(text()).toBe(pill);
+      await rendered.unmount();
     });
-    expect(text()).not.toContain("Test session");
-    announced.length = 0;
-    await act(async () => setVoice({ ...live, voiceQuiet: true }));
-    expect(text()).toContain(line);
-    expect(announced).toEqual([line]);
-    await press("Turn on");
-    expect(text()).not.toContain(line);
-    await act(async () => release());
-    expect(text()).toContain("Test session");
-    await rendered.unmount();
-  });
 });
