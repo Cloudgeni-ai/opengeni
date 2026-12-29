@@ -277,3 +277,80 @@ async fn only_transfer_ids_and_plain_requests_are_accepted() {
         ..Default::default()
     }));
 }
+
+/// Storage that takes one upload and answers once it is told to.
+fn receiving_storage() -> (String, mpsc::Sender<()>, mpsc::Receiver<Vec<u8>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/?signature=one", listener.local_addr().unwrap());
+    let (answer, answered) = mpsc::channel();
+    let (body, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap() > 2 {
+            line.clear();
+        }
+        let mut content = vec![0; BODY.len()];
+        std::io::Read::read_exact(&mut reader, &mut content).unwrap();
+        body.send(content).unwrap();
+        if answered.recv().is_ok() {
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+        }
+    });
+    (url, answer, received)
+}
+
+fn send(upload: Option<v1::FileUpload>) -> Op {
+    Op::OpStart(v1::OpStart {
+        op: Some(v1::op_start::Op::FileSend(v1::FileSend {
+            path: "file".into(),
+            upload,
+            ..Default::default()
+        })),
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn a_file_is_read_and_then_sent_once_however_often_the_start_is_repeated() {
+    let rig = Rig::new();
+    std::fs::write(rig.dir.path().join("file"), BODY).unwrap();
+    rig.call_as("xfer-read", send(None));
+    let read = loop {
+        let query = Op::OpQuery(v1::OpQuery {
+            op_id: "xfer-read".into(),
+        });
+        let status = status(rig.call_as("xfer-read", query));
+        if complete(&status) {
+            break status.exit.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(read.totals["content"], BODY.len() as u64);
+
+    let (url, answer, received) = receiving_storage();
+    let upload = |url: &str| {
+        send(Some(v1::FileUpload {
+            size: Some(read.totals["content"]),
+            sha256: read.digests["sha256"].clone(),
+            parts: vec![v1::FileUploadPart {
+                url: url.into(),
+                size: BODY.len() as u64,
+                ..Default::default()
+            }],
+        }))
+    };
+    rig.call(upload(&url));
+    assert_eq!(received.recv().unwrap(), BODY);
+    // Signed again after a lost answer: the first upload goes on.
+    assert!(!complete(&status(
+        rig.call(upload("http://127.0.0.1:1/?signature=two"))
+    )));
+    answer.send(()).unwrap();
+    let sent = rig.until(complete).await.exit.unwrap();
+    assert_eq!(sent.failure_code, "");
+    assert_eq!(sent.digests, read.digests);
+    assert_eq!(sent.totals, read.totals);
+    assert!(complete(&status(rig.call(upload("http://127.0.0.1:1/")))));
+}

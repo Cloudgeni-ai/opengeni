@@ -238,6 +238,8 @@ message Capabilities {
   // The runner serves OpStart.file_fetch with OpQuery and OpCancel. Independent
   // of op_stream. Absent/false runners MUST NOT receive it.
   bool file_fetch = 23;
+  // The runner serves OpStart.file_send, in the same way as file_fetch.
+  bool file_send = 24;
 }
 
 // The three macOS Privacy & Security grants desktop capture and input need.
@@ -1270,6 +1272,44 @@ enum FileFetchOutcome {
   FILE_FETCH_OUTCOME_ALREADY_PRESENT = 3;
 }
 
+// Upload one file from this machine to signed addresses. Requires
+// Capabilities.file_send. Started, followed and cancelled like FileFetch.
+//
+// It takes two operations. The first, without `upload`, reads the file and
+// answers its size (totals["content"]) and SHA-256 (digests["sha256"]), which
+// signing the addresses needs. The second, with `upload`, hashes the bytes it
+// sends and fails if they are not the same content. It holds back the last
+// bytes until that is known, so storage never gets all of a changed file.
+message FileSend {
+  // The file, resolved like FsReadRequest.path. Symlinks are followed.
+  string path = 1;
+  // When set, the file must be inside this existing directory once symlinks are
+  // resolved.
+  string within = 2;
+  // Run as this local user (see ExecRequest.run_as).
+  string run_as = 3;
+  FileUpload upload = 4;
+}
+
+message FileUpload {
+  // What the first operation answered. Required presence, including zero.
+  optional uint64 size = 1;
+  // Lowercase SHA-256 hex digest.
+  string sha256 = 2;
+  // One PUT per part, in order. Together they cover the file. An empty file has
+  // one empty part.
+  repeated FileUploadPart parts = 3;
+}
+
+message FileUploadPart {
+  // The signed http(s) address. A secret, like FileFetch.url. A repeated start
+  // may carry a freshly signed one.
+  string url = 1;
+  // Headers the signature requires.
+  map<string, string> headers = 2;
+  uint64 size = 3;
+}
+
 // Transactional upload begin. Requires transactional_fs_write, not op_stream.
 // The op_id must use the fsw- namespace; bytes arrive as sequential WriteChunk
 // requests. This path emits no OpFrames and supports no OpAttach/OpAck.
@@ -1305,6 +1345,7 @@ message OpStart {
     FsReadRequest fs_read = 2;
     FsWriteBegin fs_write = 3;
     FileFetch file_fetch = 4;
+    FileSend file_send = 5;
   }
   // Initial send credit in bytes (0 => the runner default, ~4 MiB).
   uint64 window_bytes = 10;
