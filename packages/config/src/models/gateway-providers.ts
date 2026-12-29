@@ -3,6 +3,7 @@ import { VERCEL_AI_GATEWAY_BASE_URL } from "./connection-roles";
 import {
   configuredGatewayCatalogModels,
   configuredOpenRouterCatalogModels,
+  managedOpenRouterCatalogModels,
   configuredOpperCatalogModels,
   reviewedOpperModelPricing,
   workspaceOpenRouterProductId,
@@ -171,7 +172,11 @@ export function openRouterRegistryProvider(
   const workspace = input.kind === "openrouter-workspace";
   const organization = input.kind === "openrouter-organization";
   const scoped = workspace || organization;
-  const curated = organization ? [] : configuredOpenRouterCatalogModels(settings);
+  const curated = organization
+    ? []
+    : workspace
+      ? configuredOpenRouterCatalogModels(settings)
+      : managedOpenRouterCatalogModels(settings);
   const upstreamIds = new Set(curated.map((model) => model.upstreamModelId));
   const productIds = new Set(
     parseModelProvidersJson(settings.modelProvidersJson)

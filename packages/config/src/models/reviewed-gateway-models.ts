@@ -29,13 +29,18 @@ export const OPENGENI_GATEWAY_MODELS = {
   },
 } as const;
 
+/**
+ * Curated models of a workspace's own OpenRouter connection. The deployment's
+ * OpenRouter key serves only the operator's own list
+ * (`managedOpenRouterCatalogModels`).
+ */
 export const OPENGENI_OPENROUTER_MODELS: readonly OpenRouterCatalogModel[] = [
   OpenRouterCatalogModel.parse({
     upstreamModelId: "nvidia/nemotron-3-ultra-550b-a55b:free",
     label: "Nemotron 3 Ultra",
     shortLabel: "Nemotron 3 Ultra",
-    // OpenRouter retired the free Nemotron 3 Super (it answers 404), so chats
-    // and defaults that still name it run on its successor.
+    // OpenRouter retired the free Nemotron 3 Super (it answers 404), so
+    // settings and workspace connections that name it use its successor.
     aliases: ["openrouter/nvidia/nemotron-3-super-120b-a12b:free"],
     capabilities: {
       reasoning: {

@@ -332,7 +332,8 @@ export type KnowledgeSourceSyncRunSummary = z.infer<typeof KnowledgeSourceSyncRu
  * `rig_version_unavailable`, `scheduled_model_unavailable`,
  * `scheduled_target_chat_unavailable` (the chat it runs in, or that chat's
  * sandbox environment, isn't available to the automation's owner)
- * (terminal) and
+ * (terminal; `scheduled_model_unavailable` is transient when the task names no
+ * model and no model provider is ready) and
  * `insufficient_credits`, `allowance_exhausted`, `monthly_model_cost_limit`, `monthly_agent_run_limit`,
  * `session_usage_limit` (an existing-session task reached its per-task usage
  * limit; admitted again once a person raises or clears it)

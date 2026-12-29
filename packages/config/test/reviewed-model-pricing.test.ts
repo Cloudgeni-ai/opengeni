@@ -19,6 +19,7 @@ import {
   withXaiSubscriptionCatalogProvider,
   withAntigravitySubscriptionCatalogProvider,
   type ModelPricingScheduleV1,
+  OPENGENI_OPENROUTER_MODELS,
 } from "../src";
 
 // Manually reviewed primary-source rows, not a runtime/generated pricing feed.
@@ -370,6 +371,7 @@ describe("reviewed supported-model list prices", () => {
     const prices = configuredModelListPricingSchedules({
       ...catalogSettings(),
       openrouterApiKey: "openrouter_mock_only",
+      resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
     });
     for (const prefix of ["openrouter/", "workspace-openrouter/", "organization-openrouter/"]) {
       expect(

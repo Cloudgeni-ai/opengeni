@@ -421,6 +421,17 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         task.agentConfig.model || targetSessionExecutionBase
           ? null
           : await resolveScheduledTaskDefaultModel(db, settings, task);
+      // No model provider is ready, so no model can run. Refuse as a new chat
+      // does instead of starting a run that fails inside the provider client.
+      // The task names no model, so nothing about it needs a change: later
+      // occurrences run once a provider has its key or sign-in again.
+      if (resolvedDefault?.missingCredential) {
+        return await refuseAdmission(
+          "scheduled_model_unavailable",
+          true,
+          `model is not selectable: ${resolvedDefault.model}`,
+        );
+      }
       const model = task.agentConfig.model ?? resolvedDefault?.model ?? settings.openaiModel;
       const reasoningEffort =
         (task.agentConfig.reasoningEffort
@@ -699,9 +710,12 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         // (or its target session) names an available model: record that as a
         // visible terminal run instead of exhausting activity retries.
         if (!(error instanceof TurnExecutionPolicyModelUnavailableError)) throw error;
+        // The deployment default is used only when nothing else can run. When it
+        // is the removed model, the task named nothing wrong: later occurrences
+        // run once the deployment has a usable model.
         return await refuseAdmission(
           "scheduled_model_unavailable",
-          false,
+          resolvedDefault?.source === "deployment",
           `${error.message}: ${acceptedModel}`,
         );
       }

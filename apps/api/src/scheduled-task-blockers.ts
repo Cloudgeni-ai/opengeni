@@ -80,6 +80,7 @@ const NON_RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
 };
 
 const RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
+  scheduled_model_unavailable: "no model provider is ready to use",
   machine_enrollment_inactive: "the machine it runs on is disconnected",
   insufficient_credits: "the workspace is out of credits",
   allowance_exhausted: "the usage allowance is used up",
@@ -293,7 +294,9 @@ export function scheduledRunHardBlocker(
       text: `A connected account it needs can no longer be used. Reconnect that account or refresh the schedule's access, ${RESUME}`,
     };
   }
-  if (run.admissionRefusal && !run.admissionRefusal.retryable) {
+  // A later run is admitted once the condition clears, whatever the reason.
+  if (run.admissionRefusal?.retryable) return null;
+  if (run.admissionRefusal) {
     const reason = run.admissionRefusal.reason;
     // The worker tells the owner as it records this one. The chat can be shared
     // again, so the automation keeps running.

@@ -4,6 +4,7 @@ import { configuredModels } from "../models/configured-models";
 import { configuredProviders } from "../models/configured-providers";
 import type { Settings } from "../settings/schema";
 import { derivedFromSettings } from "../settings-derived";
+import { azureGlobalStandardSchedule } from "./azure-global-pricing";
 import {
   type AzureCatalogueBasis,
   azureDeploymentPriceBps,
@@ -53,7 +54,10 @@ export function withAzureDeploymentPricing(
       basis.azureDeployment ? connectedAzureDeploymentType(basis.azureDeployment) : model.residency,
     );
     if (bps === null) delete served[model.id];
-    else served[model.id] = scaledModelPricingSchedule(schedule, bps);
+    else {
+      const globalStandard = azureGlobalStandardSchedule(basis.modelId, schedule);
+      served[model.id] = scaledModelPricingSchedule(globalStandard, bps);
+    }
   }
   return served;
 }

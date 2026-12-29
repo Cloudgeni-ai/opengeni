@@ -32,6 +32,7 @@ import { normalizeModelPricingSchedule } from "../models/registry-normalization"
 import { OPENGENI_GATEWAY_MODELS } from "../models/reviewed-gateway-models";
 import type { Settings } from "../settings/schema";
 import { derivedFromSettings } from "../settings-derived";
+import { azureGlobalStandardSchedule } from "./azure-global-pricing";
 import {
   azureDeploymentPriceBps,
   connectedAzureDeploymentType,
@@ -181,7 +182,10 @@ function withOrganizationDeploymentModelListPrices(
       price.modelId,
       price.azureDeployment ? connectedAzureDeploymentType(price.azureDeployment) : model.residency,
     );
-    if (bps !== null) result[model.id] = scaledModelPricingSchedule(base, bps);
+    if (bps !== null) {
+      const globalStandard = azureGlobalStandardSchedule(price.modelId, base);
+      result[model.id] = scaledModelPricingSchedule(globalStandard, bps);
+    }
   }
   return result;
 }

@@ -45,6 +45,8 @@ dropped occurrence. The run carries `admissionRefusal`
 | `rig_version_unavailable` | no | `failed` | The Sandbox Environment has no active version. |
 | `scheduled_target_chat_unavailable` | no | `failed` | The schedule's owner can't use the chat it runs in: it is another person's Only me chat, or its Sandbox Environment is gone or out of the owner's reach. The receipt doesn't say which, and names nothing about the chat (migration `2310_scheduled_target_chat_unavailable_refusal.sql`, rolling). |
 | `machine_enrollment_inactive` | yes | `skipped` | The machine's enrollment is not active right now. |
+| `scheduled_model_unavailable` | no | `failed` | The model the task or its chat names is not available. |
+| `scheduled_model_unavailable` | yes | `skipped` | The task names no model and no model provider is ready to use. |
 | `insufficient_credits`, `monthly_model_cost_limit`, `monthly_agent_run_limit` | yes | `skipped` | Billing admission refused this occurrence. |
 
 A terminal refusal repeats for every occurrence until the task or the resource
@@ -77,7 +79,8 @@ runs from before the last edit or resume do not count):
   account that can no longer be used (`admissionDiagnostic`), any non-retryable refusal above, a paused chat
   (`scheduled_session_paused`), a chat that ended or no longer exists
   (`session_cancelled` outside new-chat-per-run mode,
-  `scheduled_target_session_unavailable`), an unavailable model, an agent
+  `scheduled_target_session_unavailable`), an unavailable model that the task
+  or its chat names, an agent
   that was deleted or became Only me where the run isn't its owner's Only me
   chat (`scheduled_agent_unavailable`, on a fresh start or a recovered run),
   and an owner
