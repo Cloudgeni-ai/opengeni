@@ -980,6 +980,17 @@ describe("recordings", () => {
       };
     }
 
+    /** Each event a source would read now, and whether it has the limit. */
+    async function feed(actor: { workspaceId: string; subjectId: string }) {
+      const read = await listWorkspaceRecordingEventsForSource(client!.db, {
+        ...actor,
+        sourceId: crypto.randomUUID(),
+        position: { since: new Date(0), afterXact: "0", legacySince: null },
+        limit: 100,
+      });
+      return Object.fromEntries(read.events.map((event) => [event.type, event.limitedCredential]));
+    }
+
     test("its events carry the mark, also those the worker writes and a later person's", async () => {
       if (!client || !shared) return;
       const db = client.db;
@@ -1030,20 +1041,8 @@ describe("recordings", () => {
           body,
           expectedRevision,
         });
-      /** Each event a source would read now, and whether it has the limit. */
-      const feed = async () => {
-        const read = await listWorkspaceRecordingEventsForSource(db, {
-          ...actor,
-          sourceId: crypto.randomUUID(),
-          position: { since: new Date(0), afterXact: "0", legacySince: null },
-          limit: 100,
-        });
-        return Object.fromEntries(
-          read.events.map((event) => [event.type, event.limitedCredential]),
-        );
-      };
       const first = await save("First", 0, false);
-      expect((await feed())["recording.finished"]).toBe(false);
+      expect((await feed(actor))["recording.finished"]).toBe(false);
       const before = await marks(recordingId);
       expect(before.recording).toBeNull();
       expect(Object.values(before.events).every((mark) => mark === null)).toBe(true);
@@ -1059,7 +1058,7 @@ describe("recordings", () => {
       expect(after.recording).toBe(true);
       expect(after.events["recording.finished"]).toBeNull();
       // Not read yet, it is delivered with what the recording holds now, so with its limit.
-      expect((await feed())["recording.finished"]).toBe(true);
+      expect((await feed(actor))["recording.finished"]).toBe(true);
     });
 
     test("deleting one, or its audio, marks it", async () => {
@@ -1076,6 +1075,9 @@ describe("recordings", () => {
         "recording.finished": null,
         "recording.deleted": true,
       });
+      // With the recording gone, its event still has the limit.
+      await purgeDeletingRecording(db, { ...kept.actor, recordingId: kept.recordingId });
+      expect((await feed(kept.actor))["recording.deleted"]).toBe(true);
       const cleared = await finalizedRecording(scope, "private");
       const { recordingId, versionId, actor } = cleared;
       const version = { ...actor, versionId, processingOwner: crypto.randomUUID() };
