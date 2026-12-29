@@ -25,6 +25,8 @@ workspace's fence.
 
 **Declare an owner-only policy `TO` the owner.** A permissive policy that starts with `CURRENT_USER = <owner> AND` admits nobody else, but declared for `PUBLIC` it is copied into every stored plan of the application role that touches the table, in every connection. `sessions` policies cost most: the visibility probe copies them into the plans of about 90 child tables. Keep the owner condition in the expression as well. One such policy of `sessions` (`session_ownership_capability_write`) stays declared for everyone on purpose: with only the tenant policy left, the account and workspace become index conditions in every read of the table, and PostgreSQL then picks plans that read a whole workspace. `packages/db/test/sessions-owner-policies-postgres.test.ts` guards `sessions`.
 
+A migration that replaces `opengeni_private.maintain_insights_usage_charge_rollups_v1` ends with `SELECT opengeni_insights_internal.install_spend_fold_pause_guard();`. Without it, workers ignore the Spend emergency stop (see `docs/migrations-expand-contract.md`).
+
 A migration that adds runtime tables records how many fall into each privilege class in its own `packages/db/test/runtime-posture-migrations/<slug>.ts` entry (the migration's file name without ordinal and `.sql`), never by appending to the counts in `runtime-posture.test.ts`, so parallel migration PRs do not conflict there.
 
 ## Ordinals

@@ -535,14 +535,14 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "summarize_automation_inventory_v1()": ["scheduled_tasks", "scheduled_task_event_settings"],
   // It also reads credit_ledger_entries, model_call_facts, sessions and
   // insights_usage_hourly_rollups; its own private tables, created with it in
-  // 1972 and 1977, pin its owner.
+  // 1972 and 1977, pin its owner. 2318 adds insights_usage_fold_control: naming
+  // it here would refuse to start on a database that does not have it yet.
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)": [
     "opengeni_private.insights_usage_charge_pending",
     "opengeni_private.insights_usage_charge_call_changes",
     "opengeni_private.insights_usage_charge_rollups",
     "opengeni_private.insights_usage_charge_rollup_scopes",
     "opengeni_private.insights_usage_charge_fold_cursor",
-    "opengeni_private.insights_usage_fold_control",
     "opengeni_private.insights_usage_call_deltas",
     "opengeni_private.insights_usage_attr_changes",
     "opengeni_private.insights_usage_day_rollups",

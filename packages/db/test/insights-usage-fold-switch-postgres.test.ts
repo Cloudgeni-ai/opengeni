@@ -34,8 +34,13 @@ const set = async (state: "paused" | "active", why = "test", sql: postgres.Sql =
 const status = async () =>
   (
     await owner<
-      { state: string; needs_attention: string | null; largest_workspace_calls: string }[]
-    >`select state, needs_attention, largest_workspace_calls
+      {
+        state: string;
+        needs_attention: string | null;
+        largest_workspace_calls: string;
+        failing_scopes: string;
+      }[]
+    >`select state, needs_attention, largest_workspace_calls, failing_scopes
       from opengeni_insights_internal.spend_fold_status()`
   )[0]!;
 
@@ -80,12 +85,18 @@ afterEach(async () => {
   await set("active");
 });
 
-test("the migrations end with the switch active, guarded, settled and owner-only", async () => {
+test("the migrations end with the switch active, guarded and owner-only", async () => {
   // A later migration that replaces the fold must install the guard again.
   expect(await install()).toBe("already installed");
   const [control] = await shared.admin`
     select active, unsettled_since from opengeni_private.insights_usage_fold_control`;
-  expect(control).toEqual({ active: true, unsettled_since: null });
+  // An app that connects as the owner could fold before 2318 granted anything,
+  // so the first change still has to wait for older transactions.
+  expect(control).toEqual({ active: true, unsettled_since: expect.any(Date) });
+  expect(await set("active")).toBe("was already active");
+  const [settled] = await shared.admin`
+    select unsettled_since from opengeni_private.insights_usage_fold_control`;
+  expect(settled).toEqual({ unsettled_since: null });
   const access = await shared.admin`
     select 'table' as object from (values ('opengeni_app'), ('public')) r(name)
       where has_table_privilege(r.name, 'opengeni_private.insights_usage_fold_control',
@@ -245,4 +256,77 @@ test("while paused, one workspace can go back to raw reads, exactly and until ba
   await set("active");
   await expectRollupsExact(grant.accountId, [grant.workspaceId]);
   expect(await ready()).toBe(true);
+}, 120_000);
+
+test("a pause is not confirmed when someone else resumed during its wait", async () => {
+  await owner.unsafe(withoutGuard(await definition()));
+  const older = postgres(shared.appUrl, { max: 1, connection: { search_path: shared.schema } });
+  try {
+    let paused: Promise<string> | undefined;
+    let resumed: Promise<string> | undefined;
+    await older.begin(async (tx) => {
+      await tx`select 1`;
+      expect(await install()).toBe("installed");
+      paused = set("paused");
+      paused.catch(() => {});
+      await until(async () => (await status()).state.startsWith("paused, NOT CONFIRMED"));
+      resumed = set("active");
+      resumed.catch(() => {});
+      await until(async () => (await status()).state.startsWith("active"));
+    });
+    await expect(paused!).rejects.toThrow("NOT CONFIRMED: paused was set, but someone else");
+    expect(await resumed!).toBe("active");
+  } finally {
+    await older.end();
+  }
+}, 120_000);
+
+test("a transaction that read the switch before a pause folds nothing after it", async () => {
+  const grant = await workspace();
+  await usage(grant, await chat(grant), 2);
+  const waiting = await queued(grant.accountId);
+  expect(waiting).toBeGreaterThan(0);
+  const older = postgres(shared.appUrl, { max: 1, connection: { search_path: shared.schema } });
+  try {
+    for (const isolation of ["repeatable read", "serializable"]) {
+      await set("active");
+      await older.begin(`isolation level ${isolation}`, async (tx) => {
+        await tx`select count(*) from pg_class`; // takes the snapshot
+        expect(await set("paused")).toBe("paused");
+        const [row] = await tx`
+          select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false) as units`;
+        expect(row!.units).toBe(0);
+      });
+      expect(await queued(grant.accountId)).toBe(waiting);
+      // Nor does the refused call count as a failure that slows later folds.
+      expect((await status()).failing_scopes).toBe("0");
+    }
+  } finally {
+    await older.end();
+  }
+}, 120_000);
+
+test("a resume waits for a change to raw reads", async () => {
+  const grant = await workspace();
+  await usage(grant, await chat(grant), 2);
+  await expectRollupsExact(grant.accountId, [grant.workspaceId]);
+  await set("paused");
+  let resumed: Promise<string> | undefined;
+  let settled = false;
+  await owner.begin(async (tx) => {
+    await tx`
+      select opengeni_insights_internal.read_spend_raw_while_paused(${grant.accountId}, ${grant.workspaceId})`;
+    resumed = set("active").finally(() => (settled = true));
+    resumed.catch(() => {});
+    await until(
+      async () =>
+        (
+          await shared.admin`select 1 from pg_locks where not granted
+            and relation = 'opengeni_private.insights_usage_fold_control'::regclass`
+        ).length > 0 || settled,
+    );
+    expect(settled).toBe(false);
+  });
+  expect(await resumed!).toBe("active");
+  await expectRollupsExact(grant.accountId, [grant.workspaceId]);
 }, 120_000);

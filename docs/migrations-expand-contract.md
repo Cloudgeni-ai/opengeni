@@ -469,7 +469,8 @@ hour is indivisible and can exceed the statement timeout.
 
 Existing control workers can start as soon as the grant commits. Every five
 seconds the `insights-usage-charge-fold` job checks for access and alternates
-folds (a 5,000-row target, not a combined cap across queues) with backfill
+folds (a 5,000-row target per queue, not a combined cap; 20,000 for a workspace
+with more than 20,000 queued charge or call-change rows) with backfill
 steps. The three-second budget is checked between pairs, not a deadline:
 each statement has a 60-second timeout. Overlapping ticks on one worker
 skip. A successful tick can hide a timeout caught inside a scope. Check
@@ -503,6 +504,10 @@ CALL opengeni_insights_internal.set_spend_fold('active', 'why');
   the switch was set, but an older transaction may still fold or someone else
   changed it. After either, a lost connection or a database failover, check
   the status before you repeat the CALL.
+- The first CALL after 2318, or after a repaired guard, also waits up to 90
+  seconds for transactions that were already open, because they may still run
+  the older fold. Run the `active` CALL once after the upgrade so that a real
+  emergency does not have to wait for them.
 - `needs_attention` in the status says when to act: paused for more than an
   hour, a missing or changed guard, or more than 45,000 queued calls in one
   workspace, about where its current-hour Spend reads reach their time limit.
@@ -519,17 +524,28 @@ CALL opengeni_insights_internal.set_spend_fold('active', 'why');
   `insights_usage_charge_pending`, `insights_usage_charge_call_changes`,
   `insights_usage_call_deltas` and `insights_usage_attr_changes` in
   `opengeni_private`.
+- After a restore or a major PostgreSQL upgrade, also run `ANALYZE` on
+  `credit_ledger_entries` and `model_call_facts`. Without their statistics even
+  a small batch can take close to the 60-second limit.
 - If the status says `NOT PROTECTED`, run
   `SELECT opengeni_insights_internal.install_spend_fold_pause_guard()`. It
   repairs the guard and leaves the switch as it is. If it reports code it does
-  not recognize, find out who added it. A later migration that replaces the
-  fold must call this function before it ends.
+  not recognize, find out who added it. If the fold itself was damaged, copy
+  it with `pg_get_functiondef` from another database on the same release: an
+  older release's fold also accepts the guard but folds long queues slower.
+  A later migration that replaces the fold must call this function before it
+  ends.
+- The status cannot see a worker that is not allowed to fold. If it stays at
+  `active, work queued` and the queue does not shrink, check that the
+  application role has EXECUTE on the fold and does not default to
+  `repeatable read` or `serializable`: the fold only runs in `read committed`.
 - A host whose app connects as the owner can change the switch itself.
 
 If the guard itself cannot be trusted, revoke only EXECUTE on
 `opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)`
 from each configured application role, verify that access is gone and restart
-older workers that cached it. FORCE provisioning grants it again. The previous
+older workers that cached it. This release's FORCE provisioning grants it
+again; the previous release's revokes it. The previous
 release stays ready without the grant; this one reports degraded readiness and
 fails strict posture. Scoped hosts must check access directly, because scoped
 provisioning skips the application role. To resume, grant EXECUTE on that

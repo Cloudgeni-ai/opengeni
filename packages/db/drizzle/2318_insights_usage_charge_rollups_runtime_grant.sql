@@ -113,8 +113,8 @@ END $batch$;
 
 -- Emergency stop for the fold. An owner-only row that the fold itself reads
 -- before doing anything, so every worker version obeys it, also after a
--- restart. Installed before the grant below: no application role can ever run
--- a fold that ignores it. Pausing loses nothing; the queues keep every change.
+-- restart. Installed before the grant below, so that grant never exposes a fold
+-- that ignores it. Pausing loses nothing; the queues keep every change.
 CREATE TABLE IF NOT EXISTS opengeni_private.insights_usage_fold_control (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   active boolean NOT NULL,
@@ -256,8 +256,6 @@ DECLARE
   body text := pg_catalog.replace(pg_catalog.pg_get_functiondef(fn), E'\r\n', E'\n');
   parts text[];
   foreign_code text;
-  application_roles text := pg_catalog.current_setting('opengeni.migration_application_roles', true);
-  never_granted boolean := false;
   guard constant text := $guard$
       -- spend-fold-pause-guard v1: must stay the first step, in both modes.
       -- Only read committed reads the row below with a snapshot newer than the lock.
@@ -282,7 +280,7 @@ BEGIN
     OR pg_catalog.strpos(parts[1] || parts[3], 'insights_usage_fold_control') > 0
     OR pg_catalog.strpos(parts[1] || parts[3], 'spend-fold-pause-guard') > 0 THEN
     RAISE EXCEPTION 'NOT INSTALLED: unexpected Spend fold body'
-      USING HINT = 'In one transaction, restore this release''s original function definition, then run this function again.';
+      USING HINT = 'In one transaction, copy the function with pg_get_functiondef from another database on this same release, then run this function again.';
   END IF;
   -- Replace only the guard's own lines, each at most once, ignoring comments.
   SELECT pg_catalog.btrim(pg_catalog.regexp_replace(l.line, '--.*$', '')) AS code INTO foreign_code
@@ -294,24 +292,15 @@ BEGIN
   LIMIT 1;
   IF FOUND THEN
     RAISE EXCEPTION 'NOT INSTALLED: code that is not part of the guard stands before the first original statement: %', foreign_code
-      USING HINT = 'Nothing changed. Find out who added it. To drop it, use the manual repair: in one transaction, restore this release''s original function definition, then run this function again.';
+      USING HINT = 'Nothing changed. Find out who added it. To drop it, use the manual repair: in one transaction, copy the function with pg_get_functiondef from another database on this same release, then run this function again.';
   END IF;
   EXECUTE parts[1] || guard || parts[3];
   IF NOT opengeni_insights_internal.spend_fold_pause_guard_installed() THEN
     RAISE EXCEPTION 'NOT INSTALLED: the guard check still fails';
   END IF;
-  -- A session holding the older body also holds its older privileges, since
-  -- both are one catalog row. If the migration sees that no application role
-  -- could run it, no open transaction can still fold without the guard.
-  IF coalesce(application_roles, '') <> '' THEN
-    SELECT p.proacl IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(p.proacl) x WHERE x.grantee <> p.proowner)
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements_text(application_roles::jsonb) c(name)
-          JOIN pg_catalog.pg_roles r ON r.rolname::text = c.name WHERE pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE'))
-      INTO never_granted FROM pg_catalog.pg_proc p WHERE p.oid = fn;
-  END IF;
-  UPDATE opengeni_private.insights_usage_fold_control
-    SET unsettled_since = CASE WHEN never_granted THEN NULL ELSE pg_catalog.clock_timestamp() END;
+  -- An open transaction may still run the older body. An owner or superuser
+  -- needs no grant for that, so the grants cannot rule it out.
+  UPDATE opengeni_private.insights_usage_fold_control SET unsettled_since = pg_catalog.clock_timestamp();
   RETURN 'installed';
 END $install$;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.install_spend_fold_pause_guard() FROM PUBLIC;

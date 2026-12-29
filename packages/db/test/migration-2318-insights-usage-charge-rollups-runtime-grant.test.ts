@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import postgres from "postgres";
 import { acquireOwnerMigratedTestDatabase, recordTestRoleOwner } from "@opengeni/testing/shared-pg";
+import { createDb } from "../src/database";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
+import { assertRuntimeDatabaseReadiness } from "../src/runtime-posture";
 
 const signature = "opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)";
 const helper = "opengeni_insights_internal.insights_usage_charge_backfill_step(uuid,uuid,integer)";
@@ -35,6 +37,22 @@ test("2318 activates the fold only for configured roles, atomically and after mi
     await migrate(owned.ownerUrl, undefined, { migrationsDirectory: dir });
     await provision();
     expect(await granted("opengeni_app")).toBe(false);
+    // This release starts on a database without 2318 and waits for the grant.
+    const appUrl = new URL(owned.adminUrl);
+    appUrl.username = "opengeni_app";
+    appUrl.password = owned.appPassword;
+    const app = createDb(appUrl.toString());
+    try {
+      const { degraded } = await assertRuntimeDatabaseReadiness(app.db, {
+        rlsStrategy: "force",
+        targetSchema: "public",
+      });
+      expect(degraded).toContain(
+        "runtime role lacks EXECUTE on private routine maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      );
+    } finally {
+      await app.close();
+    }
     const definition = async (routine = helper) =>
       (await owner`select pg_get_functiondef(${routine}::regprocedure) as body`)[0]!.body;
     const before = await definition();
@@ -71,6 +89,11 @@ test("2318 activates the fold only for configured roles, atomically and after mi
     });
     expect(await granted("opengeni_app")).toBe(false);
     expect(await Promise.all(roles.map(granted))).toEqual([true, true, false]);
+    // An owner needs no grant to have been folding, so the first pause must wait.
+    expect(
+      (await owner`select unsettled_since from opengeni_private.insights_usage_fold_control`)[0]!
+        .unsettled_since,
+    ).toBeInstanceOf(Date);
     const guarded = await definition();
     const workerGuarded = await definition(signature);
     expect(guarded).not.toBe(before);
