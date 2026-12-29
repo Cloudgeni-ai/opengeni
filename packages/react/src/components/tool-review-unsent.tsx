@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { cn } from "../lib/cn";
 import { useOpenGeniText } from "../messages/runtime";
-import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
+import { toolActionTitleInWords, wordedToolActionReview } from "../tool-action-wording";
 import {
   approvedInstead,
   dismissUnsentToolReview,
@@ -68,7 +68,8 @@ export function UnsentNotice({
     const timer = setTimeout(() => setCopied(false), 1600);
     return () => clearTimeout(timer);
   }, [copied]);
-  const action = entry.review && (toolActionTitle(t, entry.review.toolName) ?? entry.review.title);
+  const action =
+    entry.review && toolActionTitleInWords(t, entry.review.toolName, entry.review.title);
   return (
     <ToolReviewFrame
       tone="muted"

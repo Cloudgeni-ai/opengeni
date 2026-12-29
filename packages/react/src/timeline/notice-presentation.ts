@@ -3,7 +3,7 @@ import { formatElapsed } from "./turn-summary-model";
 import type { NoticeItem } from "./types";
 import { durationBetween } from "./work-presentation";
 import { type OpenGeniText } from "../messages/runtime";
-import { toolActionTitle } from "../tool-action-wording";
+import { toolActionTitleInWords } from "../tool-action-wording";
 
 /** An approval notice that no longer waits, answered or not. */
 export function noticeIsResolvedApproval(
@@ -99,7 +99,7 @@ export function noticeDisplayText(
   }
   // Each answered action, by what it asked, in the host's words when it named the action.
   const titleOf = (action: ApprovalAction) =>
-    toolActionTitle(t, action.toolName) ?? action.title ?? undefined;
+    toolActionTitleInWords(t, action.toolName, action.title ?? undefined);
   if (decided.every((action) => titleOf(action))) {
     const titled = decided.map((action) => ({
       action,
