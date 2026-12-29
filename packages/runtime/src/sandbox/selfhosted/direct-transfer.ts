@@ -13,6 +13,7 @@ import {
   type OpStatus,
 } from "@opengeni/agent-proto";
 import { agentErrorToControlError, SelfhostedControlError, timeoutAgentError } from "./control-rpc";
+import { SELFHOSTED_DELIVERY_EXPIRED_FAILURE_CODE } from "./retry-policy";
 
 export const DIRECT_TRANSFER_PREFIX = "xfer-";
 
@@ -93,8 +94,10 @@ async function ask(
       if (!reply.result) throw new Error("The machine omitted the file-transfer result.");
       return reply.result;
     } catch (error) {
-      if (attempt >= ATTEMPTS || !(error instanceof SelfhostedControlError) || !error.retryable)
-        throw error;
+      const repeatable =
+        error instanceof SelfhostedControlError &&
+        (error.retryable || error.detail.failure_code === SELFHOSTED_DELIVERY_EXPIRED_FAILURE_CODE);
+      if (attempt >= ATTEMPTS || !repeatable) throw error;
     }
   }
 }

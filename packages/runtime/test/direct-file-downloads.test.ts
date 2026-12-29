@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ControlResponse, FileFetchOutcome, OpState } from "@opengeni/agent-proto";
+import { ControlResponse, ErrorCode, FileFetchOutcome, OpState } from "@opengeni/agent-proto";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 import {
   agentErrorToControlError,
@@ -303,6 +303,67 @@ describe("files a machine downloads itself", () => {
       globalThis.setTimeout = realTimeout;
     }
   }, 30_000);
+
+  test("a call the machine refused as expired is sent again, and every file arrives", async () => {
+    for (const refused of ["opStart", "opQuery"] as const) {
+      const requestIds: string[] = [];
+      const controlRpc: ControlRpc = {
+        request: async (_subject, request) => {
+          const op = request.op!;
+          if (op.$case !== "opStart" && op.$case !== "opQuery")
+            throw new Error(`unexpected ${op.$case}`);
+          if (op.$case === refused) requestIds.push(request.requestId);
+          if (op.$case === refused && requestIds.length === 2)
+            return ControlResponse.fromPartial({
+              requestId: request.requestId,
+              error: {
+                code: ErrorCode.ERROR_CODE_PROTOCOL,
+                message: "The machine's control delivery receipt expired or is unavailable.",
+                retryable: false,
+                detail: { failure_code: "control_delivery_expired", outcome_unknown: "true" },
+              },
+            });
+          if (op.$case === "opStart") {
+            const status = { opId: request.requestId, state: OpState.OP_STATE_RUNNING };
+            return ControlResponse.fromPartial({
+              requestId: request.requestId,
+              result: { $case: "opStart", opStart: { status } },
+            });
+          }
+          const opStatus = {
+            opId: op.opQuery.opId,
+            state: OpState.OP_STATE_COMPLETE,
+            exit: {
+              totals: { content: "12" },
+              digests: { sha256: SHA },
+              fileFetchOutcome: FileFetchOutcome.FILE_FETCH_OUTCOME_CREATED,
+            },
+          };
+          return ControlResponse.fromPartial({
+            requestId: request.requestId,
+            result: { $case: "opStatus", opStatus },
+          });
+        },
+      };
+      const session = new SelfhostedSession({
+        workspaceId: "11111111-1111-4111-8111-111111111111",
+        agentId: crypto.randomUUID(),
+        connectionInstanceId: "22222222-2222-4222-8222-222222222222",
+        controlRpc,
+        relay: { host: "relay.test", port: 443, tls: true },
+        workspaceRoot: "/home/user/project",
+        epoch: 0,
+        fileFetchSupported: true,
+      });
+      const files = ["a", "b", "c", "d"].map((id) => file(id));
+      expect(await materializeSandboxFileDownloads(session as never, files)).toEqual({
+        failures: [],
+      });
+      // One call was repeated. A repeated start keeps its ID, so it joins.
+      expect(requestIds).toHaveLength(5);
+      if (refused === "opStart") expect(new Set(requestIds).size).toBe(4);
+    }
+  });
 
   test("a silent machine holds up neither Stop nor a worker that shuts down", async () => {
     for (const shutdown of [false, true]) {
