@@ -108,7 +108,7 @@ async function probeContainer(): Promise<ContainerProbe> {
   return { available: false, failure };
 }
 
-async function waitForReady(url: string): Promise<void> {
+async function waitForReady(url: string, native: boolean): Promise<void> {
   const deadline = Date.now() + 120_000;
   for (;;) {
     try {
@@ -121,7 +121,7 @@ async function waitForReady(url: string): Promise<void> {
       }
     } catch (err) {
       if (Date.now() > deadline) {
-        const recovery = NATIVE_PG_URL
+        const recovery = native
           ? ""
           : `. If this repeats, remove the container and run again: docker rm -f -v ${CONTAINER}`;
         throw new Error(
@@ -247,7 +247,7 @@ export async function ensureContainerAndAcquire(): Promise<ContainerHandle | nul
     if (!generation) {
       throw new Error("shared-pg: running container has no generation id");
     }
-    await waitForReady(ADMIN_URL);
+    await waitForReady(ADMIN_URL, native);
     // A killed test process can leave Docker's independently-running container
     // alive after `docker run` but before cluster bootstrap. Repair the
     // cluster-global role on EVERY acquisition, not only the fresh-start branch;
