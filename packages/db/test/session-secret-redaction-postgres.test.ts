@@ -731,6 +731,89 @@ describe("secret history scrub", () => {
     ).rejects.toMatchObject({ code: "OG002" });
   }, 120_000);
 
+  test("the read-only guard lets through a scrub's content edits and nothing else", async () => {
+    if (!available) return;
+    const { sessionId } = await seededSession(FAKE_TOKEN);
+    const statements: Record<string, [content: boolean, sql: string]> = {
+      "a turn's content": [true, "update session_turns set prompt = 'x' where session_id = $1"],
+      "a turn's status": [
+        false,
+        "update session_turns set prompt = 'x', status = 'failed' where session_id = $1",
+      ],
+      "a history item's content": [
+        true,
+        `update session_history_items set item_ordered = '{"type":"message"}' where session_id = $1`,
+      ],
+      "whether a history item is active": [
+        false,
+        "update session_history_items set active = false where session_id = $1",
+      ],
+      "a new history item": [
+        false,
+        `insert into session_history_items (account_id, workspace_id, session_id, position, item_ordered)
+          select account_id, workspace_id, session_id, 99, item_ordered
+          from session_history_items where session_id = $1 limit 1`,
+      ],
+      "a goal's content": [
+        true,
+        "update session_goals set rationale = 'x', updated_at = now() where session_id = $1",
+      ],
+      "a goal's status": [
+        false,
+        "update session_goals set status = 'paused' where session_id = $1",
+      ],
+      "an attempt": [
+        false,
+        "update session_turn_attempts set updated_at = now() where session_id = $1",
+      ],
+    };
+    const states = {
+      live: null,
+      archived: `content_archive_state = 'archived', content_archive_started_at = now(),
+        content_archived_at = now(), content_archive =
+          '{"format":"opengeni.session-archive","version":1,"objectKeys":[],"sha256":"0"}'`,
+      imported: `imported_archive_import_id = 'import-1', imported_archive_imported_at = now(),
+        imported_archive_request_hash = repeat('0', 64), imported_archive_subject_id = 'someone',
+        imported_archive_next_offset = 0, temporal_workflow_id = null`,
+    };
+    // Undefined: this connection has never had the setting, which reads as NULL.
+    for (const marker of [undefined, "", "v0", "v1"]) {
+      const sql = postgres(shared!.adminUrl, { max: 1, onnotice: () => undefined });
+      try {
+        for (const [state, columns] of Object.entries(states)) {
+          for (const [name, [content, statement]] of Object.entries(statements)) {
+            let outcome = "allowed";
+            await sql
+              .begin(async (tx) => {
+                if (columns) {
+                  await tx`set local session_replication_role = replica`;
+                  await tx.unsafe(`update sessions set ${columns} where id = $1`, [sessionId]);
+                  await tx`set local session_replication_role = origin`;
+                }
+                if (marker !== undefined)
+                  await tx`select set_config('opengeni.session_secret_redaction', ${marker}, true)`;
+                const { count } = await tx.unsafe(statement, [sessionId]);
+                expect({ name, changed: count > 0 }).toEqual({ name, changed: true });
+                throw new Error("undo");
+              })
+              .catch((error: Error) => {
+                if (error.message !== "undo") outcome = error.message;
+              });
+            const refused = state !== "live" && !(marker === "v1" && content);
+            expect({ marker, state, name, outcome }).toEqual({
+              marker,
+              state,
+              name,
+              outcome: refused ? `SESSION_${state.toUpperCase()}_READ_ONLY` : "allowed",
+            });
+          }
+        }
+      } finally {
+        await sql.end({ timeout: 5 });
+      }
+    }
+  }, 120_000);
+
   test("the cell writer takes only marker edits of the named session's rows", async () => {
     if (!available) return;
     const seeded = await seededSession(FAKE_TOKEN);
@@ -784,7 +867,11 @@ describe("secret history scrub", () => {
 // marker edits. Every clause and setting they had before it must survive, so a
 // later in-place patch (as 0717 made to the scheduled-occurrence fence) is
 // never silently dropped.
-const SCRUB_MIGRATION = "1091_session_secret_redaction.sql";
+const SCRUB_MIGRATIONS = [
+  "1091_session_secret_redaction.sql",
+  // Replaced refuse_imported_archive_execution() again.
+  "2317_updates_keep_large_values.sql",
+];
 const SCRUB_REPLACED_GUARDS = [
   "fence_scheduled_occurrence_update()",
   "guard_imported_archive_identity()",
@@ -807,7 +894,7 @@ const SCRUB_REWORDED_GUARD_LINES: Record<string, Record<string, string>> = {
 };
 
 describe("guards the scrub migration replaces", () => {
-  // The schema just before the scrub migration: every shipped migration but it.
+  // The schema just before the scrub migration: every shipped migration but its own.
   let blank: BlankTestDatabase | null = null;
   let before: postgres.Sql | null = null;
   let migrations: string | null = null;
@@ -819,7 +906,7 @@ describe("guards the scrub migration replaces", () => {
     const shipped = new URL("../drizzle/", import.meta.url).pathname;
     migrations = await mkdtemp(join(tmpdir(), "scrub-guards-"));
     for (const file of await readdir(shipped)) {
-      if (file.endsWith(".sql") && file !== SCRUB_MIGRATION) {
+      if (file.endsWith(".sql") && !SCRUB_MIGRATIONS.includes(file)) {
         await symlink(join(shipped, file), join(migrations, file));
       }
     }
