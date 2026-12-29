@@ -53,7 +53,11 @@ function dependencies(
       activeCredentialId: "credential-active",
       connectedCredentialIds: new Set(["credential-pin", "credential-active"]),
     }),
-    loadSessionContext: async () => ({ initialItems: [], agent: {} }),
+    loadSessionContext: async () => ({
+      initialItems: [],
+      shorterInitialItems: () => [],
+      agent: {},
+    }),
     tokenResolver: () => ({
       getToken: async () => tokenSnapshot(),
       refresh: async () => tokenSnapshot(),
@@ -135,7 +139,7 @@ describe("session Codex realtime broker", () => {
       dependencies({
         loadSessionContext: async () => {
           order.push("history");
-          return { initialItems: await history, agent: {} };
+          return { initialItems: await history, shorterInitialItems: () => [], agent: {} };
         },
         tokenResolver: () => ({
           getToken: async () => {
@@ -289,7 +293,7 @@ describe("session Codex realtime broker", () => {
       dependencies({
         loadSessionContext: async () => {
           historyReads += 1;
-          return { initialItems: history, agent: {} };
+          return { initialItems: history, shorterInitialItems: () => [], agent: {} };
         },
         tokenResolver: () => ({
           getToken: async () => tokenSnapshot(BEARER_STALE),

@@ -43,6 +43,8 @@ export type RealtimeAgentDefinition = {
 /** What a realtime call starts from: the conversation so far and the agent it speaks for. */
 export type SessionRealtimeContext = {
   initialItems: CodexRealtimeInitialItem[];
+  /** The same conversation in fewer estimated tokens: its oldest messages go first. */
+  shorterInitialItems: (maxTokens: number) => CodexRealtimeInitialItem[];
   agent: RealtimeAgentDefinition;
 };
 
@@ -62,10 +64,14 @@ export async function loadSessionRealtimeContext(
     }),
     isSessionStoppedSinceLastTurn(db, scope.workspaceId, scope.sessionId),
   ]);
-  return {
-    initialItems: projectSessionRealtimeInitialItems(history, continuity, {
+  const items = (maxTokens?: number) =>
+    projectSessionRealtimeInitialItems(history, continuity, {
       lastRequestStopped: stopped,
-    }),
+      maxTokens,
+    });
+  return {
+    initialItems: items(),
+    shorterInitialItems: items,
     agent: {
       identity: session?.identity,
       agentInstructions: agentPrompt?.instructions,
@@ -141,6 +147,49 @@ export function realtimeInstructionsWithPriorConversation(
 }
 
 /**
+ * OpenAI refuses a session whose instructions (with its tool definitions, on
+ * the Realtime API) are longer than this. GPT-Live counts them exactly as
+ * o200k_base does: 16,385 tokens of English, Norwegian, Thai, Amharic and JSON
+ * were each refused, and 16,378 accepted (measured 2026-12-29). Preparing a
+ * connection doesn't check it; the call then dies as it starts.
+ */
+export const OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS = 16_384;
+/** Kept free, in case a provider counts a little differently. */
+const INSTRUCTIONS_TOKEN_MARGIN = 128;
+
+/**
+ * `instructions` with the prior conversation, within the provider's
+ * `maxTokens`. When the whole is too long the oldest of the conversation goes,
+ * as little as needed; `instructions` always stay whole.
+ */
+export async function realtimeInstructionsWithinLimit(
+  instructions: string,
+  context: Pick<SessionRealtimeContext, "initialItems" | "shorterInitialItems">,
+  maxTokens: number,
+): Promise<string> {
+  const limit = maxTokens - INSTRUCTIONS_TOKEN_MARGIN;
+  let items = context.initialItems;
+  let text = realtimeInstructionsWithPriorConversation(instructions, items);
+  // A token is at least one byte.
+  if (items.length === 0 || utf8ByteLength(text) <= limit) return text;
+  // Loaded for the first call only: its vocabulary takes tens of megabytes.
+  const { countTokens } = await import("gpt-tokenizer/encoding/o200k_base");
+  // Marks such as <|endoftext|> are ordinary text here; by default they throw.
+  const count = (value: string) => countTokens(value, { disallowedSpecial: new Set() });
+  const fixed = count(instructions);
+  let budget = items.reduce((total, item) => total + estimatedTokens(item.text), 0);
+  for (let tokens = count(text); tokens > limit && items.length > 0; tokens = count(text)) {
+    // Bytes per token differ between languages and between messages, so aim
+    // just below what the text so far suggests, and count again.
+    const fits = (budget * (limit - fixed)) / (tokens - fixed);
+    budget = Math.max(0, Math.min(budget - 1, Math.floor(fits * 0.98)));
+    items = context.shorterInitialItems(budget);
+    text = realtimeInstructionsWithPriorConversation(instructions, items);
+  }
+  return text;
+}
+
+/**
  * Project ordinary model-facing conversation truth into Frameless V3 startup
  * items. Only complete role-bearing messages are legal V3 initial items;
  * reasoning, tool protocol records, images, and raw provider metadata are never
@@ -162,7 +211,7 @@ export function realtimeInstructionsWithPriorConversation(
  * The newest tail wins deterministically: the notes after the chat first,
  * then the newest chat messages that still fit. This mirrors Codex's exact
  * byte/4 token estimate and hard 8,192-token limit; at most four items stay
- * far below its 128-item limit.
+ * far below its 128-item limit. `maxTokens` lowers that limit.
  *
  * Links become their label and a short word, as in everything else a voice reads.
  *
@@ -173,8 +222,9 @@ export function realtimeInstructionsWithPriorConversation(
 export function projectSessionRealtimeInitialItems(
   rows: readonly SessionRealtimeHistoryRow[],
   voiceLines: SessionRealtimeVoiceLines = {},
-  options: { lastRequestStopped?: boolean } = {},
+  options: { lastRequestStopped?: boolean; maxTokens?: number | undefined } = {},
 ): CodexRealtimeInitialItem[] {
+  const maxTokens = options.maxTokens ?? CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS;
   const messages = [...rows]
     .sort((left, right) => left.position - right.position)
     .map(({ item }) => projectHistoryMessage(item))
@@ -190,12 +240,12 @@ export function projectSessionRealtimeInitialItems(
     const item = transcriptItem(
       prompt,
       (lines ?? []).map((line) => ({ ...line, text: spokenLinkText(line.text) })),
-      CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS * BYTES_PER_ESTIMATED_TOKEN,
+      maxTokens * BYTES_PER_ESTIMATED_TOKEN,
     );
     if (item) trailing.push(item);
   }
   const selected: CodexRealtimeInitialItem[] = [];
-  let remainingTokens = CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS;
+  let remainingTokens = maxTokens;
 
   let complete = true;
   for (let index = trailing.length - 1; index >= 0; index -= 1) {

@@ -29,6 +29,7 @@ import {
   UpdateWorkspaceSettingsRequest,
 } from "@opengeni/contracts";
 import { and, eq } from "drizzle-orm";
+import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import * as schema from "@opengeni/db/schema";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -154,7 +155,8 @@ beforeAll(async () => {
       if (request.url.endsWith("/v1/realtime/client-secrets")) {
         const body = (await request.json()) as { model?: string; expiresIn?: number };
         expect(request.headers.get("authorization")).toBe("Bearer gateway-test-key");
-        expect(body).toEqual({ model: "openai/gpt-realtime-2.1", expiresIn: 120 });
+        expect(["openai/gpt-realtime-2.1", "xai/grok-voice-think-fast-2.0"]).toContain(body.model);
+        expect(body.expiresIn).toBe(120);
         return Response.json({ token: "vcst_test_token", expiresAt: 2_000_000_000 });
       }
       const body = (await request.json()) as { sdp?: string };
@@ -1025,6 +1027,63 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
       },
     );
     expect(activated.status).toBe(200);
+  });
+
+  test("a long chat fits OpenAI's instruction limit through the Gateway; another provider gets it whole", async () => {
+    const connect = async (model: string) => {
+      const value = await fixture();
+      await withWorkspaceRls(client.db, value.workspaceId, async (db) => {
+        const [session] = await db
+          .update(schema.sessions)
+          .set({
+            instructions: "Avvik 14.03: 24 stk à kr 189,50, lev. 21.03 kl. 07:30. ".repeat(400),
+          })
+          .where(eq(schema.sessions.id, value.sessionId))
+          .returning({ accountId: schema.sessions.accountId });
+        await db.insert(schema.sessionHistoryItems).values(
+          Array.from({ length: 400 }, (_, position) => ({
+            accountId: session!.accountId,
+            workspaceId: value.workspaceId,
+            sessionId: value.sessionId,
+            position,
+            item: {
+              type: "message",
+              role: "user",
+              content: `[${position}] Avvik 14.03: gipsplater (13 mm) mangler; 24 stk à kr 189,50, kl. 07:30.`,
+            },
+          })),
+        );
+      });
+      const base = `http://x/v1/workspaces/${value.workspaceId}/sessions/${value.sessionId}/realtime`;
+      const post = (url: string, body: unknown) =>
+        app.request(url, { method: "POST", headers: value.headers, body: JSON.stringify(body) });
+      const owner = {
+        browserInstanceId: `browser-${crypto.randomUUID()}`,
+        ownerKey: `owner-key-${crypto.randomUUID()}-${crypto.randomUUID()}`,
+      };
+      const started = await post(base, { operationId: crypto.randomUUID(), ...owner, model });
+      expect(started.status).toBe(201);
+      const { mode } = (await started.json()) as {
+        mode: { id: string; version: number; connectionEpoch: number };
+      };
+      const connected = await post(`${base}/gateway`, {
+        realtimeId: mode.id,
+        operationId: crypto.randomUUID(),
+        ...owner,
+        expectedVersion: mode.version,
+        expectedConnectionEpoch: mode.connectionEpoch,
+        rotate: false,
+      });
+      expect(connected.status).toBe(200);
+      const { sessionUpdate } = (await connected.json()) as {
+        sessionUpdate: { config: { instructions: string; tools: unknown } };
+      };
+      const { instructions, tools } = sessionUpdate.config;
+      expect(instructions).toContain("[399] Avvik");
+      return countTokens(instructions) + countTokens(JSON.stringify(tools));
+    };
+    expect(await connect("opengeni-gateway/openai/gpt-realtime-2.1")).toBeLessThan(16_384 - 128);
+    expect(await connect("opengeni-gateway/xai/grok-voice-think-fast-2.0")).toBeGreaterThan(16_384);
   });
 
   test("mints an Eleven Realtime client secret with the workspace ElevenLabs key", async () => {
