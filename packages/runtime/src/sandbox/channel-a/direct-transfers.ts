@@ -29,7 +29,8 @@ import type {
 const FINGERPRINT_PREFIX = "direct:";
 /** New signed addresses for one transfer after storage refused the last ones. */
 const RENEWALS = 3;
-const POLL_MS = 1_000;
+const POLL_FIRST_MS = 50;
+const POLL_MAX_MS = 1_000;
 
 type Machine = DirectFileTransfers & Pick<Required<ChannelASession>, "statFile">;
 
@@ -57,6 +58,12 @@ export function isDirectFingerprint(fingerprint: string): boolean {
  * (agent/FILE-TRANSFERS.md). The machine keeps all state: every request that
  * derives the same operation IDs joins the same transfer. @internal */
 export class ChannelADirectTransfers extends ChannelAFiles {
+  /** Whether a file can go from the workspace to storage without passing
+   * through here. */
+  async uploadsFilesDirectly(): Promise<boolean> {
+    return (await this.directMachine("send")) !== null;
+  }
+
   /** The machine, when its live agent moves files this way itself. */
   protected async directMachine(direction: "fetch" | "send"): Promise<Machine | null> {
     const session = this.session;
@@ -107,7 +114,7 @@ export class ChannelADirectTransfers extends ChannelAFiles {
     for (let renewal = 0; ; renewal += 1) {
       const opId = operationId(generation, renewalKind(kind, renewal));
       let state = await machine.queryDirectFileTransfer(opId);
-      for (;;) {
+      for (let pause = POLL_FIRST_MS; ; pause = Math.min(pause * 2, POLL_MAX_MS)) {
         this.extendDeadline?.(60_000 + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS);
         // Never started, or forgotten by a restarted agent.
         if (state.kind === "unknown") {
@@ -118,7 +125,7 @@ export class ChannelADirectTransfers extends ChannelAFiles {
         if (state.kind !== "running" && state.kind !== "unknown") break;
         const left = deadline - Date.now();
         if (left <= 0) return { ...state, kind: "running", transferredBytes: transferred(state) };
-        await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, left)));
+        await new Promise((resolve) => setTimeout(resolve, Math.min(pause, left)));
         state = await machine.queryDirectFileTransfer(opId);
       }
       if (state.kind === "failed" && renews(state, renewal)) continue;

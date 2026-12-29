@@ -359,9 +359,11 @@ async function publishSandboxFileArtifactInScope(
     waitDeadline !== null ? { waitMs: Math.max(0, waitDeadline - Date.now()) } : {};
   // Small files come through the API in one read. A larger file is hashed
   // where it lives and uploaded from there straight to object storage, so its
-  // bytes never cross the control plane.
+  // bytes never cross the control plane. A machine that uploads by itself does
+  // so for every file: its read only finds the file.
   const located = await onSandbox(true, async ({ service }) => {
-    const small = await readSandboxArtifactFile(service, input.path, readLimit, pathScope);
+    const limit = (await service.uploadsFilesDirectly()) ? 1 : readLimit;
+    const small = await readSandboxArtifactFile(service, input.path, limit, pathScope);
     if (!small.read.truncated && small.read.sizeBytes <= maxReadBytes) {
       return { ...small, content: sandboxArtifactBytes(small.read) };
     }

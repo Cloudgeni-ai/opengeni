@@ -102,6 +102,7 @@ async function publishTransferFixture() {
   }));
   const service = {
     capabilities: () => ({ FileSystem: { root: "/workspace" } }),
+    uploadsFilesDirectly: async () => false,
     // Too large to read inline: only a prefix comes back.
     fsRead: async () => ({
       path: "renders/final.mov",
