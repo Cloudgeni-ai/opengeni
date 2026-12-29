@@ -20,7 +20,6 @@ import {
   listCodemodeAnswersToStore,
   listCodemodeAnswerWork,
   moveCodemodeAnswerFile,
-  nestedPostgresSqlState,
   readCodemodeAnswersToStore,
   replaceJsonMembers,
   type CodemodeAnswerFile,
@@ -33,6 +32,7 @@ import {
   type ObjectStorage,
 } from "@opengeni/storage";
 import { withActivityLivenessHeartbeat, type ActivityLivenessOptions } from "./activity-liveness";
+import { storedRowsFailureAttributes } from "./stored-rows-failure";
 import type { ControlActivityServices } from "./types";
 
 const HOUR_MS = 60 * 60 * 1_000;
@@ -155,13 +155,10 @@ export function createCodeCallAnswerActivities(
             result.differentAnswers += error.answers;
           }
           result.failedChats += 1;
-          observability.warn("code call answers could not be stored; they stay in the database", {
-            workspaceId: chat.workspaceId,
-            sessionId: chat.sessionId,
-            // Never the message: a database error can echo row values.
-            errorName: error instanceof Error ? error.name : "unknown",
-            sqlState: nestedPostgresSqlState(error) ?? undefined,
-          });
+          observability.warn(
+            "code call answers could not be stored; they stay in the database",
+            storedRowsFailureAttributes(chat, error),
+          );
         }
       }
     }

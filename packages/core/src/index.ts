@@ -22,6 +22,7 @@ export * from "./domain/codemode-answer-file";
 export * from "./domain/session-event-file";
 export * from "./domain/session-history-file";
 export * from "./domain/session-tool-call-file";
+export * from "./domain/stored-command-output";
 export * from "./domain/stored-tool-calls";
 export * from "./domain/session-secret-redaction";
 export * from "./domain/session-secret-redaction-matchers";

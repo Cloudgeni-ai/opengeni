@@ -256,4 +256,55 @@ describe("api errors in product words", () => {
     expect(serverRefusalText(new Error(sentence), ["teams_connection_refused"])).toBeUndefined();
     expect(apiErrorDetailCode(new Error("x"))).toBeUndefined();
   });
+
+  test("a rule, plan or role that stopped it says which, not that access is missing", () => {
+    const forbidden = (message: string, details?: Record<string, unknown>) =>
+      new OpenGeniApiError(
+        403,
+        JSON.stringify({ error: { message, requestId: REFERENCE, code: "forbidden", details } }),
+        { mutation: true },
+      );
+    for (const [code, message] of [
+      [
+        "personal_workspaces_off",
+        "Personal workspaces are turned off in this organization. Start new chats and schedules in a shared workspace.",
+      ],
+      [
+        "account_denied",
+        "This organization can't run agents after a review. Request a review if you think this is a mistake.",
+      ],
+      [
+        "APPROVAL_REQUIRES_ACCOUNT_OWNER",
+        "Only Alice Example can approve this action, because it runs on their own account. Ask them to approve it, or decline it.",
+      ],
+      [
+        "owner_required",
+        "Only an organization owner can do this while Require SSO is on or to turn it on.",
+      ],
+      [
+        "sso_not_offered",
+        "Single sign-on is part of the Enterprise plan. Contact us to turn it on.",
+      ],
+    ] as const) {
+      expect(userErrorText(forbidden(message, { code }))).toBe(message);
+    }
+    // Console's sentences come without a full stop.
+    expect(
+      userErrorText(
+        forbidden("Your Console role is Viewer: you can look, not change", {
+          code: "console_role_required",
+        }),
+      ),
+    ).toBe("Your Console role is Viewer: you can look, not change.");
+    // A missing permission, an unknown code and no code keep the generic advice.
+    for (const details of [
+      { code: "missing_permission", permission: "rigs:manage" },
+      { code: "something_new" },
+      undefined,
+    ]) {
+      expect(userErrorText(forbidden("You don't have permission to manage rigs.", details))).toBe(
+        "You don't have permission to do this. Ask an admin for access.",
+      );
+    }
+  });
 });

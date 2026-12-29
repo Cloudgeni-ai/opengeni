@@ -82,6 +82,11 @@ export async function loadSessionRealtimeContext(
 
 const BYTES_PER_ESTIMATED_TOKEN = 4;
 const HISTORY_TRUNCATION_MARKER = "…[earlier content truncated]\n  ";
+const MIDDLE_TRUNCATION_MARKER = "\n  [middle of this message left out]\n  ";
+/** With less room than this, a message that doesn't fit isn't given in part. */
+const PARTIAL_MESSAGE_MIN_BYTES = 200 * BYTES_PER_ESTIMATED_TOKEN;
+/** How far from the cut a line break may be for the cut to move there. */
+const LINE_BREAK_SEARCH_LENGTH = 400;
 const MESSAGE_SENT_AT_PATTERN = /^\[Message sent [^\]\n]+\]$/;
 const TRANSCRIPT_PLACEHOLDER = "{{ transcript }}";
 /**
@@ -229,9 +234,10 @@ export async function realtimeInstructionsWithinLimit(
  * person's words and repeated it as current.
  *
  * The newest tail wins deterministically: the notes after the chat first,
- * then the newest chat messages that still fit. This mirrors Codex's exact
- * byte/4 token estimate and hard 8,192-token limit; at most four items stay
- * far below its 128-item limit. `maxTokens` lowers that limit.
+ * then the newest chat messages that still fit, and both ends of a long one
+ * before them. This mirrors Codex's exact byte/4 token estimate and hard
+ * 8,192-token limit; at most four items stay far below its 128-item limit.
+ * `maxTokens` lowers that limit.
  *
  * Links become their label and a short word, as in everything else a voice reads.
  *
@@ -293,8 +299,9 @@ export function projectSessionRealtimeInitialItems(
 
 /**
  * A chat or voice transcript in its prompt, as one developer item within
- * `maxBytes`: the newest messages that fit whole, or the newest message's tail
- * when even that one does not. Developer, not user: a voice provider treats
+ * `maxBytes`: the newest messages that fit whole and, with enough room left,
+ * both ends of the first one that doesn't. Of a newest message with less room
+ * than that, the end. Developer, not user: a voice provider treats
  * user items as speech it may act on (Codex Live delegates them to the agent).
  */
 function transcriptItem(
@@ -316,11 +323,14 @@ function transcriptItem(
       remainingBytes -= lineBytes;
       continue;
     }
-    if (lines.length === 0) {
-      // The newest message alone is too long: keep its label and the end of
-      // its text, where a request usually is. The text is cut as indented, so
-      // many short lines fill the budget like one long line does.
-      const tail = truncateTextTail(text, remainingBytes - utf8ByteLength(label));
+    const textBytes = remainingBytes - utf8ByteLength(label) - (lines.length > 0 ? 1 : 0);
+    // The text is cut as indented, so many short lines fill the budget like
+    // one long line does.
+    if (remainingBytes >= PARTIAL_MESSAGE_MIN_BYTES) {
+      // Both ends: an answer often has its outcome first, a request comes last.
+      lines.unshift(`${label}${truncateTextMiddle(text, textBytes)}`);
+    } else if (lines.length === 0) {
+      const tail = truncateTextTail(text, textBytes);
       if (tail) lines.unshift(`${label}${tail}`);
     }
     break;
@@ -404,6 +414,31 @@ function truncateTextTail(text: string, maxBytes: number): string {
   const markerBytes = utf8ByteLength(HISTORY_TRUNCATION_MARKER);
   if (markerBytes >= maxBytes) return takeUtf8Tail(text, maxBytes);
   return `${HISTORY_TRUNCATION_MARKER}${takeUtf8Tail(text, maxBytes - markerBytes)}`;
+}
+
+/** The beginning and end of `text`, each cut at a line break when one is close. */
+function truncateTextMiddle(text: string, maxBytes: number): string {
+  const ellipsis = "…";
+  const bytes = maxBytes - utf8ByteLength(`${ellipsis}${MIDDLE_TRUNCATION_MARKER}${ellipsis}`);
+  const near = (part: string) => Math.min(LINE_BREAK_SEARCH_LENGTH, part.length / 4);
+  let head = takeUtf8Head(text, Math.floor(bytes / 2));
+  const headBreak = head.lastIndexOf("\n");
+  head =
+    headBreak >= head.length - near(head)
+      ? head.slice(0, headBreak).trimEnd()
+      : `${head.trimEnd()}${ellipsis}`;
+  let tail = takeUtf8Tail(text, bytes - Math.floor(bytes / 2));
+  const tailBreak = tail.indexOf("\n");
+  tail =
+    tailBreak >= 0 && tailBreak <= near(tail)
+      ? tail.slice(tailBreak).trimStart()
+      : `${ellipsis}${tail.trimStart()}`;
+  return `${head}${MIDDLE_TRUNCATION_MARKER}${tail}`;
+}
+
+function takeUtf8Head(text: string, maxBytes: number): string {
+  // Only whole characters are written, so this never splits one.
+  return text.slice(0, new TextEncoder().encodeInto(text, new Uint8Array(maxBytes)).read);
 }
 
 function takeUtf8Tail(text: string, maxBytes: number): string {

@@ -784,6 +784,15 @@ no row changes, the file is discarded and a later pass writes a new one. Each pa
 logs its counts, `differentAnswers` among them. With storage missing or
 unavailable, the answers stay in the database.
 
+A chat that fails logs a warning with what kind of failure it was (`errorCode`,
+`causeClass`, `sqlState`) and `sessionKey`, a hash of its id. The passes for the
+other content below do the same. This finds the chat:
+
+```sql
+select id, workspace_id from sessions
+where left(encode(sha256(id::text::bytea), 'hex'), 16) = '<sessionKey>';
+```
+
 **Turning it on.** Grant the runtime role
 `opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, uuid[], integer)`,
 which migration 2298 withholds; until then the pass does nothing. Run `compare`
@@ -828,8 +837,8 @@ there. These stay in the database:
 - `turn.event.rejected_late`, which counts towards credit totals
 - `codex.credential.selected`, which usage facts are repaired from
 - `system.update.*`, which later deliveries and duplicate checks read
-- `agent.reasoning.delta` and `sandbox.command.output.delta`, the only copy of
-  text that people see
+- `agent.reasoning.delta`, the only copy of text that people see, and
+  `sandbox.command.output.delta` (see "Old command output")
 - a delta whose message was never completed
 - `turn.startup.phase.failed`, every `agent.model.request` with the phase `failed` or
   `timed_out`, and all requests of a turn that the model never answered: the web chat
@@ -1007,6 +1016,50 @@ without migration 2306: it would show the shortened calls as whole.
 calls moved has them short in its bundle and its transcript, which says that they are cut
 and how large they were. The files stay, and restoring the chat leaves the events as they are. The secret scrub reports the files as `tool_call_files`, and cleans them before and
 after the rows, as for model history.
+
+## Old command output
+
+What a command prints is stored as `sandbox.command.output.delta` events, one row for
+each piece. Two readers use them: `command_read` and `command_wait`, and the web app's
+Terminal. In live chats the old ones can leave PostgreSQL. It is off by default:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `OPENGENI_COMMAND_OUTPUT_STORAGE` | `off` | `compare` writes and checks the copies; `move` then also deletes the rows |
+| `OPENGENI_COMMAND_OUTPUT_AFTER_DAYS` | 14 | Age of a row before it may be written |
+
+These stay in the database:
+
+- each chat's newest 1,001 rows of it. The Terminal reads the newest 1,000 rows
+  (`SANDBOX_TERMINAL_HISTORY_ROWS`, which the server uses too), of this and its own
+  output together, and whether there are more. So it gets the same page as before. It never
+  asks for an older one
+- the output of a command that hasn't ended, and what the chat printed after it
+- rows that no command read can find, such as those of a command run from the Terminal
+
+**Reading.** `session_command_output_spans` says which commands a moved file holds, and
+which rows of each. A command read takes the rows it needs from the database and from
+those files in one snapshot, so it returns the same text and the same cursors as before.
+It downloads a file only when it needs rows from it. If object storage can't give the
+file, the read fails and says to try again; it never returns less output as if that was
+all. A read of a command without moved output doesn't depend on storage. Event lists and
+streams step over the missing sequence numbers, as for technical events.
+
+**How it is proved.** As for technical events: one compressed file at a time
+(`session-command-output/<workspace>/<session>/<id>.jsonl.zst`, up to about 1 MB as
+stored), each row whole, read back and compared before it counts and once more by the
+statement that deletes it. Progress is in `session_command_output_storage`. Grant the
+runtime role
+`opengeni_private.list_session_command_output_file_work_v1(timestamptz, boolean, uuid[], integer)`,
+which migration 2319 withholds. After `move` has run, don't roll back to a release
+without migration 2319: its command reads would leave out what has moved.
+
+**Keeping, deletion and secrets.** As for technical events. An archived chat keeps the
+rows that hadn't moved in its bundle alone, and a restore doesn't put them back, so a
+command read in a restored chat finds only what had moved before. The secret scrub reports
+the files as `command_output_files`.
+
+**Putting rows back.** With the command for technical events and `--command-output`.
 
 ## Streamed text deltas
 

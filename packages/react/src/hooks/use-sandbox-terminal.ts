@@ -1,3 +1,4 @@
+import { SANDBOX_TERMINAL_HISTORY_ROWS } from "@opengeni/contracts";
 import type { ChatClient } from "@opengeni/sdk";
 import type {
   SandboxCommandOutputDeltaPayload,
@@ -14,12 +15,7 @@ import { useOpenGeni, type ClientOverride } from "../provider";
 import { sandboxAcceptsLiveIo } from "../lib/sandbox-liveness";
 import { useTurnlessOutputGap } from "./turnless-output-gaps";
 
-/**
- * Newest terminal output rows read when the terminal opens: one page, which
- * the server also bounds to 1 MB. xterm keeps 1,000 lines of scrollback, so
- * older pages would scroll straight out of it.
- */
-export const SANDBOX_TERMINAL_HISTORY_ROWS = 1000;
+export { SANDBOX_TERMINAL_HISTORY_ROWS };
 /** Output rows the terminal keeps (history and live) for a rewrite. */
 export const SANDBOX_TERMINAL_MAX_ROWS = 4000;
 

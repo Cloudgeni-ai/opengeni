@@ -488,10 +488,14 @@ export async function purgeArchivedSessionContent(
         })
         .where(compared);
       await scoped.delete(files).where(compared);
-      // What was only compared is in the bundle too: a restore never brings the
-      // technical events back, and it compares model history again. What had
+      // What was only compared is in the bundle too: a restore never brings
+      // technical events or command output back, and it compares model history again. What had
       // moved stays in its files.
-      for (const table of ["session_event_files", "session_history_files"]) {
+      for (const table of [
+        "session_event_files",
+        "session_command_output_files",
+        "session_history_files",
+      ]) {
         await scoped.execute(sql`delete from ${sql.identifier(table)}
           where workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid
             and compared_at is not null and moved_at is null`);

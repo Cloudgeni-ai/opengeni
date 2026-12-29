@@ -3,6 +3,16 @@
  * turn, and which tool results stay visible without opening those steps.
  * Dependency-free so browser packages can import it without the schema bundle.
  */
+
+/**
+ * Newest output rows the terminal reads when it opens: one page, which the
+ * server also bounds to 1 MB. xterm keeps 1,000 lines of scrollback, so older
+ * pages would scroll straight out of it. The server also keeps this many of a
+ * chat's rows of command output in the database when older ones move to object
+ * storage, so the terminal never reads past what is there.
+ */
+export const SANDBOX_TERMINAL_HISTORY_ROWS = 1000;
+
 /**
  * The bulk of a long agent turn: tool calls, their outputs and streamed
  * reasoning or command output. A turn whose window skips any of these has

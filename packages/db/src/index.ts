@@ -901,6 +901,7 @@ export * from "./session-archive";
 export * from "./codemode-answer-files";
 export * from "./chat-files";
 export * from "./session-event-files";
+export * from "./session-command-output-files";
 export * from "./session-history-files";
 export * from "./session-tool-call-files";
 export {

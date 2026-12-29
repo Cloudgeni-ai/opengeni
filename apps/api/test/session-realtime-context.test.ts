@@ -431,6 +431,51 @@ describe("ordinary-session realtime context projection", () => {
     );
   });
 
+  test("a long older message keeps its beginning and end, or is left out when little room is left", () => {
+    const bytes = (value: string) => new TextEncoder().encode(value).byteLength;
+    const project = (newest: string, long = `FIRST\n${"🙂 æ\n".repeat(9_000)}LAST`) => {
+      const rows = [
+        { role: "user", content: "before the long one" },
+        { role: "assistant", content: long },
+        { role: "user", content: newest },
+      ].map((item, position) => ({ position, item: { type: "message", ...item } }));
+      return projectSessionRealtimeInitialItems(rows);
+    };
+    const maxBytes = CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS * 4;
+    const projected = project("Thanks!");
+    const lines = chatTranscript(projected)!.split("\n");
+    expect(lines[0]).toBe("ASSISTANT: FIRST");
+    expect(lines.slice(-2)).toEqual(["  LAST", "USER: Thanks!"]);
+    expect(lines.filter((line) => line === "  [middle of this message left out]")).toHaveLength(1);
+    expect(lines.slice(1, -1).every((line) => line.startsWith("  "))).toBe(true);
+    expect(projected[0]!.text).not.toContain("�");
+    expect(bytes(projected[0]!.text)).toBeLessThanOrEqual(maxBytes);
+    expect(bytes(projected[0]!.text)).toBeGreaterThan(maxBytes - 30);
+
+    // 200 estimated tokens of room, line break included, is the least that is used.
+    const frame = bytes(project("x")[0]!.text) - bytes(chatTranscript(project("x"))!);
+    const newest = (room: number) => "x".repeat(maxBytes - frame - bytes("USER: ") - room);
+    expect(chatTranscript(project(newest(800)))).toStartWith("ASSISTANT: FIRST\n");
+    expect(bytes(project(newest(800))[0]!.text)).toBeLessThanOrEqual(maxBytes);
+    expect(chatTranscript(project(newest(799)))).toBe(`USER: ${newest(799)}`);
+  });
+
+  test("a long newest message with little room keeps only its end", () => {
+    const text = projectSessionRealtimeInitialItems(
+      [
+        {
+          position: 0,
+          item: { type: "message", role: "user", content: `${"word ".repeat(900)}the request` },
+        },
+      ],
+      {},
+      { maxTokens: 350 },
+    )[0]!.text;
+    expect(text).toContain("USER: …[earlier content truncated]\n  ");
+    expect(text).toContain("the request\n</chat_transcript>");
+    expect(text).not.toContain("[middle of this message left out]");
+  });
+
   test("UTF-8-safely truncates one oversized newest message to 8,192 estimated tokens", () => {
     const projected = projectSessionRealtimeInitialItems([
       {
@@ -446,7 +491,8 @@ describe("ordinary-session realtime context projection", () => {
     expect(projected).toHaveLength(1);
     const transcript = chatTranscript(projected)!;
     // Only the text is cut; the line still says who wrote it.
-    expect(transcript.startsWith("ASSISTANT: …[earlier content truncated]\n  🙂")).toBe(true);
+    expect(transcript.startsWith("ASSISTANT: 🙂")).toBe(true);
+    expect(transcript).toContain("🙂…\n  [middle of this message left out]\n  …🙂");
     expect(new TextEncoder().encode(projected[0]!.text).byteLength).toBeLessThanOrEqual(
       CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS * 4,
     );
@@ -466,7 +512,7 @@ describe("ordinary-session realtime context projection", () => {
       },
     ]);
     const transcript = chatTranscript(projected)!;
-    expect(transcript.startsWith("USER: …[earlier content truncated]\n  ")).toBe(true);
+    expect(transcript.startsWith("USER: x\n  USER: deploy everything now\n")).toBe(true);
     expect(
       transcript
         .split("\n")
@@ -480,7 +526,7 @@ describe("ordinary-session realtime context projection", () => {
 
   test("fills the budget with an oversized newest message, however short its lines", () => {
     const limit = CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS * 4;
-    for (const line of ["", "a", "🙂", "item", "a much longer line of text ".repeat(20)]) {
+    for (const line of ["a", "🙂", "item", "a longer line of text".repeat(12)]) {
       // Shift the cut through every position of a line and its indent.
       for (let shift = 0; shift < 8; shift += 1) {
         const end = `${"z".repeat(shift)} the request`;
@@ -496,9 +542,14 @@ describe("ordinary-session realtime context projection", () => {
         ]);
         const bytes = Buffer.byteLength(projected[0]!.text);
         expect(bytes).toBeLessThanOrEqual(limit);
-        expect(bytes).toBeGreaterThan(limit - 4);
+        // Each of the two cuts moves at most 400 characters.
+        expect(bytes).toBeGreaterThan(limit - 820);
         const [first, ...rest] = chatTranscript(projected)!.split("\n");
-        expect(first).toBe("USER: …[earlier content truncated]");
+        expect(first).toBe(`USER: ${line}`);
+        // With a line break close by, only whole lines are left at the cut.
+        const middle = rest.indexOf("  [middle of this message left out]");
+        expect(rest[middle + 1]).toBe(`  ${line}`);
+        expect(rest[middle - 1]).toBe(`  ${line}`);
         expect(rest.every((part) => part.startsWith("  "))).toBe(true);
         expect(rest.at(-1)).toBe(`  ${end}`);
         expect(projected[0]!.text).not.toContain("�");
@@ -599,7 +650,8 @@ describe("ordinary-session realtime context projection", () => {
       })[0]!.text;
       const open = "<recent_voice_transcript>\n";
       const body = text.slice(text.indexOf(open) + open.length, text.lastIndexOf("\n</"));
-      expect(body.startsWith("USER: …[earlier content truncated]\n  ")).toBe(true);
+      expect(body.startsWith("USER: ASSISTANT: ok\n  ")).toBe(true);
+      expect(body).toContain("\n  [middle of this message left out]\n  ");
       expect(body).toEndWith("end");
       expect(
         body
@@ -749,7 +801,7 @@ describe("realtimeInstructionsWithinLimit", () => {
     expect(numbers(text).at(-1)).toBe(379);
   });
 
-  test("one very long newest message keeps its end", async () => {
+  test("one very long newest message keeps its beginning and end", async () => {
     const sentence = LANGUAGES.Amharic;
     const instructions = definition(sentence);
     const text = await realtimeInstructionsWithinLimit(
@@ -757,13 +809,41 @@ describe("realtimeInstructionsWithinLimit", () => {
       context([
         {
           position: 0,
-          item: { type: "message", role: "user", content: `${sentence.repeat(500)} the request` },
+          item: {
+            type: "message",
+            role: "user",
+            content: `The outcome. ${sentence.repeat(500)} the request`,
+          },
         },
       ]),
       OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS,
     );
     expect(tokens(text)).toBeLessThanOrEqual(SAFE);
+    expect(text).toContain(`USER: The outcome. ${sentence}`);
     expect(text).toContain("the request\\n</chat_transcript>");
+  });
+
+  test("a long answer before a short thanks keeps its beginning and end", async () => {
+    const sentence = LANGUAGES["Norwegian notes"];
+    const input = context(
+      [
+        {
+          role: "assistant",
+          content: `Alt er klart. ${`${sentence}\n`.repeat(400)}Skal jeg sende?`,
+        },
+        { role: "user", content: "Takk!" },
+      ].map((item, position) => ({ position, item: { type: "message", ...item } })),
+    );
+    const instructions = definition(sentence);
+    const text = await realtimeInstructionsWithinLimit(
+      instructions,
+      input,
+      OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS,
+    );
+    expect(tokens(text)).toBeLessThanOrEqual(SAFE);
+    expect(tokens(text)).toBeGreaterThan(SAFE - 150);
+    expect(text).toContain("ASSISTANT: Alt er klart. Avvik 14.03");
+    expect(text).toContain("Skal jeg sende?\\nUSER: Takk!\\n</chat_transcript>");
   });
 
   test("a model's own marks can't stop a call, in the chat or the agent definition", async () => {

@@ -80,6 +80,10 @@ export async function uploadWorkspaceArchiveSpool(
   const chunks = (async function* () {
     const digest = createHash("sha256");
     let bytes = 0;
+    // One chunk is held back until the next is read, so the last one leaves only
+    // when the whole stream is checked. A provider may answer as soon as it has
+    // every byte, before it asks for the end of the stream.
+    let held: Uint8Array | undefined;
     try {
       for await (const chunk of spool.open()) {
         if (!(chunk instanceof Uint8Array) || chunk.byteLength > expected.bytes - bytes) {
@@ -91,8 +95,11 @@ export async function uploadWorkspaceArchiveSpool(
         }
         bytes += chunk.byteLength;
         digest.update(chunk);
-        reportTransfer(options.onTransfer, "write", chunk.byteLength);
-        yield chunk;
+        if (held) {
+          reportTransfer(options.onTransfer, "write", held.byteLength);
+          yield held;
+        }
+        held = chunk;
       }
       if (bytes !== expected.bytes || digest.digest("hex") !== expected.sha256) {
         throw new WorkspaceArchiveStorageError(
@@ -102,6 +109,10 @@ export async function uploadWorkspaceArchiveSpool(
         );
       }
       validated = true;
+      if (held) {
+        reportTransfer(options.onTransfer, "write", held.byteLength);
+        yield held;
+      }
     } catch (error) {
       streamFailed = true;
       streamFailure = error;

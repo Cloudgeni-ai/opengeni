@@ -518,6 +518,27 @@ test("a refused shared trigger says who can add one", () => {
   expect(agentTriggerSaveError(forbidden, "private")).not.toBe(AGENT_TRIGGER_SHARED_DENIED);
 });
 
+test("a schedule refused because Personal workspaces are off says so, not that sharing is denied", () => {
+  const sentence =
+    "Personal workspaces are turned off in this organization. Start new chats and schedules in a shared workspace.";
+  const off = new OpenGeniApiError(
+    403,
+    JSON.stringify({
+      error: {
+        status: 403,
+        code: "forbidden",
+        message: sentence,
+        details: { code: "personal_workspaces_off" },
+      },
+    }),
+  );
+  for (const visibility of ["workspace", "private"] as const) {
+    for (const runAs of ["creator", "workspace", undefined] as const) {
+      expect(agentTriggerSaveError(off, visibility, runAs)).toBe(sentence);
+    }
+  }
+});
+
 test("a ready-made agent missing a connection says what to connect, not a generic error", () => {
   const incomplete = new OpenGeniApiError(
     409,
