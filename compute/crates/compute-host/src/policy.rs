@@ -380,6 +380,13 @@ fn compresses_running(profile: MemoryProfile, compress: bool, meminfo: &str, sha
             "zswap's pool is small for the sandboxes' memory: compression stops once it is full"
         );
     }
+    if compute_engine::cgroup::zswap_refused().is_none() {
+        tracing::warn!(
+            "zswap does not tell how much it refuses: on a busy host a sandbox whose memory \
+             compresses may be taken for one whose memory does not, and lose a program; mount \
+             debugfs at /sys/kernel/debug"
+        );
+    }
     true
 }
 

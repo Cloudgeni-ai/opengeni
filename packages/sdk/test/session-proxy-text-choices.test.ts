@@ -1687,12 +1687,20 @@ describe("text choices relay", () => {
       title: "Example",
       subtitle: "Selected record",
       provenance: "host",
+      unread: "message",
+    };
+    const time = {
+      text: "Mon 28 Dec 2026, 10:00–11:00 (Europe/Oslo)",
+      start: "2026-12-28T09:00:00.000Z",
+      end: "2026-12-28T10:00:00.000Z",
+      zone: "Europe/Oslo",
     };
     const f = setup(() =>
       Response.json({
         ...internal,
         fields: [],
         samples: [{ ...sample, ...internal }],
+        times: [{ ...time, ...internal }],
         approvedBy: "account_owner",
         accountOwnerLabel: hidden,
         availableActions: ["reject"],
@@ -1701,6 +1709,7 @@ describe("text choices relay", () => {
     const review = await f.browser.getToolActionReview(WORKSPACE_ID, SESSION_ID, "approval");
     expect(review).toMatchObject({
       samples: [sample],
+      times: [time],
       approvedBy: "account_owner",
       availableActions: ["reject"],
     });

@@ -715,6 +715,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "checkSessionRealtimeSpokenStop",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/spoken-stop",
+    "request": [
+      "CheckSessionRealtimeSpokenStopRequest"
+    ],
+    "response": [
+      "CheckSessionRealtimeSpokenStopResponse"
+    ],
+    "permission": "sessions:control"
+  },
+  {
     "id": "checkSiteHostname",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/site-hostnames/:label",
@@ -10041,6 +10053,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "AuthRunMutationResponse"
     ]
+  },
+  {
+    "id": "reportSessionRealtimeSpokenStop",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/spoken-stop/ended",
+    "request": [
+      "ReportSessionRealtimeSpokenStopRequest"
+    ],
+    "response": [],
+    "permission": "sessions:control"
   },
   {
     "id": "requestSetupConnection",

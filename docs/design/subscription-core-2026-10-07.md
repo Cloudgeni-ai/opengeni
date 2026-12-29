@@ -7604,7 +7604,11 @@ What a switch keeps and drops:
   (`provider_artifact_invalidated_*` markers) stays as the backstop. This
   needs no binding column, so it also covers ownerless sessions, which
   write no binding.
-- Unknown outcomes block the switch (D-38). The admission trigger refuses a
+- Unknown outcomes block the switch (D-38). Superseded for closed attempts
+  by D-58 (2026-12-28): an unresolved request of an earlier attempt that
+  closed as failed or recoverable blocks no provider, so the SAME-provider
+  condition below is gone from both queries. The original decision follows.
+  The admission trigger refuses a
   new model request while an earlier model request of the same turn is
   `unknown`, or `reserved` by another attempt (0691), but it compares only
   requests of the same provider (`prior.provider = NEW.provider` in 0707's
@@ -8135,7 +8139,8 @@ merged.
     switches and the compaction-lock wait (SUB-FAIL-04, D-42).
   - The earliest reset and health retry across providers (SUB-WAIT-01,
     D-41).
-  - The widened fence (D-38, SUB-FAIL-08): unknown and other-attempt
+  - The widened fence (D-38, SUB-FAIL-08; since D-58 the reclaimed
+    generation can reserve on the target): unknown and other-attempt
     reserved source requests refuse a target request with the source
     attempt open; then drive `requestSessionTurnRecovery`, verify its
     `interrupted_recoverable` closure, reclaim through
@@ -8297,7 +8302,8 @@ reset and a lost mutation wake (SUB-WAIT-01/02, D-41). Waits for #4118, #4132 an
   the request; apply the bound across providers (B1's refusal count plus the
   actual provider/model transitions between committed revisions, D-39);
   refuse to switch on any
-  unresolved request of any provider (D-38).
+  unresolved request of any provider (D-38; a closed earlier attempt's no
+  longer counts, D-58).
 - `failure-settlement.ts` (`settleTurnFailure`): route core refusals to it.
 - Tests under SUB-FAIL-08 and SUB-FAIL-11: completed tools and accounting
   kept without duplicates, and an unknown outcome blocks the real

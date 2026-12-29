@@ -436,17 +436,16 @@ export function registerNativeAppAuthRoutes(
 
   // Sign the device out: revoke its own session only. Idempotent.
   app.post(`${base}/sign-out`, async (context) => {
-    const auth = deps.managedAuth;
-    if (!auth) throw new HTTPException(404);
+    if (!deps.managedAuth) throw new HTTPException(404);
     const credential = bearer(context.req.header("authorization"));
     if (!credential?.startsWith(NATIVE_APP_CREDENTIAL_PREFIX)) {
       throw new HTTPException(401, { message: "Native app credential required" });
     }
-    const session = await getNativeAppManagedSession(auth, credential, deps.db).catch(() => null);
-    const authSessionId = session?.session?.id;
-    if (typeof authSessionId === "string") {
-      await deps.db.execute(sql`delete from auth_sessions where id = ${authSessionId}`);
-    }
+    // By the credential itself, so it also ends for someone who lost access since,
+    // and a failure is reported: the app then tries again later.
+    await deps.db.execute(
+      sql`delete from auth_sessions where token = ${credential.slice(NATIVE_APP_CREDENTIAL_PREFIX.length)}`,
+    );
     return context.json({ signedOut: true });
   });
 

@@ -110,8 +110,8 @@ describe("requires-extension", () => {
     expect(behind).not.toContain("1.5");
   });
 
-  test("migration 2306 waits for pgvector 0.8.0", () => {
-    const file = "2306_knowledge_ann_projection.sql";
+  test("migration 2308 waits for pgvector 0.8.0", () => {
+    const file = "2308_knowledge_ann_projection.sql";
     const source = readFileSync(join(import.meta.dir, "../drizzle", file), "utf8");
     expect(migrationExtensionRequirement(file, source)).toEqual({
       extension: "vector",

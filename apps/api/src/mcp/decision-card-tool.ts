@@ -646,13 +646,14 @@ export function registerDecisionCardTool(input: {
       const open = from !== undefined && (reasons?.has(from) ?? true);
       return priorityOf(open ? row : { ...row, priorityReason: null });
     };
-    const said = (answer: DecisionCardAnswerRow) => ({
+    const said = (answer: DecisionCardAnswerRow, whole: boolean) => ({
       by: labels.get(answer.subjectId) ?? "A teammate",
       answer: answer.answer,
       ...(answer.choiceId ? { choiceId: answer.choiceId } : {}),
       said: answer.said.slice(0, SAID_SHOWN_CHARS),
       // The whole answer is the message this chat got.
       ...(answer.said.length > SAID_SHOWN_CHARS ? { saidShortened: true } : {}),
+      ...(answer.draft ? { draftTheyChanged: whole ? answer.draft : true } : {}),
       at: answer.createdAt,
       ...(answer.takenBackAt ? { takenBack: true } : {}),
     });
@@ -701,7 +702,14 @@ export function registerDecisionCardTool(input: {
         title: card.title,
         state: card.state,
         ...(card.assumed ? { wentWith: card.assumed.pick, wentWithAt: card.assumed.at } : {}),
-        ...(card.answers.length > 0 ? { answers: card.answers.map(said) } : {}),
+        ...(card.answers.length > 0
+          ? {
+              // What to send, for a card whose answer is still being acted on.
+              answers: card.answers.map((answer, at) =>
+                said(answer, card.state === "with_agent" && at === card.answers.length - 1),
+              ),
+            }
+          : {}),
         ...(card.answersTotal > card.answers.length
           ? { earlierAnswers: card.answersTotal - card.answers.length }
           : {}),

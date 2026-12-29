@@ -448,7 +448,7 @@ Vector search ranks every authorized chunk exactly. An approximate (HNSW) index
 is being added in rolling steps, and none of them changes a result until the
 retrieval path ships:
 
-- Migration 2306 adds `knowledge_ann_v1(model, dimensions, embedding)`, an
+- Migration 2308 adds `knowledge_ann_v1(model, dimensions, embedding)`, an
   `IMMUTABLE` SQL function that maps a `text-embedding-3-large` or
   `text-embedding-3-small` vector of at least 1,024 dimensions to its first
   1,024, normalized, as `halfvec(1024)`. Every other row maps to `NULL`, which

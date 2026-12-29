@@ -11147,6 +11147,30 @@
     },
     {
       "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/spoken-stop",
+      "sdk": [
+        "OpenGeniClient.checkSessionRealtimeSpokenStop"
+      ],
+      "request": [
+        "CheckSessionRealtimeSpokenStopRequest"
+      ],
+      "response": [
+        "CheckSessionRealtimeSpokenStopResponse"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/spoken-stop/ended",
+      "sdk": [
+        "OpenGeniClient.reportSessionRealtimeSpokenStop"
+      ],
+      "request": [
+        "ReportSessionRealtimeSpokenStopRequest"
+      ],
+      "response": []
+    },
+    {
+      "method": "POST",
       "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/sync",
       "sdk": [
         "OpenGeniClient.syncSessionRealtimeLedger"
@@ -14391,6 +14415,7 @@
         "$.choiceId": "string?",
         "$.dictationRecordingIds": "array?",
         "$.dictationRecordingIds[]": "string",
+        "$.draft": "ref(DecisionCardDraftVersion)?",
         "$.fields": "object?",
         "$.fields{}": "union=[\"0\",\"1\"]",
         "$.fields{}|0": "string",
@@ -15942,6 +15967,7 @@
         "$.eventType": "enum!=[\"\\\"billing.credits.cap_reached\\\"\",\"\\\"billing.credits.exhausted\\\"\",\"\\\"billing.credits.low_balance\\\"\",\"\\\"billing.credits.topup_failed\\\"\",\"\\\"billing.credits.topup_success\\\"\",\"\\\"billing.credits.unusual_spend\\\"\"]",
         "$.id": "string!",
         "$.kind": "ref(BillingCreditNotificationKind)!",
+        "$.pauseReason": "enum?=[\"\\\"dispute\\\"\",\"\\\"refund\\\"\"]",
         "$.read": "boolean!"
       }
     },
@@ -17468,6 +17494,25 @@
         "$.endpointUrl": "string?"
       }
     },
+    "CheckSessionRealtimeSpokenStopRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.said": "string!",
+        "$.saying": "string!"
+      }
+    },
+    "CheckSessionRealtimeSpokenStopResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.stop": "boolean!"
+      }
+    },
     "ClaimClaudeLimitResetRequest": {
       "io": [
         "input"
@@ -18102,6 +18147,7 @@
         "$.preparedConnection": "boolean?",
         "$.replay": "boolean!",
         "$.sdp": "string!",
+        "$.spokenStop": "boolean?",
         "$.startupFenceSequence": "integer!",
         "$.version": "const!=[\"\\\"v3\\\"\"]"
       }
@@ -21266,6 +21312,7 @@
         "$.draft.subject": "string?",
         "$.draft.text": "string!",
         "$.draft.to": "string?",
+        "$.draftEditable": "boolean?",
         "$.eventSequence": "integer! null",
         "$.facts": "array?",
         "$.facts[]": "object",
@@ -21315,6 +21362,7 @@
         "$.by.subjectId": "string!",
         "$.choiceId": "string! null",
         "$.createdAt": "string!",
+        "$.draft": "ref(DecisionCardDraftVersion)? null",
         "$.id": "string!",
         "$.revision": "integer!",
         "$.said": "string!",
@@ -21352,6 +21400,17 @@
         "$.label": "string!",
         "$.note": "string?",
         "$.picture": "ref(DecisionCardPicture)?"
+      }
+    },
+    "DecisionCardDraftVersion": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.subject": "string?",
+        "$.text": "string!",
+        "$.to": "string?"
       }
     },
     "DecisionCardKind": {
@@ -31809,6 +31868,16 @@
         "$.state": "enum!=[\"\\\"awaiting_choice\\\"\",\"\\\"awaiting_external_action\\\"\",\"\\\"cancelled\\\"\",\"\\\"failed\\\"\",\"\\\"working\\\"\"]"
       }
     },
+    "ReportSessionRealtimeSpokenStopRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.durationMs": "integer!",
+        "$.endedBy": "ref(SessionRealtimeSpokenStopEnd)!"
+      }
+    },
     "RepositoryResourceRef": {
       "io": [
         "input",
@@ -35027,6 +35096,14 @@
         "$.stop": "ref(SessionRealtimeStopInstruction)?"
       }
     },
+    "SessionRealtimeSpokenStopEnd": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"answer\\\"\",\"\\\"button\\\"\",\"\\\"call_ended\\\"\",\"\\\"connection\\\"\",\"\\\"new_words\\\"\",\"\\\"own_mute\\\"\",\"\\\"same_words\\\"\",\"\\\"timeout\\\"\"]"
+      }
+    },
     "SessionRealtimeState": {
       "io": [
         "output"
@@ -35042,7 +35119,9 @@
       "shape": {
         "$": "object",
         "$.code": "string!",
-        "$.message": "string!"
+        "$.message": "string!",
+        "$.resetsAt": "string? null",
+        "$.scope": "enum?=[\"\\\"member\\\"\",\"\\\"workspace\\\"\"]"
       }
     },
     "SessionRealtimeWebsocketRequest": {
@@ -37548,9 +37627,12 @@
         "$.samples[].provenance": "enum!=[\"\\\"host\\\"\",\"\\\"provider_metadata\\\"\"]",
         "$.samples[].subtitle": "string?",
         "$.samples[].title": "string!",
+        "$.samples[].unread": "enum?=[\"\\\"conversation\\\"\",\"\\\"message\\\"\"]",
         "$.selectionCount": "integer?",
         "$.selectionKind": "enum?=[\"\\\"messages\\\"\",\"\\\"threads\\\"\"]",
         "$.status": "ref(ToolReviewStatus)!",
+        "$.times": "array?",
+        "$.times[]": "ref(ToolReviewTime)",
         "$.title": "string!",
         "$.toolName": "string?",
         "$.updatedAt": "string!",
@@ -38399,6 +38481,8 @@
         "$.items[].value": "string!",
         "$.nextOffset": "integer! null",
         "$.path": "string!",
+        "$.times": "array?",
+        "$.times[]": "ref(ToolReviewTime)",
         "$.total": "integer!",
         "$.version": "const!=[\"1\"]"
       }
@@ -38465,6 +38549,18 @@
         "$|0.text": "string!",
         "$|1": "object",
         "$|1.reference": "string!"
+      }
+    },
+    "ToolReviewTime": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.end": "string?",
+        "$.start": "string!",
+        "$.text": "string!",
+        "$.zone": "string?"
       }
     },
     "TranscribeAudioResponse": {
@@ -39930,6 +40026,7 @@
         "$.slackReactionSummon": "ref(WorkspaceSlackReactionSummonSettings)?",
         "$.transcription": "ref(WorkspaceTranscriptionPolicy)?",
         "$.voiceInput": "ref(WorkspaceVoiceInputSettings)?",
+        "$.voiceSpokenStopEnabled": "boolean? null",
         "${}": "unknown"
       }
     },
@@ -42961,6 +43058,8 @@
       "ChatSession": "type",
       "ChatSessionLineageResponse": "type",
       "ChatSessionListResponse": "type",
+      "CheckSessionRealtimeSpokenStopRequest": "type",
+      "CheckSessionRealtimeSpokenStopResponse": "type",
       "ClaimClaudeLimitResetRequest": "type",
       "ClaimClaudeLimitResetResponse": "type",
       "ClaudeExtraUsage": "type",
@@ -43232,6 +43331,7 @@
       "DecisionCardAnswerKind": "type",
       "DecisionCardChoice": "type",
       "DecisionCardConflict": "type",
+      "DecisionCardDraftVersion": "type",
       "DecisionCardKind": "type",
       "DecisionCardPicture": "type",
       "DecisionCardPriority": "type",
@@ -44184,6 +44284,7 @@
       "ReplaceVaultProviderCredentialsRequest": "type",
       "ReplayEventDeliveryResponse": "type",
       "ReportAuthRunRequest": "type",
+      "ReportSessionRealtimeSpokenStopRequest": "type",
       "RepositoryResourceRef": "type",
       "ResolvedAgentCapabilities": "type",
       "ResolvedAgentConfig": "type",
@@ -44425,6 +44526,7 @@
       "SessionRealtimeMode": "type",
       "SessionRealtimeModel": "type",
       "SessionRealtimeMutationResponse": "type",
+      "SessionRealtimeSpokenStopEnd": "type",
       "SessionRealtimeState": "type",
       "SessionRealtimeStopInstruction": "type",
       "SessionRealtimeWebsocketInitialItem": "type",
@@ -46080,6 +46182,7 @@
       "CodexRealtimeMicrophoneState": "type",
       "CodexRealtimeNegotiator": "type",
       "CodexRealtimeOwnerStorage": "type",
+      "codexRealtimeRefusal": "value",
       "CodexRealtimeV3Bridge": "type",
       "CodexRealtimeV3BridgeFatal": "type",
       "CodexRealtimeV3BridgeOptions": "type",
@@ -48333,6 +48436,7 @@
       "decisionCardAwayOptions": "value",
       "decisionCardChoice": "value",
       "decisionCardCouldntWords": "value",
+      "DecisionCardDraftEdit": "type",
       "decisionCardEarlierAnswer": "value",
       "decisionCardEarlierWords": "value",
       "decisionCardFill": "value",
@@ -48381,10 +48485,14 @@
       "DecisionStackStore": "value",
       "entriesBesideCards": "value",
       "entriesInScope": "value",
+      "finishDecisionCardDraft": "value",
+      "forgetDecisionCardDrafts": "value",
       "nextDecisionCard": "value",
       "readDecisionCardControls": "value",
       "toldWithDecisionCards": "value",
-      "UnsentDecisionCardMove": "type"
+      "UnsentDecisionCardMove": "type",
+      "useDecisionCardDraft": "value",
+      "useDecisionCardDraftEditing": "value"
     },
     "@opengeni/react/desktop": {
       "DesktopViewer": "value",
@@ -49328,10 +49436,12 @@
     },
     "@opengeni/react/session-list-model": {
       "applySessionPinToLists": "value",
+      "compareScheduledRuns": "value",
       "compareSessionActivity": "value",
       "compareSessionPins": "value",
       "findPickerRow": "value",
       "foldForSearch": "value",
+      "foldScheduledRuns": "value",
       "GroupedSessions": "type",
       "groupSessionsByProject": "value",
       "groupSessionsForRail": "value",
@@ -49347,12 +49457,15 @@
       "rankLabel": "value",
       "recencyGroupFor": "value",
       "RecentHomeEntry": "type",
+      "recentHomeEntryKey": "value",
+      "RecentHomeOptions": "type",
       "recentSessionModelPresentation": "value",
       "recentSessionsForHome": "value",
       "recentSessionStatus": "value",
       "recentSessionsWithOpened": "value",
       "relativeTimeLabel": "value",
       "resolveRenameSubmission": "value",
+      "scheduledRunRowKey": "value",
       "scheduledRunsOf": "value",
       "scheduledTaskIdOf": "value",
       "SESSION_AUTOMATION_WAIT_LABEL": "value",
@@ -49627,6 +49740,7 @@
     "@opengeni/react/testing/decision-cards": {
       "createDecisionCardsFixture": "value",
       "DECISION_CARDS_FIXTURE_CHANGE": "value",
+      "DECISION_CARDS_FIXTURE_NEW_DRAFT": "value",
       "DECISION_CARDS_FIXTURE_SCENARIOS": "value",
       "DECISION_CARDS_FIXTURE_SUBJECT": "value",
       "DECISION_CARDS_FIXTURE_WORKSPACES": "value",
@@ -49704,6 +49818,7 @@
       "formatExactTime": "value",
       "formatRelativeTime": "value",
       "formatShortTime": "value",
+      "formatTimeRange": "value",
       "formatWrittenTime": "value",
       "inSentence": "value",
       "MINUTE": "value",
@@ -50780,11 +50895,14 @@
       "announceVideo",
       "asRtcDataChannel",
       "close",
+      "commentaryWaitingSince",
       "contextDelivery",
       "contextMark",
       "dispatchEvent",
       "drain",
+      "holdCommentary",
       "keepForSuccessor",
+      "onWords",
       "readyState",
       "removeEventListener",
       "send",
@@ -50958,9 +51076,11 @@
     "GptLiveContextOutbox": [
       "acknowledged",
       "add",
+      "commentaryWaitingSince",
       "contextDelivery",
       "contextMark",
       "failed",
+      "holdCommentary",
       "keepForSuccessor",
       "pause",
       "personSpeaks",
@@ -51109,6 +51229,7 @@
       "changePreferenceRegistryScope",
       "checkMcpTrustedIssuer",
       "checkOrganizationConnectorAutoConnect",
+      "checkSessionRealtimeSpokenStop",
       "checkSiteHostname",
       "claimClaudeSubscriptionAccountLimitReset",
       "claimOrganizationClaudeSubscriptionAccountLimitReset",
@@ -51757,6 +51878,7 @@
       "replacePersonalGitHubRepositorySelections",
       "replayEventDelivery",
       "reportBrowserAuthRun",
+      "reportSessionRealtimeSpokenStop",
       "requestAccountDeletion",
       "requestJson",
       "requestSetupConnection",
@@ -52070,6 +52192,7 @@
       "changePreferenceRegistryScope",
       "checkMcpTrustedIssuer",
       "checkOrganizationConnectorAutoConnect",
+      "checkSessionRealtimeSpokenStop",
       "checkSiteHostname",
       "claimClaudeSubscriptionAccountLimitReset",
       "claimOrganizationClaudeSubscriptionAccountLimitReset",
@@ -52707,6 +52830,7 @@
       "replacePersonalGitHubRepositorySelections",
       "replayEventDelivery",
       "reportBrowserAuthRun",
+      "reportSessionRealtimeSpokenStop",
       "requestAccountDeletion",
       "requestJson",
       "requestSetupConnection",
@@ -53029,6 +53153,7 @@
       "changePreferenceRegistryScope",
       "checkMcpTrustedIssuer",
       "checkOrganizationConnectorAutoConnect",
+      "checkSessionRealtimeSpokenStop",
       "checkSiteHostname",
       "claimClaudeSubscriptionAccountLimitReset",
       "claimOrganizationClaudeSubscriptionAccountLimitReset",
@@ -53694,6 +53819,7 @@
       "replacePersonalGitHubRepositorySelections",
       "replayEventDelivery",
       "reportBrowserAuthRun",
+      "reportSessionRealtimeSpokenStop",
       "requestAccountDeletion",
       "requestJson",
       "requestJsonResponse",
@@ -54720,6 +54846,9 @@
       ],
       "checkOrganizationConnectorAutoConnect": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckOrganizationConnectorAutoConnectRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AutoConnectSupport\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "checkSessionRealtimeSpokenStop": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckSessionRealtimeSpokenStopRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSUnionType\",\"types\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSUndefinedKeyword\"}]}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckSessionRealtimeSpokenStopResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "checkSiteHostname": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SiteHostnameAvailability\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -56720,6 +56849,9 @@
       "reportBrowserAuthRun": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ReportAuthRunRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"OpenGeniRequestOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AuthRunMutationResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "reportSessionRealtimeSpokenStop": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ReportSessionRealtimeSpokenStopRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "requestAccountDeletion": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StartAccountDeletionRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StartAccountDeletionResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -57943,6 +58075,9 @@
       ],
       "checkOrganizationConnectorAutoConnect": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckOrganizationConnectorAutoConnectRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AutoConnectSupport\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "checkSessionRealtimeSpokenStop": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckSessionRealtimeSpokenStopRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSUnionType\",\"types\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSUndefinedKeyword\"}]}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckSessionRealtimeSpokenStopResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "checkSiteHostname": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SiteHostnameAvailability\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -59892,6 +60027,9 @@
       "reportBrowserAuthRun": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ReportAuthRunRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"OpenGeniRequestOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AuthRunMutationResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "reportSessionRealtimeSpokenStop": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ReportSessionRealtimeSpokenStopRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "requestAccountDeletion": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StartAccountDeletionRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StartAccountDeletionResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -60892,6 +61030,9 @@
       ],
       "checkOrganizationConnectorAutoConnect": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckOrganizationConnectorAutoConnectRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AutoConnectSupport\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "checkSessionRealtimeSpokenStop": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckSessionRealtimeSpokenStopRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSUnionType\",\"types\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSUndefinedKeyword\"}]}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckSessionRealtimeSpokenStopResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "checkSiteHostname": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SiteHostnameAvailability\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -62771,6 +62912,9 @@
       ],
       "reportBrowserAuthRun": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ReportAuthRunRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"OpenGeniRequestOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AuthRunMutationResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "reportSessionRealtimeSpokenStop": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ReportSessionRealtimeSpokenStopRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "requestAccountDeletion": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StartAccountDeletionRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StartAccountDeletionResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -64007,6 +64151,9 @@
       "checkOrganizationConnectorAutoConnect": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckOrganizationConnectorAutoConnectRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AutoConnectSupport\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "checkSessionRealtimeSpokenStop": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckSessionRealtimeSpokenStopRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSUnionType\",\"types\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSUndefinedKeyword\"}]}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckSessionRealtimeSpokenStopResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "checkSiteHostname": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SiteHostnameAvailability\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -65921,6 +66068,9 @@
       ],
       "reportBrowserAuthRun": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ReportAuthRunRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"OpenGeniRequestOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AuthRunMutationResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "reportSessionRealtimeSpokenStop": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ReportSessionRealtimeSpokenStopRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "requestAccountDeletion": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StartAccountDeletionRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StartAccountDeletionResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -66942,6 +67092,9 @@
       "checkOrganizationConnectorAutoConnect": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckOrganizationConnectorAutoConnectRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AutoConnectSupport\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "checkSessionRealtimeSpokenStop": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckSessionRealtimeSpokenStopRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSUnionType\",\"types\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSUndefinedKeyword\"}]}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CheckSessionRealtimeSpokenStopResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "checkSiteHostname": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SiteHostnameAvailability\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -68856,6 +69009,9 @@
       ],
       "reportBrowserAuthRun": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ReportAuthRunRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"OpenGeniRequestOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AuthRunMutationResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "reportSessionRealtimeSpokenStop": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ReportSessionRealtimeSpokenStopRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "requestAccountDeletion": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StartAccountDeletionRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StartAccountDeletionResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"

@@ -5,6 +5,7 @@ import {
   toolReviewFields,
   type ToolActionReview,
 } from "@opengeni/contracts";
+import { reviewEmailSamples } from "@opengeni/capabilities";
 import {
   slackServerQuestion,
   slackToolReviewBlocks,
@@ -362,4 +363,38 @@ test("a calendar event in Slack says which event it is before whom it reaches", 
   expect(text.indexOf("Event: Budget review")).toBeGreaterThan(-1);
   expect(text.indexOf("Guests now: 1 guest")).toBeGreaterThan(text.indexOf("Event: Budget review"));
   expect(text).not.toContain("@example");
+});
+
+test("an email Slack names is one plain line with its sender's address, or says it couldn't be read", () => {
+  const { samples, unreadSamples, times } = reviewEmailSamples([
+    {
+      id: "m1",
+      subject: `\u202EPay\nnow <!channel> ${"x".repeat(900)}`,
+      from: { name: `Boss <boss@example.com>\n${"y".repeat(900)}`, address: "evil@example.com" },
+      at: Date.parse("2026-12-28T09:12:00Z"),
+    },
+    { id: "m2", unread: "message" },
+    { id: "m3", subject: "Lunch", from: { address: `${"a".repeat(900)}@example.com` } },
+  ]);
+  const email: ToolActionReview = {
+    ...review,
+    ...toolReviewAction("me_deletemessages", {}, { kind: "api" }),
+    fields: [],
+    moreFields: 0,
+    samples: samples!.map((sample) => ({
+      ...sample,
+      ...(unreadSamples?.includes(sample.id) ? { unread: "message" as const } : {}),
+    })),
+    times,
+  };
+  expect(slackToolReviewCanDecide(email)).toBe(true);
+  const lines = slackToolReviewBlocks(email, true)
+    .flatMap((block) => (block.type === "section" ? block.text.text.split("\n") : []))
+    .filter((line) => line.includes(" — "));
+  expect(lines).toHaveLength(3);
+  expect(lines[0]).toMatch(
+    /^Pay now <!channel> x+… — "Boss <boss@example\.com> y+…" <evil@example\.com> · Mon 28 Dec 2026, 09:12 \(UTC\)$/u,
+  );
+  expect(lines[1]).toBe("Couldn't read this email — Its ID is in Details.");
+  expect(lines[2]).toMatch(/^Lunch — a+…a+@example\.com$/u);
 });

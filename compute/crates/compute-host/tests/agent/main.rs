@@ -122,6 +122,9 @@ struct World {
     another_kind: AtomicBool,
     resumes: AtomicUsize,
     adopted: AtomicUsize,
+    /// While set, a lost VM's logs are never read to the end, as on a host
+    /// whose disk does not answer.
+    unreadable_logs: AtomicBool,
     /// While set, every resume is refused before the guest runs.
     refuse_resumes: AtomicBool,
     /// While set, every boot fails as a launch does that could not prove
@@ -1333,11 +1336,18 @@ impl Engine for Fake {
     /// What a real VM's logs would say, naming the VM, read once it is
     /// lost.
     fn last_words(&self, vm: &FakeVm) -> impl Future<Output = LastWords> + Send + 'static {
-        std::future::ready(LastWords {
+        let words = LastWords {
             guest: format!("{}: Kernel panic - not syncing", vm.name),
             vmm: "Vmm is stopping.".into(),
             pager: String::new(),
-        })
+        };
+        let unreadable = self.world.unreadable_logs.load(Ordering::SeqCst);
+        async move {
+            if unreadable {
+                std::future::pending::<()>().await;
+            }
+            words
+        }
     }
 
     fn io_bytes(&self, vm: &FakeVm) -> Result<u64, EngineError> {

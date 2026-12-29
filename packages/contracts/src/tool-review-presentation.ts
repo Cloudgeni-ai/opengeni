@@ -3,7 +3,9 @@ import type {
   ToolActionReview,
   ToolReviewContext,
   ToolReviewDetailsPage,
+  ToolReviewTime,
 } from "./tool-action-review";
+import { reviewInstant, reviewTime, reviewTimeZone } from "./tool-review-times";
 
 const protectedName =
   /password|passwd|passphrase|secret|credential|authorization|cookie|(^|[_-])token($|[_-])|api[_-]?key|accessToken|refreshToken|privateKey/i;
@@ -1396,6 +1398,31 @@ function dateTimeText(dateTime: string, timeZone: unknown): string {
     : text;
 }
 
+/**
+ * The exact start and end an API call sets, as its rows word them. An all-day
+ * event, and any time at midnight, which may be one, keeps the date it was
+ * sent with.
+ */
+export function toolReviewArgumentTimes(argumentsValue: unknown): ToolReviewTime[] {
+  const body = decodeReviewArguments(argumentsValue)?.body;
+  if (!plainObject(body) || body.isAllDay === true) return [];
+  const sent = [body.start, body.end].filter(
+    (value): value is { dateTime: string; timeZone?: unknown } =>
+      plainObject(value) && typeof value.dateTime === "string",
+  );
+  if (sent.some(({ dateTime }) => /[T ]00:00(:00(\.0+)?)?(?![\d:.])/.test(dateTime))) return [];
+  return sent.flatMap(({ dateTime, timeZone }) => {
+    const text = dateTimeText(dateTime, timeZone);
+    const zone = reviewTimeZone(timeZone ?? (/z$/i.test(dateTime.trim()) ? "UTC" : undefined));
+    // A time with an offset of its own beside another zone could mean either.
+    if (!zone || (zone !== "UTC" && /(z|[+-]\d{2}:?\d{2})$/i.test(dateTime.trim()))) return [];
+    const start = reviewInstant(dateTime, zone);
+    return start === undefined || text.length > 256
+      ? []
+      : [{ text, start: new Date(start).toISOString(), zone }];
+  });
+}
+
 /** One plain reading of a structured value, or undefined to fall back to its size. */
 function apiValueText(value: unknown): string | undefined {
   if (Array.isArray(value)) {
@@ -1901,10 +1928,12 @@ export function toolReviewDetails(
     return label && typeof entry === "string"
       ? {
           value: label.title,
-          detail: label.subtitle ? `${label.subtitle} · ${entry}` : entry,
+          detail: [label.subtitle, arrived(label)?.text, entry].filter(Boolean).join(" · "),
         }
       : undefined;
   };
+  const arrived = (label: { at?: string | undefined } | undefined): ToolReviewTime | undefined =>
+    label?.at === undefined ? undefined : reviewTime(Date.parse(label.at));
   let total: number;
   let items: DetailItem[];
   if (toolName === APP_ACTION_REVIEW_TOOL && path === "" && args) {
@@ -2002,5 +2031,16 @@ export function toolReviewDetails(
       value: text.slice((offset + index) * 4000, (offset + index + 1) * 4000),
     }));
   }
-  return { path, items, total, nextOffset: offset + limit < total ? offset + limit : null };
+  const times = labels
+    ? (Array.isArray(value) ? value.slice(offset, offset + limit) : [value]).flatMap(
+        (entry) => arrived(labels.get(String(entry))) ?? [],
+      )
+    : [];
+  return {
+    path,
+    items,
+    ...(times.length > 0 ? { times } : {}),
+    total,
+    nextOffset: offset + limit < total ? offset + limit : null,
+  };
 }

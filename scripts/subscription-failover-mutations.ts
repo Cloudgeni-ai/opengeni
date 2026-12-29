@@ -151,24 +151,33 @@ export const mutations: SourceMutation[] = [
     testName: "D-33 parity copies preserve",
   },
   {
-    id: "typed-closed-source-exemption",
+    id: "typed-open-attempt-fence",
     file: requests,
-    before: "and request.provider = ${providerId} and attempt.state = 'closed'",
-    after: "and attempt.state = 'closed'",
+    before:
+      "            and attempt.state = 'closed'\n            and attempt.outcome in ('failed', 'interrupted_recoverable', 'lease_lost_recoverable'))",
+    after: ")",
     testFile: pg,
-    testName: "D-38 unresolved source requests",
+    testName: "D-58 an earlier attempt without a recoverable closure",
   },
   {
-    id: "sql-closed-source-exemption",
+    id: "typed-closed-source-only-same-provider",
+    file: requests,
+    before: "            and attempt.state = 'closed'\n",
+    after: "            and request.provider = ${providerId} and attempt.state = 'closed'\n",
+    testFile: pg,
+    testName: "D-58 unresolved requests of a closed earlier attempt",
+  },
+  {
+    id: "sql-open-attempt-fence",
     file: pg,
     before: "fixture = failoverFixture(shared, [home, target], models);",
     after: `fixture = failoverFixture(shared, [home, target], models);
   const [mutatedRoutine] = await shared.admin<{ definition: string }[]>\
     \`select pg_get_functiondef('opengeni_private.guard_subscription_disconnect_admission()'::regprocedure) as definition\`;
-  const anchor = "AND prior.provider = NEW.provider AND attempt.state = 'closed'";
+  const anchor = /AND attempt\\.state = 'closed'\\s+AND attempt\\.outcome IN \\([^)]*\\)/;
   if (mutatedRoutine!.definition.split(anchor).length !== 2) throw new Error('SQL mutation anchor drift');
-  await shared.admin.unsafe(mutatedRoutine!.definition.replace(anchor, "AND attempt.state = 'closed'"));`,
+  await shared.admin.unsafe(mutatedRoutine!.definition.replace(anchor, ""));`,
     testFile: pg,
-    testName: "D-38 unresolved source requests",
+    testName: "D-58 an earlier attempt without a recoverable closure",
   },
 ];

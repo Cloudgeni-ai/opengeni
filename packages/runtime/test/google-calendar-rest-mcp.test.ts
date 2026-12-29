@@ -708,7 +708,16 @@ describe("Google Calendar REST bridge", () => {
         title: "Agent-supplied title",
       }),
     ).toEqual({
-      event: { title: "Dentist", when: "Thu 19 Mar 2026, 14:00–15:00" },
+      event: { title: "Dentist", when: "Thu 19 Mar 2026, 14:00–15:00 (Europe/Oslo)" },
+      // The exact time beside its words, for a card that knows the reader's zone.
+      times: [
+        {
+          text: "Thu 19 Mar 2026, 14:00–15:00 (Europe/Oslo)",
+          start: "2026-03-19T13:00:00.000Z",
+          end: "2026-03-19T14:00:00.000Z",
+          zone: "Europe/Oslo",
+        },
+      ],
       // What the update changes, from the same read: the title it has now.
       before: { values: { title: "Dentist" } },
       // The event's id names it; it isn't a field the update sets.
@@ -737,11 +746,15 @@ describe("Google Calendar REST bridge", () => {
     });
     expect(moved.event).toEqual({
       title: "Dentist",
-      when: "Thu 19 Mar 2026, 14:00–15:00",
-      movesTo: "Thu 19 Mar 2026, 16:00–17:00",
+      when: "Thu 19 Mar 2026, 14:00–15:00 (Europe/Oslo)",
+      movesTo: "Thu 19 Mar 2026, 16:00–17:00 (Europe/Oslo)",
     });
-    expect(moved.before?.values).toEqual({ when: "Thu 19 Mar 2026, 14:00–15:00" });
-    expect(moved.after?.values).toEqual({ when: "Thu 19 Mar 2026, 16:00–17:00" });
+    expect(moved.before?.values).toEqual({ when: "Thu 19 Mar 2026, 14:00–15:00 (Europe/Oslo)" });
+    expect(moved.after?.values).toEqual({ when: "Thu 19 Mar 2026, 16:00–17:00 (Europe/Oslo)" });
+    expect(moved.times?.map((time) => time.text)).toEqual([
+      moved.event!.when!,
+      moved.event!.movesTo!,
+    ]);
     // The time is compared as derived; the sent start isn't also listed raw.
     expect(new Set(moved.after?.replaces)).toEqual(new Set(["eventId", "start"]));
     // The same time written another way isn't a change.
@@ -775,7 +788,7 @@ describe("Google Calendar REST bridge", () => {
       }),
     ).toEqual({
       title: "Inspection",
-      when: "Tue 29 Dec 2026, 10:00–11:00",
+      when: "Tue 29 Dec 2026, 10:00–11:00 (Europe/Oslo)",
       where: "Main Street 1",
       guests: ["kari@example.com"],
       emails: "all",
@@ -786,9 +799,13 @@ describe("Google Calendar REST bridge", () => {
       "Tue 29 Dec 2026 – Thu 31 Dec 2026, all day",
     );
     expect((await review({ start: "2026-12-29T22:00", end: "2026-12-30T02:00" }))?.when).toBe(
-      "Tue 29 Dec 2026, 22:00 – Wed 30 Dec 2026, 02:00",
+      "Tue 29 Dec 2026, 22:00 – Wed 30 Dec 2026, 02:00 (Europe/Oslo)",
     );
-    // A time in another zone than the calendar's own says so.
+    // A date is the same everywhere, so no card may move it.
+    expect(
+      await instance.reviewContext("create_event", { title: "Inspection", start: "2026-12-29" }),
+    ).not.toHaveProperty("times");
+    // The zone is always named: the reader's may be another.
     expect((await review({ start: "2026-12-29T10:00", timeZone: "Asia/Tokyo" }))?.when).toBe(
       "Tue 29 Dec 2026, 10:00–11:00 (Asia/Tokyo)",
     );
@@ -827,7 +844,7 @@ describe("Google Calendar REST bridge", () => {
     });
     expect(await review({ recurringEventId: "series" })).toEqual({
       title: "Dentist",
-      when: "Thu 19 Mar 2026, 14:00–15:00",
+      when: "Thu 19 Mar 2026, 14:00–15:00 (Europe/Oslo)",
       repeats: "one",
     });
   });

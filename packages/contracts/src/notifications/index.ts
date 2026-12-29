@@ -36,6 +36,7 @@ export {
   DecisionCardRequest,
   DecisionCardContent,
   DecisionCardDraft,
+  DecisionCardDraftVersion,
   decisionCardContentOf,
   DecisionCardState,
   DecisionCardAnswerKind,

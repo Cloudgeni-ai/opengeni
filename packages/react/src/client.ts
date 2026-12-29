@@ -309,6 +309,8 @@ export type EmbeddedRealtimeSessionClientLike<Client extends ChatClient = OpenGe
       | "negotiateRealtimeWebsocket"
       | "prepareSessionRealtimeWebrtcConnection"
       | "releaseSessionRealtimeConnection"
+      | "checkSessionRealtimeSpokenStop"
+      | "reportSessionRealtimeSpokenStop"
     >
   >;
 

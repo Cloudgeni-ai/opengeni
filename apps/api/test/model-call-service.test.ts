@@ -10,6 +10,7 @@ import { ModelCallError } from "@opengeni/core";
 import {
   AnthropicSchemaEnforcementError,
   InferenceRegionRestrictedError,
+  SingleModelCallFailedAnswerError,
   SingleModelCallUnsupportedError,
 } from "@opengeni/runtime";
 import {
@@ -18,6 +19,7 @@ import {
   publicModelCallError,
   servedBySingleModelCalls,
 } from "../src/model-calls/service";
+import { recordMissingFinishReason } from "../src/model-calls/missing-finish-reason-metric";
 
 const NOW = Date.parse("2026-10-10T12:00:00Z");
 
@@ -106,6 +108,36 @@ describe("publicModelCallError", () => {
     ) as ModelCallError;
     expect(credential.status).toBe(502);
     expect(credential.message).not.toContain("sk-secret");
+  });
+
+  test("an answer that says it failed maps like the same HTTP failure", () => {
+    const mapped = (failure: unknown) =>
+      publicModelCallError(new SingleModelCallFailedAnswerError(failure, null));
+    expect(mapped({ code: "rate_limit_exceeded", message: "Slow down" })).toMatchObject({
+      status: 429,
+      code: "provider_rate_limited",
+    });
+    expect(mapped({ code: 400, message: "Bad schema" })).toMatchObject({
+      status: 400,
+      code: "provider_rejected_request",
+      message: "Bad schema",
+    });
+    for (const failure of [
+      undefined,
+      "reset at 10.0.0.1",
+      { code: 401, message: "invalid api key sk-secret" },
+      {
+        code: "invalid_api_key",
+        type: "invalid_request_error",
+        message: "Incorrect API key provided: sk-secret",
+      },
+      { code: 502, message: "reset at 10.0.0.1" },
+    ])
+      expect(mapped(failure)).toMatchObject({
+        status: 502,
+        code: "provider_error",
+        message: "The model request failed.",
+      });
   });
 
   test("a structured output that never matched its schema says so", () => {
@@ -213,4 +245,23 @@ describe("assertModelSupportsRequest on an organization Azure OpenAI deployment"
       "unsupported_parameter",
     );
   });
+});
+
+test("the missing finish reason counter has closed labels and never throws", () => {
+  const counted: unknown[] = [];
+  const answer = { stream: true, text: false };
+  recordMissingFinishReason({ incrementCounter: (input) => void counted.push(input) }, answer);
+  expect(counted).toMatchObject([
+    {
+      name: "opengeni_model_call_missing_finish_reason_total",
+      labels: { stream: "true", output: "empty" },
+    },
+  ]);
+  const broken = {
+    incrementCounter: () => {
+      throw new Error("sink down");
+    },
+  };
+  expect(() => recordMissingFinishReason(broken, answer)).not.toThrow();
+  expect(() => recordMissingFinishReason(null, answer)).not.toThrow();
 });

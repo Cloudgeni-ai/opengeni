@@ -309,6 +309,18 @@ export async function getLatestStartedSessionTurn(
 }
 
 /**
+ * The chat a schedule runs in exists, but its owner can't use it: someone made
+ * it Only me, or its sandbox environment isn't available to them. Trying again
+ * doesn't help. The message is for logs; it never reaches the owner.
+ */
+export class ScheduledTargetChatUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ScheduledTargetChatUnavailableError";
+  }
+}
+
+/**
  * Freeze the effective policy an internal scheduled update would inherit from
  * an existing session at occurrence admission. The later claim consumes this
  * exact policy instead of re-reading whichever turn happened to start most
@@ -320,7 +332,7 @@ export async function getScheduledTargetSessionExecution(
   sessionId: string,
   authoritySubjectId?: string | null,
 ): Promise<ScheduledTaskRunAcceptedExecutionType["targetSessionExecution"]> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  const execution = await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     if (authoritySubjectId) await setSubjectRlsContext(scopedDb, authoritySubjectId);
     const [session] = await scopedDb
       .select({
@@ -348,7 +360,7 @@ export async function getScheduledTargetSessionExecution(
       .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
       .for("share")
       .limit(1);
-    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (!session) return null;
     const targetMcpServers = await scopedDb
       .select({ id: schema.sessionMcpServers.serverId })
       .from(schema.sessionMcpServers)
@@ -375,7 +387,9 @@ export async function getScheduledTargetSessionExecution(
           )
         : null;
     if (session.rigId && session.rigVersionId && !rigMetadata) {
-      throw new Error("scheduled target session sandbox environment version is unavailable");
+      throw new ScheduledTargetChatUnavailableError(
+        "scheduled target session sandbox environment version is unavailable",
+      );
     }
     return {
       sessionId: session.id,
@@ -415,6 +429,21 @@ export async function getScheduledTargetSessionExecution(
       effectiveMaxNestedAgentDepth: session.effectiveMaxNestedAgentDepth,
     };
   });
+  if (execution) return execution;
+  // Read again as the workspace: an Only me chat of someone else stays out of
+  // reach until they share it, while a deleted chat has its own settlement.
+  const hidden =
+    authoritySubjectId != null &&
+    (await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+      const [session] = await scopedDb
+        .select({ visibility: schema.sessions.visibility })
+        .from(schema.sessions)
+        .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
+        .limit(1);
+      return session?.visibility === "user_private";
+    }));
+  if (hidden) throw new ScheduledTargetChatUnavailableError(`Session not found: ${sessionId}`);
+  throw new Error(`Session not found: ${sessionId}`);
 }
 
 export function mapSessionTurnForExecution(

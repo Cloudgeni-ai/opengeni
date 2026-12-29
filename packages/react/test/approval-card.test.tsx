@@ -179,6 +179,47 @@ describe("the standard approval card", () => {
     expect(opened).toEqual(["a"]);
   });
 
+  test("an email shows its subject, whole sender and time; one that couldn't be read stands out", async () => {
+    const sender = `Kari <${"k".repeat(100)}@example.com>`;
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [item("a")],
+        loadReview: async () =>
+          hostReview("a", {
+            selectionCount: undefined,
+            detailsAvailable: true,
+            samples: [
+              {
+                id: "m1",
+                title: "<b>Roof offer</b>",
+                subtitle: sender,
+                provenance: "provider_metadata",
+              },
+              {
+                id: "m2",
+                title: "Couldn't read this email",
+                subtitle: "Its ID is in Details.",
+                provenance: "provider_metadata",
+                unread: "message",
+              },
+            ],
+          }),
+        onApprove: noDecision,
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    const [read, unread] = root().querySelectorAll("[data-og-review-samples] li");
+    expect(read!.querySelector('[data-og-sample-icon="mail"]')).not.toBeNull();
+    // A stranger's text is only text, and the address is never cut.
+    expect(read!.textContent).toBe(`<b>Roof offer</b>${sender}`);
+    expect(read!.querySelector(".truncate")).toBeNull();
+    expect(unread!.getAttribute("data-og-sample-unread")).toBe("message");
+    expect(unread!.querySelector('[data-og-sample-icon="unread"]')).not.toBeNull();
+    expect(unread!.textContent).toBe("Couldn't read this emailIts ID is in Details.");
+    expect(buttonNamed("Archive")).toBeDefined();
+  });
+
   test("reads top to bottom: status, heading, records, consequence, values", async () => {
     mounted = await renderComponent(
       createElement(ApprovalSurface, {

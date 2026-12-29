@@ -741,7 +741,20 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
     history: {
       activityType: "storeOldModelHistory",
       run: async (context) => {
-        const result = await context.activity("storeOldModelHistory")();
+        await context.activity("storeOldModelHistory")();
+        return next("toolCalls", "storeOldToolCalls", { state: context.state });
+      },
+      onFailure: (context, failure) => {
+        warnStepFailed(context, failure);
+        return next("toolCalls", "storeOldToolCalls", {
+          state: { error: context.state?.error ?? failure.message },
+        });
+      },
+    },
+    toolCalls: {
+      activityType: "storeOldToolCalls",
+      run: async (context) => {
+        const result = await context.activity("storeOldToolCalls")();
         return context.state?.error === undefined ? done(result) : failed(context.state.error);
       },
     },

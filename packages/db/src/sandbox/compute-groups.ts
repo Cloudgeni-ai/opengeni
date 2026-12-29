@@ -1,6 +1,16 @@
-import { type SQL, sql } from "drizzle-orm";
-import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
-import { type DatabaseWorkBound, withinWorkBound } from "../machines/sandbox-agent-links";
+import { Param, type SQL, sql } from "drizzle-orm";
+import {
+  type Database,
+  keepsPreparedPlans,
+  rawRows,
+  withRlsContext,
+  withWorkspaceRls,
+} from "../database";
+import {
+  computeSandboxNamedSql,
+  type DatabaseWorkBound,
+  withinWorkBound,
+} from "../machines/sandbox-agent-links";
 import { ARCHIVED_CHAT_SANDBOX_KEPT_SECONDS } from "../session-archive";
 import { sessionArchivedSql } from "../sessions/session-rows";
 import type { LeaseRow } from "./lease-types";
@@ -257,15 +267,78 @@ export async function endComputeGroupOfArchivedChats(
 }
 
 /**
+ * Of one workspace's listed compute sandboxes, the ids the orphan sweep can
+ * pass over: the records name the sandbox ({@link computeSandboxNamed}) and it
+ * is not one whose chats are all archived ({@link endComputeGroupOfArchivedChats}).
+ * One read for a page of sandboxes, so the exact checks run only for the rest.
+ *
+ * A read only, and never evidence of an orphan: a sandbox missing from the
+ * answer (unnamed, unused, or in a deleted workspace) is for the exact checks
+ * to decide.
+ */
+export async function computeSandboxesInUse(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sandboxes: readonly { sandboxId: string; sandboxGroupId: string; enrollmentId: string }[];
+  },
+  bound?: DatabaseWorkBound,
+): Promise<string[]> {
+  if (input.sandboxes.length === 0) return [];
+  const candidate = {
+    workspaceId: input.workspaceId,
+    sandboxGroupId: sql`candidate.sandbox_group_id`,
+    enrollmentId: sql`candidate.enrollment_id`,
+    sandboxId: sql`candidate.sandbox_id`,
+  };
+  const scoped = withinWorkBound(db, bound, (boundedDb, limit) =>
+    withWorkspaceRls(boundedDb, input.workspaceId, async (scopedDb) => {
+      // The tenancy lock is held: the statement below gets only the time left.
+      await limit(scopedDb);
+      // Index lookups by id whatever the values: keep one plan per connection.
+      // Left to choose, PostgreSQL would plan each small page again.
+      if (keepsPreparedPlans(db)) {
+        await scopedDb.execute(
+          sql`select pg_catalog.set_config('plan_cache_mode', 'force_generic_plan', true)`,
+        );
+      }
+      const rows = await rawRows<{ sandbox_id: string }>(
+        scopedDb,
+        sql`select candidate.sandbox_id
+          from unnest(
+            ${new Param(input.sandboxes.map((sandbox) => sandbox.sandboxId))}::text[],
+            ${new Param(input.sandboxes.map((sandbox) => sandbox.sandboxGroupId))}::uuid[],
+            ${new Param(input.sandboxes.map((sandbox) => sandbox.enrollmentId))}::text[]
+          ) as candidate(sandbox_id, sandbox_group_id, enrollment_id)
+          where ${computeSandboxNamedSql(candidate)}
+            and not ${sandboxGroupOnlyOfArchivedChatsSql(candidate)}`,
+      );
+      return rows.map((row) => row.sandbox_id);
+    }),
+  );
+  try {
+    return await scoped;
+  } catch (error) {
+    // A deleted workspace uses nothing.
+    if (error instanceof Error && error.message === `Workspace not found: ${input.workspaceId}`) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+/**
  * Whether a sandbox group is named by chats that are all archived (the rule
  * of {@link endComputeGroupOfArchivedChats}): each archived by the Archive
  * action at least {@link ARCHIVED_CHAT_SANDBOX_KEPT_SECONDS} ago or stored by
  * the idle archiver, a sub-chat with its root, and none with work under way.
  * False for a group no chat names. Migration 1404's inventory repeats it.
+ * `offset 0` keeps PostgreSQL from planning each correlated EXISTS a second
+ * time as a hashed scan of the whole workspace, which is never used here.
  */
 function sandboxGroupOnlyOfArchivedChatsSql(input: {
   workspaceId: string;
-  sandboxGroupId: string;
+  sandboxGroupId: string | SQL;
 }): SQL {
   const chat = sql`chat`;
   const root = sql`root`;
@@ -279,6 +352,7 @@ function sandboxGroupOnlyOfArchivedChatsSql(input: {
       select 1 from sessions chat
       where chat.workspace_id = ${input.workspaceId}
         and chat.sandbox_group_id = ${input.sandboxGroupId}
+      offset 0
     ) and not exists (
       select 1 from sessions chat
       left join sessions root
@@ -294,6 +368,7 @@ function sandboxGroupOnlyOfArchivedChatsSql(input: {
             or (root.id is not null and ${archived(root)})
           )
         )
+      offset 0
     ))`;
 }
 

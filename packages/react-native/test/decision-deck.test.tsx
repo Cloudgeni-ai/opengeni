@@ -2119,6 +2119,137 @@ describe("questions and approvals in the stack on a phone", () => {
   });
 });
 
+describe("the draft on a card, changed on a phone", () => {
+  const SEND = "Send it";
+  const OWN = "Hi Ida,\n\nThree months, please.\n\nIngrid";
+  const changeDraft = async (scenario: DecisionCardsFixtureScenario = "draft") => {
+    await open(scenario);
+    await tap("Edit");
+    await actRun(() => typed!(OWN));
+  };
+
+  test("it goes out as the person wrote it, after the time to undo", async () => {
+    await changeDraft();
+    await tap("Done");
+    expect(topCard().textContent).toContain("You changed this text.");
+    expect(topCard().textContent).not.toContain("from six months to three");
+    await tap(SEND);
+    expect(text()).toContain("You: Send it. With your changes to the text");
+    await tap("Undo");
+    await flush(600);
+    expect(topCard().textContent).toContain("Three months, please.");
+    expect(fixture.answers).toEqual([]);
+    await tap(SEND);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([
+      {
+        answer: "yes",
+        revision: 1,
+        draft: {
+          to: "Ida Berg, Nordlys Hosting",
+          subject: "Re: Offer for next year",
+          text: OWN,
+        },
+      },
+    ]);
+  });
+
+  test("on a card with choices it goes with the choice, also one not to send", async () => {
+    await changeDraft("draft-choices");
+    await tap("Done");
+    expect(topCard().textContent).toContain(
+      "You changed this text. Your version goes with your answer.",
+    );
+    expect(topCard().textContent).not.toContain("when you say yes");
+    await tap("Don't send it");
+    // Picked, then sent with the button that names it.
+    await tap("Don't send it");
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([
+      { answer: "choice", choiceId: "no", draft: { text: OWN } },
+    ]);
+  });
+
+  test("unchanged, a yes goes as before", async () => {
+    await open("draft");
+    await tap("Edit");
+    await tap("Done");
+    await tap(SEND);
+    expect(text()).not.toContain("With your changes");
+    await flush(6_000);
+    expect(fixture.answers).toHaveLength(1);
+    expect(fixture.answers[0]).not.toHaveProperty("draft");
+  });
+
+  test("Undo my changes brings the agent's text back", async () => {
+    await changeDraft();
+    await tap("Undo my changes");
+    if (button("Done")) await tap("Done");
+    expect(topCard().textContent).toContain("from six months to three");
+    expect(topCard().textContent).not.toContain("You changed this text.");
+  });
+
+  test("a finger over the open text never answers the card", async () => {
+    await changeDraft();
+    expect(await drag(150)).toBe(false);
+    await tap("Done");
+    expect(await drag(150)).toBe(true);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "yes", draft: { text: OWN } }]);
+  });
+
+  test("another card and back leaves the changes alone", async () => {
+    await changeDraft();
+    void store.refresh();
+    await flush(300);
+    await actRun(() => store.show("merge"));
+    await flush(600);
+    await actRun(() => store.show("email"));
+    await flush(600);
+    expect(topCard().textContent).toContain("You changed this text.");
+    expect(topCard().textContent).toContain("Three months, please.");
+  });
+
+  test("above the keyboard stands only Done, and Back on Android does the same", async () => {
+    platform = "android";
+    await changeDraft();
+    await setKeyboard({ screenY: 500, height: 344 });
+    expect(button(SEND)).toBeUndefined();
+    await setKeyboard(undefined);
+    expect(button(SEND)).toBeDefined();
+    expect(await pressBack()).toBe(true);
+    expect(button("Edit")).toBeDefined();
+    expect(topCard().textContent).toContain("Three months, please.");
+    expect(await pressBack()).toBe(false);
+  });
+
+  test("an empty text isn't sent, and the card says why", async () => {
+    await open("draft-long");
+    await tap("Edit");
+    await actRun(() => typed!("  \n"));
+    await tap(SEND);
+    await flush(6_000);
+    expect(fixture.answers).toEqual([]);
+    expect(topCard().textContent).toContain("Write something, or undo your changes.");
+  });
+
+  test("the agent replaced the card first: it waits again and offers their version", async () => {
+    await changeDraft("draft-changed");
+    await tap(SEND);
+    await flush(7_000);
+    expect(text()).toContain("Your answer wasn't used");
+    expect(text()).toContain("Three months, please.");
+    expect(fixture.answers).toEqual([]);
+    await actRun(() => store.show("email"));
+    await flush(600);
+    expect(topCard().textContent).toContain("The agent changed this after you did.");
+    await tap("Use my changes");
+    await tap(SEND);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ revision: 2, draft: { text: OWN } }]);
+  });
+});
+
 describe("a card whose middle the agent drew, on a phone", () => {
   const DEPOSIT = "How much should Berg Logistics pay up front?";
   const page = (title = DEPOSIT) => pages.get(title)!;

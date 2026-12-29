@@ -70,6 +70,9 @@ function identityOf(view: ComputeSandboxView): ComputeSandboxIdentity | null {
 /** Orphans handled at once, so one stalled delete never holds up the rest. */
 export const COMPUTE_ORPHAN_SWEEP_CONCURRENCY = 8;
 
+/** Sandboxes of one workspace one batch read (`inUse`) asks about at most. */
+export const COMPUTE_ORPHAN_SWEEP_BATCH = 200;
+
 /** How long a candidate whose cleanup failed sits out, doubling per failure. */
 export const COMPUTE_ORPHAN_RETRY_BASE_MS = 10 * 60_000;
 export const COMPUTE_ORPHAN_RETRY_MAX_MS = 60 * 60_000;
@@ -117,7 +120,12 @@ async function untilStopped<T>(work: Promise<T>, signal: AbortSignal | undefined
   work.catch(() => {});
   let onAbort: (() => void) | undefined;
   const stopped = new Promise<never>((_, reject) => {
-    onAbort = () => reject(new Error("The compute orphan sweep was stopped."));
+    onAbort = () => {
+      const error = new Error("The compute orphan sweep was stopped.");
+      // Callers that log only an error's name still say what happened.
+      error.name = "ComputeOrphanSweepStopped";
+      reject(error);
+    };
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -127,6 +135,31 @@ async function untilStopped<T>(work: Promise<T>, signal: AbortSignal | undefined
   } finally {
     if (onAbort) signal.removeEventListener("abort", onAbort);
   }
+}
+
+/** Sandboxes of one workspace asked about together, once one of them is reached. */
+type InUseBatch = {
+  identities: ComputeSandboxIdentity[];
+  /** Null when the read failed: nothing is known, so each is checked exactly. */
+  answer?: Promise<ReadonlySet<string> | null>;
+};
+
+/** `candidates` in batches of one workspace each, in traversal order. */
+function inUseBatches(
+  candidates: readonly { identity: ComputeSandboxIdentity }[],
+): Map<string, InUseBatch> {
+  const bySandbox = new Map<string, InUseBatch>();
+  const open = new Map<string, InUseBatch>();
+  for (const { identity } of candidates) {
+    let batch = open.get(identity.workspaceId);
+    if (!batch || batch.identities.length >= COMPUTE_ORPHAN_SWEEP_BATCH) {
+      batch = { identities: [] };
+      open.set(identity.workspaceId, batch);
+    }
+    batch.identities.push(identity);
+    bySandbox.set(identity.sandboxId, batch);
+  }
+  return bySandbox;
 }
 
 /**
@@ -141,9 +174,13 @@ async function untilStopped<T>(work: Promise<T>, signal: AbortSignal | undefined
  * `named` decides from Opengeni's own records (the enrollment is active and its
  * group's lease holds this box, or a creator is still working on the group). A
  * sandbox younger than the settle window is left alone, because its create may
- * not have committed yet. Orphans are handled a few at a time; once `signal`
- * aborts (the caller's budget or cancellation) no new one starts and the
- * checks and requests in flight are abandoned at once. Failures are counted
+ * not have committed yet. With `inUse`, most sandboxes are passed over on one
+ * read per batch of their workspace's instead. That read only ever
+ * leaves a sandbox alone until the next pass: whatever it does not vouch for,
+ * and every sandbox of a batch whose read failed, gets the exact checks just
+ * before anything is done to it. Orphans are handled a few at a time; once
+ * `signal` aborts (the caller's budget or cancellation) no new one starts and
+ * the checks and requests in flight are abandoned at once. Failures are counted
  * and, with `progress`, sit out a while so the candidates behind them are
  * reached.
  */
@@ -151,6 +188,15 @@ export async function sweepComputeOrphans(input: {
   control: Pick<ComputeControlClient, "list" | "delete">;
   /** This deployment's gateway URL, stamped on every sandbox it creates. */
   gateway: string;
+  /**
+   * Which of these sandboxes (one workspace's, at most COMPUTE_ORPHAN_SWEEP_BATCH
+   * of them) the records name and a chat still uses, by id: those `named`
+   * answers true for and `endIfUnused` would leave alone.
+   */
+  inUse?(
+    workspaceId: string,
+    identities: readonly ComputeSandboxIdentity[],
+  ): Promise<Iterable<string>>;
   named(identity: ComputeSandboxIdentity): Promise<boolean>;
   /**
    * Asked of every sandbox the records still name: end its group when nothing
@@ -201,6 +247,17 @@ export async function sweepComputeOrphans(input: {
   ordered.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // Resume after the last candidate the previous pass reached, wrapping around.
   const candidates = resumedAfter(ordered, progress?.cursor);
+  const { inUse } = input;
+  const batches = inUse ? inUseBatches(candidates) : undefined;
+  const knownInUse = async (identity: ComputeSandboxIdentity): Promise<boolean> => {
+    const batch = batches?.get(identity.sandboxId);
+    if (!batch || !inUse) return false;
+    batch.answer ??= inUse(identity.workspaceId, batch.identities).then(
+      (ids) => new Set(ids),
+      () => null,
+    );
+    return (await untilStopped(batch.answer, signal))?.has(identity.sandboxId) ?? false;
+  };
   const recordFailure = (sandboxId: string): void => {
     result.failed += 1;
     if (progress) deferFailed(progress, sandboxId, nowMs);
@@ -213,6 +270,11 @@ export async function sweepComputeOrphans(input: {
       next += 1;
       if (progress) progress.cursor = key;
       try {
+        if (await knownInUse(identity)) {
+          progress?.failures.delete(identity.sandboxId);
+          continue;
+        }
+        if (signal?.aborted) return;
         if (await untilStopped(input.named(identity), signal)) {
           if (
             input.endIfUnused &&

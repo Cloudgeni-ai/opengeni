@@ -251,12 +251,20 @@ function review(r: Row) {
     samples:
       r.samples === undefined
         ? undefined
-        : records(r.samples).map((s) => pick(s, "id", "title", "subtitle", "provenance")),
+        : records(r.samples).map((s) => pick(s, "id", "title", "subtitle", "provenance", "unread")),
+    ...reviewTimes(r),
     changes:
       r.changes === undefined
         ? undefined
         : records(r.changes).map((c) => pick(c, "key", "label", "format", "before", "after")),
   };
+}
+
+/** The exact moments a review's own texts name, so a card can write them in the reader's zone. */
+function reviewTimes(r: Row) {
+  return r.times === undefined
+    ? {}
+    : { times: records(r.times).map((time) => pick(time, "text", "start", "end", "zone")) };
 }
 
 // The host names the action and its subjects, not who may decide it. Never
@@ -1115,6 +1123,7 @@ export class TextChoiceRequest {
           items: records(r.items).map((i) =>
             pick(i, "label", "value", "detail", "path", "truncated"),
           ),
+          ...reviewTimes(r),
         };
       default:
         throw new Error("Unsupported response");

@@ -106,6 +106,7 @@ import { asksBeforeQuitting, type ComputerSummary } from "./quit-question";
 import { handleSystemAudioIpc, SystemAudioCaptures } from "./system-audio";
 import { AppTray, type TrayMeeting, type TrayMeetingAction } from "./tray";
 import { AppUpdates } from "./updates";
+import { UnfinishedSignOuts } from "./unfinished-sign-outs";
 import { refuseAllPermissions } from "./web-permissions";
 import { MainWindow, openExternalSafely } from "./window";
 import { within } from "./within";
@@ -203,6 +204,8 @@ export class DesktopShell {
   /** Beside System Settings while a screen-control permission is being allowed there. */
   private readonly permissionGuide: PermissionGuide;
   private readonly inbox: InboxNotifier;
+  /** Sign-outs a server still has to hear of. */
+  private readonly signOuts: UnfinishedSignOuts;
   /** The shortcut that sends the window in front into the composer. */
   private readonly appShots: AppShots;
   /** The page's list of windows and screens to take a picture of. */
@@ -261,6 +264,23 @@ export class DesktopShell {
       available: () => keyring().isEncryptionAvailable(),
       encrypt: (plain) => keyring().encryptString(plain),
       decrypt: (sealed) => keyring().decryptString(sealed),
+    });
+    this.signOuts = new UnfinishedSignOuts(app.getPath("userData"), {
+      cipher: {
+        // Without a keyring a sign-out is not kept: that needs real encryption.
+        available: () =>
+          keyring().isEncryptionAvailable() &&
+          (process.platform !== "linux" ||
+            safeStorage.getSelectedStorageBackend() !== "basic_text"),
+        encrypt: (plain) => keyring().encryptString(plain),
+        decrypt: (sealed) => keyring().decryptString(sealed),
+      },
+      // Not an account's client: its window and cookies are gone.
+      endSession: async (baseUrl, token) => {
+        const { OpenGeniClient } = await this.loadSdk();
+        await endSession(new OpenGeniClient(this.clientOptions(baseUrl, token)));
+      },
+      online: () => net.isOnline(),
     });
     this.permissionGuide = new PermissionGuide({
       electron: { BrowserWindow, screen, nativeTheme },
@@ -646,6 +666,7 @@ export class DesktopShell {
     app.on("activate", () => this.reveal());
     powerMonitor.on("resume", () => {
       this.retryUnreachable();
+      void this.signOuts.finish();
       this.meetings.refreshCalendar();
     });
     powerMonitor.on("unlock-screen", () => this.meetings.refreshCalendar());
@@ -715,6 +736,7 @@ export class DesktopShell {
       if (this.config.thisComputer) void this.computer.boot();
       Menu.setApplicationMenu(this.menu());
       this.inbox.start();
+      void this.signOuts.finish();
       void this.refreshTray();
       const appImage = appImagePath();
       if (appImage) {
@@ -1161,7 +1183,7 @@ export class DesktopShell {
         client.listWorkspaces().catch(() => []),
       ]);
       if (pending.computerLink && context.subjectId !== pending.computerLink.subjectId) {
-        await client.signOutNativeApp().catch(() => undefined);
+        await this.endSignIn(client, pending.baseUrl, token.accessToken);
         throw new Error(
           "You signed in with a different account. Return to the browser, switch to the account that offered to connect this computer, and try again.",
         );
@@ -1286,12 +1308,10 @@ export class DesktopShell {
   }
 
   private async signOut(accountId: string): Promise<void> {
+    const baseUrl = this.store.get(accountId)?.baseUrl;
     const credential = this.store.token(accountId);
     const client = await this.client(accountId).catch(() => null);
-    // Signing out here doesn't wait for a server that doesn't answer.
-    if (client) {
-      await within(SIGN_OUT_WAIT_MS, client.signOutNativeApp()).catch(() => undefined);
-    }
+    if (client && baseUrl && credential) await this.endSignIn(client, baseUrl, credential);
     // Signed in again while this waited: that sign-in stays.
     if (this.store.token(accountId) !== credential) return;
     this.inbox.forget(accountId);
@@ -1314,6 +1334,11 @@ export class DesktopShell {
     }
     this.accountsChanged();
     void this.refreshTray();
+  }
+
+  /** End a session. One that a server doesn't confirm in time is ended later. */
+  private async endSignIn(client: OpenGeniClient, baseUrl: string, token: string): Promise<void> {
+    await endSession(client).catch(() => this.signOuts.keep(baseUrl, token));
   }
 
   // --- API clients --------------------------------------------------------------------------------
@@ -1903,6 +1928,13 @@ function migrateMacLoginItem(appId: string): void {
   if (!agent || !app.getLoginItemSettings().openAtLogin) return;
   app.setLoginItemSettings({ openAtLogin: true, ...agent });
   app.setLoginItemSettings({ openAtLogin: false });
+}
+
+/** End a session on its server. One the server no longer knows is over too. */
+async function endSession(client: OpenGeniClient): Promise<void> {
+  await within(SIGN_OUT_WAIT_MS, client.signOutNativeApp()).catch((caught: unknown) => {
+    if ((caught as { status?: number }).status !== 401) throw caught;
+  });
 }
 
 /** A Set-Cookie header as Electron cookie details. */

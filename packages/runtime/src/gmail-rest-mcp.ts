@@ -1,8 +1,12 @@
 import PostalMime from "postal-mime";
-import type {
-  LocalMcpBridgeAdapter,
-  LocalMcpBridgeDescriptor,
-  LocalMcpBridgeServer,
+import {
+  reviewEmailSamples,
+  reviewSender,
+  reviewSubject,
+  type LocalMcpBridgeAdapter,
+  type LocalMcpBridgeDescriptor,
+  type LocalMcpBridgeServer,
+  type ReviewEmailSample,
 } from "@opengeni/capabilities";
 import { TOOL_REVIEW_SELECTION_LABELS_MAX, toolScopeShortfallReason } from "@opengeni/contracts";
 import type { ToolReviewCurrentValueRead } from "@opengeni/contracts/tool-review-current-values";
@@ -56,7 +60,7 @@ import {
   safeIdentity,
   safeProviderTransportMessage,
 } from "./gmail-rest-mcp/errors";
-import { headerMap } from "./gmail-rest-mcp/headers";
+import { headerMap, senderOf } from "./gmail-rest-mcp/headers";
 import { labelChanges, labelDefinition } from "./gmail-rest-mcp/labels";
 import { mailboxAddress } from "./gmail-rest-mcp/mailboxes";
 import {
@@ -382,15 +386,19 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       0,
       TOOL_REVIEW_SELECTION_LABELS_MAX,
     );
-    const clean = (value: string) => reviewText(value, 256);
-    const describe = async (id: string, skippable: (error: unknown) => boolean) => {
+    const describe = async (
+      id: string,
+      skippable: (error: unknown) => boolean,
+    ): Promise<ReviewEmailSample | null> => {
       const url = new URL(
         `${GMAIL_REST_API_BASE}/${thread ? "threads" : "messages"}/${encodeURIComponent(requiredId(id, thread ? "threadId" : "messageId"))}`,
       );
       url.searchParams.set("format", "metadata");
       url.searchParams.set(
         "fields",
-        thread ? "id,messages(id,payload(headers))" : "id,payload(headers)",
+        thread
+          ? "id,messages(id,internalDate,payload(headers))"
+          : "id,internalDate,payload(headers)",
       );
       for (const name of ["Subject", "From"]) url.searchParams.append("metadataHeaders", name);
       let message: GmailMessage;
@@ -414,18 +422,18 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
           "Gmail review metadata did not match the selected message",
         );
       const headers = headerMap(message.payload?.headers);
+      const arrived = Number(message.internalDate);
       return {
         id,
-        title: clean(headers.subject ? decodeWords(headers.subject) : "(No subject)"),
-        ...(headers.from ? { subtitle: clean(headers.from) } : {}),
-        provenance: "provider_metadata" as const,
+        subject: decodeWords(headers.subject ?? ""),
+        from: senderOf(headers.from),
+        at: message.internalDate && Number.isFinite(arrived) ? arrived : undefined,
       };
     };
-    // Samples only enrich the review card. A message Gmail cannot read for
-    // the card (missing, malformed id, rate limit, outage, transport) is
-    // left out, and the action itself reports any real problem when it
-    // runs. Authentication and access refusals still fail closed: the
-    // grant cannot act on this message either.
+    // A message Gmail cannot read for the card (missing, malformed id, rate
+    // limit, outage, transport) is said to be unread there, and the action
+    // itself reports any real problem when it runs. Authentication and access
+    // refusals still fail closed: the grant cannot act on this message either.
     const samples = await Promise.all(
       selected
         .slice(0, SAMPLE_LABELS)
@@ -465,8 +473,29 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     );
     const labels = [...samples, ...rest].filter((label) => label != null);
     return {
-      samples: samples.filter((sample) => sample !== null),
-      ...(labels.length > 0 ? { selectionLabels: labels } : {}),
+      ...reviewEmailSamples(
+        samples.map(
+          (sample, index) =>
+            sample ?? {
+              id: selected[index]!,
+              unread: thread ? ("conversation" as const) : ("message" as const),
+            },
+        ),
+      ),
+      ...(labels.length > 0
+        ? {
+            selectionLabels: labels.map(({ id, subject, from, at }) => {
+              const subtitle = reviewSender(from);
+              return {
+                id: id.slice(0, 256),
+                title: reviewSubject(subject),
+                ...(subtitle ? { subtitle } : {}),
+                ...(at === undefined ? {} : { at: new Date(at).toISOString() }),
+                provenance: "provider_metadata" as const,
+              };
+            }),
+          }
+        : {}),
     };
   }
 

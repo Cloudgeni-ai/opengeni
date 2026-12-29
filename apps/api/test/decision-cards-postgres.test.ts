@@ -1967,6 +1967,125 @@ describe("a card that says what its agent goes on with", () => {
     expect((await answer(sales, plain.cardId, { answer: "yes", ...filled })).status).toBe(422);
   });
 
+  test("the draft they changed on the card is what the agent gets, beside its own", async () => {
+    const { agent, stack, answer } = await team();
+    const mail = await agent();
+    const draft = { to: "Bea", subject: "The boat", text: "Hello Bea,\n\nit is blue." };
+    const { cardId } = await mail.tool({
+      action: "post",
+      key: "mail",
+      card: card("Send it?", { draft }),
+    });
+    expect((await stack())[0]).toMatchObject({ id: cardId, draft, draftEditable: true });
+
+    const theirs = { ...draft, text: 'Hello Bea,\n\nit is green.\n\n"Ada"' };
+    const refused = async (body: Record<string, unknown>, status = 422) => {
+      const sent = await answer(mail, cardId, { answer: "yes", ...body });
+      expect(sent.status).toBe(status);
+      return JSON.stringify(sent.json);
+    };
+    // Never a version of an older draft, an empty one, or one with other parts.
+    expect(await refused({ draft: theirs, revision: 9 }, 409)).toContain("changed");
+    await refused({ draft: { ...theirs, text: " \n" } });
+    await refused({ draft: { ...theirs, to: "" } });
+    await refused({ draft: { ...theirs, text: "x".repeat(8_001) } });
+    await refused({ draft: { ...theirs, cc: "Cy" } });
+    expect(await refused({ draft: { ...theirs, text: "Hi\u0000" } })).toContain("The message has");
+    expect(await refused({ draft: { text: theirs.text } })).toContain("with the parts it has");
+    expect(await refused({ answer: "no", draft: theirs })).toContain("goes with a yes");
+    expect((await stack())[0]).toMatchObject({ id: cardId, state: "waiting", answers: [] });
+
+    const answerId = crypto.randomUUID();
+    const body = { answerId, answer: "yes", text: "Today, please.", draft: theirs };
+    // On two devices at once, and again when the first reply was lost.
+    const sent = await Promise.all([1, 2, 3].map(() => answer(mail, cardId, body)));
+    expect(sent.map((each) => each.status)).toEqual([200, 200, 200]);
+    const [settled] = await stack();
+    expect(settled).toMatchObject({
+      draft,
+      answers: [
+        { id: answerId, said: expect.stringMatching(/\n\nToday, please\.$/u), draft: theirs },
+      ],
+    });
+    const messages = await mail.messages();
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.payload).toMatchObject({
+      text: `${settled!.yesLabel}\n\nBea\n\nThe boat\n\n${theirs.text}\n\nToday, please.`,
+      modelContext: `This message answers your decision card "Send it?" (key "mail"). They answered with the yes button, "${settled!.yesLabel}". They changed the draft on the card first. This is the version they said yes to: use it exactly as it is, not yours: ${JSON.stringify(theirs)}.`,
+    });
+    const listed = await mail.tool({ action: "list" });
+    expect(listed.yourCards[0].answers).toEqual([
+      expect.objectContaining({ draftTheyChanged: theirs }),
+    ]);
+    // A second device with another version hears what was approved.
+    const late = await answer(mail, cardId, { answer: "yes", draft });
+    expect(late).toMatchObject({
+      status: 409,
+      json: { reason: "answered", card: { answers: [{ draft: theirs }] } },
+    });
+  });
+
+  test("a draft sent back as it was is no change, and words may come with a changed one", async () => {
+    const { agent, stack, answer } = await team();
+    const mail = await agent();
+    const draft = { to: "Bea", subject: "The boat", text: "It is blue." };
+    const post = (key: string) =>
+      mail.tool({ action: "post", key, card: card("Send it?", { draft }) });
+    const same = await post("same");
+    const given = { answer: "yes", draft: { ...draft, text: "It is blue.\r\n" } };
+    expect((await answer(mail, same.cardId, given)).status).toBe(200);
+    const plain = await post("plain");
+    expect((await answer(mail, plain.cardId, { answer: "yes" })).status).toBe(200);
+    const [first, second] = await mail.messages();
+    // What the agent reads is what it read before drafts could be changed.
+    expect(first!.payload.text).toBe(second!.payload.text);
+    expect(first!.payload.modelContext).toBe(
+      String(second!.payload.modelContext).replace('"plain"', '"same"'),
+    );
+    expect(first!.payload.modelContext).toMatch(
+      /^This message answers your decision card "Send it\?" \(key "same"\)\. They answered with the yes button, "[^"]+"\.$/u,
+    );
+    const answers = (await stack()).flatMap((each) => each.answers);
+    expect(answers.map((each) => each.draft)).toEqual([null, null]);
+
+    const words = await post("words");
+    const theirs = { ...draft, subject: "", text: "It is green." };
+    expect(
+      (await answer(mail, words.cardId, { answer: "words", text: "Like this?", draft: theirs }))
+        .status,
+    ).toBe(200);
+    expect((await mail.messages()).at(-1)!.payload).toMatchObject({
+      text: "Like this?\n\nBea\n\nIt is green.",
+      modelContext: `This message answers your decision card "Send it?" (key "words"). They answered in their own words, without pressing a button. They also changed the draft on the card, which isn't a yes by itself. Their version replaces yours: ${JSON.stringify(theirs)}.`,
+    });
+
+    // A choice may be not to send: only what it says is approved.
+    const choices = [
+      { id: "now", label: "Send it" },
+      { id: "no", label: "Don't send it" },
+    ];
+    const buttons = { yesLabel: undefined, noLabel: undefined, choices };
+    const which = await mail.tool({
+      action: "post",
+      key: "which",
+      card: card("Send it?", { draft, ...buttons }),
+    });
+    const changed = { ...draft, text: "It is red." };
+    const chosen = { answer: "choice", choiceId: "no", draft: changed };
+    expect((await answer(mail, which.cardId, chosen)).status).toBe(200);
+    const { modelContext, text } = (await mail.messages()).at(-1)!.payload;
+    expect(text).toBe("Don't send it\n\nBea\n\nThe boat\n\nIt is red.");
+    expect(modelContext).toBe(
+      `This message answers your decision card "Send it?" (key "which"). They answered by picking the choice "no". They changed the draft on the card first. It isn't a yes to sending by itself: do what their choice says. Where that uses the draft, use their version exactly as it is, not yours: ${JSON.stringify(changed)}.`,
+    );
+
+    const none = await mail.tool({ action: "post", key: "none", card: card("Ship it?") });
+    expect((await stack()).find((each) => each.id === none.cardId)).toMatchObject({
+      draftEditable: false,
+    });
+    expect((await answer(mail, none.cardId, { answer: "yes", draft })).status).toBe(422);
+  });
+
   test("a time is refused while nothing here can keep it", async () => {
     const { agent, stack } = await team();
     const release = await agent();

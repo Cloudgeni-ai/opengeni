@@ -509,6 +509,7 @@ export function useNewChatSubmit({
                   voiceSettings: voiceSelection.voiceSettingsFor(realtimeModel),
                   // Opengeni's own app records calls for the chat's agent.
                   callRecording: true,
+                  canShowVoiceQuiet: true,
                 })
               : null;
             try {

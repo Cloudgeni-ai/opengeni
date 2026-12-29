@@ -114,6 +114,7 @@ export function SessionRealtimeControl(props: {
     video: selectedModel.capabilities?.videoInput === true,
     instantConnect: selectedModel.capabilities?.instantConnect === true,
     preNegotiatedDataChannel: selectedModel.capabilities?.preNegotiatedDataChannel === true,
+    canShowVoiceQuiet: true,
   });
   const autostartModelRef = useRef(props.realtimeAutostartModel ?? null);
   const autostartStartedRef = useRef(false);
@@ -194,6 +195,7 @@ export function SessionRealtimeControl(props: {
       onRetryAudibleOutput={realtime.retryAudibleOutput}
       onSetInputMuted={realtime.setInputMuted}
       onSetOutputMuted={realtime.setOutputMuted}
+      onHearVoiceAgain={realtime.hearVoiceAgain}
       video={realtime.video}
       onShareVideo={async (kind) => {
         if (kind === null) {

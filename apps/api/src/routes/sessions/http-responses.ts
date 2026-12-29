@@ -174,6 +174,9 @@ export function sessionAuthorizationOperationForHttp(
   if (/^\/realtime\/[^/]+\/sync$/.test(suffix) && verb === "POST") {
     return "session.realtime.control";
   }
+  if (/^\/realtime\/[^/]+\/spoken-stop(?:\/ended)?$/.test(suffix) && verb === "POST") {
+    return "session.realtime.control";
+  }
   if (
     /^\/realtime\/[^/]+\/connections\/[^/]+\/(?:activate|release)$/.test(suffix) &&
     verb === "POST"

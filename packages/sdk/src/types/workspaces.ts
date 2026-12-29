@@ -105,6 +105,11 @@ export type WorkspaceSettings = {
   /** Whether agents get the Jev-backed code_search tool; absent or null follows the deployment. */
   codeSearchEnabled?: boolean | null | undefined;
   /**
+   * Whether a live voice is muted when the caller asks it to be quiet while it
+   * speaks; absent or null follows the deployment.
+   */
+  voiceSpokenStopEnabled?: boolean | null | undefined;
+  /**
    * Realtime voice settings by realtime model id. Read one model's settings
    * from the realtime model catalog's `workspaceVoiceSettings`.
    */
@@ -190,6 +195,8 @@ export type UpdateWorkspaceSettingsRequest = {
   agentTasksChats?: string[] | null | undefined;
   busySend?: "queue" | "steer" | undefined;
   codeSearchEnabled?: boolean | null | undefined;
+  /** null returns the workspace to the deployment default. */
+  voiceSpokenStopEnabled?: boolean | null | undefined;
   /**
    * Voice settings by realtime model id, for example
    * `{ "workspace-elevenlabs/eleven_realtime_v1_max": { voice: "<voice id>", language: "no" } }`.

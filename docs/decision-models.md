@@ -146,6 +146,38 @@ code-search breaker values are unchanged; no new cap, timeout or quota is added.
 Embedders can pass a `DecisionModel` as `BuildAgentOptions.toolSearchDecisionModel`
 and the same instance as `runCodeSearch({decisionModel, ...})`.
 
+### Spoken stop
+
+A live GPT-Live voice that is asked to be quiet sometimes goes on with its answer,
+whatever its instructions say. With `OPENGENI_VOICE_SPOKEN_STOP_MODE` set to
+`opt_in` or `default_on`, the web client asks the API whether words spoken over
+the voice only ask it to be quiet, and mutes the voice itself. The workspace
+setting `voiceSpokenStopEnabled` turns it on or off for one workspace. With the
+mode `off` (the default) nothing is checked and no API answer changes.
+
+It has its own model, `OPENGENI_VOICE_SPOKEN_STOP_MODEL_PROVIDER/ID/API_KEY/BASE_URL/ENDPOINT/AUTH`,
+and never borrows another category: the question and its limit
+(`apps/api/src/spoken-stop.ts`) were measured with `gpt-6-luna`. The model must
+return probabilities. Measure again on new sentences before changing the model,
+the question or the limit. The deployment pays for the checks, one at a time
+while someone speaks over the voice, and at most ten words each.
+
+- The call shows that the voice is muted, with a button that opens it at once
+  without the server. A host with its own call controls passes
+  `canShowVoiceQuiet` once it shows both; until then its calls are never muted. The person's own mute always wins.
+- The voice is heard again for the reply to something else, for an answer,
+  question or approval once the old answer has been silent for three seconds, or
+  when the connection is replaced.
+- It reads how loud the muted voice is, so it works where the browser has
+  `AudioContext`. Other clients, React Native included, behave as before. While
+  the level can't be read (Safari may refuse it without a recent click), time
+  decides: the voice is heard again half a second after other words, or for an
+  answer ten seconds after the mute, and some of the old answer may be heard.
+- Words are judged and forgotten. The metrics carry none:
+  `opengeni_realtime_spoken_stop_checks_total`, `_check_seconds`,
+  `_mutes_total` by what ended the mute (`button_quick` within five seconds is the
+  sign of a wrong one) and `_mute_seconds`.
+
 ## Verified boundaries (October 21, 2026)
 
 - **OpenRouter typed endpoint:** live predicate/choice/score probes succeeded for

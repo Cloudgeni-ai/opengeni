@@ -1,5 +1,11 @@
 import { sql } from "drizzle-orm";
-import { rawRows, withRlsContext, withWorkspaceRls, type Database } from "./database";
+import {
+  rawRows,
+  withRlsContext,
+  withWorkspaceRls,
+  WorkspaceNotFoundError,
+  type Database,
+} from "./database";
 import { storedText } from "./stored-text";
 
 /**
@@ -155,13 +161,20 @@ export async function getAppWebhook(
   webhookId: string,
 ): Promise<AppWebhookRow | null> {
   if (!UUID.test(workspaceId) || !UUID.test(webhookId)) return null;
-  return await withWorkspaceRls(db, workspaceId, async (tx) => {
-    const [row] = await rawRows<Record_>(
-      tx,
-      sql`select * from app_webhooks where workspace_id = ${workspaceId} and id = ${webhookId}`,
-    );
-    return row ? toRow(row) : null;
-  });
+  try {
+    return await withWorkspaceRls(db, workspaceId, async (tx) => {
+      const [row] = await rawRows<Record_>(
+        tx,
+        sql`select * from app_webhooks where workspace_id = ${workspaceId} and id = ${webhookId}`,
+      );
+      return row ? toRow(row) : null;
+    });
+  } catch (error) {
+    // A sender can keep an address longer than its workspace exists: the
+    // webhook is absent. Every other failure stays a failure.
+    if (error instanceof WorkspaceNotFoundError && error.workspaceId === workspaceId) return null;
+    throw error;
+  }
 }
 
 export async function updateAppWebhook(

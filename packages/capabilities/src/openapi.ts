@@ -451,7 +451,7 @@ export class OpenApiMcpServer implements MCPServer {
       return await this.readReview(reader, toolName, REVIEW_READ_TIMEOUT_MS);
     } catch {
       // The person still decides, knowing what could not be loaded.
-      return { affected: { facts: [], unread: [reader.unread] } };
+      return reader.unread();
     }
   }
 
@@ -486,6 +486,9 @@ export class OpenApiMcpServer implements MCPServer {
         definitionId: this.options.revision.definitionId,
         method: binding.method,
         path: buildOperationUrl(binding, { path: args.path }).pathname.slice(base.length),
+        ...(isRecord(args.path) && !toolBinding.genericPath
+          ? { pathParameters: Object.keys(args.path) }
+          : {}),
         body: args.body,
       });
     } catch {
