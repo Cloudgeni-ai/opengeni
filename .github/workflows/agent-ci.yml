@@ -139,8 +139,6 @@ jobs:
         # Hosted runners enable long Win32 paths; ordinary Windows installs
         # do not, so the tests run with the ordinary setting.
         shell: pwsh
-        env:
-          OPENGENI_BROWSERD_E2E: "1"
         run: |
           $key = "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem"
           $previous = (Get-ItemProperty -Path $key -Name LongPathsEnabled).LongPathsEnabled
@@ -148,7 +146,9 @@ jobs:
           try {
             bun test packages/browserd/test/sqlite-file.test.ts
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            bun test --timeout 120000 packages/browserd/test/short-root.test.ts packages/browserd/test/short-root-windows.e2e.test.ts
+            bun test packages/browserd/test/short-root.test.ts
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            bun run --cwd packages/browserd test:e2e:windows
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Set-ItemProperty -Path $key -Name LongPathsEnabled -Value $previous
