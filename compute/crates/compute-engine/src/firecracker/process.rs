@@ -161,7 +161,8 @@ impl Process {
         let started = std::thread::Builder::new()
             .name("vm-release".into())
             .spawn(move || {
-                hurry();
+                // The agent said at its start if the kernel refuses.
+                let _ = hurry();
                 let done = kill(&process);
                 let failed = done.is_err();
                 let mut released = process_mrelease(process.get_ref());
@@ -210,26 +211,41 @@ impl Procfs {
 
 /// Puts the calling thread ahead of every ordinary one, for work that takes
 /// a fraction of a second and that the whole host waits for. As far as the
-/// kernel lets it: without the right to, it goes on as it is.
+/// kernel lets it: without the right to, it goes on as it is, at most at a
+/// better nice value, and this tells what the kernel answered.
 ///
 /// The kernel is asked itself: musl, which the released agent is linked
 /// with, has a `sched_setscheduler` that only ever fails.
-fn hurry() {
+fn hurry() -> io::Result<()> {
     // The kernel's `sched_param` is this one number.
     let first: libc::c_int = 1;
-    // SAFETY: both calls name the calling thread by 0, and the first reads
-    // `first`, which outlives it.
-    unsafe {
-        if libc::syscall(
+    // SAFETY: the call names the calling thread by 0 and reads `first`,
+    // which outlives it.
+    let done = unsafe {
+        libc::syscall(
             libc::SYS_sched_setscheduler,
             0,
             libc::SCHED_FIFO,
             &raw const first,
-        ) != 0
-        {
-            libc::setpriority(libc::PRIO_PROCESS, 0, -20);
-        }
+        )
+    };
+    if done == 0 {
+        return Ok(());
     }
+    let refused = io::Error::last_os_error();
+    // SAFETY: names the calling thread by 0 and touches no memory.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, -20) };
+    Err(refused)
+}
+
+/// Whether the thread that ends a VM can go ahead of every ordinary one
+/// here, tried on a thread of its own; otherwise what the kernel answered.
+/// Without it a busy host may get an ended VM's memory back seconds late.
+pub fn ends_vms_first() -> io::Result<()> {
+    std::thread::Builder::new()
+        .spawn(hurry)?
+        .join()
+        .map_err(|_| io::Error::other("the thread that tried it panicked"))?
 }
 
 /// Kills the process `pidfd` pins. Succeeds if it has already exited.
@@ -412,20 +428,28 @@ mod tests {
     /// `lab` in `COMPUTE_TEST_REQUIRE`, built as the agent is released.
     #[test]
     fn a_thread_in_a_hurry_goes_ahead_of_every_ordinary_one() {
-        let policy = std::thread::spawn(|| {
-            hurry();
+        let (hurried, policy) = std::thread::spawn(|| {
+            let hurried = hurry();
             // SAFETY: names the calling thread by 0 and touches no memory.
-            unsafe { libc::syscall(libc::SYS_sched_getscheduler, 0) }
+            let policy = unsafe { libc::syscall(libc::SYS_sched_getscheduler, 0) };
+            (hurried, policy)
         })
         .join()
         .unwrap();
+        assert_eq!(ends_vms_first().is_ok(), hurried.is_ok());
         let required = std::env::var("COMPUTE_TEST_REQUIRE").unwrap_or_default();
-        if policy == i64::from(libc::SCHED_OTHER) && !required.split(',').any(|need| need == "lab")
-        {
-            eprintln!("skipped: needs the right to SCHED_FIFO");
-            return;
+        match hurried {
+            Ok(()) => assert_eq!(policy, i64::from(libc::SCHED_FIFO)),
+            Err(refused) => {
+                assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}");
+                assert_eq!(policy, i64::from(libc::SCHED_OTHER));
+                assert!(
+                    !required.split(',').any(|need| need == "lab"),
+                    "root may go ahead: {refused}"
+                );
+                eprintln!("skipped: needs the right to SCHED_FIFO");
+            }
         }
-        assert_eq!(policy, i64::from(libc::SCHED_FIFO));
     }
 
     #[test]

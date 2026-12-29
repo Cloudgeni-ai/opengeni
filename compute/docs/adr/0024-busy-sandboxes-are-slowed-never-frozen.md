@@ -291,7 +291,8 @@ samples once a second.
     gets a processor: asked by an ordinary thread on a busy host, more than
     half the calls came too late, and the memory took up to 3.6 s. So a
     thread of its own, ahead of the ordinary ones, kills the VM and asks
-    right after. And what the VMs hold in
+    right after. The agent warns at its start where the kernel refuses that
+    thread real-time priority (`SCHED_FIFO`). And what the VMs hold in
     all is read last of what a look reads: beside a VM that ends, a read of
     `memory.stat` waited for up to 2 s, and a total read before it had a
     second VM ended when 2 GiB had come back. With the 10 s, a
