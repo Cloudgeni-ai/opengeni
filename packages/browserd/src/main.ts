@@ -198,7 +198,7 @@ type BrowserdConfig = {
 async function browserdConfig(environment: NodeJS.ProcessEnv): Promise<BrowserdConfig> {
   const rootDirectory = await controllerRoot(
     resolve(requiredEnvironment(environment, "OPENGENI_BROWSERD_ROOT")),
-    environment.LOCALAPPDATA,
+    environment.USERPROFILE,
   );
   const tokenFile = resolve(requiredEnvironment(environment, "OPENGENI_BROWSERD_ADMIN_TOKEN_FILE"));
   return {
@@ -247,9 +247,9 @@ async function browserdConfig(environment: NodeJS.ProcessEnv): Promise<BrowserdC
 
 /** The controller still starts at the long path when no short one can be made:
  * only a browser with a profile there may fail. */
-async function controllerRoot(root: string, localAppData: string | undefined): Promise<string> {
+async function controllerRoot(root: string, userProfile: string | undefined): Promise<string> {
   try {
-    return await shortControllerRoot(root, localAppData);
+    return await shortControllerRoot(root, userProfile);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? "unknown";
     process.stderr.write(
