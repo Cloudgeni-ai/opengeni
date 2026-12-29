@@ -37627,9 +37627,12 @@
         "$.samples[].provenance": "enum!=[\"\\\"host\\\"\",\"\\\"provider_metadata\\\"\"]",
         "$.samples[].subtitle": "string?",
         "$.samples[].title": "string!",
+        "$.samples[].unread": "enum?=[\"\\\"conversation\\\"\",\"\\\"message\\\"\"]",
         "$.selectionCount": "integer?",
         "$.selectionKind": "enum?=[\"\\\"messages\\\"\",\"\\\"threads\\\"\"]",
         "$.status": "ref(ToolReviewStatus)!",
+        "$.times": "array?",
+        "$.times[]": "ref(ToolReviewTime)",
         "$.title": "string!",
         "$.toolName": "string?",
         "$.updatedAt": "string!",
@@ -38478,6 +38481,8 @@
         "$.items[].value": "string!",
         "$.nextOffset": "integer! null",
         "$.path": "string!",
+        "$.times": "array?",
+        "$.times[]": "ref(ToolReviewTime)",
         "$.total": "integer!",
         "$.version": "const!=[\"1\"]"
       }
@@ -38544,6 +38549,18 @@
         "$|0.text": "string!",
         "$|1": "object",
         "$|1.reference": "string!"
+      }
+    },
+    "ToolReviewTime": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.end": "string?",
+        "$.start": "string!",
+        "$.text": "string!",
+        "$.zone": "string?"
       }
     },
     "TranscribeAudioResponse": {
@@ -49801,6 +49818,7 @@
       "formatExactTime": "value",
       "formatRelativeTime": "value",
       "formatShortTime": "value",
+      "formatTimeRange": "value",
       "formatWrittenTime": "value",
       "inSentence": "value",
       "MINUTE": "value",

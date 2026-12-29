@@ -1,4 +1,4 @@
-import type { ToolReviewContext } from "@opengeni/contracts";
+import { reviewTime, type ToolReviewContext, type ToolReviewTime } from "@opengeni/contracts";
 
 /**
  * Helpers for bridges that read, before a person approves a call, who and what
@@ -66,6 +66,72 @@ export function reviewAddress(name: unknown, address: unknown): string {
   if (!shownAddress) return quotedName(shownName);
   if (!shownName || shownName.toLowerCase() === shownAddress.toLowerCase()) return shownAddress;
   return `${quotedName(shownName)} <${shownAddress}>`;
+}
+
+/** What stands where an unreadable email's subject would. */
+export const UNREAD_SAMPLE = {
+  message: "Couldn't read this email",
+  conversation: "Couldn't read this conversation",
+} as const;
+const UNREAD_SAMPLE_NOTE = "Its ID is in Details.";
+
+/** The email an action works on, as its mailbox names it: never its text. */
+export type ReviewEmailSample = {
+  id: string;
+  subject: unknown;
+  from?: { name?: unknown; address?: unknown } | null | undefined;
+  /** When it arrived, in milliseconds since 1970. */
+  at?: number | undefined;
+};
+
+/**
+ * The parts of a review that say which emails an action works on. Strangers
+ * write a subject and a sender's name, so both are one plain, bounded line,
+ * and the address always follows the name, which alone could be anyone's.
+ */
+export function reviewEmailSamples(
+  emails: readonly (ReviewEmailSample | { id: string; unread: keyof typeof UNREAD_SAMPLE })[],
+): Pick<ToolReviewContext, "samples" | "unreadSamples" | "times"> {
+  const times: ToolReviewTime[] = [];
+  const unreadSamples: string[] = [];
+  const samples = emails.map((email) => {
+    const id = email.id.slice(0, 256);
+    const provenance = "provider_metadata" as const;
+    if ("unread" in email) {
+      unreadSamples.push(id);
+      return { id, title: UNREAD_SAMPLE[email.unread], subtitle: UNREAD_SAMPLE_NOTE, provenance };
+    }
+    const arrived = email.at === undefined ? undefined : reviewTime(email.at);
+    if (arrived) times.push(arrived);
+    const subtitle = [reviewSender(email.from), arrived?.text].filter(Boolean).join(" · ");
+    return {
+      id,
+      title: reviewSubject(email.subject),
+      ...(subtitle ? { subtitle } : {}),
+      provenance,
+    };
+  });
+  return {
+    samples,
+    ...(unreadSamples.length > 0 ? { unreadSamples } : {}),
+    ...(times.length > 0 ? { times } : {}),
+  };
+}
+
+/** An email's subject as one line, cut where a card still reads well. */
+export const reviewSubject = (subject: unknown): string =>
+  reviewLine(subject, 200) || "(No subject)";
+
+const SENDER_LIMIT = 200;
+/** `Name <address>` with the whole address, or both its ends when it is absurdly long. */
+export function reviewSender(from: ReviewEmailSample["from"]): string {
+  const address = reviewLine(from?.address, 2_000);
+  const shown =
+    address.length <= 120
+      ? address
+      : `${address.slice(0, 40)}…${address.slice(-79)}`.replace(/\p{Surrogate}/gu, "");
+  const named = reviewAddress(reviewLine(from?.name, 60), shown);
+  return named.length <= SENDER_LIMIT ? named : shown;
 }
 
 /** A name never reads as a second address: `"Doe, Ann"`. */

@@ -5,7 +5,13 @@ import {
   type ToolReviewDerived,
 } from "@opengeni/contracts/tool-review-current-values";
 import { listNames, stringList, withAddedAndRemoved } from "./tool-review-known-reads";
-import type { McpServerConnectionRef, ToolAuthNeededPayload } from "@opengeni/contracts";
+import {
+  reviewAllDay,
+  reviewTime,
+  type McpServerConnectionRef,
+  type ToolAuthNeededPayload,
+  type ToolReviewTime,
+} from "@opengeni/contracts";
 import {
   canonicalJson,
   defineLocalMcpBridgeDescriptor,
@@ -451,7 +457,7 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
   ): Promise<Partial<import("@opengeni/contracts").ToolReviewContext>> {
     if (toolName === "create_event") {
       try {
-        return { event: await this.newEventReview(args) };
+        return await this.newEventReview(args);
       } catch {
         return {};
       }
@@ -459,9 +465,8 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
     if (toolName !== "update_event" && toolName !== "delete_event") return {};
     let event: CalendarEvent;
     let zone: string;
-    let named: string | undefined;
     try {
-      ({ event, zone, named } = await this.readForReview(toolName, args, REVIEW_READ_TIMEOUT_MS));
+      ({ event, zone } = await this.readForReview(toolName, args, REVIEW_READ_TIMEOUT_MS));
     } catch (error) {
       if (
         error instanceof CalendarAuthError ||
@@ -472,8 +477,8 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
       return { affected: { facts: [], unread: ["Event"] } };
     }
     // What an update changes, from the event just read: no second read.
-    const values =
-      toolName === "update_event" ? eventCurrentValues(event, zone, args, named) : undefined;
+    const values = toolName === "update_event" ? eventCurrentValues(event, zone, args) : undefined;
+    const when = eventWhen(event, zone);
     const others = otherGuests(event, calendarIdArg(args.calendarId) === "primary");
     // A longer list is stated in `affected`, with how many it leaves out.
     const guests = guestsCut(event, others)
@@ -485,8 +490,8 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
     return {
       event: {
         title: reviewText(event.summary || "(No title)", 1024),
-        when: eventWhen(event, zone, named),
-        ...(values?.movesTo ? { movesTo: values.movesTo } : {}),
+        when: when.text,
+        ...(values?.movesTo ? { movesTo: values.movesTo.text } : {}),
         ...(event.location ? { where: reviewText(event.location, 1024) } : {}),
         ...(guests.length > 0 ? { guests } : {}),
         ...(event.description
@@ -501,6 +506,7 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
           ? reviewEmails(args.sendUpdates)
           : {}),
       },
+      ...reviewTimes(when, values?.movesTo),
       ...(values?.before ? { before: values.before } : {}),
       ...(values?.after ? { after: values.after } : {}),
       affected: eventAffected(event, toolName, args),
@@ -525,14 +531,14 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
     toolName: string,
     args: Record<string, unknown>,
     limitMs: number,
-  ): Promise<{ event: CalendarEvent; zone: string; named: string | undefined }> {
+  ): Promise<{ event: CalendarEvent; zone: string }> {
     const eventId = requiredString(args.eventId, "eventId", 1024);
     const calendarId = calendarIdArg(args.calendarId);
     return await withinReviewTime(limitMs, (signal) =>
       this.requestContext.run({ signal, mutationSubmitted: false }, async () => {
         const zone = await this.zone(args.timeZone, toolName);
         const event = await this.readEvent(calendarId, eventId, zone, toolName);
-        return { event, zone, named: await this.zoneNote(zone, toolName) };
+        return { event, zone };
       }),
     );
   }
@@ -548,23 +554,17 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
     const guests = emailArray(args.attendees, "attendees").map((email) => reviewText(email, 1024));
     const location = optionalString(args.location, "location", 1024);
     const description = optionalString(args.description, "description", MAX_DESCRIPTION_CHARS);
+    const when = eventWhen(eventTimes(start, end, zone), zone);
     return {
-      title: reviewText(requiredString(args.title, "title", 1024), 1024),
-      when: eventWhen(
-        eventTimes(start, end, zone),
-        zone,
-        await this.zoneNote(zone, "create_event"),
-      ),
-      ...(location ? { where: reviewText(location, 1024) } : {}),
-      ...(guests.length > 0 ? { guests, ...reviewEmails(args.sendUpdates) } : {}),
-      ...(description ? { description: reviewText(description, MAX_DESCRIPTION_CHARS) } : {}),
+      event: {
+        title: reviewText(requiredString(args.title, "title", 1024), 1024),
+        when: when.text,
+        ...(location ? { where: reviewText(location, 1024) } : {}),
+        ...(guests.length > 0 ? { guests, ...reviewEmails(args.sendUpdates) } : {}),
+        ...(description ? { description: reviewText(description, MAX_DESCRIPTION_CHARS) } : {}),
+      },
+      ...reviewTimes(when),
     };
-  }
-
-  /** The zone's name when it isn't the calendar's own, so a time never misleads. */
-  private async zoneNote(zone: string, toolName: string): Promise<string | undefined> {
-    const own = await this.zone(undefined, toolName).catch(() => undefined);
-    return zone === own ? undefined : zone;
   }
 
   async callTool(toolName: string, args: Record<string, unknown> | null): Promise<any> {
@@ -1497,13 +1497,12 @@ function eventCurrentValues(
   event: CalendarEvent,
   zone: string,
   args: Record<string, unknown>,
-  zoneName: string | undefined,
 ): Pick<import("@opengeni/contracts").ToolReviewContext, "before" | "after"> & {
   /** The time after the change, when it sets one. */
-  movesTo?: string;
+  movesTo?: EventWhen;
 } {
   try {
-    let movesTo: string | undefined;
+    let movesTo: EventWhen | undefined;
     const declared: ToolReviewCurrentValueRead = {
       tool: "get_event",
       arguments: {
@@ -1512,10 +1511,9 @@ function eventCurrentValues(
       },
       at: "event",
       derive: (record, sent) => {
-        const derived = eventDerived(event, zone, zoneName, record, sent);
-        const when = derived?.after.when;
-        if (typeof when === "string") movesTo = when;
-        return derived;
+        const derived = eventDerived(event, zone, record, sent);
+        movesTo = derived?.movesTo;
+        return derived?.values;
       },
     };
     const plan = toolReviewReadPlan(declared, args);
@@ -1541,10 +1539,10 @@ function eventCurrentValues(
 function eventDerived(
   event: CalendarEvent,
   zone: string,
-  zoneName: string | undefined,
   record: Record<string, unknown>,
   sent: Record<string, unknown>,
-): ToolReviewDerived | undefined {
+): { values: ToolReviewDerived; movesTo: EventWhen | undefined } | undefined {
+  let movesTo: EventWhen | undefined;
   const before: Record<string, unknown> = {};
   const after: Record<string, unknown> = {};
   const replaces: string[] = [];
@@ -1562,8 +1560,9 @@ function eventDerived(
         : defaultEnd(start, { start: oldStart, end: oldEnd });
       const startZone = validZone(event.start?.timeZone) ?? zone;
       const times = eventTimes(start, end, startZone, validZone(event.end?.timeZone) ?? startZone);
-      before.when = eventWhen(event, zone, zoneName);
-      after.when = eventWhen(times, zone, zoneName);
+      movesTo = eventWhen(times, zone);
+      before.when = eventWhen(event, zone).text;
+      after.when = movesTo.text;
       omit.push("start", "end");
       replaces.push("start", "end", "timeZone");
     } catch {
@@ -1588,7 +1587,7 @@ function eventDerived(
     }
   }
   return Object.keys(before).length > 0 || omit.length > 0
-    ? { before, after, replaces, omit }
+    ? { values: { before, after, replaces, omit }, movesTo }
     : undefined;
 }
 
@@ -1717,42 +1716,28 @@ function guestsCut(event: CalendarEvent, guests: readonly unknown[]): boolean {
   return event.attendeesOmitted === true || guests.length > MAX_ATTENDEES;
 }
 
-const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
-
-/** "Mon 28 Dec 2026" for a YYYY-MM-DD date. */
-function dayText(date: string): string {
-  const [year, month, day] = date.split("-").map(Number) as [number, number, number];
-  return `${dateWeekday(date)} ${day} ${MONTHS[month - 1]} ${year}`;
-}
+type EventWhen = { text: string; time?: ToolReviewTime | undefined };
 
 /**
- * When an event is, in words: "Mon 28 Dec 2026, 10:00–11:00" or
- * "Mon 28 Dec 2026, all day". `zoneName` is added to a time that isn't in
- * the calendar's own zone.
+ * When an event is, in words: "Mon 28 Dec 2026, 10:00–11:00 (Europe/Oslo)",
+ * with the exact time beside it, or "Mon 28 Dec 2026, all day", which is the
+ * same day in every zone.
  */
-function eventWhen(
-  event: Pick<CalendarEvent, "start" | "end">,
-  zone: string,
-  zoneName: string | undefined,
-): string {
-  const start = projectTime(event.start, zone);
-  const end = projectTime(event.end, zone);
-  if (!start) return "";
-  const day = start.slice(0, 10);
-  if (event.start?.date) {
-    // An all-day event's end is the day after its last day.
-    const last = end ? addDays(end, -1) : start;
-    return last > start
-      ? `${dayText(start)} – ${dayText(last)}, all day`
-      : `${dayText(day)}, all day`;
-  }
-  const time = (value: string) => value.slice(11, 16);
-  const until = !end
-    ? ""
-    : end.slice(0, 10) === day
-      ? `–${time(end)}`
-      : ` – ${dayText(end.slice(0, 10))}, ${time(end)}`;
-  return `${dayText(day)}, ${time(start)}${until}${zoneName ? ` (${zoneName})` : ""}`;
+function eventWhen(event: Pick<CalendarEvent, "start" | "end">, zone: string): EventWhen {
+  const { start, end } = event;
+  // An all-day event's end is the day after its last day.
+  if (start?.date)
+    return { text: reviewAllDay(start.date, end?.date ? addDays(end.date, -1) : undefined) };
+  const from = Date.parse(start?.dateTime ?? "");
+  const to = Date.parse(end?.dateTime ?? "");
+  const time = reviewTime(from, Number.isFinite(to) ? to : undefined, zone);
+  return time ? { text: time.text, time } : { text: "" };
+}
+
+/** The exact times an event's card words, for a card that knows the reader's zone. */
+function reviewTimes(...events: (EventWhen | undefined)[]): { times?: ToolReviewTime[] } {
+  const times = events.flatMap((event) => event?.time ?? []);
+  return times.length > 0 ? { times } : {};
 }
 
 /** Provider or sent text as a review can hold it. */
