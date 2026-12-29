@@ -64,6 +64,19 @@ impl Storage {
     fn received(&self) -> Vec<Put> {
         self.received.lock().unwrap().clone()
     }
+
+    /// How many requests arrived. The server's thread may note the last of the
+    /// `expected` ones only after the send has given it up.
+    fn count(&self, expected: usize) -> usize {
+        let began = Instant::now();
+        loop {
+            let count = self.received.lock().unwrap().len();
+            if count >= expected || began.elapsed() > Duration::from_secs(10) {
+                return count;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 fn serve(mut stream: TcpStream, answer: Answer, log: &Mutex<Vec<Put>>, meanwhile: &dyn Fn()) {
@@ -393,7 +406,7 @@ fn an_answer_before_all_of_a_part_was_sent_does_not_count() {
     let storage = Storage::new(&[Answer::AcceptAfter(CHUNK)]);
     let result = rig.upload(&storage, &content, usize::MAX);
     assert_eq!(code(result), transfer::STORAGE_UNREACHABLE);
-    assert_eq!(storage.received().len(), 3);
+    assert_eq!(storage.count(3), 3);
 
     let mut changed = content.clone();
     changed[content.len() / 2] ^= 1;
@@ -435,7 +448,7 @@ fn storage_that_fails_or_stalls_is_given_up_after_several_attempts() {
         let storage = Storage::new(answers);
         let result = rig.upload(&storage, &content, usize::MAX);
         assert_eq!(code(result), transfer::STORAGE_UNREACHABLE);
-        assert_eq!(storage.received().len(), 3);
+        assert_eq!(storage.count(3), 3);
     }
 }
 
