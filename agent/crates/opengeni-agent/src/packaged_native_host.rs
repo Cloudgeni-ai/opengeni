@@ -24,8 +24,9 @@
 
 use std::path::{Path, PathBuf};
 
+use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 
 /// Where a packaged agent's Native Messaging host is registered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +164,7 @@ fn attribute(element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
         .attributes()
         .flatten()
         .find(|attribute| attribute.key.local_name().as_ref() == name)
-        .and_then(|attribute| attribute.unescape_value().ok())
+        .and_then(|attribute| attribute.normalized_value(XmlVersion::Implicit1_0).ok())
         .map(|value| value.trim().to_string())
 }
 
@@ -173,7 +174,9 @@ fn read_declarations(manifest: &str) -> Result<PackageDeclarations, PackagedHost
     // The executable of the enclosing Application and alias Extension.
     let mut application_executable: Option<String> = None;
     let mut alias_executable: Option<String> = None;
-    let mut in_registry_virtualization = false;
+    // The text so far of the enclosing RegistryWriteVirtualization, still
+    // escaped: the reader reports each entity reference as an event of its own.
+    let mut registry_virtualization: Option<String> = None;
     loop {
         let event = reader
             .read_event()
@@ -202,23 +205,40 @@ fn read_declarations(manifest: &str) -> Result<PackageDeclarations, PackagedHost
                         }
                     }
                     b"RegistryWriteVirtualization" if !empty => {
-                        in_registry_virtualization = true;
+                        registry_virtualization = Some(String::new());
                     }
                     _ => {}
                 }
             }
-            Event::Text(text) if in_registry_virtualization => {
-                let value = text
-                    .unescape()
-                    .map_err(|error| PackagedHostProblem::ManifestUnreadable(error.to_string()))?;
-                if value.trim().eq_ignore_ascii_case("disabled") {
-                    declarations.registry_write_virtualization_disabled = true;
+            Event::Text(text) => {
+                if let Some(value) = registry_virtualization.as_mut() {
+                    value.push_str(&text.decode().map_err(|error| {
+                        PackagedHostProblem::ManifestUnreadable(error.to_string())
+                    })?);
+                }
+            }
+            Event::GeneralRef(reference) => {
+                if let Some(value) = registry_virtualization.as_mut() {
+                    let name = reference.decode().map_err(|error| {
+                        PackagedHostProblem::ManifestUnreadable(error.to_string())
+                    })?;
+                    value.push('&');
+                    value.push_str(&name);
+                    value.push(';');
                 }
             }
             Event::End(element) => match element.local_name().as_ref() {
                 b"Application" => application_executable = None,
                 b"Extension" => alias_executable = None,
-                b"RegistryWriteVirtualization" => in_registry_virtualization = false,
+                b"RegistryWriteVirtualization" => {
+                    let value = registry_virtualization.take().unwrap_or_default();
+                    let value = unescape(&value).map_err(|error| {
+                        PackagedHostProblem::ManifestUnreadable(error.to_string())
+                    })?;
+                    if value.trim().eq_ignore_ascii_case("disabled") {
+                        declarations.registry_write_virtualization_disabled = true;
+                    }
+                }
                 _ => {}
             },
             Event::Eof => return Ok(declarations),
@@ -391,6 +411,29 @@ mod tests {
     fn an_unreadable_manifest_is_reported() {
         assert!(matches!(
             plan("<Package><Properties></Package>", &agent()),
+            Err(PackagedHostProblem::ManifestUnreadable(_))
+        ));
+    }
+
+    #[test]
+    fn escaped_characters_are_read_as_what_they_stand_for() {
+        let alias = AGENT_ALIAS.replace("Example Agent.exe", "Example &amp; Agent.exe");
+        let binary = PathBuf::from(format!(r"{ROOT}\app\resources\agent\Example & Agent.exe"));
+        let escaped = UNVIRTUALIZED.replace(">disabled<", ">disa&#98;led<");
+        assert!(plan(&manifest(&alias, &escaped, CAPABILITY), &binary).is_ok());
+
+        // The whole text counts, not the part before a reference.
+        let longer = UNVIRTUALIZED.replace(">disabled<", ">disabled&amp;<");
+        assert!(matches!(
+            plan(&manifest(AGENT_ALIAS, &longer, CAPABILITY), &agent()),
+            Err(PackagedHostProblem::MissingDeclarations {
+                registry_virtualized: true,
+                ..
+            })
+        ));
+        let unknown = UNVIRTUALIZED.replace(">disabled<", ">&unknown;<");
+        assert!(matches!(
+            plan(&manifest(AGENT_ALIAS, &unknown, CAPABILITY), &agent()),
             Err(PackagedHostProblem::ManifestUnreadable(_))
         ));
     }

@@ -69,7 +69,7 @@ uuid = { workspace = true }
 blake3 = { workspace = true }
 # Reads an app package's AppxManifest.xml when the agent ships inside one, to
 # register the browser bridge through the package's execution alias.
-quick-xml = { version = "0.36", default-features = false }
+quick-xml = { version = "0.41", default-features = false }
 # Hex form of carried stream-digest state across an in-place update.
 hex = { workspace = true }
 sha2 = { workspace = true }
