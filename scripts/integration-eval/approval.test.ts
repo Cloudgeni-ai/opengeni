@@ -382,8 +382,16 @@ describe("approvals and their calls", () => {
 
     test("a record that lacks a field, or an unknown layout, is never approved", () => {
       const { fldStatus00000001: _status, ...noStatus } = ids;
-      for (const fields of [noStatus, { ...ids, Extra: "x" }, {}, "text", [ids]])
-        expect([fields, create(fields).role]).toEqual([fields, undefined]);
+      // The table's fields are known, so these are the agent's doing.
+      for (const fields of [
+        noStatus,
+        { ...ids, fldStatus00000001: "" },
+        { ...ids, Extra: "x" },
+        {},
+      ])
+        expect([fields, refused(create(fields))]).toEqual([fields, "unexpected"]);
+      for (const fields of ["text", [ids]])
+        expect([fields, refused(create(fields))]).toEqual([fields, "setup"]);
     });
 
     test("one record, in exactly the test base and table", () => {
@@ -399,6 +407,9 @@ describe("approvals and their calls", () => {
       ])
         expect([more, refused(create(ids, more))]).toEqual([more, "unexpected"]);
       expect(create(ids, { records: [] }).role).toBeUndefined();
+      expect(create(ids, { baseId: "appHalcyonCRM0002" }).refusal?.reason).toContain(
+        '"appHalcyonCRM0002"',
+      );
     });
 
     test("which id is which field comes only from the table the harness read", () => {

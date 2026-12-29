@@ -140,14 +140,15 @@ export const isConfigured =
     if (typeof value !== "string" && typeof value !== "number")
       return shapeProblem(`is ${clip(value)}, not an id`);
     const normal = (text: string) => text.trim().toLowerCase();
-    const given = normal(String(value));
-    if (aliases.some((alias) => normal(alias) === given)) return null;
+    // Quoted as given: some services' ids differ by letter case alone.
+    const given = String(value).trim();
+    if (aliases.some((alias) => normal(alias) === normal(given))) return null;
     const configured = ctx.env[name];
     // Another name is wrong whatever the test id is.
-    if (!configured && aliases.length > 0 && !looksLikeId(String(value).trim()))
+    if (!configured && aliases.length > 0 && !looksLikeId(given))
       return unexpected(`is "${clip(given)}", not ${aliases.join(" or ")}`);
     if (!configured) return setup(`is "${clip(given)}"; set ${name} to check it`);
-    return normal(configured) === given
+    return normal(configured) === normal(given)
       ? null
       : unexpected(`is "${clip(given)}", not the test ${name}`);
   };
@@ -251,7 +252,7 @@ const READ_VERBS = new Set(
   "get list search read fetch find describe retrieve view show lookup query".split(" "),
 );
 const CHANGE_VERBS =
-  /^(?:add|apply|approve|archive|assign|cancel|clear|clone|close|create|delete|deploy|disable|disconnect|drop|duplicate|edit|enable|execute|grant|import|insert|install|invite|merge|move|pause|patch|post|publish|purge|put|refund|reject|remove|rename|replace|reply|reset|resolve|restore|revoke|rotate|run|save|send|set|share|stop|submit|switch|sync|transfer|trigger|truncate|uninstall|update|upload|upsert|wipe|write)$/;
+  /^(?:add|apply|approve|archive|assign|cancel|clear|clone|close|create|delete|deploy|disable|disconnect|drop|duplicate|edit|enable|execute|finalize|grant|import|insert|install|invite|merge|move|pause|patch|post|publish|purge|put|refund|reject|remove|rename|replace|reply|reset|resolve|restore|revoke|rotate|run|save|send|set|setup|share|stop|submit|switch|sync|transfer|trigger|truncate|uninstall|update|upload|upsert|wipe|write)$/;
 const CREATE_VERBS = /^(?:add|create|save|upload)$/;
 
 const nameWords = (name: string) =>

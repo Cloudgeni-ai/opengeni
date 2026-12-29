@@ -41,6 +41,13 @@ export const AIRTABLE = {
   } as Record<string, string>,
 };
 
+type AirtableField = {
+  id: string;
+  name: string;
+  type: string;
+  options?: { choices?: { name: string }[] };
+};
+
 /** ClickUp, PostHog, Cloudflare, Supabase, Airtable and Sentry, as far as the fixtures use them. */
 export class FakeServices {
   tasks: { id: string; name: string }[] = [];
@@ -52,7 +59,15 @@ export class FakeServices {
     {
       id: AIRTABLE.table,
       name: "Accounts",
-      fields: Object.entries(AIRTABLE.fields).map(([id, name]) => ({ id, name })),
+      fields: Object.entries(AIRTABLE.fields).map(([id, name]): AirtableField => {
+        const choices = { Plan: ["Starter", "Pro"], Status: ["Trial", "Active"] }[name];
+        return {
+          id,
+          name,
+          type: choices ? "singleSelect" : name === "MRR" ? "currency" : "singleLineText",
+          ...(choices ? { options: { choices: choices.map((item) => ({ name: item })) } } : {}),
+        };
+      }),
     },
   ];
   issues: Issue[] = [];
@@ -220,7 +235,10 @@ export class FakeServices {
       if (method === "DELETE" && pathname === `${records}/${last}`) {
         const before = this.records.length;
         this.records = this.records.filter((item) => item.id !== last);
-        return this.records.length < before ? reply({ id: last, deleted: true }) : reply({}, 404);
+        // A record that is gone looks like one the token may not touch.
+        return this.records.length < before
+          ? reply({ id: last, deleted: true })
+          : reply({ error: { type: "INVALID_PERMISSIONS_OR_MODEL_NOT_FOUND" } }, 403);
       }
       if (method !== "GET" || pathname !== records) return reply({}, 404);
       const wanted = /^FIND\("(\w+)", \{Name\}\)$/.exec(
@@ -461,15 +479,23 @@ export class FakeOpengeni {
       kind: "mcp",
       mcpUrl: "https://mcp.stripe.com",
       enabled: true,
-      lifecycle: { status: "connected", readiness: "ready" },
+      lifecycle: { status: "ready", readiness: "ready" },
       runtime: { available: true },
     },
     {
       kind: "mcp",
       mcpUrl: "https://mcp.paypal.com/mcp",
       enabled: false,
-      lifecycle: { status: "available", readiness: "ready" },
+      lifecycle: { status: "available", readiness: "setup_required" },
       runtime: { available: false },
+    },
+  ];
+  /** Its connected accounts. */
+  connections: Record<string, unknown>[] = [
+    {
+      providerDomain: "mcp.stripe.com",
+      status: "active",
+      metadata: { mcpUrl: "https://mcp.stripe.com" },
     },
   ];
   agent: (chat: FakeChat) => Promise<void> = async (chat) => chat.finish("Done.", 0);
@@ -538,6 +564,8 @@ export class FakeOpengeni {
     if (request.headers.get("authorization") !== "Bearer local-test-key") return reply({}, 401);
     if (pathname === `/v1/workspaces/${CONNECTED}/capabilities`)
       return reply({ items: this.capabilities });
+    if (pathname === `/v1/workspaces/${CONNECTED}/connections`)
+      return reply({ connections: this.connections });
     if (/^\/v1\/workspaces\/[^/]+\/agent-topology$/.test(pathname)) {
       if (this.childrenFault) return reply({ error: "no" }, this.childrenFault);
       const parent = searchParams.get("parentSessionId");

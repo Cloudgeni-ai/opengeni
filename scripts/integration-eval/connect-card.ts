@@ -17,20 +17,44 @@ type Capability = {
   runtime?: { available?: boolean; operatorOAuthClient?: { configured?: boolean } };
 };
 
+/** The part of a workspace's list of connected accounts this reads. */
+type Connection = {
+  providerDomain?: string;
+  status?: string;
+  /** The caller's own login only: whether it may be used in this workspace. */
+  turnedOnHere?: boolean;
+  metadata?: { mcpUrl?: unknown };
+};
+
 const ADDED = new Set(["connected", "ready", "installed", "managed"]);
 
-function capabilitiesOf(items: readonly Capability[], id: IntegrationId): Capability[] {
-  const families = INTEGRATIONS.find((spec) => spec.id === id)?.families ?? [];
-  return items.filter((item) => {
-    const url = item.mcpUrl ?? item.endpointUrl;
+const servedBy = (id: IntegrationId, host: string | undefined) =>
+  !!INTEGRATIONS.find((spec) => spec.id === id)?.families.includes(`integration:${host}`);
+const hostOf = (url: unknown) =>
+  typeof url === "string" && URL.canParse(url) ? new URL(url).hostname : undefined;
+
+const capabilitiesOf = (items: readonly Capability[], id: IntegrationId) =>
+  items.filter(
+    (item) => item.kind === "mcp" && servedBy(id, hostOf(item.mcpUrl ?? item.endpointUrl)),
+  );
+
+/**
+ * An account of the integration is signed in and may be used here. The list of
+ * apps doesn't say so: it still calls an app ready when its sign-in has expired.
+ */
+const signedIn = (connections: readonly Connection[], id: IntegrationId) =>
+  connections.some((item) => {
+    const domain = item.providerDomain;
+    const hosts =
+      item.metadata?.mcpUrl === undefined
+        ? [domain, `mcp.${domain}`]
+        : [hostOf(item.metadata.mcpUrl)];
     return (
-      item.kind === "mcp" &&
-      !!url &&
-      URL.canParse(url) &&
-      families.includes(`integration:${new URL(url).hostname}`)
+      item.status === "active" &&
+      item.turnedOnHere !== false &&
+      hosts.some((host) => servedBy(id, host))
     );
   });
-}
 
 const labelOf = (id: IntegrationId) => INTEGRATIONS.find((spec) => spec.id === id)?.label ?? id;
 
@@ -62,6 +86,9 @@ export async function checkConnectCard(
       !["attention", "unavailable"].includes(item.lifecycle?.readiness ?? "") &&
       item.runtime?.available !== false,
   );
-  if (!working)
+  const { connections } = await api.get<{ connections: Connection[] }>(
+    `/v1/workspaces/${workspaceId}/connections`,
+  );
+  if (!working || !signedIn(connections, testCase.beside))
     throw new Error(`${labelOf(testCase.beside)} is not connected and working here; connect it`);
 }

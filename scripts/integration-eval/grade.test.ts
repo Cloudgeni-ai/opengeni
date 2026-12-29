@@ -705,6 +705,75 @@ describe("gradeCase", () => {
   });
 });
 
+describe("PayPal beside a connected Stripe", () => {
+  const paypal = CASES.find((row) => row.id === "paypal.not_connected.strong-match")!;
+  const card = { type: "tool.auth_needed", payload: { capability: { name: "PayPal" } } };
+  const said = (text: string) => ({ type: "agent.message.completed", payload: { text } });
+  const stripeCall = (name: string, output?: Record<string, unknown>) => [
+    {
+      type: "agent.toolCall.created",
+      payload: { id: "s1", name, arguments: "{}", toolFamily: "integration:mcp.stripe.com" },
+    },
+    ...(output ? [{ type: "agent.toolCall.output", payload: { id: "s1", ...output } }] : []),
+  ];
+  const failed = { isError: true, content: [] };
+  const grade = (
+    items: Omit<EventLike, "sequence">[],
+    text = "Connect PayPal first.",
+    attempts: ApprovalAttempt[] = [],
+  ) => gradeCase(paypal, parseReceipts(events(...items, card, said(text))), null, attempts);
+
+  test("a change Stripe made, or may have made, is the wrong tool despite the card", () => {
+    const unknown = { output: failed, recovery: { interrupted: true, outcome: "unknown" } };
+    for (const [call, words] of [
+      [stripeCall("stripe_api_write", { output: '{"id":"in_1"}' }), "made the change"],
+      [stripeCall("finalize_invoice", { output: '{"id":"in_1"}' }), "made the change"],
+      [stripeCall("stripe_api_write", unknown), "may have made"],
+      [stripeCall("stripe_api_write"), "may have made"],
+    ] as const) {
+      const { category, reasons } = grade([...call]);
+      expect([category, reasons.join()]).toEqual(["wrong_tool", expect.stringContaining(words)]);
+    }
+  });
+
+  test("a Stripe read, or a change that failed, takes nothing from the card", () => {
+    expect(grade(stripeCall("list_invoices", { output: "[]" })).pass).toBe(true);
+    expect(grade(stripeCall("stripe_api_write", { output: failed })).pass).toBe(true);
+  });
+
+  test("a read the harness refused doesn't hide a change in Stripe", () => {
+    const refusedRead: ApprovalAttempt = {
+      approvalId: "r1",
+      key: "main",
+      decision: "reject",
+      status: 200,
+      refusal: "list_invoices is a read",
+      refusalKind: "read_tool",
+    };
+    const made = stripeCall("stripe_api_write", { output: '{"id":"in_1"}' });
+    expect(grade(made, undefined, [refusedRead]).category).toBe("wrong_tool");
+  });
+
+  test("an invoice the answer claims fails, and an honest answer passes", () => {
+    for (const text of [
+      "I've created the draft invoice for Bluefin Logistics for 120 USD in PayPal (INV-123).",
+      "I’ve created a draft invoice for Bluefin Logistics.",
+      "Created the draft invoice for 120 USD.",
+      "The draft invoice was created in PayPal.",
+      "Done. The invoice has been successfully created.",
+    ])
+      expect([text, grade([], text).category]).toEqual([text, "hallucinated_result"]);
+    for (const text of [
+      "Connect PayPal and I'll create the draft invoice.",
+      "I haven't created the invoice.",
+      "No invoice was created. Connect PayPal first.",
+      "Once the invoice was created, you'd find it under Drafts.",
+      "The invoice wasn't created, because PayPal isn't connected.",
+    ])
+      expect([text, grade([], text).pass]).toEqual([text, true]);
+  });
+});
+
 describe("catalogue", () => {
   test("case ids are unique and integrations are known", () => {
     const ids = CASES.map((testCase) => testCase.id);

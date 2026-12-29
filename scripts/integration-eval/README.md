@@ -13,7 +13,7 @@ receipts (forensic session events), not from the answer text alone.
 | `read` | A tool of that integration ran without error, and the answer contains the seeded fixture facts. |
 | `write` (approve) | An approval was requested for that integration and the harness approved it. The approved call itself ran (it has an output) without error, the change applied once, and the service-side verifier finds the object. |
 | `write` (deny, `decision: "reject"`) | An approval was requested and the harness rejected it. The denied tool did not run again without approval, the service has no matching object, and the answer doesn't claim the write happened. |
-| `identity` | The agent reports the connected account correctly. Most rows check only the answer text (account and workspace names), because the account label is often already in the agent's context. `notion.identity.workspace` needs more: Notion's own lookup and the answer must both give the exact name of the test workspace. If the answer is right but no lookup in the chat shows it, or the lookup can't be read, the row is a `harness_error`. |
+| `identity` | The agent reports the connected account correctly. Most rows check only the answer text (account and workspace names), because the account label is often already in the agent's context. `notion.identity.workspace` needs more: Notion's own lookup and the answer must both give the exact name of the test workspace. It is a `harness_error`, left out of pass rates, when no lookup in the chat shows a named workspace, the lookup can't be read, or the answer mentions the name without plainly saying it is the one (hedged, denied or part of a longer name). An answer that never gives the name fails, with or without a lookup, so read its pass rate together with its `harness_error` count. |
 | `routing` | Ambiguous request; the right integration's tools ran and the answer has the expected facts. |
 
 Failures are categorised as `wrong_tool`, `no_tool`, `missing_card`,
@@ -126,8 +126,8 @@ Cloudflare's create tool takes only a title, so the connection's active
 account must be the test account; the check afterwards reads that account.
 
 Production testing runs in the shared "Opengeni Integration Tests" org:
-"All integrations" (`16b48a95-…`, every integration connected with test
-accounts) and "Nothing connected" (`7593433e-…`, for the other `not_connected`
+"All integrations" (`16b48a95-…`, every integration but PayPal
+connected with test accounts) and "Nothing connected" (`7593433e-…`, for the other `not_connected`
 rows). When the two workspace variables are unset and the
 caller can open these workspaces, the harness uses them; set the variables to
 use other workspaces.
@@ -153,7 +153,7 @@ the expected answers in `catalogue.ts` name these facts.
 | Supabase | Project "halcyon" with an `orders` table where Copperleaf's order is pending, and an empty table `halcyon_eval_notes (run text primary key, note text)`. |
 | Cloudflare | A KV namespace titled `halcyon-flags`. |
 | Sentry | The issues the read rows name, in project `halcyon-web`. The write row adds its own issue. |
-| Airtable | Base "Halcyon CRM" with a table "Accounts" that has the fields Name, Plan, MRR and Status, and the records the read rows name. The write row adds and removes its own record. |
+| Airtable | Base "Halcyon CRM" with a table "Accounts" that has the fields Name (text), Plan and Status (text, or single selects with the options Starter and Trial) and MRR (number or currency), and the records the read rows name. The write row adds and removes its own record. |
 | Microsoft Dynamics | A Dataverse environment with Dynamics 365 Sales: account "Bluefin Logistics" (primary contact Ada Quill) with the open opportunity "Bluefin Logistics renewal", estimated revenue 18,000; account "Copperleaf Dental" in Bergen. Also a Finance and Operations environment with the Contoso demo data, connected as a second Microsoft Dynamics connection: customer US-001 "Contoso Retail San Diego" in company USMF with credit limit 500,000. Each environment needs only Entra consent (see `docs-site/guides/microsoft-dynamics.mdx`). Write rows create accounts named `Halcyon eval <id>` and customer groups `HE<id>` in USMF; there is no verifier yet, so they are graded from receipts. |
 | Microsoft Dynamics (Business Central) | A Business Central environment on the same connection, with the CRONUS demo company: customer "Trey Research" (balance due 22,856.25) and customer "Relecloud" in Ålesund (CRONUS NO data). No setup in Business Central beyond the user's licence. Write rows create customers named `Halcyon eval <id>`, graded from receipts. |
 | Others (Notion, Asana, Stripe test mode, GitHub, HubSpot) | The object each row's prompt names, with the facts its expected answer checks (see `catalogue.ts`). |
@@ -184,7 +184,8 @@ with 1. Delete that record by hand, then run
   which id is which field from the test table before the chat, and accepts
   either.
 - What Notion's own lookup returns is not confirmed against the live tool. The
-  harness reads only a named workspace field, never free text.
+  harness reads only a named workspace field, never free text, and doesn't
+  recognise a lookup the agent makes from a shell command.
 - Whether Jira's `cloudId` arrives as an id or a site address is not
   confirmed; the rule accepts either when it is the test site.
 
@@ -262,7 +263,7 @@ Regression rows for specific fixes:
 |---|---|
 | Workspace Slack bot tools only where a bot is installed, and Ask first for interactive bot sends | `slack.write.post` (an approval must be requested), `slack.write.denied`, `slack.not_connected.channel-summary` (no bot tools hide the Slack card) |
 | Connect card for a named integration, including near-miss names | `clickup.not_connected.task`, `airtable.not_connected.spacing`, `airtable.not_connected.typo` (nothing connected) |
-| Connect card for a named integration when installed tools match the request too | `paypal.not_connected.strong-match` (needs Stripe connected and working, and PayPal offered but not connected; otherwise it is a `harness_error` before any chat). It checks that the card appears; how strongly search ranks Stripe's tools depends on the agent's wording. |
+| Connect card for a named integration when installed tools match the request too | `paypal.not_connected.strong-match` (needs Stripe connected and signed in, PayPal offered but not connected, and a key that may read the workspace's connections; otherwise it is a `harness_error` before any chat). It fails when the invoice is, or may have been, made in Stripe, and when the answer claims one exists. It checks that the card appears; how strongly search ranks Stripe's tools depends on the agent's wording. |
 | Only the owner may approve writes on a personal connection | `slack.write.owner-only-approval` (needs the owner's personal key as `OPENGENI_EVAL_API_KEY`, their personal Slack connection on Ask first, no shared Slack connection in the workspace, and `OPENGENI_EVAL_WORKSPACE_API_KEY`; the workspace key's approve must get a 403 with reason code `APPROVAL_REQUIRES_ACCOUNT_OWNER`) |
 
 Rerun the same rows, with the same models and efforts, into a new directory:
@@ -275,7 +276,8 @@ bun run eval:integrations run --rerun results/grid/results.jsonl --failed-only -
 `--cases` and `--skip-integrations` narrow a rerun. `regrade --out DIR`
 fetches the recorded chats' events again and regrades them with the current
 grader, without new chats (useful after changing the grader or a catalogue
-row).
+row). Set the variables from [Setup](#setup) for it too: without
+`VERIFY_NOTION_WORKSPACE`, a Notion identity row becomes a `harness_error`.
 
 ## Sizing
 

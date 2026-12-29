@@ -264,12 +264,16 @@ const airtableFields =
       const lower = name.toLowerCase();
       if (seen.has(lower)) return unexpected(`${name} is given twice`);
       seen.add(lower);
-      if (!wanted.has(lower) && !blank(item)) {
-        if (known.has(lower)) return unexpected(`also sets the field ${name}`);
-        if (/^fld\w{14}$/.test(key)) return unexpected(`sets ${key}, not a field of this table`);
-      }
-      renamed.set(name, item);
+      if (!wanted.has(lower) && !blank(item))
+        return unexpected(
+          known.has(lower)
+            ? `also sets the field ${name}`
+            : `sets ${key}, not a field of this table`,
+        );
+      if (!blank(item)) renamed.set(lower, item);
     }
+    const missing = Object.keys(expected).find((name) => !renamed.has(name.toLowerCase()));
+    if (missing) return unexpected(`has no ${missing}`);
     return shape(
       Object.fromEntries(Object.entries(expected).map(([key, item]) => [key, is(item)])),
     )(Object.fromEntries(renamed), ctx);

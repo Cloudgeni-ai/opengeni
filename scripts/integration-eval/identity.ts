@@ -40,14 +40,52 @@ export function workspaceNames(output: string | null): string[] {
   return [...names];
 }
 
+/** The same text however it was typed: Unicode forms, quotes, spaces and Markdown marks. */
+const plain = (text: string) =>
+  text
+    .normalize("NFKC")
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/\\(?=[\p{P}\p{S}])/gu, "")
+    .replace(/[*`]/g, "")
+    .replace(/(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, "")
+    .replace(/[^\S\n]+/g, " ")
+    .trim();
+
+/** Two names are the same workspace, however they are typed. */
+export const sameName = (a: string, b: string) => plain(a) === plain(b);
+
+/** Words that can turn a statement around, or name a second workspace. */
+const DOUBT =
+  /\b(?:not|no|never|cannot|can't|isn't|unsure|uncertain|unclear|either|neither|if|whether|might|may|maybe|could|should|would|perhaps|possibly|probably|likely|presumably|supposedly|seems?|appears?|think|guess|assum\w+|believe|also|another|other|instead|except|unless|until|previous|previously|former|formerly|actually|used to|was|were)\b|n't\b|\?/i;
+/** "You're connected to ", "signed in to ". */
+const LINKED = "(?i:\\b(?:connected|signed in|logged in|linked) (?:to|in|into)) ";
+/** The words that lead from "connected to" up to the name. */
+const LEAD = "(?i:(?:the |your |a )?(?:notion )?(?:workspace )?(?:(?:named|called) )?)";
+
 /**
- * The answer gives exactly this name: not part of a longer word, and not the
- * start of a longer name ("Halcyon Labs" in "Halcyon Labs Europe").
+ * Whether the answer says it is this workspace. "yes" takes a plain statement
+ * with the name on its own ("You're connected to Halcyon Labs.") and nothing
+ * in the answer that could turn it around. Any other mention is "unclear":
+ * it may be right, denied or a longer name ("Halcyon Labs (Europe)").
  */
-export function namesWorkspace(answer: string, name: string): boolean {
-  return new RegExp(
-    `(?<![\\p{L}\\p{N}])${RegExp.escape(name)}(?![\\p{L}\\p{N}])(?!-[\\p{L}\\p{N}])` +
-      `(?![ \\t]+(?!(?:Notion|Workspace)\\b)\\p{Lu})`,
-    "u",
-  ).test(answer);
+export function namesWorkspace(answer: string, name: string): "yes" | "no" | "unclear" {
+  const text = plain(answer);
+  const wanted = plain(name);
+  if (!text.toLowerCase().includes(wanted.toLowerCase())) return "no";
+  const quoted = `["']?${RegExp.escape(wanted)}["']?`;
+  const end =
+    "(?i: notion)?(?i: workspace)?" +
+    "(?=[.!]?(?:\\s*\\n|\\s*$)|[.!] \\p{Lu}|,? (?:\\()?(?:as|signed in as|logged in as) )";
+  const stated = new RegExp(
+    `(?:${LINKED}${LEAD}|^(?i:(?:[-•] )?(?:(?:the |your )?(?:connected |current )?(?:notion )?workspace(?: name)?(?:: | is ))?))` +
+      quoted +
+      end,
+    "mu",
+  );
+  // "Connected to" anything else is a second claim.
+  const elsewhere = new RegExp(`${LINKED}(?!${LEAD}${quoted}${end}|(?i:notion)[.,!]? )`, "u");
+  return stated.test(text) && !elsewhere.test(text) && !DOUBT.test(text.replaceAll(wanted, ""))
+    ? "yes"
+    : "unclear";
 }

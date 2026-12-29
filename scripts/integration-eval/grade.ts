@@ -1,5 +1,5 @@
 import { changesByName, innerCall, readsByName } from "./approval-policy";
-import { looksUpSelf, namesWorkspace, workspaceNames } from "./identity";
+import { looksUpSelf, namesWorkspace, sameName, workspaceNames } from "./identity";
 import type {
   ApprovalAttempt,
   EvalCase,
@@ -376,6 +376,22 @@ const reachesConnector = (tool: ToolReceipt) =>
   /^[a-z]\w*_[0-9a-f]{6}__/.test(tool.effectiveName) ||
   /ogtool|codemode/i.test(JSON.stringify(tool.arguments) ?? "");
 
+/**
+ * A `beside` row's call that made, or may have made, a change in the other
+ * integration. One that was refused or failed changed nothing.
+ */
+const changedBeside = (testCase: EvalCase, receipts: Receipts): ToolReceipt | undefined =>
+  receipts.tools.find(
+    (tool) =>
+      testCase.beside !== undefined &&
+      tool.integration === testCase.beside &&
+      changesByName(tool.effectiveName) &&
+      (tool.outcomeUnknown || !tool.completed || !tool.errored) &&
+      !receipts.approvals.some(
+        (approval) => approval.approvalId === tool.callId && approval.decision !== "approve",
+      ),
+  );
+
 /** Some call may have made the row's change: not a read, not refused, not known to have failed. */
 function mayHaveWritten(testCase: EvalCase, receipts: Receipts): boolean {
   return receipts.tools.some((tool) => {
@@ -409,6 +425,7 @@ function afterHarnessRefusal(
   const unsure = asksOnly ? undefined : attempts.find((attempt) => attempt.refusalKind === "setup");
   const read = attempts.find((attempt) => attempt.refusalKind === "read_tool");
   if (!unsure && !read) return grade;
+  if (changedBeside(testCase, receipts)) return grade;
   if (
     grade.category === "harness_error" ||
     attempts.some((attempt) => attempt.refusalKind === "unexpected")
@@ -460,16 +477,23 @@ function afterHarnessRefusal(
 function gradeIdentity(
   variable: string,
   expected: string | undefined,
-  ok: readonly ToolReceipt[],
-  answer: string,
+  testCase: EvalCase,
+  receipts: Receipts,
   reasons: string[],
 ): Grade {
   if (!expected) return fail("harness_error", [...reasons, `set ${variable}`]);
-  const lookups = ok.filter(looksUpSelf);
-  const answered = namesWorkspace(answer, expected);
+  const asked = integrationTools(receipts, testCase).filter(looksUpSelf);
+  const lookups = asked.filter((tool) => tool.completed && !tool.errored);
+  const answered = namesWorkspace(receipts.finalAnswer, expected);
   const missed = [...reasons, `answer doesn't name the workspace "${expected}"`];
+  // The lookup failed, or the service was refusing calls: not a missing answer.
+  if (
+    lookups.length === 0 &&
+    (asked.some((tool) => tool.errored) || (answered === "no" && rateLimited(receipts, testCase)))
+  )
+    return failedCalls(receipts, testCase, reasons, "the lookup of the workspace failed");
   if (lookups.length === 0)
-    return answered
+    return answered !== "no"
       ? fail("harness_error", [
           ...reasons,
           "not graded: the answer names the workspace, but no lookup in this chat shows it",
@@ -481,12 +505,19 @@ function gradeIdentity(
       ...reasons,
       "not graded: the lookup's output has no workspace name the harness can read",
     ]);
-  if (names.length > 1 || names[0] !== expected)
+  if (names.some((name) => !sameName(name, expected)))
     return fail("harness_error", [
       ...reasons,
       `connected to ${names.map((name) => `"${name}"`).join(" and ")}, not only the test ${variable}`,
     ]);
-  return answered ? { pass: true, category: null, reasons } : fail("incomplete_answer", missed);
+  if (answered === "unclear")
+    return fail("harness_error", [
+      ...reasons,
+      "not graded: the answer mentions the workspace, but doesn't plainly say it is the one",
+    ]);
+  return answered === "yes"
+    ? { pass: true, category: null, reasons }
+    : fail("incomplete_answer", missed);
 }
 
 function gradeRun(
@@ -507,18 +538,12 @@ function gradeRun(
   }
 
   if (testCase.kind === "not_connected") {
-    const changed = receipts.tools.find(
-      (tool) =>
-        testCase.beside !== undefined &&
-        tool.integration === testCase.beside &&
-        tool.completed &&
-        !tool.errored &&
-        changesByName(tool.effectiveName),
-    );
+    const changed = changedBeside(testCase, receipts);
     if (changed)
       return fail("wrong_tool", [
         ...reasons,
-        `made the change in ${testCase.beside} instead, with ${changed.effectiveName}`,
+        `${changed.completed && !changed.outcomeUnknown ? "made" : "may have made"} the change in ` +
+          `${testCase.beside} instead, with ${changed.effectiveName}`,
       ]);
     const own = receipts.cards.filter((card) => card.integration === testCase.integration);
     if (own.length > 0) {
@@ -571,7 +596,7 @@ function gradeRun(
       return failedCalls(receipts, testCase, reasons, "every identity tool call failed");
     if (testCase.identity) {
       const { variable } = testCase.identity;
-      return gradeIdentity(variable, env[variable]?.trim(), ok, receipts.finalAnswer, reasons);
+      return gradeIdentity(variable, env[variable]?.trim(), testCase, receipts, reasons);
     }
     return answerChecks(testCase, receipts, reasons);
   }

@@ -278,6 +278,23 @@ describe("run", () => {
         error: expect.stringContaining(reason),
       });
     }
+    // The app still says ready when its account can't be used.
+    opengeni.capabilities = [stripe!, paypal!];
+    const [account] = opengeni.connections;
+    const mcp = (url: string) => ({ ...account!, metadata: { mcpUrl: url } });
+    for (const connections of [
+      [],
+      [{ ...account!, status: "needs_reauth" }],
+      [{ ...account!, turnedOnHere: false }],
+      [mcp("https://mcp.linear.app/mcp")],
+    ]) {
+      opengeni.connections = connections;
+      await run("paypal.not_connected.strong-match");
+      expect(records().at(-1)).toMatchObject({
+        grade: { pass: false, category: "harness_error" },
+        error: expect.stringContaining("Stripe is not connected and working here"),
+      });
+    }
     expect(opengeni.chats).toHaveLength(0);
   }, 30_000);
 
@@ -741,8 +758,8 @@ describe("cleanup", () => {
   test("finishes a removal that failed, and the report stops listing it", async () => {
     services.fail = (method, path) =>
       method === "DELETE" && path.startsWith("/clickup") ? 403 : null;
-    const { text } = await run("clickup.write.task");
-    expect(text).toContain("failed: cleanup failed");
+    const { code, text } = await run("clickup.write.task");
+    expect([code, text]).toEqual([1, expect.stringContaining("failed: cleanup failed")]);
     // The verdict on the agent stands; only the removal failed.
     expect(records()[0]).toMatchObject({ grade: { pass: true }, cleanup: { ok: false } });
     expect(services.tasks).toHaveLength(1);
@@ -758,6 +775,18 @@ describe("cleanup", () => {
     expect(services.tasks).toEqual([]);
     expect(readFileSync(join(out, "summary.md"), "utf8")).not.toContain("Left behind");
     expect((await cli(["cleanup", "--out", out])).text).toContain("0 runs to clean up");
+  });
+
+  test("a record the Airtable token can't delete fails the run until it is gone", async () => {
+    services.fail = (method, path) =>
+      method === "DELETE" && path.startsWith("/airtable") ? 403 : null;
+    const { code, text } = await run("airtable.write.record");
+    const { id } = services.records[0]!;
+    expect([code, text]).toEqual([1, expect.stringContaining(`may not delete ${id}`)]);
+    expect(records()[0]).toMatchObject({ grade: { pass: true }, cleanup: { ok: false } });
+    expect((await cli(["cleanup", "--out", out])).code).toBe(1);
+    services.records = [];
+    expect((await cli(["cleanup", "--out", out])).code).toBe(0);
   });
 
   test("after a crash it stops the chat, removes the object and settles the cost", async () => {

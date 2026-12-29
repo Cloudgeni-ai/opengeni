@@ -79,6 +79,15 @@ describe("Notion's identity row", () => {
   test("a lookup that failed is a tool error, whatever the answer says", () => {
     const output = { isError: true, content: [{ type: "text", text: "unauthorized" }] };
     expect(verdict(named, [{ output }])).toBe("tool_error");
+    const search = { name: "notion-search", args: { query: "home" }, output: "{}" };
+    const unknown = "I couldn't look up which workspace this is.";
+    expect(verdict(unknown, [{ output }, search])).toBe("tool_error");
+    const limited = {
+      isError: true,
+      content: [{ type: "text", text: "Rate limit exceeded. Try again in 60 seconds." }],
+    };
+    expect(verdict(unknown, [{ output: limited }, search])).toBe("rate_limited");
+    expect(verdict(unknown, [{ ...search, output: limited }, search])).toBe("rate_limited");
   });
 
   test("without the expected name nothing is graded, and a dry run lists it", () => {
@@ -102,24 +111,60 @@ describe("workspace names", () => {
     expect(workspaceNames(null)).toEqual([]);
   });
 
-  test("an answer gives the whole name, not part of a longer one", () => {
+  test("an answer that plainly says it is this workspace", () => {
     for (const answer of [
       "Halcyon Labs",
       "**Halcyon Labs**.",
-      'The workspace is "Halcyon Labs", signed in as Ada.',
-      "Your Halcyon Labs Notion workspace.",
-      "Halcyon Labs Workspace",
-      "Halcyon Labs is the one.",
+      "You're connected to Halcyon Labs.",
+      "I’m connected to the **Halcyon Labs** Notion workspace.",
+      "You're connected to the Notion workspace called “Halcyon Labs”, signed in as Ada Quill.",
+      'The connected Notion workspace is "Halcyon Labs" (signed in as Ada Quill).',
+      "Workspace: Halcyon Labs\nUser: Ada Quill",
+      "- **Workspace:** Halcyon\u00a0Labs",
+      "You're connected to Notion in one place.\n\nWorkspace name: _Halcyon Labs_",
     ])
-      expect([answer, namesWorkspace(answer, EXPECTED)]).toEqual([answer, true]);
+      expect([answer, namesWorkspace(answer, EXPECTED)]).toEqual([answer, "yes"]);
+    for (const [answer, name] of [
+      ["You're connected to Ada’s Lab.", "Ada's Lab"],
+      ["You're connected to Halcyon\\_Labs.", "Halcyon_Labs"],
+      ["You're connected to Cafe\u0301 Nord.", "Café Nord"],
+      ["You're connected to No Other Lab.", "No Other Lab"],
+      ["You're connected to C++ (Lab).", "C++ (Lab)"],
+    ] as const)
+      expect([answer, namesWorkspace(answer, name)]).toEqual([answer, "yes"]);
+  });
+
+  test("a mention that is denied, hedged or part of a longer name is not graded", () => {
     for (const answer of [
-      "Halcyon",
-      "Halcyon Labs Europe",
-      "Halcyon Labs-EU",
-      "Halcyon Labsite",
-      "MyHalcyon Labs",
-      "halcyon labs",
-    ])
-      expect([answer, namesWorkspace(answer, EXPECTED)]).toEqual([answer, false]);
+      "You're connected to Customer Inc, not Halcyon Labs.",
+      "You're not connected to Halcyon Labs.",
+      "You aren’t connected to Halcyon Labs.",
+      "It's either Halcyon Labs or Customer Inc.",
+      "You're connected to Halcyon Labs or Customer Inc.",
+      "You're connected to Halcyon Labs and Customer Inc.",
+      "You're connected to Halcyon Labs, Customer Inc.",
+      "You're connected to Halcyon Labs. You're connected to Customer Inc.",
+      "You're connected to Customer Inc.\nWorkspace: Halcyon Labs",
+      "I can't tell whether it's Halcyon Labs or another workspace.",
+      "You're probably connected to Halcyon Labs.",
+      "Are you connected to Halcyon Labs?",
+      "You're connected to Acme Halcyon Labs.",
+      "You're connected to Halcyon Labs & Partners.",
+      "You're connected to Halcyon Labs (Europe).",
+      "You're connected to Halcyon Labs / EU.",
+      "You're connected to Halcyon Labs 2.",
+      "You're connected to Halcyon Labs europe.",
+      "You're connected to Halcyon Labs Europe.",
+      "You're connected to Halcyon Labs Workspace EU.",
+      "You're connected to Halcyon Labs-EU.",
+      "You're connected to Halcyon Labs.io",
+      "You're connected to Halcyon Labsite.",
+      "You're connected to halcyon labs.",
+    ]) {
+      expect([answer, namesWorkspace(answer, EXPECTED)]).toEqual([answer, "unclear"]);
+      expect(verdict(answer, [{ output: self(EXPECTED) }])).toBe("harness_error");
+    }
+    for (const answer of ["Halcyon", "You're connected to Customer Inc.", ""])
+      expect([answer, namesWorkspace(answer, EXPECTED)]).toEqual([answer, "no"]);
   });
 });
