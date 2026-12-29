@@ -69,16 +69,16 @@ function inspectedObjects(targetSchema: string, jobs: string): SQL {
   return sql`
     with relation as (
       select c.oid, c.relname::text as name, c.relkind, c.relacl, n.nspname::text as schema
-      from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
       where n.nspname in (${targetSchema}, 'opengeni_private', ${jobs})
         and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
     ), routine as (
       select p.oid, p.proname::text as name, p.proacl, n.nspname::text as schema,
         pg_catalog.oidvectortypes(p.proargtypes)::text as arguments
-      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
       where n.nspname in (${targetSchema}, 'opengeni_private', ${jobs}, 'opengeni_host_export')
     ), schema as (
-      select n.oid, n.nspname::text as name, n.nspacl from pg_namespace n
+      select n.oid, n.nspname::text as name, n.nspacl from pg_catalog.pg_namespace n
       where n.nspname in (${targetSchema}, 'opengeni_private', ${jobs}, 'opengeni_host_export')
     )`;
 }
@@ -104,19 +104,19 @@ export async function inspectRuntimeObjectPermissionDrift(
     select 'runtime role lacks USAGE on sequence ' || name as finding
       from relation
       where schema = ${targetSchema} and name = 'site_host_generation_seq'
-        and case when relkind = 'S' then not has_sequence_privilege(${role}, oid, 'USAGE') else false end
+        and case when relkind = 'S' then not pg_catalog.has_sequence_privilege(${role}, oid, 'USAGE') else false end
     union all
-    select format('runtime role lacks EXECUTE on routine %s.%s(%s)', schema, name, arguments)
+    select pg_catalog.format('runtime role lacks EXECUTE on routine %s.%s(%s)', schema, name, arguments)
       from routine
       where (schema, name, arguments) in (
           (${targetSchema}, 'preference_registry_lock_heads', 'uuid[]'),
           ('opengeni_private', 'continue_session_waiting_work_v1', 'uuid, uuid, uuid'))
-        and not has_function_privilege(${role}, oid, 'EXECUTE')
+        and not pg_catalog.has_function_privilege(${role}, oid, 'EXECUTE')
     union all
-    select format('runtime role lacks %s on private table %s', privilege, name)
-      from relation cross join unnest(array['SELECT', 'INSERT', 'UPDATE']) privilege
+    select pg_catalog.format('runtime role lacks %s on private table %s', privilege, name)
+      from relation cross join pg_catalog.unnest(array['SELECT', 'INSERT', 'UPDATE']) privilege
       where schema = 'opengeni_private' and name = 'organization_signup_current_use_cases'
-        and case when relkind in ('r', 'p') then not has_table_privilege(${role}, oid, privilege) else false end
+        and case when relkind in ('r', 'p') then not pg_catalog.has_table_privilege(${role}, oid, privilege) else false end
     order by 1`,
   );
   // Provisioning gives no permission on a view, except the ordinary data ones
@@ -127,42 +127,42 @@ export async function inspectRuntimeObjectPermissionDrift(
     sql`${objects}
     select 'runtime role holds CREATE on schema ' || name as finding
       from schema where name in (${jobs}, 'opengeni_host_export')
-        and has_schema_privilege(${role}, oid, 'CREATE')
+        and pg_catalog.has_schema_privilege(${role}, oid, 'CREATE')
     union all
-    select format('runtime role holds %s on table %s.%s', privilege, schema, name)
-      from relation cross join unnest(array['TRUNCATE', 'REFERENCES', 'TRIGGER']) privilege
+    select pg_catalog.format('runtime role holds %s on table %s.%s', privilege, schema, name)
+      from relation cross join pg_catalog.unnest(array['TRUNCATE', 'REFERENCES', 'TRIGGER']) privilege
       where schema = ${jobs}
         and case when relkind in ('r', 'p', 'v', 'm')
-          then has_table_privilege(${role}, oid, privilege) else false end
+          then pg_catalog.has_table_privilege(${role}, oid, privilege) else false end
     union all
-    select format('runtime role holds %s on view %s.%s', privilege, schema, name)
-      from relation cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
+    select pg_catalog.format('runtime role holds %s on view %s.%s', privilege, schema, name)
+      from relation cross join pg_catalog.unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE',
         'REFERENCES', 'TRIGGER']) privilege
       where schema in (${targetSchema}, 'opengeni_private')
-        and case when relkind in ('v', 'm') then has_table_privilege(${role}, oid, privilege) else false end
+        and case when relkind in ('v', 'm') then pg_catalog.has_table_privilege(${role}, oid, privilege) else false end
         and not exists (
-          select 1 from pg_depend d
-          where d.classid = 'pg_class'::regclass and d.objid = relation.oid and d.deptype = 'e')
+          select 1 from pg_catalog.pg_depend d
+          where d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass and d.objid = relation.oid and d.deptype = 'e')
     union all
-    select format('runtime role holds UPDATE on sequence %s.%s', schema, name)
+    select pg_catalog.format('runtime role holds UPDATE on sequence %s.%s', schema, name)
       from relation
-      where case when relkind = 'S' then has_sequence_privilege(${role}, oid, 'UPDATE') else false end
+      where case when relkind = 'S' then pg_catalog.has_sequence_privilege(${role}, oid, 'UPDATE') else false end
     union all
     select 'runtime role holds USAGE on schema ' || name
-      from schema where name = 'opengeni_host_export' and has_schema_privilege(${role}, oid, 'USAGE')
+      from schema where name = 'opengeni_host_export' and pg_catalog.has_schema_privilege(${role}, oid, 'USAGE')
     union all
-    select format('runtime role holds EXECUTE on routine %s.%s(%s)', schema, name, arguments)
+    select pg_catalog.format('runtime role holds EXECUTE on routine %s.%s(%s)', schema, name, arguments)
       from routine
-      where schema = 'opengeni_host_export' and has_function_privilege(${role}, oid, 'EXECUTE')
+      where schema = 'opengeni_host_export' and pg_catalog.has_function_privilege(${role}, oid, 'EXECUTE')
     union all
-    select format('runtime role can grant %s on %s to others', acl.privilege_type, object.name)
+    select pg_catalog.format('runtime role can grant %s on %s to others', acl.privilege_type, object.name)
       from (
-        select format('%s.%s', schema, name) as name, relacl as acl from relation
-        union all select format('%s.%s(%s)', schema, name, arguments), proacl from routine
+        select pg_catalog.format('%s.%s', schema, name) as name, relacl as acl from relation
+        union all select pg_catalog.format('%s.%s(%s)', schema, name, arguments), proacl from routine
         union all select 'schema ' || name, nspacl from schema
       ) object
-      cross join lateral aclexplode(object.acl) acl
-      where acl.is_grantable and acl.grantee = (select oid from pg_roles where rolname = ${role})
+      cross join lateral pg_catalog.aclexplode(object.acl) acl
+      where acl.is_grantable and acl.grantee = (select oid from pg_catalog.pg_roles where rolname = ${role})
     order by 1`,
   );
   const withheld = privateRoutines
@@ -197,18 +197,18 @@ export async function inspectRuntimeDefaultPrivilegeDrift(
     tx,
     "unexpected",
     sql`${inspectedObjects(targetSchema, orchestratorJobsSchema(targetSchema))}
-    select format('runtime role gets %s on future %s%s created by %s', acl.privilege_type,
+    select pg_catalog.format('runtime role gets %s on future %s%s created by %s', acl.privilege_type,
         case d.defaclobjtype when 'r' then 'tables' when 'S' then 'sequences' when 'f' then 'functions'
           when 'T' then 'types' when 'n' then 'schemas' else 'objects' end,
-        coalesce(' in schema ' || n.nspname, ''), pg_get_userbyid(d.defaclrole)) as finding
-      from pg_default_acl d
-      left join pg_namespace n on n.oid = d.defaclnamespace
-      cross join lateral aclexplode(d.defaclacl) acl
+        coalesce(' in schema ' || n.nspname::text, ''), pg_catalog.pg_get_userbyid(d.defaclrole)) as finding
+      from pg_catalog.pg_default_acl d
+      left join pg_catalog.pg_namespace n on n.oid = d.defaclnamespace
+      cross join lateral pg_catalog.aclexplode(d.defaclacl) acl
       where exists (
           select 1 from schema
           where (d.defaclnamespace = 0 or schema.oid = d.defaclnamespace)
-            and has_schema_privilege(d.defaclrole, schema.oid, 'CREATE'))
-        and acl.grantee = (select oid from pg_roles where rolname = ${role})
+            and pg_catalog.has_schema_privilege(d.defaclrole, schema.oid, 'CREATE'))
+        and acl.grantee = (select oid from pg_catalog.pg_roles where rolname = ${role})
         and not (d.defaclobjtype = 'S' and n.nspname is not distinct from ${targetSchema}::name
           and acl.privilege_type in ('USAGE', 'SELECT') and not acl.is_grantable)
       order by 1`,

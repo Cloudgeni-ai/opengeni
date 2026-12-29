@@ -412,9 +412,10 @@ The list of extra permissions isn't complete. It leaves out 11 private functions
 that role provisioning grants although they are declared internal, as long as they
 run with the expected rights and PUBLIC can't call them. It also doesn't look at
 tables and SECURITY DEFINER functions it doesn't know in the jobs schema, unknown
-ordinary functions and sequence reads in `opengeni_private`, grant options on single
-columns, CREATE on `public` when that isn't the target schema, default privileges
-granted to PUBLIC, or system catalogs. The artifact and host export roles aren't
+ordinary functions and sequence reads in `opengeni_private`, foreign tables, views that
+belong to an extension, permissions on only some columns of a view, grant options on
+single columns, CREATE on `public` when that isn't the target schema, default
+privileges granted to PUBLIC, or system catalogs. The artifact and host export roles aren't
 covered: a process only inspects its own role.
 
 Neither list ever stops a process from starting, so add a permission there

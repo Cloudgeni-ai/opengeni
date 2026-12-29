@@ -463,6 +463,23 @@ realTest("the check reports exactly the permissions provisioning grants", async 
   await admin().unsafe(`grant connect on database "${name!.name}" to public`);
 });
 
+realTest("a permission that can't be checked stops the run", async () => {
+  // Superusers may call every function, so this check runs as the owner.
+  const owner = postgres(database!.ownerUrl, { max: 1 });
+  const app = [{ role: appRole, needs: "app" }] as const;
+  const format = `function pg_catalog.format(text, variadic "any")`;
+  try {
+    await assertRolesFitNewerDatabase(owner, schema, [NEWER], app);
+    await admin().unsafe(`revoke execute on ${format} from public`);
+    const error = await failure(assertRolesFitNewerDatabase(owner, schema, [NEWER], app));
+    expect(error).toContain("This release needs different permissions:");
+    expect(error).toContain("some permissions could not be checked: 42501 permission denied");
+  } finally {
+    await admin().unsafe(`grant execute on ${format} to public`);
+    await owner.end({ timeout: 1 });
+  }
+});
+
 realTest("names folded into the baseline or retired are not newer", async () => {
   expect((await readNewerMigrations(admin(), schema)).newer).toEqual([]);
   const old = [

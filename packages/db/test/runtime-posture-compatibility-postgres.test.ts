@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { resolve } from "node:path";
+import { sql } from "drizzle-orm";
 import type postgres from "postgres";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -427,7 +428,6 @@ realTest(
         CREATE AGGREGATE opengeni_private.future_posture_aggregate(integer) (sfunc=opengeni_private.future_posture_sfunc, stype=text);
         RESET ROLE;`);
       await expectUnready("future_posture_sfunc(text, integer) exposes SECURITY DEFINER execution");
-      const { sql } = await import("drizzle-orm");
       await expect(
         Promise.resolve(
           client!.db.execute(sql`SELECT opengeni_private.future_posture_sfunc('x', 1)`),
@@ -796,6 +796,32 @@ realTest(
       await ready();
       expect(reported.at(-1)).toEqual(complete);
     }
+    // Nor after a failure that leaves the catalogs as they were.
+    let failures = 2;
+    const flaky = new Proxy(client!.db, {
+      get(db, key) {
+        if (key !== "transaction") return Reflect.get(db, key);
+        return (run: (tx: typeof db) => Promise<unknown>, config?: object) =>
+          db.transaction(async (tx) => {
+            const savepoint = tx.transaction.bind(tx);
+            tx.transaction = (async (query: Parameters<typeof savepoint>[0]) =>
+              failures-- > 0
+                ? await savepoint((nested) => nested.execute(sql`select 1 / 0`))
+                : await savepoint(query)) as typeof tx.transaction;
+            return await run(tx as unknown as typeof db);
+          }, config);
+      },
+    });
+    const retried = runtimeDatabaseReadyCheck(
+      flaky,
+      options,
+      (...report) => reported.push(report),
+      { ttlMs: 0 },
+    );
+    await retried();
+    expect(reported.at(-1)?.[3]?.map(({ kind }) => kind)).toEqual(["missing", "unexpected"]);
+    await retried();
+    expect(reported.at(-1)).toEqual(complete);
   },
   180_000,
 );
