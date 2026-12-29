@@ -6,7 +6,6 @@ import {
   dueBatches,
   inChat,
   type RowPlace,
-  StoredFileMismatchError,
 } from "./chat-files";
 import { type Database, rawRows } from "./database";
 import { nestedErrorRecords } from "./persistence-errors";
@@ -18,7 +17,7 @@ import type { SessionArchiveScope } from "./session-archive";
  * chat-files.ts. Only large items that the model is no longer sent move. The
  * row stays, names its file in `item_file_id` and keeps what identifies the
  * item. A fork that needs a moved item asks for it back
- * (`sessionForkNeedsFiles`, `putSessionHistoryBack`).
+ * (`sessionForkNeedsFiles`).
  */
 
 /** Smaller items stay: their rows would hardly shrink. */
@@ -27,12 +26,13 @@ const LARGE_ITEM_STORED_BYTES = 2_000;
 /** An item's exact text, with the version of the encoding it is stored in. */
 export type StoredHistoryItem = { id: string; codec: number | null; item: string };
 
+/** Only the ID finds the rows, as for the answers of code calls. */
 const samePage = (scope: SessionArchiveScope, page: readonly StoredHistoryItem[]) => sql`
   json_to_recordset(${JSON.stringify(page)}::json) as stored(id uuid, codec integer, item text)
-  where h.workspace_id = ${scope.workspaceId}::uuid and h.session_id = ${scope.sessionId}::uuid
-    and h.id = stored.id and not h.active and h.item_file_id is null
+  where h.id = stored.id and (h.workspace_id = ${scope.workspaceId}::uuid
+    and h.session_id = ${scope.sessionId}::uuid and not h.active and h.item_file_id is null
     and h.item_codec_version is not distinct from stored.codec
-    and h.item_ordered::text = stored.item`;
+    and h.item_ordered::text = stored.item) is true`;
 
 /**
  * What stays of a moved item: the fields that readers of old rows look at, and
@@ -56,7 +56,6 @@ export const sessionHistoryFiles = chatFiles<StoredHistoryItem>({
   rows: "items",
   chars: "item_chars",
   prefix: "session-history",
-  rests: true,
   textOf: (item) => item.item,
   countSame: async (tx, scope, page) => {
     const [found] = await rawRows<{ same: number }>(
@@ -82,6 +81,23 @@ export const sessionHistoryFiles = chatFiles<StoredHistoryItem>({
         select count(*) filter (where recognized)::integer as moved from moved`,
     );
     return Number(taken?.moved ?? 0);
+  },
+  putIn: async (tx, scope, fileId, page) => {
+    const [back] = await rawRows<{ restored: number }>(
+      tx,
+      sql`with back as (
+          update session_history_items h
+          set item_ordered = stored.item::json, item_codec_version = stored.codec,
+            item_file_id = null
+          from json_to_recordset(${JSON.stringify(page)}::json)
+            as stored(id uuid, codec integer, item text)
+          where h.workspace_id = ${scope.workspaceId}::uuid
+            and h.session_id = ${scope.sessionId}::uuid and h.id = stored.id
+            and h.item_file_id = ${fileId}::uuid
+          returning 1
+        ) select count(*)::integer as restored from back`,
+    );
+    return Number(back?.restored ?? 0);
   },
 });
 
@@ -183,29 +199,6 @@ export async function* readSessionHistoryToStore(
   }
 }
 
-/** The database's clock, as exact text. */
-export async function databaseTime(db: Database): Promise<string> {
-  const [now] = await rawRows<{ now: string }>(db, sql`select clock_timestamp()::text as now`);
-  return now!.now;
-}
-
-/** Whether a fork had moved items put back since then. Ask after listing the files. */
-export async function sessionHistoryPutBackSince(
-  db: Database,
-  scope: SessionArchiveScope,
-  since: string,
-): Promise<boolean> {
-  return await inChat(db, scope, async (tx) => {
-    const rows = await rawRows(
-      tx,
-      sql`select 1 from session_history_storage
-        where workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid
-          and put_back_at >= ${since}::timestamptz`,
-    );
-    return rows.length > 0;
-  });
-}
-
 /** The files whose items a refused fork needs back in the database, or null. */
 export function sessionForkNeedsFiles(error: unknown): Set<string> | null {
   for (const current of nestedErrorRecords(error)) {
@@ -214,62 +207,4 @@ export function sessionForkNeedsFiles(error: unknown): Set<string> | null {
     if (typeof detail === "string") return new Set(detail.split(","));
   }
   return null;
-}
-
-/**
- * Put a moved file's items back in their rows, in one transaction. The file
- * stays: once the items have been back as long as new ones wait, a pass compares
- * it with the rows and moves them out again.
- * False when it was already done, or the file is gone or was scrubbed in the
- * meantime.
- */
-export async function putSessionHistoryBack(
-  db: Database,
-  scope: SessionArchiveScope,
-  file: { id: string; objectKey: string; rows: number },
-  pages: AsyncIterable<readonly StoredHistoryItem[]>,
-): Promise<boolean> {
-  return await inChat(db, scope, async (tx) => {
-    // Holds up a secret scrub that is about to list the files, and tells one
-    // that has already changed the rows (`sessionHistoryPutBackSince`).
-    await tx.execute(sql`insert into session_history_storage
-        (session_id, account_id, workspace_id, put_back_at)
-      values (${scope.sessionId}::uuid, ${scope.accountId}::uuid, ${scope.workspaceId}::uuid,
-        clock_timestamp())
-      on conflict (session_id) do update set put_back_at = excluded.put_back_at`);
-    const current = await rawRows(
-      tx,
-      sql`select id from session_history_files
-        where workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid
-          and id = ${file.id}::uuid and object_key = ${file.objectKey} and moved_at is not null
-        for update`,
-    );
-    if (current.length === 0) return false;
-    let rows = 0;
-    let restored = 0;
-    for await (const page of pages) {
-      rows += page.length;
-      const [back] = await rawRows<{ restored: number }>(
-        tx,
-        sql`with back as (
-            update session_history_items h
-            set item_ordered = stored.item::json, item_codec_version = stored.codec,
-              item_file_id = null
-            from json_to_recordset(${JSON.stringify(page)}::json)
-              as stored(id uuid, codec integer, item text)
-            where h.workspace_id = ${scope.workspaceId}::uuid
-              and h.session_id = ${scope.sessionId}::uuid and h.id = stored.id
-              and h.item_file_id = ${file.id}::uuid
-            returning 1
-          ) select count(*)::integer as restored from back`,
-      );
-      restored += Number(back?.restored ?? 0);
-    }
-    const different = Math.max(rows, file.rows) - restored;
-    if (different !== 0) throw new StoredFileMismatchError(different);
-    await tx.execute(sql`update session_history_files
-      set moved_at = null, put_back_at = clock_timestamp()
-      where workspace_id = ${scope.workspaceId}::uuid and id = ${file.id}::uuid`);
-    return true;
-  });
 }

@@ -1743,4 +1743,22 @@ describe("live voice without credit billing counts toward usage allowances (real
     expect(await costEvents(value)).toHaveLength(2);
     expect(await storedCosts(call)).toEqual([null]);
   });
+
+  test("a call whose lease ran out is billed to its last heartbeat, not to the end of the lease", async () => {
+    const app = appFor(pricedSettings);
+    const value = await memberFixture({ minutes: 100 });
+    await applyCreditLedgerEntry(client.db, {
+      accountId: value.accountId,
+      amountMicros: 10 * MINUTE,
+      type: "grant",
+      idempotencyKey: `grant:${value.accountId}`,
+    });
+    const call = await startCall(app, value);
+    const base = Date.now();
+    // Last seen in the first minute; its lease ends in the second.
+    await renew(value, call, [{ now: base + 25_000 }, { now: base + 40_000 }]);
+    expect((await settle(value, call, base + 75_000, pricedSettings)).debitedMicros).toBe(0);
+    expect(await used(value)).toEqual({ workspace: MINUTE, member: MINUTE });
+    expect(await costEvents(value)).toHaveLength(1);
+  });
 });

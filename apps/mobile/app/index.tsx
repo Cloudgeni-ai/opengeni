@@ -2,8 +2,12 @@ import { coerceReasoningEffortForModel, compactModelPill } from "@opengeni/react
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { newConversationErrorMessage } from "@opengeni/react/session";
-import { homeSessionSections } from "@opengeni/react/session-list-model";
-import type { LatencyMode, ReasoningEffort } from "@opengeni/sdk";
+import {
+  homeSessionSections,
+  scheduledTaskIdOf,
+  sessionDisplayTitle,
+} from "@opengeni/react/session-list-model";
+import type { ChatSession, LatencyMode, ReasoningEffort } from "@opengeni/sdk";
 import { useNativeFileAttachments } from "@opengeni/react-native";
 import {
   AttachmentChips,
@@ -55,6 +59,7 @@ import {
   NewSessionOptionChips,
   useNewSessionOptions,
 } from "@/new-session-options";
+import { MENU_ROWS } from "@/project-chats";
 import { useHomeDraftSync } from "@/new-session-draft-sync";
 import { createSessionFromDraft } from "@/new-session-create";
 import { SignInScreen } from "@/sign-in-screen";
@@ -215,7 +220,9 @@ function Home() {
       // their parent and would otherwise crowd the list.
       // The page also carries every pin, which leads the list as on web.
       // Enough for every pin plus a screenful of recent work below them.
-      const page = await client.listSessionPage(workspaceId, { limit: 24, parentSessionId: null });
+      // Runs of one automation are one row, as in the sidebar, so an automation
+      // that runs often can't fill the page.
+      const page = await client.listSessionPage(workspaceId, { limit: 24, ...MENU_ROWS });
       const next = { pinned: page.pinned, sessions: page.sessions };
       rememberLists(workspaceId, { home: next });
       if (shownWorkspace.current !== workspaceId) return;
@@ -290,10 +297,20 @@ function Home() {
     }));
   const pill = model ? compactModelPill(t, models, model, effort) : null;
   const sections = useMemo(
-    () => homeSessionSections(t, lists.sessions, lists.pinned, HOME_RECENT_LIMIT),
+    () =>
+      homeSessionSections(t, lists.sessions, lists.pinned, HOME_RECENT_LIMIT, undefined, {
+        groupRuns: true,
+      }),
     [t, lists],
   );
-  const togglePin = useSessionPinToggle({ client, workspaceId, setLists });
+  // Pinning an automation's row takes its newest run out; the read puts the others back.
+  const reloadChats = useCallback(() => void load(), [load]);
+  const togglePin = useSessionPinToggle({ client, workspaceId, setLists, onSettled: reloadChats });
+  const showRuns = useCallback((session: ChatSession) => {
+    const id = scheduledTaskIdOf(session);
+    if (!id) return;
+    router.push({ pathname: "/runs/[id]", params: { id, title: sessionDisplayTitle(session) } });
+  }, []);
   const chatCount = sections.pinned.length + sections.recent.length;
   const hasChats = chatCount > 0;
   // Home opens on the person's chats: the welcome line is for an empty workspace.
@@ -616,6 +633,7 @@ function Home() {
                   avatarClient={client}
                   onOpen={(sessionId) => router.push(`/session/${sessionId}`)}
                   onTogglePin={(session) => void togglePin(session)}
+                  onShowRuns={showRuns}
                 />
               </View>
             ) : null}

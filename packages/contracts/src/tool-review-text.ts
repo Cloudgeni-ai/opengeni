@@ -230,5 +230,60 @@ export function toolReviewEditProblemText(problem: ToolReviewEditProblem): strin
   }
 }
 
+/** The text a decision card asks a yes for: who it goes to in the agent's own words, and plain text. */
+export type DecisionCardDraftText = {
+  to?: string | undefined;
+  subject?: string | undefined;
+  text: string;
+};
+
+export const DECISION_CARD_DRAFT_LINE_MAX_CHARS = 200;
+export const DECISION_CARD_DRAFT_TEXT_MAX_CHARS = 8_000;
+
+/** Why a person's version of a card's draft can't be sent as it is. */
+export type DecisionCardDraftProblem = {
+  code: "draft_empty" | "draft_too_long" | "draft_invalid_character";
+  field: "to" | "subject" | "body";
+};
+
+/**
+ * The person's version of a card's draft, checked against the agent's. It has
+ * the parts the draft has. Null when it says the same: then nothing was changed.
+ */
+export function checkDecisionCardDraft(
+  original: DecisionCardDraftText,
+  version: DecisionCardDraftText,
+):
+  | { ok: true; draft: DecisionCardDraftText | null }
+  | { ok: false; problem: DecisionCardDraftProblem } {
+  const oneLine = (text: string) =>
+    wellFormed(text)
+      .replace(/[\r\n]+/gu, " ")
+      .trim();
+  const clean = (draft: DecisionCardDraftText): DecisionCardDraftText => ({
+    ...(original.to === undefined ? {} : { to: oneLine(draft.to ?? "") }),
+    ...(original.subject === undefined ? {} : { subject: oneLine(draft.subject ?? "") }),
+    text: wellFormed(draft.text).replace(/\r\n?/gu, "\n").trim(),
+  });
+  const draft = clean(version);
+  const problem = (code: DecisionCardDraftProblem["code"], field: "to" | "subject" | "body") =>
+    ({ ok: false, problem: { code, field } }) as const;
+  for (const [field, text, max] of [
+    ["to", draft.to, DECISION_CARD_DRAFT_LINE_MAX_CHARS],
+    ["subject", draft.subject, DECISION_CARD_DRAFT_LINE_MAX_CHARS],
+    ["body", draft.text, DECISION_CARD_DRAFT_TEXT_MAX_CHARS],
+  ] as const) {
+    if (text === undefined) continue;
+    // An email can go out without a subject, but not to nobody or with nothing in it.
+    if (text === "" && field !== "subject") return problem("draft_empty", field);
+    if (text.includes("\u0000")) return problem("draft_invalid_character", field);
+    if (text.length > max) return problem("draft_too_long", field);
+  }
+  return {
+    ok: true,
+    draft: JSON.stringify(draft) === JSON.stringify(clean(original)) ? null : draft,
+  };
+}
+
 export const hasToolReviewEdits = (fields: ToolReviewEditedFields | null | undefined): boolean =>
   TOOL_REVIEW_EMAIL_FIELDS.some((field) => fields?.[field] !== undefined);

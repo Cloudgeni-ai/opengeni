@@ -203,6 +203,10 @@ const TURN_FAILURE_TEXT: Record<string, FailureText> = {
     cause: "the organization needs a verified card to use sandboxes",
     fix: "The organization's owner can verify one on the web, under Billing in the organization settings.",
   },
+  mcp_server_access_refused: {
+    cause: "a tool server it needs refused access",
+    fix: "Check the sign-in or permissions for that server.",
+  },
 };
 
 /** Plain words for a turn's failure, or null for one this release doesn't word. */
@@ -291,6 +295,9 @@ export function scheduledRunHardBlocker(
   }
   if (run.admissionRefusal && !run.admissionRefusal.retryable) {
     const reason = run.admissionRefusal.reason;
+    // The worker tells the owner as it records this one. The chat can be shared
+    // again, so the automation keeps running.
+    if (reason === "scheduled_target_chat_unavailable") return null;
     return {
       reason,
       text:

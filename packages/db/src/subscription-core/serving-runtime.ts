@@ -46,19 +46,39 @@ export async function readSubscriptionHistoryProvenance(
 
 /** Called under recovery's turn write fence, before closing the attempt.
  * No provider/registry filter: removed-source unknown outcomes still block.
+ * Like request admission, a request of an earlier-generation attempt that
+ * closed as failed or recoverable does not block: that attempt can no longer
+ * write, so its response is never consumed (D-58).
  * Media/probe requests are not model outcomes. Nothing is settled by this read.
  */
 export async function assertSubscriptionServingRecoverySettledTx(
   tx: Database,
-  scope: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
+  scope: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    executionGeneration: number;
+  },
 ): Promise<void> {
   const [row] = await rawRows<{ unresolved: boolean }>(
     tx,
     sql`select exists (
-    select 1 from subscription_operation_leases where account_id = ${scope.accountId}::uuid
-      and workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid
-      and turn_id = ${scope.turnId}::uuid and operation_kind = 'model'
-      and request_id is not null and request_outcome in ('reserved', 'unknown')
+    select 1 from subscription_operation_leases request
+    where request.account_id = ${scope.accountId}::uuid
+      and request.workspace_id = ${scope.workspaceId}::uuid
+      and request.session_id = ${scope.sessionId}::uuid
+      and request.turn_id = ${scope.turnId}::uuid and request.operation_kind = 'model'
+      and request.request_id is not null and request.request_outcome in ('reserved', 'unknown')
+      and not exists (
+        select 1 from session_turn_attempts attempt
+        where attempt.account_id = request.account_id
+          and attempt.workspace_id = request.workspace_id
+          and attempt.session_id = request.session_id and attempt.turn_id = request.turn_id
+          and attempt.id = request.attempt_id
+          and attempt.execution_generation < ${scope.executionGeneration}
+          and attempt.state = 'closed'
+          and attempt.outcome in ('failed', 'interrupted_recoverable', 'lease_lost_recoverable'))
   ) as unresolved`,
   );
   if (!row || row.unresolved)

@@ -102,9 +102,8 @@ function RoundButton(props: {
 
 const BackCloses = createContext(false);
 
-/** Android's Back closes what is open on the card before it leaves the screen. */
-function useBack(onBack: () => void) {
-  const closes = useContext(BackCloses);
+/** While `closes`, Android's Back does this instead of leaving the screen. */
+export function useAndroidBack(closes: boolean, onBack: () => void) {
   const latest = useRef(onBack);
   latest.current = onBack;
   useEffect(() => {
@@ -116,6 +115,9 @@ function useBack(onBack: () => void) {
     return () => back.remove();
   }, [closes]);
 }
+
+/** Android's Back closes what is open on the card before it leaves the screen. */
+const useBack = (onBack: () => void) => useAndroidBack(useContext(BackCloses), onBack);
 
 /** A recording that couldn't be written down comes up again, to try again or throw away. */
 function startSpeaking(voice: DecisionCardVoice) {

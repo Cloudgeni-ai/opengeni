@@ -89,6 +89,7 @@ import {
   runEmbeddingsCall,
   runSingleModelCall,
   AnthropicSchemaEnforcementError,
+  SingleModelCallFailedAnswerError,
   SingleModelCallProviderError,
   SingleModelCallUnsupportedError,
   type SingleModelCallResult,
@@ -96,6 +97,10 @@ import {
 import { withBedrockCaller } from "@opengeni/runtime/bedrock";
 import { XaiSubscriptionReloginRequired } from "@opengeni/xai-subscription";
 import { PendingUsageSettlements } from "./pending-usage-settlements";
+import {
+  recordMissingFinishReason,
+  type ModelCallAnswerMetricsSink,
+} from "./missing-finish-reason-metric";
 import {
   bedrockCallerForGrant,
   billingOriginForAccessGrant,
@@ -113,6 +118,8 @@ export type ModelCallServiceDeps = {
   log?: (message: string, attributes: Record<string, string | number | boolean>) => void;
   /** Content-free task usage-limit counters (closed-set labels). */
   usageLimitMetrics?: SessionUsageLimitMetricsSink | null;
+  /** Content-free counter of answers without a finish reason (closed-set labels). */
+  answerMetrics?: ModelCallAnswerMetricsSink | null;
   /** Retained task usage receipts awaiting DB-only recovery (tests inject one). */
   pendingUsageSettlements?: PendingUsageSettlements;
   /** The embeddings provider transport (tests inject one). */
@@ -176,6 +183,27 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
       });
     }
     return { selection, catalogSettings: resolved.catalogSettings };
+  }
+
+  /** The public error of a failed provider request, logged when it is not the caller's. */
+  function failedCall(
+    error: unknown,
+    mapError: (error: unknown) => unknown,
+    input: { requestId: string },
+    model: ConfiguredModel,
+  ): unknown {
+    const mapped = mapError(error);
+    if (mapped instanceof ModelCallError && mapped.status >= 500) {
+      // Names and statuses only: provider messages can echo prompt content.
+      deps.log?.("Model call failed", {
+        requestId: input.requestId,
+        model: model.id,
+        code: mapped.code ?? "unknown",
+        errorName: error instanceof Error ? error.name : typeof error,
+        providerStatus: providerStatus(error) ?? 0,
+      });
+    }
+    return mapped;
   }
 
   /**
@@ -313,18 +341,7 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
     } catch (error) {
       // No response, so no reported usage to record for this call.
       await releaseMarker();
-      const mapped = hooks.mapError(error);
-      if (mapped instanceof ModelCallError && mapped.status >= 500) {
-        // Names and statuses only: provider messages can echo prompt content.
-        deps.log?.("Model call failed", {
-          requestId: input.requestId,
-          model: model.id,
-          code: mapped.code ?? "unknown",
-          errorName: error instanceof Error ? error.name : typeof error,
-          providerStatus: providerStatus(error) ?? 0,
-        });
-      }
-      throw mapped;
+      throw failedCall(error, hooks.mapError, input, model);
     }
     const { usage, residency: servedResidency } = dispatched;
     // Settlement failure must not discard a completed answer. Every write
@@ -533,10 +550,16 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
                 input.onTextDelta ? { onTextDelta: input.onTextDelta } : {},
               );
             });
-          const value =
+          // An answer that says it failed is still metered: the usage the
+          // provider reported with it settles like any other answer's.
+          const value = await (
             subscription === "codex"
-              ? await withCodexOperation(deps, settings, input, model, execute)
-              : await execute();
+              ? withCodexOperation(deps, settings, input, model, execute)
+              : execute()
+          ).catch((error: unknown) => {
+            if (error instanceof SingleModelCallFailedAnswerError) return error;
+            throw error;
+          });
           const usage = value.usage;
           return {
             value,
@@ -551,6 +574,15 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         },
         mapError: publicModelCallError,
       });
+      if (result instanceof SingleModelCallFailedAnswerError) {
+        throw failedCall(result, publicModelCallError, input, model);
+      }
+      if (result.finishReasonMissing) {
+        recordMissingFinishReason(deps.answerMetrics, {
+          stream: input.onTextDelta !== undefined,
+          text: result.text.length > 0,
+        });
+      }
       return { model: model.id, result, creditsChargedMicros } satisfies ModelCallOutput;
     },
 
@@ -982,7 +1014,11 @@ export function publicModelCallError(error: unknown): unknown {
   if (error instanceof ClaudeSubscriptionReconnectRequired) {
     return subscriptionReconnectRequired("Claude");
   }
-  if (error instanceof SingleModelCallProviderError) {
+  // A failed answer that names a status maps like the same HTTP failure below.
+  if (
+    error instanceof SingleModelCallProviderError &&
+    !(error instanceof SingleModelCallFailedAnswerError)
+  ) {
     return new ModelCallError({
       status: 502,
       type: "api_error",

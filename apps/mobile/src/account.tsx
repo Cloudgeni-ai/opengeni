@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
 import type { ChatClient } from "@opengeni/sdk";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import {
@@ -26,6 +27,7 @@ import {
 } from "@opengeni/react-native/expo";
 import { forgetAccountRecordings, prepareAccountRecordingsForSignOut } from "@/sign-out-recordings";
 import { revokeSignIn } from "@/sign-out-credential";
+import { createUnfinishedSignOuts } from "@/unfinished-sign-outs";
 import { forgetArtifactPreviews } from "@/site-preview-store";
 import { forgetAccountUnsentMessages } from "@/sign-out-unsent";
 import { createSessionListCache } from "@/session-list-cache";
@@ -162,6 +164,24 @@ function newClient(
 function unauthorized(caught: unknown): boolean {
   return caught instanceof OpenGeniApiError && caught.status === 401;
 }
+
+/** End a session on its server. One the server no longer knows is over too. */
+async function endSession(client: Pick<OpenGeniClient, "signOutNativeApp">): Promise<void> {
+  await client.signOutNativeApp().catch((caught: unknown) => {
+    if (!unauthorized(caught)) throw caught;
+  });
+}
+
+const unfinishedSignOuts = createUnfinishedSignOuts({
+  storage: {
+    get: (key) => SecureStore.getItemAsync(key),
+    set: (key, value) => SecureStore.setItemAsync(key, value),
+    remove: (key) => SecureStore.deleteItemAsync(key),
+  },
+  // Not an account's client: nothing on screen hears of it.
+  endSession: (baseUrl, token) =>
+    endSession(new OpenGeniClient({ baseUrl, apiKey: token, fetch: expoStreamingFetch })),
+});
 
 const ORG_WORKSPACE_KEY = "opengeni:native:org-workspaces:";
 
@@ -492,6 +512,21 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     return () => subscription.remove();
   }, []);
 
+  // Sign-outs made without a connection reach the server once there is one.
+  useEffect(() => {
+    void unfinishedSignOuts.finish();
+    const stopNetwork = expoNetworkAdapter.subscribe((online) => {
+      if (online) void unfinishedSignOuts.finish();
+    });
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") void unfinishedSignOuts.finish();
+    });
+    return () => {
+      stopNetwork();
+      subscription.remove();
+    };
+  }, []);
+
   const workspaceId = account?.workspaceId ?? null;
   const setWorkspaceId = useCallback(
     (id: string) => {
@@ -624,14 +659,22 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       const current = snapshotRef.current;
       const target = current?.accounts.find((each) => each.id === id);
       if (!current || !target) return true;
+      const signIn = signIns.current.get(id);
       // Revoke on the server first; the device forgets the account either way.
       await revokeSignIn({
         read: () => readAccountToken(id),
-        revoke: (stored) => newClient(target.baseUrl, stored, "check").signOutNativeApp(),
+        revoke: (stored) => endSession(newClient(target.baseUrl, stored, "check")),
+        keep: async (stored) => {
+          await unfinishedSignOuts.keep(target.baseUrl, stored);
+          // The connection may have come back while this waited.
+          void unfinishedSignOuts.finish();
+        },
         onProblem: (caught) => {
           if (__DEV__) console.warn("Native sign-out was not confirmed by the server", caught);
         },
       });
+      // Signed in again while the server was asked: that sign-in stays.
+      if (signIns.current.get(id) !== signIn) return true;
       await forgetAccountToken(id);
       // Its voice commands leave Siri and the launcher with it.
       await forgetVoiceCommands(id);
@@ -656,7 +699,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
           if (__DEV__) console.warn("Native sign-out: account storage did not stop", caught);
         });
       }
-      await forgetAccountUnsentMessages(AsyncStorage, id);
+      await forgetAccountUnsentMessages(AsyncStorage, target);
       // Also when signing out an inactive account with no live adapter.
       await AsyncStorage.removeItem(`opengeni:native:${id}:${RECENT_CHATS_KEY}`).catch(
         () => undefined,

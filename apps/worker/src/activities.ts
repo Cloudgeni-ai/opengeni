@@ -142,6 +142,7 @@ export const archiveIdleSessions = defaultControlActivities.archiveIdleSessions;
 export const storeCodeCallAnswers = defaultControlActivities.storeCodeCallAnswers;
 export const storeTechnicalEvents = defaultControlActivities.storeTechnicalEvents;
 export const storeOldModelHistory = defaultControlActivities.storeOldModelHistory;
+export const storeOldToolCalls = defaultControlActivities.storeOldToolCalls;
 export const stopArchivedSessionWork = defaultControlActivities.stopArchivedSessionWork;
 export const storeArchivedSession = defaultControlActivities.storeArchivedSession;
 export const restoreArchivedSessions = defaultControlActivities.restoreArchivedSessions;

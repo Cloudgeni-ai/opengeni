@@ -106,6 +106,14 @@ const SEGMENT_PARSER = (() => {
    code blocks `rounded-og-md bg-surface-1/70 px-3 py-2.5 text-og-sm leading-5`.
    -------------------------------------------------------------------------- */
 
+/**
+ * An item's text beside its marker: the room that is left, and as wide as the
+ * text where the message sizes to its content, as in a person's own bubble.
+ * With `flex: 1` (the library's style) the text counts as no width there, and
+ * the bubble hides it. `flex: 0` takes the library's value away.
+ */
+const LIST_ITEM_CONTENT = { flex: 0, flexGrow: 1, flexShrink: 1, minWidth: 0 } as const;
+
 export function webMarkdownStyles(
   theme: NativeTimelineTheme,
   tone: "body" | "muted",
@@ -150,6 +158,7 @@ export function webMarkdownStyles(
     bullet_list: { marginTop: 0, marginBottom: 10 },
     ordered_list: { marginTop: 0, marginBottom: 10 },
     list_item: { marginBottom: 4 },
+    ordered_list_content: LIST_ITEM_CONTENT,
     bullet_list_icon: { color: c["fg-subtle"], marginLeft: 6, marginRight: 8, lineHeight: line },
     ordered_list_icon: { color: c["fg-subtle"], marginLeft: 2, marginRight: 6, lineHeight: line },
     code_inline: {
@@ -629,7 +638,7 @@ function webRules(
                 }}
               />
             </View>
-            <View style={{ flex: 1, minWidth: 0 }}>{children}</View>
+            <View style={LIST_ITEM_CONTENT}>{children}</View>
           </View>
         );
       }

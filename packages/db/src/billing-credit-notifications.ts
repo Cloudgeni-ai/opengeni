@@ -17,6 +17,11 @@ import {
 import { type SQL, sql } from "drizzle-orm";
 import { rawRows, withAccountRls, type Database } from "./database";
 import { getBillingBalance, generalAvailableCreditMicros } from "./credit-balances";
+import {
+  AUTO_TOP_UP_PAUSE_OPERATION_PREFIX,
+  autoTopUpPauseCause,
+  type AutoTopUpPauseCause,
+} from "./billing-auto-top-up";
 
 /** Exclude accounting movements, not only positive grants/refunds. */
 const NON_SPEND_TYPES = [
@@ -624,6 +629,8 @@ export async function evaluateBillingCreditAlerts(
   });
 }
 
+const pauseNotices = `${AUTO_TOP_UP_PAUSE_OPERATION_PREFIX}%`;
+
 export async function listBillingCreditNotifications(
   db: Database,
   input: {
@@ -636,8 +643,9 @@ export async function listBillingCreditNotifications(
      * notice of its own), and only the newest crossing, unless a later notice
      * ended it (credits added after low ones; used-up credits after low ones,
      * a low balance after used-up ones). A failed top-up stops showing once a
-     * later credit purchase went through. The inbox reads this; the billing
-     * listing reads every undismissed notice.
+     * later credit purchase went through; a top-up paused by a refund or
+     * dispute once an owner has saved the top-up settings again. The inbox reads
+     * this; the billing listing reads every undismissed notice.
      */
     currentOnly?: boolean;
   },
@@ -646,6 +654,7 @@ export async function listBillingCreditNotifications(
   return withAccountRls(db, input.accountId, async (tx) => {
     const rows = await rawRows<{
       id: string;
+      operation_key: string;
       kind: BillingCreditNotificationKind;
       details: BillingCreditNotificationDetails;
       created_at: string;
@@ -654,7 +663,7 @@ export async function listBillingCreditNotifications(
     }>(
       tx,
       sql`
-      select n.id,n.kind,n.details,n.created_at::text,d.read_at is not null as read,r.personal_workspace_id
+      select n.id,n.operation_key,n.kind,n.details,n.created_at::text,d.read_at is not null as read,r.personal_workspace_id
       from billing_credit_notifications n join billing_credit_notification_deliveries d on d.notification_id=n.id
       join billing_credit_notification_recipients r on r.account_id=d.account_id and r.subject_id=d.subject_id
       left join billing_credit_alert_settings s on s.account_id=n.account_id
@@ -666,21 +675,31 @@ export async function listBillingCreditNotifications(
         and not (n.kind='low_balance' and (s.low_active is false
           or exists(select 1 from billing_credit_notifications l where l.account_id=n.account_id
             and l.kind in ('low_balance','exhausted','topup_success') and (l.created_at,l.id)>(n.created_at,n.id))))
-        and not (n.kind='topup_failed' and exists(select 1 from credit_ledger_entries e
-          where e.account_id=n.account_id and e.type='credit_topup' and e.amount_micros>0
-          and e.eligible_model_ids is null and e.created_at>n.created_at))))
+        and not (n.kind='topup_failed' and case when n.operation_key like ${pauseNotices}
+          then exists(select 1 from billing_auto_top_up_settings t
+            where t.account_id=n.account_id and t.consent_at>n.created_at)
+          else exists(select 1 from credit_ledger_entries e
+            where e.account_id=n.account_id and e.type='credit_topup' and e.amount_micros>0
+            and e.eligible_model_ids is null and e.created_at>n.created_at) end)))
       order by n.created_at desc,n.id desc limit 100`,
     );
-    return rows.map((row) => ({
-      id: row.id,
-      accountId: input.accountId,
-      kind: row.kind,
-      eventType: `billing.credits.${row.kind}`,
-      details: row.details,
-      createdAt: new Date(row.created_at).toISOString(),
-      read: row.read,
-      action: { label: "Manage billing", path: billingCreditActionPath(row.personal_workspace_id) },
-    }));
+    return rows.map((row) => {
+      const pauseReason = autoTopUpPauseCause(row.operation_key);
+      return {
+        id: row.id,
+        accountId: input.accountId,
+        kind: row.kind,
+        eventType: `billing.credits.${row.kind}`,
+        details: row.details,
+        createdAt: new Date(row.created_at).toISOString(),
+        ...(pauseReason ? { pauseReason } : {}),
+        read: row.read,
+        action: {
+          label: "Manage billing",
+          path: billingCreditActionPath(row.personal_workspace_id),
+        },
+      };
+    });
   });
 }
 
@@ -699,7 +718,7 @@ export async function markBillingCreditNotificationRead(
  * Dismisses a notice for its recipient, with every earlier notice of the same
  * kind: the inbox shows repeats as one row, so dismissing the row clears the
  * repeats it stood for. Dismissing a notice that resolves earlier ones
- * (credits added after a failed top-up or low credits; a low, non-zero
+ * (credits added after a failed, not paused, top-up or low credits; a low, non-zero
  * balance after used-up credits; used-up credits after low credits)
  * also dismisses the earlier notices it resolved, so they never return; this
  * mirrors RESOLVED_BY in @opengeni/react's inbox-billing. A later repeat still
@@ -718,7 +737,8 @@ export async function dismissBillingCreditNotification(
         where t.account_id=target.account_id and t.notification_id=target.id and t.subject_id=${input.subjectId})
       and n.account_id=target.account_id and (n.created_at,n.id)<=(target.created_at,target.id)
       and (n.kind=target.kind
-        or (target.kind='topup_success' and n.kind in ('topup_failed','low_balance'))
+        or (target.kind='topup_success' and n.kind in ('topup_failed','low_balance')
+          and n.operation_key not like ${pauseNotices})
         or (target.kind='low_balance' and n.kind='exhausted')
         or (target.kind='exhausted' and n.kind='low_balance'))
       and d.account_id=n.account_id and d.notification_id=n.id and d.subject_id=${input.subjectId} and d.dismissed_at is null
@@ -756,6 +776,8 @@ export type BillingCreditMessageContext = {
   usagePath: string | null;
   /** Where the notice's window spend went, for kinds that show it. */
   spend: BillingCreditSpend | null;
+  /** Why automatic top-up was paused, null for every other notice. */
+  pauseReason: AutoTopUpPauseCause | null;
 };
 export type BillingCreditDeliveryClaim = {
   id: string;
@@ -790,6 +812,7 @@ export async function claimBillingCreditNotification(
     );
     const [row] = await rawRows<{
       id: string;
+      operation_key: string;
       subject_id: string;
       email: string | null;
       kind: BillingCreditNotificationKind;
@@ -804,7 +827,7 @@ export async function claimBillingCreditNotification(
     }>(
       tx,
       sql`
-      select d.*,n.kind,n.details,r.personal_workspace_id,case when u.email_verified and lower(u.email) not like '%@passkey.invalid' then u.email end as live_email,
+      select d.*,n.operation_key,n.kind,n.details,r.personal_workspace_id,case when u.email_verified and lower(u.email) not like '%@passkey.invalid' then u.email end as live_email,
         (select a.name from managed_accounts a where a.id=d.account_id) as organization_name,
         n.created_at::text as notification_created_at,
         to_char(n.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as notification_minute
@@ -855,6 +878,7 @@ export async function claimBillingCreditNotification(
                 windowHours,
               })
             : null,
+          pauseReason: autoTopUpPauseCause(row.operation_key),
         },
       );
     }

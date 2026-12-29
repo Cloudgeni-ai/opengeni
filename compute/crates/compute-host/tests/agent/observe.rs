@@ -280,8 +280,8 @@ async fn idle_sleeps_and_streams_tell_what_they_did() {
     lab.assert_clean();
 }
 
-/// A VM that ends on its own leaves what its logs last said, read before
-/// its teardown, with how it ended, beside its alarm.
+/// A VM that ends on its own leaves what its logs last said, read while it
+/// is torn down, with how it ended, beside its alarm.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_vm_lost_on_its_own_leaves_its_last_words() {
     let (lab, observer, mut events) = watched().await;

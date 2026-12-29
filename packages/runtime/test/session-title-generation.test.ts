@@ -130,6 +130,16 @@ describe("session title generation", () => {
     expect(requests[0]!.body.reasoning_effort).toBeUndefined();
   });
 
+  test("a chat answer that says it failed gives no title and keeps its usage", async () => {
+    const { result, requests } = await generateThroughResolvedChatModel(() =>
+      chatCompletion("Kubernetes Pod", "error"),
+    );
+
+    expect(result.title).toBeNull();
+    expect(result.usage?.usage).toMatchObject({ inputTokens: 40, outputTokens: 12 });
+    expect(requests).toHaveLength(1);
+  });
+
   test("a title cut off by the output cap keeps only whole words", async () => {
     const { result } = await generateThroughResolvedChatModel(() =>
       chatCompletion("Kubernetes Pod Crash Debugg", "length"),

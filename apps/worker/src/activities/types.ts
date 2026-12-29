@@ -634,6 +634,7 @@ export type DispatchScheduledTaskRunResult =
         | "monthly_agent_run_limit"
         | "session_usage_limit"
         | "owner_only_event"
+        | "scheduled_target_chat_unavailable"
         | "malformed_manual_trigger"
         | "scheduled_task_paused"
         /** A clock fire merged into a catch-up run or into the same local time's fire. */

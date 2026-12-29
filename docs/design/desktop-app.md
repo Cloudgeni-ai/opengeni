@@ -119,6 +119,9 @@ the app window is avoided because identity providers block embedded browsers.
 - The redirect is the `opengeni://auth/callback` scheme registered by the app.
 - Credentials are stored with Electron `safeStorage` (Keychain, DPAPI,
   libsecret).
+- Sign-out forgets the account even when the server can't confirm it. The
+  credential is then kept encrypted in `sign-outs/`, only to end that session,
+  for at most seven days. Without a real keyring it isn't kept.
 - Each account has its own persistent browser session partition, so cookies and
   storage never mix.
 - The window's web session comes from the app credential: the shell calls

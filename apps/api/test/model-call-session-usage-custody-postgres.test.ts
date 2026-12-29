@@ -299,6 +299,39 @@ test("a provider error releases the marker on the real database", async () => {
   ]);
 });
 
+test("an answer that says it failed settles the usage it reported, once", async () => {
+  const scope = await fixture();
+  const provider = offlineModel();
+  const { service } = replica();
+  const usage = { usage: { inputTokens: 1_000, outputTokens: 0, totalTokens: 1_000 } };
+  provider.mockImplementationOnce(async () => {
+    throw new runtimeModelCall.SingleModelCallFailedAnswerError({ code: 502 }, usage as never);
+  });
+  const failed = await call(service, scope, "failed-1").catch((error: unknown) => error);
+  expect(failed).toMatchObject({ status: 502, code: "provider_error" });
+  expect(await markers(scope)).toEqual([
+    { source_id: "model_call:failed-1", status: "priced", fenced: false },
+  ]);
+  expect(await state(scope)).toMatchObject({ usedMicros: 1_000, pricedCalls: 1 });
+
+  // Without usage it settles like any answer that reported none.
+  const states: unknown[] = [];
+  for (const outcome of ["answers", "fails"]) {
+    const other = await fixture();
+    provider.mockImplementationOnce(async () => {
+      if (outcome === "answers") return { text: "answer", finishReason: "stop", usage: null };
+      throw new runtimeModelCall.SingleModelCallFailedAnswerError(undefined, null);
+    });
+    await call(service, other, `no-usage-${outcome}`).catch(() => undefined);
+    const { usedMicros, pricedCalls, unpricedCalls, coverage } = (await state(other)) as Record<
+      string,
+      unknown
+    >;
+    states.push({ usedMicros, pricedCalls, unpricedCalls, coverage });
+  }
+  expect(states[1]).toEqual(states[0]);
+});
+
 // Re-review (marker leak): every exit after admission opens the marker and
 // before the request is dispatched releases it, so a refused call never blocks
 // the task later or turns into a phantom unpriced call.

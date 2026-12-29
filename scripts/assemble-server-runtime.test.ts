@@ -50,6 +50,7 @@ test("the API image ships the archive retirement dry run and summary", async () 
       "operator:workspace-capture-storage-sweep",
       "scripts/operator/workspace-capture-storage-sweep.ts",
     ],
+    ["operator:restore-technical-events", "scripts/operator/restore-technical-events.ts"],
   ] as const) {
     expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain(script);
     expect(manifest.scripts[script]).toContain(`bun ${path}`);

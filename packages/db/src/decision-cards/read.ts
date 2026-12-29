@@ -1,6 +1,7 @@
 import type {
   DecisionCardAnswerKind,
   DecisionCardAssumed,
+  DecisionCardDraftVersion,
   DecisionCardKind,
   DecisionCardPriority,
   DecisionCardPriorityReason,
@@ -36,6 +37,8 @@ export type DecisionCardAnswerRow = {
   answer: DecisionCardAnswerKind;
   choiceId: string | null;
   said: string;
+  /** Their own version of the card's draft, when they changed it. */
+  draft: DecisionCardDraftVersion | null;
   createdAt: string;
   /** When the person took back an answer an agent gave for them. */
   takenBackAt: string | null;
@@ -199,7 +202,7 @@ async function readCards(
         (select coalesce(jsonb_agg(jsonb_build_object(
             'id', given.id, 'revision', given.card_revision, 'subjectId', given.subject_id,
             'agentSessionId', given.agent_session_id, 'answer', given.answer,
-            'choiceId', given.choice_id, 'said', given.said, 'createdAt', given.created_at,
+            'choiceId', given.choice_id, 'said', given.said, 'draft', given.draft, 'createdAt', given.created_at,
             'takenBackAt', given.taken_back_at,
             'takenBackTurnId', given.taken_back_turn_id)
             order by given.created_at, given.id), '[]'::jsonb)

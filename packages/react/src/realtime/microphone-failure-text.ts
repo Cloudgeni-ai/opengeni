@@ -224,8 +224,9 @@ export function realtimeBusyRetryText(
  * ended in `error` with no code (`failureCode: null`, as the SDK's controller
  * reports it), a generic failure. The server's own text stays in `error` for
  * logs. A call that is still trying says that instead of asking the person to
- * try again. A live reconnect without a code keeps the SDK's detail unless the host
- * has its own words for reconnecting, and a host controller that leaves `failureCode` out words its own `error`.
+ * try again. A live reconnect without a code keeps the SDK's detail unless the
+ * host has its own words for reconnecting, and a host controller that leaves
+ * `failureCode` out words its own `error`.
  */
 export function realtimeErrorText(
   t: OpenGeniText,

@@ -579,6 +579,7 @@ export function createAppComposition(
           ...(deps.codexFetch ? { codexFetch: deps.codexFetch } : {}),
           log: (message, attributes) => observability.error(message, attributes),
           usageLimitMetrics: observability,
+          answerMetrics: observability,
         })
       : deps.modelCalls;
 

@@ -22,6 +22,7 @@ import {
   type EventBus,
 } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
+import { type StoredToolCallDeps, withStoredToolCalls } from "@opengeni/core";
 import { MANAGED_AUTH_ACTOR_EPOCH_HEADER } from "@opengeni/core/managed-auth-session-sets";
 import { subscribeSessionListHints, type SessionListHintIds } from "./session-list-hints";
 
@@ -338,12 +339,21 @@ export async function sseSessionStream(
   signal: AbortSignal,
   options: SessionSseDeliveryOptions = {},
 ): Promise<Response> {
+  const readWhole = (read: () => ReturnType<typeof listSessionEventPage>) =>
+    withStoredToolCalls(
+      options.storedToolCalls ?? { db },
+      "event_stream",
+      { workspaceId, sessionId },
+      read,
+    );
   if (isHttp1BrowserBatch(options)) {
-    const { events } = await listSessionEventPage(db, workspaceId, sessionId, {
-      after,
-      limit: SESSION_REPLAY_PAGE_SIZE,
-      maxBytes: options.finiteResponseMaxBytes ?? HTTP1_BROWSER_SSE_BATCH_MAX_BYTES,
-    });
+    const { events } = await readWhole(() =>
+      listSessionEventPage(db, workspaceId, sessionId, {
+        after,
+        limit: SESSION_REPLAY_PAGE_SIZE,
+        maxBytes: options.finiteResponseMaxBytes ?? HTTP1_BROWSER_SSE_BATCH_MAX_BYTES,
+      }),
+    );
     await options.reauthorize?.();
     const compactProjection = coalesceSessionEventDeltasWithCoverage(events);
     const coverage = await coverStorageGaps(compactProjection, async (through) =>
@@ -417,11 +427,13 @@ export async function sseSessionStream(
           ? SESSION_REPLAY_PAGE_SIZE
           : Math.min(SESSION_REPLAY_PAGE_SIZE, targetSequence - lastSent);
       const readPage = () =>
-        listSessionEventPage(db, workspaceId, sessionId, {
-          after: lastSent,
-          limit,
-          maxBytes: SESSION_REPLAY_PAGE_MAX_BYTES,
-        });
+        readWhole(() =>
+          listSessionEventPage(db, workspaceId, sessionId, {
+            after: lastSent,
+            limit,
+            maxBytes: SESSION_REPLAY_PAGE_MAX_BYTES,
+          }),
+        );
       // A stream that closed while queued for a recovery slot skips its read.
       const replayPage = afterRecovery
         ? await recoveryRead(() => {
@@ -1363,7 +1375,10 @@ async function collectFiniteSseBatch(
   return bytes.buffer;
 }
 
-export type SessionSseDeliveryOptions = SseDeliveryOptions;
+export type SessionSseDeliveryOptions = SseDeliveryOptions & {
+  /** To put old tool calls back from object storage; without it such a read fails. */
+  storedToolCalls?: StoredToolCallDeps | undefined;
+};
 
 function sseObservationReporter(
   stream: SseStreamKind,
