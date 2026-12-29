@@ -270,6 +270,53 @@ describe("attempt secret output redaction", () => {
     );
   });
 
+  test("a hostile output neither holds up the process nor shows unchecked text", async () => {
+    // A pasted value and an output made to look like it at every position.
+    const value = `${"a".repeat(4_000)}b`;
+    const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () =>
+      Array.from({ length: 30 }, (_, i) => resolved(`Paste ${i}`, `${"a".repeat(i)}${value}`))
+        .flatMap((each) =>
+          secretRedactionEntriesFor(secretRedactionKeyForWorkspace(SCOPE.workspaceId), [each]),
+        )
+        // As read from the database, where the fast whole-value hash is absent.
+        .map((entry) => ({ ...entry, whole: undefined })),
+    );
+    let last = performance.now();
+    let longest = 0;
+    const seen = () => {
+      const now = performance.now();
+      longest = Math.max(longest, now - last);
+      last = now;
+    };
+    const timer = setInterval(seen, 5);
+    const hostile = `${"a".repeat(3_999)}c`.repeat(250);
+    const outputs = await Promise.all(
+      [1, 2, 3].map((n) => redaction.redact({ n, output: `${hostile} ${value}` }, call({}))),
+    );
+    seen();
+    clearInterval(timer);
+    expect(longest).toBeLessThan(750);
+    for (const [index, { n, output }] of outputs.entries()) {
+      expect(n).toBe(index + 1);
+      expect(output).not.toContain(value);
+    }
+    // The next output has the whole limit again.
+    expect(await redaction.redact("fine", call({}))).toBe("fine");
+  }, 60_000);
+
+  test("command results delivered together are redacted, or stay the same object", async () => {
+    const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => []);
+    await redaction
+      .wrapResolver(resolverFor(resolved("Attempt", ATTEMPT_VALUE)))
+      .resolve([], { surface: "shell", toolName: "exec_command" });
+    const plain = [{ output: "ok" }, { output: "done" }];
+    expect(await redaction.redactDelivered(plain)).toBe(plain);
+    expect(await redaction.redactDelivered([...plain, { output: ATTEMPT_VALUE }])).toEqual([
+      ...plain,
+      { output: "[redacted secret: Attempt/password]" },
+    ]);
+  });
+
   test("retained MCP results are redacted except explicit plaintext reads", () => {
     const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => []);
     redaction.redactor.add(storedEntries());

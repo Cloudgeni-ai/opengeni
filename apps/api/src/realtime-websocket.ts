@@ -47,6 +47,8 @@ import {
 import { openGeniRealtimeInstructions } from "./codex-realtime";
 import {
   loadSessionRealtimeContext,
+  OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS,
+  realtimeInstructionsWithinLimit,
   realtimeInstructionsWithPriorConversation,
 } from "./session-realtime-context";
 
@@ -137,6 +139,8 @@ type RealtimeWebsocketProvider = {
   voiceOptions(model: SessionRealtimeModel): RealtimeVoiceOptions;
   /** The provider language code for a BCP 47 tag; required when `languages` is offered. */
   resolveLanguage?(tag: string): string | null;
+  /** The most tokens the instructions may have, where the provider refuses more. */
+  maxInstructionTokens?(model: SessionRealtimeModel): number | undefined;
   /**
    * Mint the provider connection. `loadInstructions` reads the session history
    * and returns the session's instructions with its prior conversation; a
@@ -262,6 +266,9 @@ export function realtimeDelegationTool(): Record<string, unknown> {
   };
 }
 
+/** Room for the tool above, which OpenAI counts with the instructions. */
+const DELEGATION_TOOL_MAX_TOKENS = 512;
+
 const aiGatewayProvider: RealtimeWebsocketProvider = {
   id: "ai-gateway",
   errorCodePrefix: "GATEWAY_REALTIME",
@@ -274,6 +281,10 @@ const aiGatewayProvider: RealtimeWebsocketProvider = {
     if (upstream.startsWith("xai/")) return { voices: XAI_REALTIME_VOICES };
     return {};
   },
+  maxInstructionTokens: (model) =>
+    resolveAiGatewayRealtimeModel(model)?.upstreamModelId.startsWith("openai/")
+      ? OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS - DELEGATION_TOOL_MAX_TOKENS
+      : undefined,
   async connect(input, loadInstructions) {
     const resolved = resolveAiGatewayRealtimeModel(input.model);
     if (!resolved) {
@@ -887,11 +898,12 @@ export async function createRealtimeWebsocketConnection(input: {
       fetchImpl: input.fetchImpls?.[provider.id] ?? fetch,
     },
     async () => {
-      const { agent, initialItems } = await loadContext();
-      return realtimeInstructionsWithPriorConversation(
-        openGeniRealtimeInstructions({ agent }),
-        initialItems,
-      );
+      const session = await loadContext();
+      const instructions = openGeniRealtimeInstructions({ agent: session.agent });
+      const maxTokens = provider.maxInstructionTokens?.(input.model);
+      return maxTokens === undefined
+        ? realtimeInstructionsWithPriorConversation(instructions, session.initialItems)
+        : await realtimeInstructionsWithinLimit(instructions, session, maxTokens);
     },
   );
   const { agent } = await loadContext();

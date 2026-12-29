@@ -155,7 +155,11 @@ describe("voice call start failures read in the host's words, never the server's
     ["rate_limited", "app", "Voice calls are busy right now. Try again in a minute."],
     ["provider_error", "app", "The voice service couldn't be reached."],
     ["timeout", "browser", "The voice service couldn't be reached."],
-    ["invalid_request", "app", "The call couldn't start. Try again."],
+    [
+      "invalid_request",
+      "app",
+      "Voice calls don't work in this chat right now. Write here instead, or call from a new chat.",
+    ],
     [
       "realtime_active",
       "app",

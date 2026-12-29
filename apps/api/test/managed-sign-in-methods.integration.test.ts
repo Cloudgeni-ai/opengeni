@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import postgres from "postgres";
 import { createDb, type DbClient } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
@@ -1087,6 +1087,69 @@ describe("managed sign-in methods restricted PostgreSQL and Better Auth", () => 
       });
       expect(snapshot?.projection.slots[0]?.state).toBe("reauth_required");
       expect(snapshot?.projection.actorEpoch).not.toBe(projection.actorEpoch);
+    });
+  for (const mode of ["dual", "broker"] as const)
+    test(`${mode}: approving an app needs the selected account's proof, and the app then works`, async () => {
+      const user = await fixture();
+      const rt = runtime(mode);
+      const authority = crypto.randomUUID() + crypto.randomUUID();
+      const projection = await bootstrapManagedAuthSessionSet(client.db, {
+        authorityHash: managedAuthSha256(authority),
+        csrfHash: managedAuthCsrfHash(authority),
+        authSessionId: user.sessionId,
+        mode,
+        operationId: crypto.randomUUID(),
+        requestDigest: managedAuthSha256(crypto.randomUUID()),
+        expectedGeneration: "1",
+        expectedActorEpoch: "1",
+      });
+      const page = {
+        cookie: `${MANAGED_AUTH_SESSION_SET_COOKIE}=${authority}`,
+        origin: "http://opengeni.test",
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+      };
+      const proof = {
+        "x-opengeni-actor-epoch": projection.actorEpoch,
+        "x-opengeni-session-csrf": managedAuthCsrfToken(
+          "managed-sign-in-test-secret-at-least-32-bytes",
+          authority,
+          projection.generation,
+        ),
+      };
+      const redirectUri = "opengeni://auth/callback";
+      const codeVerifier = "v".repeat(64);
+      const approve = async (headers: Record<string, string>) =>
+        await rt.app.request("/v1/native-app/authorize", {
+          method: "POST",
+          headers: { ...page, ...headers },
+          body: JSON.stringify({
+            redirectUri,
+            codeChallenge: createHash("sha256").update(codeVerifier).digest("base64url"),
+            codeChallengeMethod: "S256",
+            platform: "ios",
+          }),
+        });
+      expect((await approve({})).status).toBe(403);
+      expect((await approve({ ...proof, "x-opengeni-session-csrf": "wrong" })).status).toBe(403);
+      expect((await approve({ ...proof, origin: "https://elsewhere.test" })).status).toBe(403);
+      const approved = await approve(proof);
+      expect(approved.status).toBe(200);
+      const exchanged = await rt.app.request("/v1/native-app/token", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: new URL((await approved.json()).redirectUrl).searchParams.get("code"),
+          codeVerifier,
+          redirectUri,
+        }),
+      });
+      expect(exchanged.status).toBe(200);
+      const { accessToken } = await exchanged.json();
+      const used = await rt.app.request("/v1/access/me", {
+        headers: { authorization: `Bearer ${accessToken}` },
+      });
+      expect(used.status).toBe(200);
     });
   test("an in-flight selected-actor mutation fences an OAuth connect callback", async () => {
     const user = await fixture();

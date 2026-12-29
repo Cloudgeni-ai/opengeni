@@ -144,6 +144,7 @@ export {
   type ResolvedConnectorActionPolicy,
 } from "./connector-action-policy";
 export {
+  sessionAttemptWasStopped,
   stopSessionWorkstreamInTransaction,
   SESSION_STOP_ACTION,
   StopNeedsConfirmationError,

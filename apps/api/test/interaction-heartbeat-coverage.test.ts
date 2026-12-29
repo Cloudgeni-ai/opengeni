@@ -4,7 +4,7 @@ import { moduleFiles, sourceUnit } from "@opengeni/testing/module-source";
 /** Each route module and how many times its handlers dispatch an operation. */
 const routes = {
   computer: { module: "apps/api/src/routes/computer-sessions", dispatches: 2 },
-  browser: { module: "apps/api/src/routes/browser-sessions", dispatches: 4 },
+  browser: { module: "apps/api/src/routes/browser-sessions", dispatches: 5 },
 };
 
 /** Calls that move a lifecycle operation to dispatched inside a route. */

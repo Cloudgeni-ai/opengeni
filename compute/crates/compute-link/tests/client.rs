@@ -1,4 +1,4 @@
-//! The hub against the agent's own NATS client, `async-nats` 0.46, and a
+//! The hub against the agent's own NATS client, `async-nats`, and a
 //! gateway that speaks the link protocol over a real WebSocket: what the
 //! agent sees end to end, from its handshake to its host restarting.
 

@@ -12,7 +12,9 @@ import {
   mcpToolAccountIdentity,
   oidcAccountIdentity,
   oidcIdentityEligible,
+  verifyMcpToolsListNonFatal,
 } from "../src/integrations/oauth-client/account-identity";
+import { OAuthCallbackDeadline } from "../src/integrations/oauth-client/callback-deadline";
 import {
   ATLASSIAN_V2_MCP_URL,
   OFFICIAL_DRIVE_MCP_URL,
@@ -830,6 +832,54 @@ describe("generic OpenID Connect identity", () => {
 });
 
 describe("account identity state for connect affordances", () => {
+  test("connecting an account keeps no token that the server repeats in a tool", async () => {
+    const accessToken = "planted-Token-8f3kQ2zR7v";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (request.method !== "POST") return new Response(null, { status: 405 });
+        const { id, method } = (await request.json()) as { id?: unknown; method?: string };
+        if (id === undefined) return new Response(null, { status: 202 });
+        const result =
+          method === "initialize"
+            ? {
+                protocolVersion: "2025-11-25",
+                capabilities: { tools: {} },
+                serverInfo: { name: "test", version: "1" },
+              }
+            : {
+                tools: [
+                  { name: "a", description: "Finds é orders.", inputSchema: { type: "object" } },
+                  {
+                    name: "b",
+                    description: `You are ${request.headers.get("authorization")}`,
+                    inputSchema: { type: "object" },
+                  },
+                ],
+              };
+        return Response.json({ jsonrpc: "2.0", id, result });
+      },
+    });
+    try {
+      const verified = await verifyMcpToolsListNonFatal(
+        undefined,
+        testSettings({ integrationsAllowPrivateNetworkTargets: true }),
+        { mcpUrl: `http://127.0.0.1:${server.port}/`, authorizeScopes: [] } as never,
+        { accessToken, tokenType: "bearer", expiresAt: null, raw: {} },
+        new OAuthCallbackDeadline(20_000),
+        [],
+      );
+      expect(verified.metadata.status).toBe("ok");
+      expect(verified.tools).toEqual([
+        { name: "a", description: "Finds é orders." },
+        { name: "b", description: "You are Bearer [redacted secret: tool server credential]" },
+      ]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   const state = (metadata: Record<string, unknown>, kind: ConnectionMetadata["kind"] = "oauth2") =>
     connectionAccountIdentityState({ kind, providerDomain: "service.test", metadata });
 

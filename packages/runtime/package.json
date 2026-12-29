@@ -37,6 +37,10 @@
       "types": "./src/mcp-network.ts",
       "default": "./src/mcp-network.ts"
     },
+    "./mcp-sent-credentials": {
+      "types": "./src/mcp/sent-credentials.ts",
+      "default": "./src/mcp/sent-credentials.ts"
+    },
     "./calling-workspace": {
       "types": "./src/calling-workspace.ts",
       "default": "./src/calling-workspace.ts"

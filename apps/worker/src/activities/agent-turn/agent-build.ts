@@ -1092,14 +1092,14 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
                 // Stored results already hide the session's stored entries;
                 // this adds values only this attempt knows.
                 take: async ({ maxBytes }) =>
-                  (
+                  await secretOutputRedaction.redactDelivered(
                     await claimPendingBackgroundCommandResults(db, {
                       accountId: input.accountId,
                       workspaceId: input.workspaceId,
                       sessionId: input.sessionId,
                       maxBytes,
-                    })
-                  ).map((result) => secretOutputRedaction.redactKnown(result)),
+                    }),
+                  ),
                 maxTextBytes: () =>
                   modelToolTextBudgetBytes(
                     eventing.modelRunSettings.modelToolOutputTruncationTokens,

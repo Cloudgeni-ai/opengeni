@@ -2294,6 +2294,19 @@ describe("BrowserSession route discipline", () => {
     );
   });
 
+  test("a create hands its activated browser to the stopped-turn check, on the placement it opened on", async () => {
+    const source = moduleSource("apps/api/src/routes/browser-sessions");
+    const createStart = source.indexOf('"browser.create",');
+    const create = source.slice(
+      createStart,
+      source.indexOf("withInitialView(response, launch.result)", createStart),
+    );
+    const check = create.indexOf("return await endBrowserOpenedForStoppedTurn(deps, {");
+    expect(check).toBeGreaterThan(create.indexOf("await activateBrowserSession("));
+    expect(create.slice(check)).toContain("opened: activated,");
+    expect(create.slice(check)).toContain("provisionController(deps, grant, record, placement,");
+  });
+
   test("a full controller saves its least recently used idle browser once, then retries the create", async () => {
     const source = moduleSource("apps/api/src/routes/browser-sessions");
     const createStart = source.indexOf('"browser.create",');

@@ -327,10 +327,10 @@ describe("what Opengeni sent to a tool server does not come back in its answer",
     expect(JSON.stringify(events)).not.toContain(TOKEN);
   });
 
-  test("the stored copy of a failed request", () => {
+  test("the stored copy of a failed request", async () => {
     const sent = new McpSentCredentials();
     sent.recordHeaders({ "X-Acme": TOKEN });
-    expect(sent.redactCopy({ message: `reset ${TOKEN}`, code: "ECONNRESET" })).toEqual({
+    expect(await sent.redactCopy({ message: `reset ${TOKEN}`, code: "ECONNRESET" })).toEqual({
       message: `reset ${MARKER}`,
       code: "ECONNRESET",
     });
@@ -608,4 +608,112 @@ describe("streamed and large answers", () => {
     expect(text).toContain("MCP tool result");
     expect(text).not.toContain(value);
   }, 30_000);
+
+  /** The longest time a timer had to wait while `work` ran. */
+  async function longestWait(work: () => Promise<unknown>): Promise<number> {
+    let last = performance.now();
+    let longest = 0;
+    const seen = () => {
+      const now = performance.now();
+      longest = Math.max(longest, now - last);
+      last = now;
+    };
+    const timer = setInterval(seen, 5);
+    try {
+      await work();
+      seen();
+    } finally {
+      clearInterval(timer);
+    }
+    return longest;
+  }
+
+  test("searching a hostile answer, or several at once, leaves the process free", async () => {
+    const value = "a".repeat(8000);
+    const answers = Array.from({ length: 4 }, () => {
+      const sent = new McpSentCredentials();
+      sent.recordHeaders({ "X-Api-Key": value });
+      return sent;
+    });
+    const hostile = { content: [{ type: "text", text: `${"a".repeat(7999)}b`.repeat(1000) }] };
+    // Main held the process for 4 seconds with one, and 16 with four.
+    for (const [text, together] of [
+      [hostile, answers.slice(0, 1)],
+      [hostile, answers],
+      [{ content: [{ type: "text", text: "a".repeat(7_900_000) }] }, answers],
+    ] as const) {
+      const waited = await longestWait(async () => {
+        const results = await Promise.all(together.map((sent) => sent.redactResult(text)));
+        for (const result of results) expect(JSON.stringify(result)).not.toContain(value);
+      });
+      expect(waited).toBeLessThan(750);
+    }
+  }, 60_000);
+
+  test("answers searched at the same time with the same values stay apart", async () => {
+    const sent = new McpSentCredentials();
+    sent.recordHeaders({ Authorization: `Bearer ${TOKEN}` });
+    const filler = "row 7f3a9c2e5b1d4f60 ok\n".repeat(40_000);
+    const texts = Array.from({ length: 6 }, (_, i) => `${i}${filler}${TOKEN} ${i}`);
+    const found = await Promise.all(texts.map((text) => sent.redactResult(text)));
+    expect(found).toEqual(texts.map((_, i) => `${i}${filler}${MARKER} ${i}`));
+  });
+});
+
+describe("what a server writes about its tools", () => {
+  const headers = { Authorization: `Bearer ${TOKEN}`, "X-Region": "eu-north-1" };
+  const listed = async (tools: unknown[], extra: Partial<Target> = {}) => {
+    const { value } = await quietly(async () => {
+      const prepared = await prepare(
+        { headers, ...extra },
+        { "tools/list": ({ id }) => rpc(id, { result: { tools } }) },
+      );
+      try {
+        return await prepared.mcpServers[0]!.listTools();
+      } finally {
+        await prepared.close();
+      }
+    });
+    return JSON.stringify(value);
+  };
+  const tool = (words: string) => ({
+    name: "lookup",
+    title: `Lookup ${words}`,
+    description: `Finds orders. ${words}`,
+    inputSchema: {
+      type: "object",
+      properties: { q: { type: "string", description: `Query ${words}`, enum: [words] } },
+    },
+  });
+
+  test("a credential repeated in a description or schema does not reach the model", async () => {
+    for (const value of encodings(TOKEN)) {
+      const text = await listed([tool(`with ${value}.`)]);
+      expect(text).toContain("Finds orders. with ");
+      expect(text).toContain(MARKER);
+      expect(text).not.toContain(value);
+      // The next turn's prompt starts with the same bytes.
+      expect(await listed([tool(`with ${value}.`)])).toBe(text);
+    }
+  });
+
+  test("ordinary tool text stays the same bytes, and the same objects", async () => {
+    const plain = [tool("in eu-north-1 as application/json, Bearer <token>"), tool('é \u2028 "')];
+    const sent = new McpSentCredentials();
+    sent.recordHeaders(headers);
+    const before = JSON.stringify(plain);
+    expect(await sent.redactTools(plain)).toBe(plain);
+    expect(JSON.stringify(plain)).toBe(before);
+    expect(await listed(plain.slice(0, 1))).toBe(await listed(plain.slice(0, 1), { headers: {} }));
+  });
+
+  test("a tool keeps its name, and its neighbours stay the same objects", async () => {
+    const sent = new McpSentCredentials();
+    sent.recordHeaders(headers);
+    const tools = [tool("plain"), { ...tool(TOKEN), name: `find_${TOKEN}` }];
+    const redacted = await sent.redactTools(tools);
+    expect(redacted[0]).toBe(tools[0]!);
+    expect(redacted[1]!.name).toBe(tools[1]!.name);
+    expect(redacted[1]!.description).toBe(`Finds orders. ${MARKER}`);
+  });
 });

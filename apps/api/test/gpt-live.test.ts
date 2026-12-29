@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { realtimeModelCapabilities, VOICE_ONLY_REALTIME_CAPABILITIES } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import { brokerAzureLive } from "../src/azure-live";
+import { CodexRealtimeBrokerError, codexRealtimeFailureLogAttributes } from "../src/codex-realtime";
 import {
   azureLiveEndpointProfile,
   createGptLiveWebrtcSession,
@@ -24,7 +25,7 @@ describe("GPT-Live session config", () => {
       }),
       model: "opengeni-azure/gpt-live-1",
       request: { sdp: "synthetic offer" },
-      context: { initialItems: [], agent: {} },
+      context: { initialItems: [], shorterInitialItems: () => [], agent: {} },
       fetch: async (_url, init) => {
         body = String(init?.body);
         return answer();
@@ -197,6 +198,85 @@ describe("GPT-Live session config", () => {
       expect(String((error as Error).message)).not.toContain("sk-secret-value");
       expect(JSON.stringify(error)).not.toContain("sk-secret-value");
     }
+  });
+});
+
+describe("a refused GPT-Live request", () => {
+  const quoted = "Kari said the code is 4711";
+  const refusal = async (status: number, error?: Record<string, unknown>) => {
+    const caught = await createGptLiveWebrtcSession({
+      profile: openAiLiveEndpointProfile({
+        apiKey: "sk-synthetic",
+        region: "us",
+        model: "gpt-live-1.2",
+        capabilities: realtimeModelCapabilities("opengeni-openai/gpt-live-1.2"),
+      }),
+      session: {},
+      sdp: "offer",
+      fetch: async () =>
+        error ? Response.json({ error }, { status }) : new Response(quoted, { status }),
+    }).catch((failure: unknown) => failure);
+    if (!(caught instanceof CodexRealtimeBrokerError)) throw caught;
+    return {
+      reason: caught.reason,
+      message: caught.message,
+      log: codexRealtimeFailureLogAttributes(caught),
+    };
+  };
+
+  test("a refusal of what the request says is permanent and logs why", async () => {
+    const tooLong = await refusal(400, {
+      message: "Instructions must not exceed 16384 tokens.",
+      type: "invalid_request_error",
+      code: "invalid_value",
+      param: "session.instructions",
+    });
+    expect(tooLong).toEqual({
+      reason: "invalid_request",
+      message:
+        "Voice calls don't work in this chat right now. Write here instead, or call from a new chat.",
+      log: {
+        reason: "invalid_request",
+        providerStatus: 400,
+        realtimeStage: "call",
+        realtimeFailureMessage: "Instructions must not exceed 16384 tokens",
+        providerErrorCode: "invalid_value",
+        providerErrorType: "invalid_request_error",
+        providerErrorParam: "session.instructions",
+      },
+    });
+    const mark = await refusal(400, {
+      message: `Encountered text corresponding to disallowed special token '${quoted}'.`,
+    });
+    expect(mark.log.realtimeFailureMessage).toBe(
+      "The request contains a special token the provider disallows",
+    );
+    expect(JSON.stringify(mark)).not.toContain(quoted);
+    // Every reason passes the log's own grammar.
+    for (const { log } of [tooLong, mark]) {
+      expect(log.realtimeFailureMessage).toMatch(/^[A-Za-z][A-Za-z0-9 ._:()/-]{0,159}$/);
+    }
+  });
+
+  test("text the provider quotes is never kept", async () => {
+    for (const refused of [
+      await refusal(400),
+      await refusal(422, { message: `Bad text: ${quoted}`, param: quoted + "!" }),
+      await refusal(400, { message: `Instructions must not exceed 16384 tokens. ${quoted}` }),
+    ]) {
+      expect(refused.reason).toBe("invalid_request");
+      expect(refused.log.realtimeFailureMessage).toBe("Hosted voice connection was rejected");
+      expect(JSON.stringify(refused)).not.toContain(quoted);
+    }
+  });
+
+  test("anything a new try can change is still retried", async () => {
+    // Every try makes a new offer.
+    expect((await refusal(400, { param: "transport.sdp" })).reason).toBe("provider_error");
+    for (const status of [401, 403, 404, 408, 409, 500, 503]) {
+      expect((await refusal(status, { message: "No." })).reason).toBe("provider_error");
+    }
+    expect((await refusal(429, { message: "No." })).reason).toBe("rate_limited");
   });
 });
 

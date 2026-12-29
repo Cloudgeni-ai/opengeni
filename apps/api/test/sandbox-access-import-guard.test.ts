@@ -47,6 +47,7 @@ const ALLOWED_RUNTIME_SUBPATHS = new Set([
   // Repairs a tools/list result with one malformed tool. No runtime imports.
   "@opengeni/runtime/mcp-list-repair",
   "@opengeni/runtime/mcp-network",
+  "@opengeni/runtime/mcp-sent-credentials",
   // Stateless single model calls (the Chat Completions endpoint). Exposes one
   // bounded model request, provider binding resolution and usage
   // normalization; never Agent/run/Runner/RunState, tools or sandbox APIs.

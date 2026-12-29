@@ -749,6 +749,8 @@ export const composerMessages = {
   "realtime.startFailure.generic": "The call couldn't start. Try again.",
   "realtime.startFailure.insufficientCredits": "Voice calls need credits. Add credits to continue.",
   "realtime.startFailure.reconnectSubscription": "Reconnect your subscription to use voice calls.",
+  "realtime.startFailure.refusedInThisChat":
+    "Voice calls don't work in this chat right now. Write here instead, or call from a new chat.",
   "realtime.startFailure.regionRestricted":
     "Voice calls aren't available in this workspace's region.",
   "realtime.startFailure.serviceUnreachable": "The voice service couldn't be reached.",
