@@ -462,6 +462,7 @@ export class SelfhostedFiles extends SelfhostedCalls {
   }
 
   async cancelDirectFileTransfer(opId: string): Promise<DirectTransferState> {
+    machineTransferPlaces.release(this.agentId, opId);
     return this.observed(opId, await cancelDirectTransfer(this.directTransferCall, opId));
   }
 

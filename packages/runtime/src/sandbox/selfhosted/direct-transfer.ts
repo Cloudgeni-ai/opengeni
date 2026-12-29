@@ -12,7 +12,7 @@ import {
   OpState,
   type OpStatus,
 } from "@opengeni/agent-proto";
-import { agentErrorToControlError, SelfhostedControlError } from "./control-rpc";
+import { agentErrorToControlError, SelfhostedControlError, timeoutAgentError } from "./control-rpc";
 
 export const DIRECT_TRANSFER_PREFIX = "xfer-";
 
@@ -187,12 +187,19 @@ export class MachineTransferPlaces {
     else held.delete(opId);
     if (held.size === 0) this.machines.delete(machineId);
   }
+
+  /** Nobody waits for `opId` any more, so it holds no place, also when the
+   * machine never confirms that it stopped. */
+  release(machineId: string, opId: string): void {
+    this.observe(machineId, opId, { kind: "cancelled" });
+  }
 }
 
 export const machineTransferPlaces = new MachineTransferPlaces();
 
-/** When the machine last answered about a batch of files. */
-export type MachineContact = { answeredAt: number };
+/** When the machine last answered about a batch of files, and the error it was
+ * given up with. The batch's other files then end too, unless it answers. */
+export type MachineContact = { answeredAt: number; lost?: unknown };
 
 /** A signed address and when it stops working. */
 export type DirectFetchSource = { url: string; expiresAt: number };
@@ -213,6 +220,9 @@ const ADDRESS_RENEWALS = 3;
 const UNANSWERED_MS = 120_000;
 /** How long someone who stops a transfer waits for the machine to confirm it. */
 const STOP_ANSWER_MS = 3_000;
+/** How long one question about a download is waited for before it is repeated.
+ * A frozen connection answers nothing and reports no error either. */
+const ANSWER_MS = 30_000;
 const POLL_FIRST_MS = 100;
 const POLL_MAX_MS = 1_000;
 
@@ -260,6 +270,19 @@ export async function answerUnlessAborted<T>(
   }
 }
 
+/** The answer, or the ordinary timeout once `ANSWER_MS` have passed. */
+async function answerInTime<T>(question: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(agentErrorToControlError(timeoutAgentError())), ANSWER_MS);
+  });
+  try {
+    return await answerUnlessAborted(Promise.race([question, late]), signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Give the machine a few seconds to confirm a stop. One that is silent gets
  * the request when it answers again, and never holds up whoever stopped. */
 export async function confirmStop(stopping: Promise<unknown>): Promise<void> {
@@ -299,6 +322,11 @@ export async function fetchDirectly(
   } = {},
 ): Promise<Extract<DirectTransferState, { kind: "completed" }>> {
   const { renew, signal, contact = { answeredAt: Date.now() } } = options;
+  const answered = (state: DirectTransferState): DirectTransferState => {
+    contact.answeredAt = Date.now();
+    delete contact.lost;
+    return state;
+  };
   let current = source;
   for (let renewals = 0; ; renewals += 1) {
     signal?.throwIfAborted();
@@ -312,21 +340,18 @@ export async function fetchDirectly(
     for (let pause = POLL_FIRST_MS; ; pause = Math.min(pause * 2, POLL_MAX_MS)) {
       try {
         signal?.throwIfAborted();
+        if (contact.lost) throw contact.lost;
         // A machine that no longer knows the transfer has restarted.
         if (state.kind !== "unknown") {
-          state = await answerUnlessAborted(transfers.queryDirectFileTransfer(opId), signal);
-          contact.answeredAt = Date.now();
+          state = answered(await answerInTime(transfers.queryDirectFileTransfer(opId), signal));
         } else if (await transfers.claimDirectFileTransfer(opId)) {
           asked = true;
-          state = await answerUnlessAborted(transfers.startDirectFileTransfer(opId, op), signal);
-          contact.answeredAt = Date.now();
+          state = answered(await answerInTime(transfers.startDirectFileTransfer(opId, op), signal));
         }
       } catch (error) {
-        if (
-          signal?.aborted ||
-          !unanswered(error) ||
-          Date.now() - contact.answeredAt > UNANSWERED_MS
-        ) {
+        const away = !signal?.aborted && unanswered(error);
+        if (away && Date.now() - contact.answeredAt > UNANSWERED_MS) contact.lost = error;
+        if (!away || contact.lost) {
           // The start may have arrived although its answer did not.
           if (asked) await confirmStop(stopDirectTransfer(transfers, opId));
           signal?.throwIfAborted();

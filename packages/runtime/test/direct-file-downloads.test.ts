@@ -1,17 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { FileFetchOutcome } from "@opengeni/agent-proto";
+import { ControlResponse, FileFetchOutcome, OpState } from "@opengeni/agent-proto";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 import {
   agentErrorToControlError,
+  type ControlRpc,
   connectionReplacedAgentError,
   offlineAgentError,
   timeoutAgentError,
 } from "../src/sandbox/selfhosted/control-rpc";
-import type {
-  DirectFileTransfers,
-  DirectTransferRequest,
-  DirectTransferState,
+import {
+  type DirectFileTransfers,
+  type DirectTransferRequest,
+  type DirectTransferState,
+  machineTransferPlaces,
 } from "../src/sandbox/selfhosted/direct-transfer";
+import { SelfhostedSession } from "../src/sandbox/selfhosted/session";
 import {
   materializeSandboxFileDownloads,
   type SandboxFileDownload,
@@ -223,6 +226,83 @@ describe("files a machine downloads itself", () => {
       Date.now = now;
     }
   });
+
+  test("a machine that stays away holds up six files for two minutes, not each pair in turn", async () => {
+    // The real session and its count of places, with time running 50 times faster.
+    const SPEED = 50;
+    const [realNow, realTimeout] = [Date.now, globalThis.setTimeout];
+    const began = realNow();
+    const elapsed = () => (realNow() - began) * SPEED;
+    Date.now = () => began + elapsed();
+    globalThis.setTimeout = ((run: () => void, delay = 0) =>
+      realTimeout(run, delay / SPEED)) as typeof setTimeout;
+    try {
+      for (const [away, back] of [
+        ["off", Infinity],
+        ["frozen", Infinity],
+        ["frozen", 40_000],
+      ] as const) {
+        const agentId = crypto.randomUUID();
+        const from = elapsed();
+        const started = new Set<string>();
+        const controlRpc: ControlRpc = {
+          request: async (_subject, request) => {
+            const op = request.op!;
+            const id = op.$case === "opStart" ? request.requestId : "";
+            if (id) started.add(id);
+            if (elapsed() - from < back) {
+              if (away === "off") throw offline();
+              // A frozen connection: the control layer gives up after 150 s.
+              await Bun.sleep(150_000 / SPEED);
+              throw silent();
+            }
+            const status = {
+              opId: id,
+              state: OpState.OP_STATE_COMPLETE,
+              exit: {
+                totals: { content: "12" },
+                digests: { sha256: SHA },
+                fileFetchOutcome: FileFetchOutcome.FILE_FETCH_OUTCOME_CREATED,
+              },
+            };
+            return ControlResponse.fromPartial({
+              requestId: request.requestId,
+              result: { $case: "opStart", opStart: { status } },
+            });
+          },
+        };
+        const session = new SelfhostedSession({
+          workspaceId: "11111111-1111-4111-8111-111111111111",
+          agentId,
+          connectionInstanceId: "22222222-2222-4222-8222-222222222222",
+          controlRpc,
+          relay: { host: "relay.test", port: 443, tls: true },
+          workspaceRoot: "/home/user/project",
+          epoch: 0,
+          fileFetchSupported: true,
+        });
+        const { failures } = await materializeSandboxFileDownloads(
+          session as never,
+          ["a", "b", "c", "d", "e", "f"].map((id) => file(id)),
+        );
+        if (back === Infinity) {
+          expect(failures).toHaveLength(6);
+          expect(new Set(failures.map(({ reason }) => reason)).size).toBe(1);
+          expect(started.size).toBe(2);
+          expect(elapsed() - from).toBeWithin(118_000, 150_000);
+        } else {
+          expect(failures).toEqual([]);
+          expect(elapsed() - from).toBeLessThan(90_000);
+        }
+        // Files that were given up hold no place for the next ones.
+        for (const next of ["x", "y"])
+          expect(machineTransferPlaces.claim(agentId, next)).toBe(true);
+      }
+    } finally {
+      Date.now = realNow;
+      globalThis.setTimeout = realTimeout;
+    }
+  }, 30_000);
 
   test("a silent machine holds up neither Stop nor a worker that shuts down", async () => {
     for (const shutdown of [false, true]) {
