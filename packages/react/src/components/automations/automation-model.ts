@@ -328,6 +328,7 @@ const RUN_ERROR_KEYS: Readonly<Record<string, RunErrorKey>> = {
   session_cancelled: "automations.run.error.chatEnded",
   scheduled_target_session_unavailable: "automations.run.error.chatGone",
   scheduled_target_chat_unavailable: "automations.run.error.chatUnavailable",
+  scheduled_slack_authority_unavailable: "automations.run.error.slackUnavailable",
   scheduled_agent_unavailable: "automations.run.error.agentUnavailable",
   scheduled_target_execution_changed: "automations.run.error.chatChanged",
   scheduled_workspace_paused: "automations.run.error.workspacePaused",

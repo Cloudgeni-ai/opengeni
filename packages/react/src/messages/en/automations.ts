@@ -257,6 +257,8 @@ export const automationsMessages = {
   "automations.run.error.chatGone": "The chat it runs in no longer exists.",
   "automations.run.error.chatUnavailable":
     "The chat it runs in, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time.",
+  "automations.run.error.slackUnavailable":
+    "The Slack bot it uses isn't connected. Reconnect that bot, or choose another one.",
   "automations.run.error.duplicateAgentRun":
     "Skipped because another automation of the same agent took this event.",
   "automations.run.error.ownerOnlyEvent":

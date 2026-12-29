@@ -295,9 +295,13 @@ export function scheduledRunHardBlocker(
   }
   if (run.admissionRefusal && !run.admissionRefusal.retryable) {
     const reason = run.admissionRefusal.reason;
-    // The worker tells the owner as it records this one. The chat can be shared
-    // again, so the automation keeps running.
-    if (reason === "scheduled_target_chat_unavailable") return null;
+    // The worker tells the owner as it records these. The chat can be shared
+    // again and the Slack bot reconnected, so the automation keeps running.
+    if (
+      reason === "scheduled_target_chat_unavailable" ||
+      reason === "scheduled_slack_authority_unavailable"
+    )
+      return null;
     return {
       reason,
       text:

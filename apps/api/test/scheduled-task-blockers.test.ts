@@ -474,19 +474,18 @@ describe("decideScheduledTaskBlocker", () => {
     });
   });
 
-  test("a chat its owner can't use never pauses the schedule", () => {
-    const unusable = run("failed", {
-      error: "scheduled_target_chat_unavailable",
-      admissionRefusal: {
-        version: 1,
-        reason: "scheduled_target_chat_unavailable",
-        retryable: false,
-      },
-    });
-    expect(
-      decideScheduledTaskBlocker(facts([unusable], { task: { schedule: daily } })),
-    ).toMatchObject({ kind: "block", state: "notified" });
-  });
+  test.each(["scheduled_target_chat_unavailable", "scheduled_slack_authority_unavailable"])(
+    "%s never pauses the schedule",
+    (reason) => {
+      const refused = run("failed", {
+        error: reason,
+        admissionRefusal: { version: 1, reason, retryable: false },
+      });
+      expect(
+        decideScheduledTaskBlocker(facts([refused], { task: { schedule: daily } })),
+      ).toMatchObject({ kind: "block", state: "notified" });
+    },
+  );
 
   test("a run a tool server refused says so and what to check, for a schedule and an event", () => {
     const refused = (overrides: Partial<ScheduledTaskBlockerRun> = {}) =>

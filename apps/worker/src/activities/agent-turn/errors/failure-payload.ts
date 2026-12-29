@@ -48,6 +48,7 @@ import {
   isModalTaskExecStartPreDispatchUnavailableError,
   isModelWithoutProviderError,
   isProviderCommandObservationUnavailableError,
+  isRedactedCustomerMcpAccessRefusal,
   isRoutingMutationOutcomeUnknownError,
   isRoutingMutationOutputRejectedError,
   isTransientModelProviderFailure,
@@ -1044,7 +1045,9 @@ export function baseAgentRunFailurePayload(
         "A tool server this chat needs refused access. Check the sign-in or permissions for that server, then try again.",
       code: MCP_SERVER_ACCESS_REFUSED_CODE,
       retryable: false,
-      serverResponse: message,
+      // A server with a credential in its URL is refused without its text,
+      // which would only name the host and path.
+      ...(isRedactedCustomerMcpAccessRefusal(error) ? {} : { serverResponse: message }),
     };
   }
   return { error: message };

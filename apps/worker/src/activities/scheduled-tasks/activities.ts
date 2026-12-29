@@ -160,6 +160,17 @@ import {
 } from "./session-policy";
 import { seedScheduledGeneratedSessionRoute } from "./session-route";
 
+/** Refusals the owner is told about as they are recorded, while the automation stays on. */
+const OWNER_NOTICES: Partial<Record<Parameters<RefuseAdmission>[0], string>> = {
+  // One text for both causes, so it never tells what became of someone else's
+  // chat. When that chat is hidden from the owner, so is this automation, and
+  // only a new one helps.
+  scheduled_target_chat_unavailable:
+    "It can't run in its chat: the chat, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time. If you can't open this automation, create a new one.",
+  scheduled_slack_authority_unavailable:
+    "The Slack bot it uses isn't connected. Reconnect that bot, or choose another one for this automation.",
+};
+
 export function createScheduledTaskActivities(services: () => Promise<ControlActivityServices>) {
   const activities = {
     dispatchScheduledTaskRun: async (
@@ -302,15 +313,11 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           reason,
           retryable,
           onRecorded: async (tx, run) => {
-            if (reason !== "scheduled_target_chat_unavailable" || run.triggerType === "manual")
-              return;
+            const message = OWNER_NOTICES[reason];
+            if (!message || run.triggerType === "manual") return;
             await notifyOwnerOfUnstartedRun(tx, run, {
               reason,
-              // One text for both causes, so it never tells what became of
-              // someone else's chat. When that chat is hidden from the owner,
-              // so is this automation, and only a new one helps.
-              message:
-                "It can't run in its chat: the chat, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time. If you can't open this automation, create a new one.",
+              message,
               // Once until a person changes or resumes the automation.
               alreadyTold: (review, reviewed) =>
                 review.state === "notified" &&
