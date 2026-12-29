@@ -679,8 +679,8 @@ describe("realtimeInstructionsWithinLimit", () => {
       const first = kept[0] ?? 400;
       expect(kept).toEqual(Array.from({ length: 400 - first }, (_, index) => first + index));
       expect(first).toBeGreaterThan(numbers(whole)[0]!);
-      // Little room is left unused.
-      if (first < 400) expect(tokens(text)).toBeGreaterThan(SAFE * 0.93);
+      // One more message would not have fit.
+      expect(tokens(text)).toBeGreaterThan(SAFE - 200);
     });
   }
 
@@ -728,6 +728,25 @@ describe("realtimeInstructionsWithinLimit", () => {
       expect(numbers(text).at(-1)).toBe(399);
       expect(numbers(text).length).toBeLessThan(numbers(JSON.stringify(input.initialItems)).length);
     }
+  });
+
+  test("a dense old part doesn't cost the plain messages after it", async () => {
+    const rows = [...chat(LANGUAGES["Norwegian notes"], 200), ...chat(LANGUAGES.English, 180)].map(
+      ({ item }, position) => ({
+        position,
+        item: { ...item, content: item.content.replace(/^\[\d+\]/, `[${position}]`) },
+      }),
+    );
+    const instructions = definition(LANGUAGES["English notes"]);
+    const text = await realtimeInstructionsWithinLimit(
+      instructions,
+      context(rows),
+      OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS,
+    );
+    expect(tokens(text)).toBeLessThanOrEqual(SAFE);
+    // One more message would not have fit.
+    expect(tokens(text)).toBeGreaterThan(SAFE - 100);
+    expect(numbers(text).at(-1)).toBe(379);
   });
 
   test("one very long newest message keeps its end", async () => {

@@ -176,17 +176,24 @@ export async function realtimeInstructionsWithinLimit(
   const { countTokens } = await import("gpt-tokenizer/encoding/o200k_base");
   // Marks such as <|endoftext|> are ordinary text here; by default they throw.
   const count = (value: string) => countTokens(value, { disallowedSpecial: new Set() });
-  const fixed = count(instructions);
-  let budget = items.reduce((total, item) => total + estimatedTokens(item.text), 0);
-  for (let tokens = count(text); tokens > limit && items.length > 0; tokens = count(text)) {
-    // Bytes per token differ between languages and between messages, so aim
-    // just below what the text so far suggests, and count again.
-    const fits = (budget * (limit - fixed)) / (tokens - fixed);
-    budget = Math.max(0, Math.min(budget - 1, Math.floor(fits * 0.98)));
-    items = context.shorterInitialItems(budget);
+  if (count(text) <= limit) return text;
+  // Bytes per token differ between languages and between messages, so the
+  // largest budget that fits is searched for, not estimated.
+  let best = instructions;
+  let low = 0;
+  let high = items.reduce((total, item) => total + estimatedTokens(item.text), 0) - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    items = context.shorterInitialItems(middle);
     text = realtimeInstructionsWithPriorConversation(instructions, items);
+    if (count(text) <= limit) {
+      best = text;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
   }
-  return text;
+  return best;
 }
 
 /**
