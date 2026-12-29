@@ -117,6 +117,7 @@ import {
   logPublicMcpLifecycleFailure,
   publicMcpLifecycleError,
 } from "./lifecycle-errors";
+import type { McpSentCredentials } from "./sent-credentials";
 import {
   MCP_ACCOUNT_PARAMETER_LOOKUP_MS,
   MCP_ACCOUNT_PARAMETER_RETRY_MS,
@@ -223,6 +224,8 @@ export class PrefixedMcpServer implements MCPServer {
   listSizeRefusal: { refused: boolean } | undefined;
   /** Set by this server's transport while its last MCP request was refused with 401 or 403. */
   accessRefusal: { status?: number } | undefined;
+  /** What this server's requests carried, to take out of its results and errors. */
+  sentCredentials: McpSentCredentials | undefined;
   destinationPolicyFailure: McpDestinationPolicyFailure | undefined;
   /**
    * Set for a remote server whose tools/list may come from the cross-turn
@@ -409,7 +412,8 @@ export class PrefixedMcpServer implements MCPServer {
         await measureMcpPhase("client_setup", () => this.inner.connect());
       }
       delete this.lifecycleFailures.connect;
-    } catch (error) {
+    } catch (caught) {
+      const error = this.sentCredentials?.redactError(caught, "sent") ?? caught;
       outcome = mcpDestinationRefusal(this.destinationPolicyFailure?.reason)
         ? "refused_by_policy"
         : // The broker already refused this account a credential and told the
@@ -501,7 +505,8 @@ export class PrefixedMcpServer implements MCPServer {
         await this.inner.close();
       }
       delete this.lifecycleFailures.close;
-    } catch (error) {
+    } catch (caught) {
+      const error = this.sentCredentials?.redactError(caught, "sent") ?? caught;
       outcome = "failed";
       const exactError = exactMcpLifecycleError(error);
       const publicError = publicMcpLifecycleError(exactError, "close", this.registryId);
@@ -1043,7 +1048,8 @@ export class PrefixedMcpServer implements MCPServer {
       this.alwaysVisibleToolSchemaTokens =
         alwaysVisible.length > 0 ? estimateSerializedValueTokens(alwaysVisible) : 0;
       return bounded;
-    } catch (error) {
+    } catch (caught) {
+      const error = this.sentCredentials?.redactError(caught, "sent") ?? caught;
       // A size-limit refusal is deterministic: failing the turn would fail
       // every later turn the same way. Even a required server degrades to no
       // tools here; it was reached, and the model is told why its tools are
@@ -1438,12 +1444,12 @@ export class PrefixedMcpServer implements MCPServer {
       });
       const parsed = AttemptToolResult.parse(output);
       if (parsed.isError === true) this.evictCachedToolList();
-      const result = this.firstPartyCatalog ? stripFirstPartyArgumentRejection(parsed) : parsed;
-      assertMcpPayloadWithinBytes(
-        result,
-        options?.maxResultBytes ?? MCP_MAX_TOOL_RESULT_BYTES,
-        "MCP tool result",
-      );
+      const answered = this.firstPartyCatalog ? stripFirstPartyArgumentRejection(parsed) : parsed;
+      const maxBytes = options?.maxResultBytes ?? MCP_MAX_TOOL_RESULT_BYTES;
+      // Before the scan, so an oversized answer costs no more than its refusal.
+      assertMcpPayloadWithinBytes(answered, maxBytes, "MCP tool result");
+      const result = this.sentCredentials?.redactResult(answered) ?? answered;
+      if (result !== answered) assertMcpPayloadWithinBytes(result, maxBytes, "MCP tool result");
       if (result.isError === true) failureCause = mcpToolResultFailureCause(result);
       recordOutcome(
         result.isError !== true || exchange?.requested
@@ -1465,9 +1471,11 @@ export class PrefixedMcpServer implements MCPServer {
         };
       }
       return result;
-    } catch (error) {
+    } catch (caught) {
       this.evictCachedToolList();
-      if (toolCallObservation?.didNotRun(error)) markMcpCallNotRun(error);
+      const didNotRun = toolCallObservation?.didNotRun(caught);
+      const error = this.sentCredentials?.redactError(caught, "credential") ?? caught;
+      if (didNotRun) markMcpCallNotRun(error);
       failureCause = mcpThrownFailureCause(error);
       // Not a provider failure: the choice text is the result, never "unavailable".
       if (isMcpAccountParameterChoiceError(error)) throw error;

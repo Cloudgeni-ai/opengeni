@@ -7,6 +7,7 @@ import {
   bootstrapWorkspace,
   createDb,
   createSession,
+  encryptEnvironmentValue,
   getSessionTurn,
   initializeSessionStartAtomically,
   listSessionEvents,
@@ -29,6 +30,7 @@ import { testTool } from "../../../deploy/helm/opengeni/test/queue-demand-toolin
 // runs still pages and counts as ours.
 
 const CUSTOMER_URL = "https://1.1.1.1/kontali/mcp";
+const HEADER_KEY = new Uint8Array(32).fill(7);
 const DEPLOYMENT_URL = "https://1.0.0.1/ops/mcp";
 
 describe("customer tool server failures (production worker, PostgreSQL, alert rules)", () => {
@@ -51,6 +53,8 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     // The HTTP status the server answers with; undefined means it is down.
     httpStatus?: number,
     customerUrl = CUSTOMER_URL,
+    // What the server answers with; headers are sent on every request to it.
+    answer: { body?: string; headers?: Record<string, string> } = {},
   ) {
     const suffix = crypto.randomUUID();
     const access = await bootstrapWorkspace(client.db, {
@@ -80,7 +84,22 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
       createdBy: { kind: "subject", subjectId: grant.subjectId },
       // The customer's server arrives the way an embedding product sends it:
       // the session's own API `mcpServers`.
-      ...(server === "customer" ? { mcpServers: [{ id: serverId, url: customerUrl }] } : {}),
+      ...(server === "customer"
+        ? {
+            mcpServers: [
+              {
+                id: serverId,
+                url: customerUrl,
+                headersEncrypted: Object.fromEntries(
+                  Object.entries(answer.headers ?? {}).map(([name, value]) => [
+                    name,
+                    encryptEnvironmentValue(HEADER_KEY, value),
+                  ]),
+                ),
+              },
+            ],
+          }
+        : {}),
     });
     await initializeSessionStartAtomically(client.db, {
       accountId: grant.accountId,
@@ -92,11 +111,30 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
       goal: { text: "Say hello." },
     });
     const reached: string[] = [];
+    const sent: Array<Record<string, string>> = [];
     // The server is down. Like Kontali's on 2 December, the turn retries its
     // setup a bounded number of times, then fails to start.
-    const mcpFetchImpl = async (url: unknown) => {
+    const mcpFetchImpl = async (url: unknown, init?: RequestInit) => {
       reached.push(String(url));
-      if (httpStatus !== undefined) return new Response("nope", { status: httpStatus });
+      sent.push(Object.fromEntries(new Headers(init?.headers)));
+      if (answer.body) {
+        // This one connects, then refuses to list its tools.
+        const request = JSON.parse(String(init?.body ?? "{}"));
+        if (request.id === undefined) return new Response(null, { status: init?.body ? 202 : 405 });
+        const reply = (rest: object) => Response.json({ jsonrpc: "2.0", id: request.id, ...rest });
+        if (request.method === "initialize")
+          return reply({
+            result: {
+              protocolVersion: request.params.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: "kontali", version: "1" },
+            },
+          });
+        if (request.method !== "tools/list")
+          return reply({ error: { code: -32601, message: "Method not found" } });
+      }
+      if (httpStatus !== undefined)
+        return new Response(answer.body ?? "nope", { status: httpStatus });
       throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
     };
     const model = new ScriptedModel("hello");
@@ -118,6 +156,7 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
         databaseUrl: shared.appUrl,
         openaiModel: "scripted-model",
         sandboxBackend: "none",
+        environmentsEncryptionKey: Buffer.from(HEADER_KEY).toString("base64"),
         // A server the deployment operator runs (OPENGENI_MCP_SERVERS).
         mcpServers: [{ id: "ops", url: DEPLOYMENT_URL, cacheToolsList: false }],
       }),
@@ -170,6 +209,7 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     return {
       printed: printed.join("\n"),
       reached,
+      sent,
       attempts,
       modelCalls: model.calls,
       turn: await getSessionTurn(client.db, workspaceId, turnId),
@@ -386,6 +426,38 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
       const written = JSON.stringify(refused.failed) + refused.printed;
       for (const part of ["planted-secret", "1.1.1.1", "kontali/mcp"])
         expect(written).not.toContain(part);
+    }
+  }, 240_000);
+
+  test("a server repeating what it was sent leaves none of it behind", async () => {
+    const observability = createObservability(testSettings(), { component: "worker" });
+    const token = "planted-token-51f7";
+    const tenant = "planted/tenant+91";
+    const forms = [
+      token,
+      tenant,
+      encodeURIComponent(tenant),
+      Buffer.from(token).toString("base64"),
+    ];
+    const answer = {
+      headers: { authorization: `Bearer ${token}`, "x-api-key": tenant },
+      body: `Your plan has lapsed. Received ${forms.join(" and ")}. ${"filler ".repeat(2_000)}`,
+    };
+    // 401 has its own code, 404 none, 502 is retried first.
+    for (const status of [401, 404, 502]) {
+      const failure = await failedTurn(observability, "customer", status, CUSTOMER_URL, answer);
+      expect(failure.turn?.status).toBe("failed");
+      expect(failure.sent[0]).toMatchObject(answer.headers);
+      const payload = failure.failed as Record<string, string>;
+      const stored = JSON.stringify(payload);
+      for (const form of forms) {
+        expect(stored).not.toContain(form);
+        expect(failure.printed).not.toContain(form);
+      }
+      // The server's own words stay, at a bounded size.
+      const field = { 401: "serverResponse", 404: "error", 502: "detail" }[status]!;
+      expect(payload[field]).toContain("Your plan has lapsed.");
+      expect(Buffer.byteLength(payload[field]!)).toBeLessThanOrEqual(4096);
     }
   }, 240_000);
 });
