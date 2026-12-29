@@ -475,19 +475,18 @@ describe("decideScheduledTaskBlocker", () => {
     });
   });
 
-  test("a chat its owner can't use never pauses the schedule", () => {
-    const unusable = run("failed", {
-      error: "scheduled_target_chat_unavailable",
-      admissionRefusal: {
-        version: 1,
-        reason: "scheduled_target_chat_unavailable",
-        retryable: false,
-      },
-    });
-    expect(
-      decideScheduledTaskBlocker(facts([unusable], { task: { schedule: daily } })),
-    ).toMatchObject({ kind: "block", state: "notified" });
-  });
+  test.each(["scheduled_target_chat_unavailable", "scheduled_slack_authority_unavailable"])(
+    "%s never pauses the schedule",
+    (reason) => {
+      const refused = run("failed", {
+        error: reason,
+        admissionRefusal: { version: 1, reason, retryable: false },
+      });
+      expect(
+        decideScheduledTaskBlocker(facts([refused], { task: { schedule: daily } })),
+      ).toMatchObject({ kind: "block", state: "notified" });
+    },
+  );
 
   const cardPause =
     "The last 3 scheduled runs failed because the organization had no verified card and its free sandbox time was used up. The organization's owner can verify one on the web, under Billing in the organization settings. Then resume the automation.";
