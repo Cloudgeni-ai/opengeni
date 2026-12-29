@@ -176,6 +176,8 @@ mock.module(annotationsPath, () => ({ AnnotationsChip: () => null, AnnotationsSh
 const attachmentsPath = new URL("../src/timeline/message-attachments.tsx", import.meta.url)
   .pathname;
 mock.module(attachmentsPath, () => ({ NativeMessageAttachments: () => null }));
+const toolPicturesPath = new URL("../src/timeline/tool-pictures.tsx", import.meta.url).pathname;
+mock.module(toolPicturesPath, () => ({ createToolPicturesRenderer: () => () => null }));
 
 const { NativeSessionScreen } = await import("../src/timeline/session-screen");
 const { KeyboardLiftColumn, NativeKeyboardFrameProvider, keyboardLiftMargin } =

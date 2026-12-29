@@ -57,6 +57,11 @@ export interface NativeViewerImage {
    * didn't load. Without it, an image has only its `url`.
    */
   link?: ((options: { refresh: boolean }) => Promise<string>) | undefined;
+  /**
+   * `link` gives a file on this phone, not an address others can open. Android
+   * shares an address, so it offers no Share for this picture.
+   */
+  onPhoneOnly?: boolean | undefined;
 }
 
 export interface NativeImageViewerLabels {
@@ -509,7 +514,11 @@ export function NativeImageViewer(props: {
               {labels.position(index, count)}
             </Text>
           ) : null}
-          <ChromeButton icon="share-2" label={labels.share} onPress={share} busy={sharing} />
+          {current?.onPhoneOnly && Platform.OS !== "ios" ? (
+            <View style={{ width: 40 }} />
+          ) : (
+            <ChromeButton icon="share-2" label={labels.share} onPress={share} busy={sharing} />
+          )}
         </View>
         {problem ? (
           <View

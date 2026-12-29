@@ -113,16 +113,42 @@ const signedOut = () => new Error("The account signed out.");
 
 /** Fetch a picture once and keep it. An address already on the phone is used as it is. */
 export function keepPicture(id: string, url: string): Promise<string> {
+  if (!onServer(url)) return Promise.resolve(keptPicture(id) ?? url);
+  return keep(id, pictureExtension(undefined, url), (target) =>
+    File.downloadFileAsync(url, target, { idempotent: true }),
+  );
+}
+
+/** The same for a picture that has no link, only bytes the client reads. */
+export function keepPictureBytes(
+  id: string,
+  contentType: string,
+  read: () => Promise<Uint8Array>,
+): Promise<string> {
+  const extension = contentType === "image/jpeg" ? "jpg" : contentType.replace(/^image\//u, "");
+  return keep(id, extension, async (target) => {
+    const bytes = await read();
+    // A write that was started before a sign-out must not bring its file back.
+    if (!folder || !target.uri.startsWith(folder.uri)) throw signedOut();
+    target.write(bytes);
+    return target;
+  });
+}
+
+function keep(
+  id: string,
+  extension: string,
+  write: (target: File) => Promise<File>,
+): Promise<string> {
   const have = keptPicture(id);
   if (have) return Promise.resolve(have);
-  if (!onServer(url)) return Promise.resolve(url);
   const running = fetching.get(id);
   if (running) return running;
   const started = generation;
   const fetched = (async () => {
-    const target = new File(openFolder(), `${++nextFile}.${pictureExtension(undefined, url)}`);
+    const target = new File(openFolder(), `${++nextFile}.${extension}`);
     try {
-      const file = await File.downloadFileAsync(url, target, { idempotent: true });
+      const file = await write(target);
       if (started !== generation) throw signedOut();
       kept.set(id, { file, bytes: file.size });
       let bytes = 0;
