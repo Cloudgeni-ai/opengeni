@@ -976,6 +976,8 @@ describe("embedded worker lifecycle contract", () => {
         securityDefiner: true,
         configuration: ["search_path=pg_catalog, public, opengeni_private, pg_temp"],
       })),
+      // Permission drift: nothing missing, nothing extra.
+      [],
     ];
     const db = {
       execute: async () => {
