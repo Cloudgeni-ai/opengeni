@@ -27,6 +27,7 @@ import {
 import { normalizeProtocolJsonValue } from "./protocol-json";
 import { mcpResultFromCustomData } from "./mcp-result-custom-data";
 import { mcpElicitationApproval, mcpInputRequestOf } from "./mcp-input-requests";
+import { isCutOffNotice } from "./tool-failure-loop-guard";
 import { isInternalGenericDispatchRegistrationItem } from "./lazy-tool-transport/dispatch-history";
 import { isOpeningToolLoadResponse } from "./lazy-tool-transport/constants";
 import { toolCallIdFromSdkItem } from "./tool-call-identity";
@@ -653,7 +654,10 @@ export function normalizeSdkEvent(
         // The shell intentionally returns a legible fault instead of throwing
         // into the SDK's generic "Please try again" wrapper. Keep that text for
         // the model, but do not present uncertain execution as a successful tool.
-        ...(isConnectedMachineOutcomeUnknownOutput(output) ? { error: true } : {}),
+        // A cut-off call never ran, so it is not one either.
+        ...(isConnectedMachineOutcomeUnknownOutput(output) || isCutOffNotice(output)
+          ? { error: true }
+          : {}),
       },
       ...(options.retainedOutputEvidence !== undefined
         ? { retainedOutputEvidence: options.retainedOutputEvidence }

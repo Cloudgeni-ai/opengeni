@@ -259,7 +259,7 @@ const COUNTED_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
 export const UNKNOWN_TOOL_NAME = "(unknown tool)";
 
 /** Whether a result, live or from history, answers a cut-off call. A later wrapper may add to it. */
-function isCutOffNotice(output: unknown): boolean {
+export function isCutOffNotice(output: unknown): boolean {
   return textOf(output)?.startsWith(CUT_OFF_NOTICE) ?? false;
 }
 

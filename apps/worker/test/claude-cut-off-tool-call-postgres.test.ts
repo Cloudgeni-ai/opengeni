@@ -303,6 +303,11 @@ describe("a Claude response that ends before it is whole", () => {
     expect(answers(actual.events)).toEqual(["Publishing now.", "Published in parts."]);
     const types = actual.events.map((event) => event.type);
     expect(types).not.toContain("turn.failed");
+    expect(
+      actual.events
+        .filter((event) => event.type === "agent.toolCall.output")
+        .map((event) => (event.payload as { error?: boolean }).error ?? false),
+    ).toEqual([true, false]);
     expect(JSON.stringify(requests[1]!.messages.at(-1))).toContain(NOTICE);
     expect(actual.history.filter((item) => item.callId === "t1")).toMatchObject([
       { type: "function_call", arguments: '{"_cut_off":true}' },
@@ -357,7 +362,7 @@ describe("a Claude response that ends before it is whole", () => {
       expect(second.result.turnId).toBe(first.result.turnId);
       expect(second.turn?.status).toBe("completed");
       expect(requests).toHaveLength(2);
-      expect(answers(second.events).at(-1)).toBe("Published in parts.");
+      expect(answers(second.events)).toEqual(["Published in parts."]);
       expect(second.facts).toHaveLength(2);
       expect(second.chargedMicros).toBe(paid.charged);
     },
