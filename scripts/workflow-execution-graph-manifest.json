@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "a3ad067a375550ceebde9e19677c364ce9108190c79ecf307018bf49df7d4dd5"
+      "sha256": "e59346cef2c03418c8f54fa2122824c868d9dac4c56979d07cbfbc9ba1757e52"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "449e264fa86b7af70f84eafc11e115a707cc3c4563a54f991e7e18e1db4b3fdd"
+      "sha256": "e9020d8c625cd21831bf2269cbe1d32490501801e84a060f52770b2f9b5bad5f"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -419,7 +419,7 @@
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "test",
       "step": "Prove embedded helper selection with synthetic payloads",
-      "sha256": "3a982d3f455b128ed4b4b0cf07e069cd0178b233a0a12cd445680d013b2f9ad4"
+      "sha256": "a4a292770eecc7fe7d564e44d9dc76e7e10f9ea36d39639fa70605b377438da9"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
