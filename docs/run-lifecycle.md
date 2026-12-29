@@ -7339,7 +7339,7 @@ turn's files nor files a resumed sandbox's manifest state still holds from
 earlier turns reach them; the session still materializes the full manifest.
 The workspace filesystem layout history item lists no files either
 (`workspaceFilesystemLayout`). Everything the model
-needs about the turn's files (paths, sizes, read-only handling, contents are
+needs about the turn's files (paths, sizes, how to change one, contents are
 data, an earlier attachment belongs to a request only when that message refers
 to it) is in the turn's "Attached files are available in the sandbox" notice,
 which follows history and is persisted with the turn. A turn with a file
