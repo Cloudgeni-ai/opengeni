@@ -67,6 +67,7 @@ import {
 } from "./message-timeline/types";
 import { useNativeTimelineMessages } from "./messages";
 import { ReleaseFollowProvider } from "./primitives";
+import { OutputCopyProvider } from "./output-text";
 import { answerReadingOffset } from "./reading-position";
 import { ScrollEdgeBand } from "./scroll-edge";
 import { SIGNAL_SHADOW_ROOM_PX } from "./session-signals";
@@ -715,245 +716,247 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     <AnnotationSourcesContext.Provider value={annotationSourcesValue}>
       <InlineInputFocusContext.Provider value={inlineInputFocus}>
         <NativeActivityOptionsProvider value={activityOptions}>
-          <FoldMemoryProvider value={foldMemory}>
-            <StickyWorkHeaderProvider value={registerSticky}>
-              <ReleaseFollowProvider value={releaseFollow}>
-                <View
-                  style={[
-                    {
-                      flex: 1,
-                      backgroundColor: theme.colors.bg,
-                      paddingBottom: props.overlayInsetBottom ?? 0,
-                    },
-                    props.style,
-                  ]}
-                >
-                  <ScrollView
-                    ref={scrollRef}
-                    style={{ flex: 1 }}
-                    onScroll={onScroll}
-                    onTouchStart={() => {
-                      touchedInPlace.current = true;
-                    }}
-                    onScrollBeginDrag={() => {
-                      readerScrolling.current = true;
-                      // The reader takes over: a live turn re-lays out the content many
-                      // times a second, and snapping to the end on each pass would undo
-                      // the drag before it got far. Follow is re-decided when it ends.
-                      following.current = false;
-                      landedOnNewest.current = null;
-                      props.onReaderScrollStart?.();
-                    }}
-                    onScrollEndDrag={onScrollEnd}
-                    onMomentumScrollEnd={(event) => {
-                      onScrollEnd(event);
-                      readerScrolling.current = false;
-                    }}
-                    onLayout={(event: LayoutChangeEvent) => {
-                      viewportHeight.current = event.nativeEvent.layout.height;
-                      followAnswer();
-                      layoutNewestInView();
-                    }}
-                    scrollEventThrottle={32}
-                    onContentSizeChange={onContentSizeChange}
-                    keyboardDismissMode="interactive"
-                    keyboardShouldPersistTaps="handled"
-                    contentContainerStyle={{
-                      paddingTop: props.contentInsetTop ?? 16,
-                      paddingHorizontal: 16,
-                      paddingBottom:
-                        Math.max(
-                          0,
-                          (props.contentInsetBottom ?? 24) - (props.overlayInsetBottom ?? 0),
-                        ) +
-                        laneRoom +
-                        (keyboardLifted ? 0 : (inlineInput?.keyboard ?? 0)),
-                      gap: ROW_GAP_PX,
-                      flexGrow: 1,
-                    }}
+          <OutputCopyProvider value={props.onCopy}>
+            <FoldMemoryProvider value={foldMemory}>
+              <StickyWorkHeaderProvider value={registerSticky}>
+                <ReleaseFollowProvider value={releaseFollow}>
+                  <View
+                    style={[
+                      {
+                        flex: 1,
+                        backgroundColor: theme.colors.bg,
+                        paddingBottom: props.overlayInsetBottom ?? 0,
+                      },
+                      props.style,
+                    ]}
                   >
-                    <View>
-                      {props.hasOlder ? (
-                        <OlderHistoryRow
-                          loading={props.loadingOlder === true}
-                          onPress={requestOlder}
-                        />
-                      ) : null}
-                      {props.header}
-                    </View>
-                    {groups.length === 0 && props.emptyState ? props.emptyState : null}
-                    {groups.map((group, index) => {
-                      const key = groupKey(group);
-                      const prompt = group.kind === "item" && group.item.kind === "user-message";
-                      // Agent messages keep one wrapper so a progress note can fold
-                      // (stay mounted, out of layout) without remounting.
-                      const noteId =
-                        group.kind === "item" && group.item.kind === "agent-message"
-                          ? group.item.id
-                          : null;
-                      const liveNote = noteId !== null && liveNotes.notes.has(noteId);
-                      const folded = noteId !== null && foldedNotes.has(noteId);
-                      // The landing row keeps one wrapper for its life, so landing never remounts it.
-                      const landing = focusSequence !== null && index === focusIndex;
-                      return prompt || landing || noteId !== null ? (
-                        <View
-                          key={key}
-                          testID={landing ? "timeline-landing-row" : undefined}
-                          style={folded ? { display: "none" } : undefined}
-                          onLayout={(event) => {
-                            const { y, height } = event.nativeEvent.layout;
-                            if (prompt) {
-                              promptFrames.set(key, { top: y, bottom: y + height });
-                              followAnswer();
-                            }
-                            if (liveNote && !folded && height > 0) {
-                              liveNoteHeights.set(noteId, height);
-                            }
-                            if (landing && landed.current !== focusSequence) {
-                              groupTops.set(key, y);
-                              setLayoutPass((pass) => pass + 1);
-                            }
-                          }}
-                        >
-                          <TimelineGroupView group={group} context={context} />
-                        </View>
-                      ) : (
-                        <TimelineGroupView key={key} group={group} context={context} />
-                      );
-                    })}
-                    {/* Ends where the newest row does (its negative margin
-                        cancels the row gap). Remounted for each newest row or
-                        sequence, so its layout stamps exactly what it measured. */}
-                    <View
-                      key={`newest-end:${throughStamp ?? ""}:${newestGroupKey.current ?? ""}`}
-                      testID="timeline-newest-end"
-                      pointerEvents="none"
-                      style={{ height: 0, marginTop: -ROW_GAP_PX }}
+                    <ScrollView
+                      ref={scrollRef}
+                      style={{ flex: 1 }}
+                      onScroll={onScroll}
+                      onTouchStart={() => {
+                        touchedInPlace.current = true;
+                      }}
+                      onScrollBeginDrag={() => {
+                        readerScrolling.current = true;
+                        // The reader takes over: a live turn re-lays out the content many
+                        // times a second, and snapping to the end on each pass would undo
+                        // the drag before it got far. Follow is re-decided when it ends.
+                        following.current = false;
+                        landedOnNewest.current = null;
+                        props.onReaderScrollStart?.();
+                      }}
+                      onScrollEndDrag={onScrollEnd}
+                      onMomentumScrollEnd={(event) => {
+                        onScrollEnd(event);
+                        readerScrolling.current = false;
+                      }}
                       onLayout={(event: LayoutChangeEvent) => {
-                        newestEnd.current = {
-                          y: event.nativeEvent.layout.y,
-                          through: throughStamp,
-                        };
+                        viewportHeight.current = event.nativeEvent.layout.height;
+                        followAnswer();
                         layoutNewestInView();
                       }}
-                    />
-                    {props.trailing}
-                  </ScrollView>
-                  {pinned && stickyHeaders.get(pinned.key) ? (
-                    <View
-                      testID="pinned-work-header"
-                      {...dragScroll}
-                      style={{
-                        position: "absolute",
-                        top: 0,
-                        left: 0,
-                        right: 0,
+                      scrollEventThrottle={32}
+                      onContentSizeChange={onContentSizeChange}
+                      keyboardDismissMode="interactive"
+                      keyboardShouldPersistTaps="handled"
+                      contentContainerStyle={{
+                        paddingTop: props.contentInsetTop ?? 16,
                         paddingHorizontal: 16,
-                        backgroundColor: theme.colors.bg,
-                        transform: [{ translateY: pinned.offset }],
+                        paddingBottom:
+                          Math.max(
+                            0,
+                            (props.contentInsetBottom ?? 24) - (props.overlayInsetBottom ?? 0),
+                          ) +
+                          laneRoom +
+                          (keyboardLifted ? 0 : (inlineInput?.keyboard ?? 0)),
+                        gap: ROW_GAP_PX,
+                        flexGrow: 1,
                       }}
                     >
-                      {stickyHeaders.get(pinned.key)!.render()}
-                    </View>
-                  ) : null}
-                  {/* Floating over the conversation's bottom edge, never a row of its
+                      <View>
+                        {props.hasOlder ? (
+                          <OlderHistoryRow
+                            loading={props.loadingOlder === true}
+                            onPress={requestOlder}
+                          />
+                        ) : null}
+                        {props.header}
+                      </View>
+                      {groups.length === 0 && props.emptyState ? props.emptyState : null}
+                      {groups.map((group, index) => {
+                        const key = groupKey(group);
+                        const prompt = group.kind === "item" && group.item.kind === "user-message";
+                        // Agent messages keep one wrapper so a progress note can fold
+                        // (stay mounted, out of layout) without remounting.
+                        const noteId =
+                          group.kind === "item" && group.item.kind === "agent-message"
+                            ? group.item.id
+                            : null;
+                        const liveNote = noteId !== null && liveNotes.notes.has(noteId);
+                        const folded = noteId !== null && foldedNotes.has(noteId);
+                        // The landing row keeps one wrapper for its life, so landing never remounts it.
+                        const landing = focusSequence !== null && index === focusIndex;
+                        return prompt || landing || noteId !== null ? (
+                          <View
+                            key={key}
+                            testID={landing ? "timeline-landing-row" : undefined}
+                            style={folded ? { display: "none" } : undefined}
+                            onLayout={(event) => {
+                              const { y, height } = event.nativeEvent.layout;
+                              if (prompt) {
+                                promptFrames.set(key, { top: y, bottom: y + height });
+                                followAnswer();
+                              }
+                              if (liveNote && !folded && height > 0) {
+                                liveNoteHeights.set(noteId, height);
+                              }
+                              if (landing && landed.current !== focusSequence) {
+                                groupTops.set(key, y);
+                                setLayoutPass((pass) => pass + 1);
+                              }
+                            }}
+                          >
+                            <TimelineGroupView group={group} context={context} />
+                          </View>
+                        ) : (
+                          <TimelineGroupView key={key} group={group} context={context} />
+                        );
+                      })}
+                      {/* Ends where the newest row does (its negative margin
+                        cancels the row gap). Remounted for each newest row or
+                        sequence, so its layout stamps exactly what it measured. */}
+                      <View
+                        key={`newest-end:${throughStamp ?? ""}:${newestGroupKey.current ?? ""}`}
+                        testID="timeline-newest-end"
+                        pointerEvents="none"
+                        style={{ height: 0, marginTop: -ROW_GAP_PX }}
+                        onLayout={(event: LayoutChangeEvent) => {
+                          newestEnd.current = {
+                            y: event.nativeEvent.layout.y,
+                            through: throughStamp,
+                          };
+                          layoutNewestInView();
+                        }}
+                      />
+                      {props.trailing}
+                    </ScrollView>
+                    {pinned && stickyHeaders.get(pinned.key) ? (
+                      <View
+                        testID="pinned-work-header"
+                        {...dragScroll}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          paddingHorizontal: 16,
+                          backgroundColor: theme.colors.bg,
+                          transform: [{ translateY: pinned.offset }],
+                        }}
+                      >
+                        {stickyHeaders.get(pinned.key)!.render()}
+                      </View>
+                    ) : null}
+                    {/* Floating over the conversation's bottom edge, never a row of its
                       own: the host's chips at the left, the jump buttons stacked at
                       the right. The content's bottom inset clears them at the end. */}
-                  {props.overlayScrollEdge ? (
-                    <ScrollEdgeBand
-                      color={theme.colors.bg}
-                      style={{
-                        position: "absolute",
-                        left: 0,
-                        right: 0,
-                        bottom: props.overlayInsetBottom ?? 0,
-                      }}
-                    />
-                  ) : null}
-                  {props.floatingLeading ? (
+                    {props.overlayScrollEdge ? (
+                      <ScrollEdgeBand
+                        color={theme.colors.bg}
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          right: 0,
+                          bottom: props.overlayInsetBottom ?? 0,
+                        }}
+                      />
+                    ) : null}
+                    {props.floatingLeading ? (
+                      <View
+                        testID="timeline-floating-lane"
+                        pointerEvents="box-none"
+                        {...dragScroll}
+                        onLayout={(event: LayoutChangeEvent) => {
+                          const height = Math.max(
+                            FLOATING_LANE_PX,
+                            Math.ceil(event.nativeEvent.layout.height),
+                          );
+                          // Grow only: chips leaving (or rendering nothing) never
+                          // shrinks the room, so the conversation never jumps.
+                          setLaneHeight((current) => (height > current ? height : current));
+                        }}
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          right: 0,
+                          bottom: laneBottom,
+                          // Grows upward at the largest text sizes, never into the composer.
+                          minHeight: FLOATING_LANE_PX,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          // The chips' own row keeps room for their shadows, so
+                          // they start at the composer's 12pt inset.
+                          paddingLeft: NAV_EDGE_PX - SIGNAL_SHADOW_ROOM_PX,
+                          // Never under the bottom jump button.
+                          paddingRight: NAV_EDGE_PX + NAV_BUTTON_PX + NAV_STACK_GAP_PX,
+                        }}
+                      >
+                        <View pointerEvents="box-none" style={{ flexShrink: 1, minWidth: 0 }}>
+                          {props.floatingLeading}
+                        </View>
+                      </View>
+                    ) : null}
                     <View
-                      testID="timeline-floating-lane"
+                      testID="timeline-nav"
                       pointerEvents="box-none"
                       {...dragScroll}
-                      onLayout={(event: LayoutChangeEvent) => {
-                        const height = Math.max(
-                          FLOATING_LANE_PX,
-                          Math.ceil(event.nativeEvent.layout.height),
-                        );
-                        // Grow only: chips leaving (or rendering nothing) never
-                        // shrinks the room, so the conversation never jumps.
-                        setLaneHeight((current) => (height > current ? height : current));
-                      }}
                       style={{
                         position: "absolute",
-                        left: 0,
-                        right: 0,
-                        bottom: laneBottom,
-                        // Grows upward at the largest text sizes, never into the composer.
-                        minHeight: FLOATING_LANE_PX,
-                        flexDirection: "row",
+                        right: NAV_EDGE_PX,
+                        // The bottom button centres on the lane, level with the chips.
+                        bottom: laneBottom + (FLOATING_LANE_PX - NAV_BUTTON_PX) / 2,
+                        // Always room for both, filled from the bottom: ↓ never moves
+                        // when ↑ comes or goes, and either one slides within it.
+                        height: 2 * NAV_BUTTON_PX + NAV_STACK_GAP_PX,
+                        justifyContent: "flex-end",
                         alignItems: "center",
-                        // The chips' own row keeps room for their shadows, so
-                        // they start at the composer's 12pt inset.
-                        paddingLeft: NAV_EDGE_PX - SIGNAL_SHADOW_ROOM_PX,
-                        // Never under the bottom jump button.
-                        paddingRight: NAV_EDGE_PX + NAV_BUTTON_PX + NAV_STACK_GAP_PX,
+                        gap: NAV_STACK_GAP_PX,
                       }}
                     >
-                      <View pointerEvents="box-none" style={{ flexShrink: 1, minWidth: 0 }}>
-                        {props.floatingLeading}
-                      </View>
+                      {questionNav && !editingInline ? (
+                        <NavButton
+                          icon="arrow-up"
+                          label={m.backToYourMessage}
+                          onPress={() => {
+                            const frame = promptFrames.get(questionNav);
+                            if (!frame) return;
+                            following.current = false;
+                            scrollRef.current?.scrollTo({
+                              y: Math.max(0, frame.top - QUESTION_NAV_MARGIN_PX),
+                              animated: true,
+                            });
+                          }}
+                        />
+                      ) : null}
+                      {showJump && !editingInline ? (
+                        <NavButton
+                          icon="arrow-down"
+                          label={m.jumpToLatest}
+                          onPress={() => {
+                            following.current = true;
+                            followTail.current = true;
+                            touchedInPlace.current = false;
+                            followAnswer(true);
+                          }}
+                        />
+                      ) : null}
                     </View>
-                  ) : null}
-                  <View
-                    testID="timeline-nav"
-                    pointerEvents="box-none"
-                    {...dragScroll}
-                    style={{
-                      position: "absolute",
-                      right: NAV_EDGE_PX,
-                      // The bottom button centres on the lane, level with the chips.
-                      bottom: laneBottom + (FLOATING_LANE_PX - NAV_BUTTON_PX) / 2,
-                      // Always room for both, filled from the bottom: ↓ never moves
-                      // when ↑ comes or goes, and either one slides within it.
-                      height: 2 * NAV_BUTTON_PX + NAV_STACK_GAP_PX,
-                      justifyContent: "flex-end",
-                      alignItems: "center",
-                      gap: NAV_STACK_GAP_PX,
-                    }}
-                  >
-                    {questionNav && !editingInline ? (
-                      <NavButton
-                        icon="arrow-up"
-                        label={m.backToYourMessage}
-                        onPress={() => {
-                          const frame = promptFrames.get(questionNav);
-                          if (!frame) return;
-                          following.current = false;
-                          scrollRef.current?.scrollTo({
-                            y: Math.max(0, frame.top - QUESTION_NAV_MARGIN_PX),
-                            animated: true,
-                          });
-                        }}
-                      />
-                    ) : null}
-                    {showJump && !editingInline ? (
-                      <NavButton
-                        icon="arrow-down"
-                        label={m.jumpToLatest}
-                        onPress={() => {
-                          following.current = true;
-                          followTail.current = true;
-                          touchedInPlace.current = false;
-                          followAnswer(true);
-                        }}
-                      />
-                    ) : null}
                   </View>
-                </View>
-              </ReleaseFollowProvider>
-            </StickyWorkHeaderProvider>
-          </FoldMemoryProvider>
+                </ReleaseFollowProvider>
+              </StickyWorkHeaderProvider>
+            </FoldMemoryProvider>
+          </OutputCopyProvider>
         </NativeActivityOptionsProvider>
       </InlineInputFocusContext.Provider>
     </AnnotationSourcesContext.Provider>
