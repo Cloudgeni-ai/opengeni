@@ -89,10 +89,10 @@ import { anthropicSearchAccountScope, anthropicWebSearchQueries } from "./anthro
 import { bedrockFetch } from "./bedrock";
 import { applyClaudeCodeIdentity } from "./claude-code-identity";
 import { withClaudeModelRequest } from "./claude-subscription-usage";
-import { cutOffToolCallRecovery } from "./cut-off-tool-call";
+import { recoversCutOffToolCalls } from "./cut-off-tool-call";
 import { type SizedImage, createRequestImageSizer } from "./model-image-sizing";
 import { isModelPreempted, preemptedResponseDone } from "./model-preemption";
-import { unsuccessfulModelResponseReporter } from "./model-call-lifecycle";
+import { cutOffToolCallReporter, unsuccessfulModelResponseReporter } from "./model-call-lifecycle";
 import { rememberRefusedOpaqueReasoning } from "./opaque-reasoning-replay";
 
 /** Native Messages transport; retries are owned by the worker, never hidden here. */
@@ -607,6 +607,7 @@ export class AnthropicMessagesModel implements Model {
     let { accountScope, replayScope } = this.requestScopes(request);
     let merged: Json | undefined;
     let requestId: string | undefined;
+    const reportCutOff = cutOffToolCallReporter();
     let cutOff: (AnthropicCutOff & { base: number; stopReason: unknown }) | undefined;
     const { partial } = progress;
     try {
@@ -690,7 +691,7 @@ export class AnthropicMessagesModel implements Model {
     );
     if (cutOff) {
       result = withoutCutOffUsage(result, cutOff.stopReason);
-      cutOffToolCallRecovery(request)?.({
+      reportCutOff?.({
         detail: cutOff.detail,
         ...(requestId ? { requestId } : {}),
       });
@@ -963,7 +964,7 @@ export class AnthropicMessagesModel implements Model {
             throw new AnthropicProtocolError("Claude response ended before its blocks completed");
           const requestId = response.headers.get("request-id") ?? undefined;
           const states = [...blocks.entries()].sort(([a], [b]) => a - b).map(([, state]) => state);
-          const cutOff = cutOffToolCallRecovery(request)
+          const cutOff = recoversCutOffToolCalls(request)
             ? anthropicCutOff(message, states, finalDelta)
             : undefined;
           const open = states.filter((state) => !state.stopped);

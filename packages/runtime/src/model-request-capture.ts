@@ -66,9 +66,7 @@ export function streamPreemptibleModelRequest(
   const lifecycle = currentModelCallLifecycle();
   // Marked on the request: a model call nested in a tool inherits the
   // lifecycle, but has no tool step to answer a cut-off call.
-  const sent = lifecycle?.onCutOffToolCall
-    ? withCutOffToolCallRecovery(request, lifecycle.onCutOffToolCall)
-    : request;
+  const sent = lifecycle?.onCutOffToolCall ? withCutOffToolCallRecovery(request) : request;
   // The provider's own stream, so its mid-response failures can be told from
   // ours (see observeProviderStream).
   return streamWithPreemption(sent, lifecycle?.modelPreemption?.(), (opened) =>

@@ -113,6 +113,19 @@ export function modelRouteReporter(): ((route: ModelRoute) => void) | undefined 
   };
 }
 
+/** The current run's cut-off observer, bound now (see `onCutOffToolCall`). */
+export function cutOffToolCallReporter(): CutOffToolCallReporter | undefined {
+  const report = modelCallLifecycle.getStore()?.onCutOffToolCall;
+  if (!report) return undefined;
+  return (details) => {
+    try {
+      report(details);
+    } catch {
+      // Diagnostics never change the request's own outcome.
+    }
+  };
+}
+
 export async function beforeModelRequest(
   point: ModelCallAdmissionPoint = "transport",
 ): Promise<void> {

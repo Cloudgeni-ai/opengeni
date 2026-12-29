@@ -47,26 +47,16 @@ export type CutOffToolCallReport = { detail: string; requestId?: string };
 
 export type CutOffToolCallReporter = (report: CutOffToolCallReport) => void;
 
-// A symbol key: copies of the request keep it, and it is never serialized.
+// A symbol key: copies of the request keep it, and it is never serialized. Its
+// value is constant, so equal requests stay equal.
 const RECOVERY = Symbol("opengeni cut-off tool call recovery");
 
 /** The same request, whose cut-off tool calls the caller can answer. */
-export function withCutOffToolCallRecovery(
-  request: ModelRequest,
-  report: CutOffToolCallReporter,
-): ModelRequest {
-  return { ...request, [RECOVERY]: report } as ModelRequest;
+export function withCutOffToolCallRecovery(request: ModelRequest): ModelRequest {
+  return { ...request, [RECOVERY]: true } as ModelRequest;
 }
 
-/** The caller's reporter when it can answer cut-off tool calls. Never throws. */
-export function cutOffToolCallRecovery(request: ModelRequest): CutOffToolCallReporter | undefined {
-  const report = (request as { [RECOVERY]?: CutOffToolCallReporter })[RECOVERY];
-  if (!report) return undefined;
-  return (details) => {
-    try {
-      report(details);
-    } catch {
-      // Diagnostics never change the request's own outcome.
-    }
-  };
+/** Whether the caller can answer the request's cut-off tool calls. */
+export function recoversCutOffToolCalls(request: ModelRequest): boolean {
+  return (request as { [RECOVERY]?: true })[RECOVERY] === true;
 }

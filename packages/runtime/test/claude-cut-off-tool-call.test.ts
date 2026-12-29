@@ -127,13 +127,16 @@ async function respond(blocks: Block[], stop: string | null, recover: boolean) {
   const reports: unknown[] = [];
   const model = new AnthropicMessagesModel(provider, "claude-opus-5-5", (async () =>
     sse("msg", blocks, stop)) as unknown as typeof fetch);
-  const sent = recover
-    ? withCutOffToolCallRecovery(request(), (report) => reports.push(report))
-    : request();
+  const sent = recover ? withCutOffToolCallRecovery(request()) : request();
   const events: any[] = [];
   let error: any;
   try {
-    for await (const event of model.getStreamedResponse(sent)) events.push(event);
+    await withModelCallLifecycle(
+      { onCutOffToolCall: (report) => reports.push(report) },
+      async () => {
+        for await (const event of model.getStreamedResponse(sent)) events.push(event);
+      },
+    );
   } catch (caught) {
     error = caught;
   }
@@ -192,6 +195,12 @@ describe("a caller that cannot answer a cut-off call", () => {
 });
 
 describe("a caller that answers a cut-off call", () => {
+  test("marks its requests the same way each time, and never on the wire", () => {
+    const plain = request();
+    expect(withCutOffToolCallRecovery(plain)).toEqual(withCutOffToolCallRecovery(plain));
+    expect(JSON.stringify(withCutOffToolCallRecovery(plain))).toBe(JSON.stringify(plain));
+  });
+
   test("gets the whole blocks and the call with a marker for its arguments", async () => {
     const { error, done, events, reports } = await respond(
       [thinking("Plan"), text("Writing it now."), cutCall("toolu_1")],
@@ -282,7 +291,7 @@ describe("a caller that answers a cut-off call", () => {
         },
       },
       async () => {
-        const sent = withCutOffToolCallRecovery(request(), () => {});
+        const sent = withCutOffToolCallRecovery(request());
         for await (const event of streamWithPreemption(sent, steer.signal, (inner) =>
           model.getStreamedResponse(inner),
         ))
