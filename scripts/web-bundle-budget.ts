@@ -241,7 +241,9 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 24 Dec 2026: decision cards. The card screens load on demand; their words
     // and what the inbox count needs join shared chunks: about 20 KB raw (7 KB
     // gzip) and four files, on main's 2.84 MB raw (785 KB gzip, 97 files) then.
-    measured: { raw: 2_861_605, gzip: 792_035, files: 101 },
+    // 29 Dec 2026: main had grown to 135 bytes under the gzip limit. The recent
+    // sign-in before account deletion adds 35 bytes raw (142 gzip), which left it.
+    measured: { raw: 2_885_570, gzip: 800_775, files: 101 },
   },
 ];
 
