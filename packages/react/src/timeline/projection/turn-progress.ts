@@ -11,7 +11,13 @@ import type { OpenGeniText } from "../../messages/runtime";
 import { sessionStatusChangeIsArchive } from "../../session-status-model";
 import { presentTurnFailureText } from "../compaction-copy";
 import { startupPhaseTitle } from "../platform-activity-presentation";
-import type { AgentMessageItem, NoticeItem, SessionStatusItem, TimelineItem } from "../types";
+import type {
+  AgentMessageItem,
+  NoticeItem,
+  SessionStatusItem,
+  TimelineItem,
+  TurnEndItem,
+} from "../types";
 import {
   type PendingWaitOutcome,
   type TimelineBuild,
@@ -29,7 +35,7 @@ import {
 } from "./build-state";
 import { stripOpaqueCitationTokens } from "./messages";
 import { ATTENTION_STATUSES, isSessionStatus } from "./session-status";
-import { hasTurnActivity, turnEndItem, turnFailedInTimeline } from "./settled-turns";
+import { hasTurnActivity, turnEndItem, turnEndNotice, turnFailedInTimeline } from "./settled-turns";
 import {
   ALLOWANCE_TURN_END_TEXT,
   creditExhaustionPayloadText,
@@ -234,7 +240,10 @@ export function onTurnCompleted(
     finalizeOpen(timeline, turnId, "complete", event.occurredAt);
     takeAgentResponse(timeline, turnId);
     takePendingWaitOutcome(timeline, turnId);
-    timeline.items.push(turnEndItem(event, "failed", ALLOWANCE_TURN_END_TEXT(timeline.t)));
+    timeline.items.push({
+      ...turnEndItem(event, "failed", ALLOWANCE_TURN_END_TEXT(timeline.t)),
+      ownRow: "usage-limit",
+    });
     allowanceNotice(timeline, event, turnId);
     return;
   }
@@ -343,6 +352,17 @@ export function onTurnCompleted(
   }
 }
 
+/**
+ * Whether this turn did any work. In a chat opened again its steps are not
+ * loaded yet; those count, so its end reads as it did for someone watching.
+ */
+function turnDidWork(timeline: TimelineBuild, turnId: string | null): boolean {
+  const steps = turnId === null ? undefined : timeline.options.turnSteps?.get(turnId);
+  return (
+    (steps !== undefined && steps.state !== "complete") || hasTurnActivity(timeline.items, turnId)
+  );
+}
+
 /** A turn that failed. */
 export function onTurnFailed(
   timeline: TimelineBuild,
@@ -354,7 +374,7 @@ export function onTurnFailed(
   endApprovalWaits(timeline, event, turnId);
   takeAgentResponse(timeline, turnId);
   takePendingWaitOutcome(timeline, turnId);
-  const hadActivity = hasTurnActivity(timeline.items, turnId);
+  const hadActivity = turnDidWork(timeline, turnId);
   // Credit death can hide behind fields `presentFailure` doesn't read
   // (detail/segmentLimit), so classify the whole payload before falling
   // back to the generic error/message extraction.
@@ -432,16 +452,7 @@ export function onTurnFailed(
     allowanceNotice(timeline, event, turnId);
     end.ownRow = "usage-limit";
   } else if (!hadActivity && !landmark) {
-    const notice: NoticeItem = {
-      kind: "notice",
-      id: event.id,
-      tone: "failed",
-      text: failure?.summary ?? timeline.t("timeline.projection.theTurnFailed"),
-      ...(failure?.detail
-        ? { details: { label: timeline.t("timeline.projection.details"), value: failure.detail } }
-        : {}),
-      occurredAt: event.occurredAt,
-    };
+    const notice = turnEndNotice(timeline.t, end);
     timeline.items.push(notice);
     end.ownRow = "notice";
     if (turnId !== null)
@@ -571,27 +582,18 @@ export function onTurnCancelled(
   timeline.steerBubblesAwaitingHandover = [];
   takeAgentResponse(timeline, turnId);
   takePendingWaitOutcome(timeline, turnId);
-  const hadActivity = hasTurnActivity(timeline.items, turnId);
+  const hadActivity = turnDidWork(timeline, turnId);
   // Stop says so calmly, where it happened.
   const stopped = event.type === "turn.cancelled" && payload.reason === "stopped";
   finalizeOpen(timeline, turnId, "cancelled", event.occurredAt);
-  timeline.items.push({
+  const end: TurnEndItem = {
     ...turnEndItem(event, "cancelled", null),
     ...(stopped ? { stopped: true as const } : {}),
-  });
+  };
+  timeline.items.push(end);
   // A stopped turn says so in its own header; only a turn stopped
   // before it did anything needs a line of its own.
-  if (!hadActivity) {
-    timeline.items.push({
-      kind: "notice",
-      id: event.id,
-      tone: "cancelled",
-      text: stopped
-        ? timeline.t("timeline.projection.stopped")
-        : timeline.t("timeline.projection.interrupted"),
-      occurredAt: event.occurredAt,
-    });
-  }
+  if (!hadActivity) timeline.items.push(turnEndNotice(timeline.t, end));
 }
 
 /** Which turn runs now, which wait ended and how far back the messages are complete. */
