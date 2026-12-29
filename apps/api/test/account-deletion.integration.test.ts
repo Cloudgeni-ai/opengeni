@@ -1207,6 +1207,8 @@ test("the apps delete without signing in again, whichever way their stored sessi
     // Sessions from before the platform was stored carry only the label.
     [null, "Opengeni app (iOS; Example phone)"],
     [null, "Opengeni app (Windows)"],
+    [null, "OpenGeni app (iOS)"],
+    [null, "OpenGeni app (Android; Pixel)"],
   ] as const) {
     const person = await human(rt);
     await shared.admin`update auth_sessions set native_app_platform=${platform},user_agent=${userAgent}

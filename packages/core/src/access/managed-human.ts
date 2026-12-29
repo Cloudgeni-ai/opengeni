@@ -38,11 +38,14 @@ export function nativeAppPlatformOfSession(
   const platform = (Object.keys(labels) as (keyof typeof labels)[]).find((key) => {
     if (session?.nativeAppPlatform != null) return session.nativeAppPlatform === key;
     // During rollout, old API replicas still mint device sessions without a
-    // platform field. Read their stored device label, not the incoming UA.
-    const prefix = `Opengeni app (${labels[key]}`;
+    // platform field. Read their stored device label, not the incoming UA. The
+    // first servers wrote it with a capital G, and those sessions can live on.
+    const userAgent = session?.userAgent;
     return (
-      typeof session?.userAgent === "string" &&
-      (session.userAgent === `${prefix})` || session.userAgent.startsWith(`${prefix}; `))
+      typeof userAgent === "string" &&
+      [`Opengeni app (${labels[key]}`, `OpenGeni app (${labels[key]}`].some(
+        (prefix) => userAgent === `${prefix})` || userAgent.startsWith(`${prefix}; `),
+      )
     );
   });
   return platform ?? null;
