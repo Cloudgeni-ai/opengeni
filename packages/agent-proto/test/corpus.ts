@@ -129,6 +129,7 @@ export function canonicalHello(): Hello {
       browserControlHttp: false,
       runAs: false,
       opRelease: false,
+      fileFetch: false,
       githubGatewayProxy: false,
     },
     updateChannel: "stable",

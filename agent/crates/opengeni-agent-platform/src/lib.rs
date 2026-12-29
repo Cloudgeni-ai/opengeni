@@ -37,6 +37,7 @@ mod desktop;
 mod error;
 #[cfg(unix)]
 mod exec_handover;
+mod file_fetch;
 mod github_gateway;
 mod native;
 #[cfg(unix)]
@@ -52,6 +53,7 @@ pub mod signal_sender;
 #[cfg(unix)]
 mod system_shell;
 pub mod transactional_write;
+pub mod transfer;
 mod work_scope;
 
 #[cfg(target_os = "linux")]
@@ -373,6 +375,28 @@ pub trait Platform: Send + Sync {
         Err(PlatformError::Unsupported(
             "transactional filesystem write".into(),
         ))
+    }
+
+    /// Whether this platform implements [`Self::file_fetch`].
+    fn file_fetch_supported(&self) -> bool {
+        false
+    }
+
+    /// Download one file to its place on this machine. Blocks until the
+    /// transfer ends; `transfer` reports its progress and cancels it.
+    /// `operation` names the staged file, so repeating an operation clears what
+    /// an agent that died in the middle of it left behind.
+    ///
+    /// # Errors
+    /// Every failure leaves the target as it was. Its `failure_code` detail is
+    /// one of the codes in [`transfer`].
+    fn file_fetch(
+        &self,
+        _operation: &str,
+        _req: &v1::FileFetch,
+        _transfer: &Arc<transfer::Transfer>,
+    ) -> PlatformResult<v1::FileFetchOutcome> {
+        Err(PlatformError::Unsupported("file fetch".into()))
     }
 
     /// Lists a directory, optionally recursively.
