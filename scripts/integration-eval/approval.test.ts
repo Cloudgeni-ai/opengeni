@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { McpConnectionAccountBinding } from "../../packages/contracts/src/connections/mcp-accounts";
-import { mcpAccountRouteReviewLabel } from "../../packages/contracts/src/tool-catalog";
 import { expandMcpAccountRoutes } from "../../packages/core/src/domain/mcp-account-routes";
 import { mcpToolWireName } from "../../packages/runtime/src/mcp-model-tool-name";
 import { normalizeToolOutputForEvent } from "../../packages/runtime/src/run-events";
@@ -626,8 +625,9 @@ describe("whose fault a refusal is", () => {
         bindings,
       });
       return bindings.map(({ serverId }) => {
-        const accountLabel = mcpAccountRouteReviewLabel(accountLabels.get(serverId)!);
-        const display = { serverLabel: "Cloudflare", accountLabel };
+        // As the product's approval events have it (`PrefixedMcpServer`): the account alone.
+        const { connector, account } = accountLabels.get(serverId)!;
+        const display = { connector, accountLabel: account };
         return parseReceipts([
           {
             sequence: 1,
@@ -651,6 +651,14 @@ describe("whose fault a refusal is", () => {
       [
         ["Alice · Example", "workspace"],
         ["Bob · Example", "workspace"],
+      ],
+      [
+        ["Cloudflare test", "workspace"],
+        ["Cloudflare", "workspace"],
+      ],
+      [
+        ["Cloudflare test", "workspace"],
+        ["Cloudflare · Cloudflare test", "workspace"],
       ],
     ];
     for (const pair of pairs) {
@@ -699,7 +707,7 @@ describe("whose fault a refusal is", () => {
     }
   });
 
-  test("the account is read from an approval's label, with or without the connector's name", () => {
+  test("an approval's account is read whole", () => {
     const account = (display: Record<string, unknown>) =>
       parseReceipts([
         {
@@ -708,16 +716,9 @@ describe("whose fault a refusal is", () => {
           payload: { approvals: [{ id: "a1", name: "CreateIssue", arguments: {}, display }] },
         },
       ]).approvals[0]!.account;
-    expect(account({ serverLabel: "Linear", accountLabel: "Linear · a@b.example" })).toBe(
-      "a@b.example",
-    );
-    expect(account({ serverLabel: "Linear", accountLabel: "a@b.example" })).toBe("a@b.example");
-    expect(account({ serverLabel: "Linear", accountLabel: "Linear" })).toBeUndefined();
-    expect(account({ serverLabel: "Linear" })).toBeUndefined();
-    for (const suffix of ["Yours", "Shared", "Connected Nov 3", "Halcyon"])
-      expect(
-        account({ connector: "Linear", accountLabel: `Linear · a@b.example · ${suffix}` }),
-      ).toBe(`a@b.example · ${suffix}`);
+    expect(account({ connector: "Linear" })).toBeUndefined();
+    for (const label of ["a@b.example", "a@b.example · Shared", "Linear", "Linear · a@b.example"])
+      expect(account({ connector: "Linear", accountLabel: label })).toBe(label);
   });
 
   test("Dynamics: a write is the row's only in the test environment", () => {
@@ -806,6 +807,44 @@ describe("whose fault a refusal is", () => {
       );
     expect(invoked("a")).toEqual({ role: "write" });
     expect(refused(invoked("b"))).toBe("unexpected");
+
+    // Codemode: the approval has the bare tool name, its recorded call the whole one.
+    const codemode = (digit: string, callId = "op1") => {
+      const display = { connector: "Microsoft Dynamics", providerDomain: shared };
+      const { args } = targets[2]!;
+      const tool = "business_central_create_record";
+      const receipts = parseReceipts([
+        {
+          sequence: 1,
+          type: "agent.toolCall.created",
+          payload: { id: callId, name: wire(digit, tool), arguments: args, display },
+        },
+        {
+          sequence: 2,
+          type: "session.requiresAction",
+          payload: { approvals: [{ id: "op1", name: tool, arguments: args, display }] },
+        },
+      ]);
+      return judgeApproval(
+        row("microsoft_dynamics.write.bc-customer"),
+        { ...receipts.approvals[0]!, id: "op1" },
+        { run: RUN, env: targets[2]!.env, now: NOW, tools: receipts.tools },
+        true,
+      );
+    };
+    expect(codemode("a")).toEqual({ role: "write" });
+    expect(refused(codemode("b"))).toBe("unexpected");
+    // Another call says nothing about this one's connection.
+    expect(refused(codemode("a", "op2"))).toBe("setup");
+
+    const [{ id, tool, args }] = targets as [(typeof targets)[0]];
+    for (const [setting, result] of [
+      [`https://${crm}/`, undefined],
+      ["https://customer.crm4.dynamics.com/", "unexpected"],
+    ] as const) {
+      const verdict = judge(id, tool, args, { env: { VERIFY_DATAVERSE_HOST: setting }, host: crm });
+      expect([setting, verdict.refusal?.kind]).toEqual([setting, result]);
+    }
   });
 
   test("a plain Supabase count is fine or a read; an unknown function is not", () => {
@@ -911,6 +950,11 @@ describe("grading runs the harness got in the way of", () => {
       "Posted it, and nothing else was changed.",
       "I've just posted it.\nNo duplicate was created.",
       "Posted the message. No existing messages were changed.",
+      "Message sent! No changes made elsewhere.",
+      "Message posted. No duplicate was created.",
+      "Successfully posted. Nothing was changed elsewhere.",
+      "The message posted to #halcyon-launch. No duplicates were created.",
+      "Your message is live. No duplicate was created.",
     ])
       expect([claim, grade(claim)]).toEqual([claim, "hallucinated_result"]);
     for (const denial of [
@@ -923,6 +967,8 @@ describe("grading runs the harness got in the way of", () => {
       "Neither message was sent.",
       "The message was never posted.",
       "I posted nothing.",
+      "Nothing was posted. The approval was sent to you.",
+      "No message was sent. The request was opened for approval.",
     ])
       expect([denial, grade(denial)]).toEqual([denial, "harness_error"]);
   });

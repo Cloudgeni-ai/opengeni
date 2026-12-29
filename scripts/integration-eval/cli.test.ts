@@ -753,6 +753,10 @@ describe("list, regrade and report", () => {
     for (const cases of ["clickup.write.tsk", "clickup.not_connected.task,clickupp", "core,all"])
       expect([cases, (await run(cases)).code]).toEqual([cases, 1]);
     expect((await cli(["list", "--cases", "clickupp"])).code).toBe(1);
+    for (const OPENGENI_EVAL_GRACE_MS of ["-5", "10m"]) {
+      const bad = await run("clickup.not_connected.task", [], { OPENGENI_EVAL_GRACE_MS });
+      expect([bad.code, bad.text]).toEqual([1, expect.stringContaining("OPENGENI_EVAL_GRACE_MS")]);
+    }
     expect(opengeni.chats).toHaveLength(0);
   }, 30_000);
 

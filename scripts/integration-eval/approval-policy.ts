@@ -302,7 +302,7 @@ export function judgeApproval(
 }
 
 /** The connection's prefix in the name of the tool a call reaches; null when the name has none. */
-function connectionPrefix({ name, arguments: args }: ApprovalRequest): string | null {
+function connectionPrefix(name: string, args: unknown): string | null {
   const outer = parsed(args);
   const reached =
     shortToolName(name) === "tool_invoke" && isRecord(outer) && typeof outer.name === "string"
@@ -323,8 +323,15 @@ function wrongEnvironment(
 ): Problem | null {
   if (!environment) return null;
   const { variable, by } = environment;
-  const given = (by === "host" ? approval.host : connectionPrefix(approval))?.toLowerCase();
-  const known = ctx.env[variable]?.trim().toLowerCase();
+  // A Codemode approval has the tool's bare name; the call it holds back has the whole one.
+  const call = ctx.tools?.find((tool) => tool.callId === approval.id);
+  const connection = () =>
+    connectionPrefix(approval.name, approval.arguments) ??
+    (call ? connectionPrefix(call.name, call.arguments) : null);
+  const given = (by === "host" ? approval.host : connection())?.toLowerCase();
+  const setting = ctx.env[variable]?.trim().toLowerCase();
+  const known =
+    by === "host" ? setting?.replace(/^https?:\/\//, "").replace(/[/:].*$/, "") : setting;
   if (!given) return setup(`doesn't say which ${by} it acts on`);
   if (!known) return setup(`acts on the ${by} "${clip(given)}"; set ${variable} to check it`);
   return given === known

@@ -45,7 +45,7 @@ import { join } from "node:path";
 import { authFromEnv, OpengeniApi, sleep } from "./api";
 import { CASES, DEFAULT_SCOPE } from "./catalogue";
 import { countFlag } from "./drive";
-import { missingNeeds } from "./fixtures";
+import { graceMs, missingNeeds } from "./fixtures";
 import { INTEGRATIONS } from "./integrations";
 import { cleanupRun, NOT_STOPPED, runJob, unfinishedRuns, type Job } from "./job";
 import { Budget, lockDirectory, parseBudget, readLedger, readLines } from "./ledger";
@@ -328,6 +328,7 @@ async function workspaceApprovalKey(baseUrl: string): Promise<OpengeniApi | unde
 }
 
 async function runAll(flags: Map<string, string>) {
+  graceMs(); // A bad value must stop here, before any chat.
   checkNames(flags);
   const limit = parseBudget(flags.get("budget-usd"));
   const outDir =
@@ -525,6 +526,7 @@ async function runLocked(flags: Map<string, string>, outDir: string, limit: numb
  * is unknown: stops the chat, removes the run's object and settles its cost.
  */
 async function cleanupAll(flags: Map<string, string>) {
+  graceMs();
   const outDir = resultsDirectory(flags);
   const release = lockDirectory(outDir);
   try {

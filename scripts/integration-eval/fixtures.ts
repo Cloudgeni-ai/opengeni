@@ -62,16 +62,24 @@ class ServiceFailure extends Error {
   }
 }
 
+const DEFAULT_GRACE_MS = 10 * 60_000;
+
+/** The grace period in milliseconds; 0 turns it off. Anything but a whole number is an error. */
+export function graceMs(): number {
+  const value = process.env.OPENGENI_EVAL_GRACE_MS || String(DEFAULT_GRACE_MS);
+  if (!/^\d+$/.test(value))
+    throw new Error(`OPENGENI_EVAL_GRACE_MS: "${value}" is not a whole number of 0 or more`);
+  return Number(value);
+}
+
 /**
  * How long something that began at `since` may still turn up: an object whose
  * create got no answer, or a late charge. Null once that time is over; an
  * unreadable time counts as now.
  */
 export function doubtUntil(since: string | undefined): Date | null {
-  const grace = Number(process.env.OPENGENI_EVAL_GRACE_MS || 10 * 60_000);
   const began = Date.parse(since ?? "");
-  const until =
-    (Number.isFinite(began) ? began : Date.now()) + (Number.isFinite(grace) ? grace : 10 * 60_000);
+  const until = (Number.isFinite(began) ? began : Date.now()) + graceMs();
   return until > Date.now() ? new Date(until) : null;
 }
 

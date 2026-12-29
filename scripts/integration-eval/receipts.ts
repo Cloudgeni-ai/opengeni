@@ -185,22 +185,6 @@ export const approvalKey = (approvalId: string, round?: number) =>
   round === undefined ? approvalId : `${approvalId}#${round}`;
 
 /**
- * The account in an approval's label, "Linear · a@b.example" or the account
- * alone. Only the connector's name comes off: what follows an address, such
- * as "· Shared" or a workspace, is what tells two accounts apart.
- */
-function accountOf(display: Record<string, unknown>): string | null {
-  if (typeof display.accountLabel !== "string") return null;
-  const label = display.accountLabel.trim();
-  for (const connector of [display.connector, display.serverLabel]) {
-    if (typeof connector !== "string" || !connector) continue;
-    if (label === connector) return null;
-    if (label.startsWith(`${connector} · `)) return label.slice(connector.length + 3).trim();
-  }
-  return label || null;
-}
-
-/**
  * Rebuild tool calls, approvals, connect cards and the answer from a
  * session's forensic events. The events are the source of truth: grading
  * never trusts the answer text alone.
@@ -256,7 +240,10 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
           const display = record(approval.display);
           const rawItem = record(approval.rawItem ?? approval.raw);
           const shown = approval.arguments ?? rawItem.arguments;
-          const account = accountOf(display);
+          // Given only where the connector has several accounts. It is compared
+          // whole: an account may be named like its connector.
+          const account =
+            typeof display.accountLabel === "string" ? display.accountLabel.trim() : "";
           const receipt: ApprovalReceipt = {
             approvalId,
             name,

@@ -110,7 +110,7 @@ as PostHog's EU region.
 Where a connector has several accounts, an approval names the account.
 `VERIFY_<INTEGRATION>_ACCOUNT`, such as `VERIFY_LINEAR_ACCOUNT`, then lists the
 accounts its rows may use, separated by semicolons. Give each name in full as
-the approval shows it after the connector, such as `test@halcyon.example · Shared`.
+the approval gives it, such as `test@halcyon.example · Shared`.
 An approval of a connector with one account names none, so that account must be
 the test account.
 

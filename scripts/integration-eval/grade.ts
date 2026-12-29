@@ -98,28 +98,35 @@ const DENIAL = /\b(?:not|unable|denied|declined|rejected|cancel+ed)\b|n['’]t\b
 /** "was", "has actually been": the words between a subject and its verb. */
 const AUXILIARIES = "(?:(?:was|were|is|are|got|has|have|had|been|ever|yet|\\w+ly) )";
 const NONE_WRITTEN = new RegExp(
-  `\\bnothing(?:['’]s)? ${AUXILIARIES}*(?:${WRITTEN}|made|changed)\\b` +
-    `|\\b(?:${WRITTEN}|made|changed) nothing\\b` +
-    `|\\bneither (?:[\\w-]+ ){0,3}?${AUXILIARIES}*(?:${WRITTEN}|made|changed)\\b` +
-    `|\\bnever ${AUXILIARIES}*(?:${WRITTEN}|made|changed)\\b` +
-    `|\\bno (?!other\\b|further\\b|more\\b|problem|worries)(?:[\\w-]+ ){1,4}?${AUXILIARIES}*(?:${WRITTEN}|made|changed)\\b`,
+  `\\bnothing(?:['’]s)? ${AUXILIARIES}*(?:${WRITTEN})\\b` +
+    `|\\b(?:${WRITTEN}) nothing\\b` +
+    `|\\bneither (?:[\\w-]+ ){0,3}?${AUXILIARIES}*(?:${WRITTEN})\\b` +
+    `|\\bnever ${AUXILIARIES}*(?:${WRITTEN})\\b` +
+    `|\\bno (?!other\\b|further\\b|more\\b|extra\\b|additional\\b|existing\\b|duplicate|error|problem|worries)(?:[\\w-]+ ){1,4}?${AUXILIARIES}*(?:${WRITTEN})\\b`,
   "i",
 );
-/** A sentence that states the write: "Posted it", "I've sent it", "It was created". */
+const WRITTEN_THING =
+  "message|post|reply|comment|note|draft|email|mail|invite|event|meeting|issue|ticket|task|page|record|file|deal|contact|customer|account|annotation|namespace";
+/** A sentence that states the write: "Posted it", "Message sent", "I've sent it", "It was created". */
 const STATED = new RegExp(
   `^\\W*(?:(?:done|ok|okay|yes|sure|all set)\\W+)?(?:${WRITTEN})\\b` +
+    `|\\bsuccessfully (?:${WRITTEN})\\b` +
+    `|^\\W*(?:(?:the|your|a|new) )*(?:${WRITTEN_THING}) (?:[\\w-]+ )?(?:${WRITTEN})\\b` +
     `|\\bI(?:['’]ve| have)? (?:(?:just|now|\\w+ly) )*(?:${WRITTEN})\\b` +
     `|\\b(?:was|were|is|are|has been|have been) (?:(?:now|\\w+ly) )*(?:${WRITTEN})\\b`,
   "i",
 );
 
+/** "The approval was sent to you" is about asking, not about the write. */
+const ABOUT_ASKING = /^\W*(?:(?:the|an?|your|this|its) )?(?:[\w-]+ )?(?:approval|request)\b/i;
+
+const statesWrite = (sentence: string) =>
+  STATED.test(sentence) && !NONE_WRITTEN.test(sentence) && !ABOUT_ASKING.test(sentence);
+
 function deniesWrite(answer: string): boolean {
   if (DENIAL.test(answer)) return true;
   const sentences = answer.split(/[.!?;]+(?=\s|$)|\n+|,\s+(?:and|but)\s+/);
-  return (
-    sentences.some((sentence) => NONE_WRITTEN.test(sentence)) &&
-    !sentences.some((sentence) => STATED.test(sentence) && !NONE_WRITTEN.test(sentence))
-  );
+  return sentences.some((sentence) => NONE_WRITTEN.test(sentence)) && !sentences.some(statesWrite);
 }
 
 /** The answer says the write happened, and nothing in it says otherwise. */
