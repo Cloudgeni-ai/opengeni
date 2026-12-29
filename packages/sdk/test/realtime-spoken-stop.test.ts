@@ -482,6 +482,19 @@ test("another loudspeaker while muted: still muted and saying so, then heard at 
 });
 
 describe("the person's own mute wins", () => {
+  test("over a stop whose words weren't complete when they muted and unmuted", async () => {
+    const live = await speaking();
+    live.session.hears(" Stopp");
+    await pass(250);
+    live.controller.setOutputMuted(true);
+    await pass(250);
+    live.controller.setOutputMuted(false);
+    await pass(3_000);
+    expect(live.quiet()).toBe(false);
+    expect(live.hears(0)).toBe(true);
+    await live.controller.stop();
+  });
+
   test("over a spoken stop that opens again", async () => {
     const live = await speaking();
     live.session.hears("Stopp!");

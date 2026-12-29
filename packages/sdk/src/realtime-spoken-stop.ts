@@ -297,7 +297,9 @@ export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
     },
     ownMuteChanged: () => {
       // Theirs takes over. When they lift it, they want to hear the voice.
-      if (options.ownMute()) open("own_mute");
+      if (!options.ownMute()) return;
+      overruled = true;
+      open("own_mute");
     },
     silentForMs: () => {
       if (!quiet) return null;
