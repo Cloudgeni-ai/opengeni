@@ -1,6 +1,7 @@
 import postgres from "postgres";
 import { assertDatabaseUrl, invalidConnectionSetting } from "@opengeni/config";
 import { databaseBootConnectOptions } from "./boot-connect";
+import { withBuiltinNamesOnly } from "./builtin-names";
 import type { RlsStrategy } from "./database";
 import { acquireUpgradeLock } from "./migration-upgrade-lock";
 import {
@@ -127,13 +128,14 @@ export async function provisionRoles(
   ).map((name) => validateIdentifier("temporalDatabases", name));
 
   assertDatabaseUrl(adminConnection, "The admin database URL");
-  const sql: postgres.Sql = postgres(adminConnection, {
+  const connection: postgres.Sql = postgres(adminConnection, {
     max: 1,
     ...databaseBootConnectOptions(adminConnection),
     // The lock below lives on this one connection, so never replace it.
     max_lifetime: null,
-    onclose: () => void sql.end({ timeout: 0 }),
+    onclose: () => void connection.end({ timeout: 0 }),
   });
+  const sql = withBuiltinNamesOnly(connection);
   try {
     // An upgrade or another provisioning run changes the same grants, and
     // PostgreSQL fails one of two overlapping changes.
@@ -212,7 +214,7 @@ export async function provisionRoles(
     if (temporalPassword) {
       await ensureLoginRole(sql, temporalRole, temporalPassword);
       for (const database of temporalDatabases) {
-        await retrySharedCatalogConflicts(() => ensureDatabase(sql, database, temporalRole));
+        await retrySharedCatalogConflicts(() => ensureDatabase(connection, database, temporalRole));
         await grantTemporalRoleInDatabase(adminConnection, database, temporalRole);
       }
     }
@@ -513,12 +515,18 @@ async function assertAppRoleSafeToNormalize(sql: postgres.Sql, role: string): Pr
   }
 }
 
-async function ensureDatabase(sql: postgres.Sql, database: string, owner: string): Promise<void> {
+async function ensureDatabase(
+  connection: postgres.Sql,
+  database: string,
+  owner: string,
+): Promise<void> {
+  const sql = withBuiltinNamesOnly(connection);
   const existing = await sql<{ exists: boolean }[]>`
     select exists(select 1 from pg_database where datname = ${database}) as exists
   `;
   if (!existing[0]?.exists) {
-    await sql.unsafe(`CREATE DATABASE ${identifier(database)} OWNER ${identifier(owner)}`);
+    // Not allowed in a transaction, and it names no function, operator or type.
+    await connection.unsafe(`CREATE DATABASE ${identifier(database)} OWNER ${identifier(owner)}`);
   }
   await sql.unsafe(
     `GRANT ALL PRIVILEGES ON DATABASE ${identifier(database)} TO ${identifier(owner)}`,
