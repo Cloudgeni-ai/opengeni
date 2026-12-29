@@ -4,6 +4,7 @@ import {
   type Database,
   SCHEDULED_TASK_DISPATCH_EXHAUSTED,
   enqueueAppSyncRun,
+  eventProducerLimited,
   getScheduledTaskRunAcceptedExecution,
   getScheduledTaskRunByProducerKey,
   markScheduledTaskRunFailedIfQueued,
@@ -63,6 +64,10 @@ export async function replayEarlierDelivery({
         workspaceId: priorRun.workspaceId,
         taskId: priorRun.taskId,
         runId: priorRun.id,
+        limitedCredential:
+          input.limitedCredential === true ||
+          (input.triggerType === "event" &&
+            (await eventProducerLimited(db, priorRun.workspaceId, stableProducerKey))),
       });
       return { exit: { action: "handed_off", runId: priorRun.id } };
     }

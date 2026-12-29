@@ -79,6 +79,8 @@ export type AppServerRunStart = {
   target: string;
   /** Who the run serves: `user:<subject>` or `guest:<visitor>`. */
   viewerSubjectId: string | null;
+  /** A credential limited to selected workspaces started it. */
+  limitedCredential?: boolean | undefined;
 };
 
 export type AppServerRunFinish = {
@@ -137,9 +139,10 @@ export async function startAppServerRun(
     await rawRows(
       tx,
       sql`insert into app_server_runs (id, account_id, workspace_id, site_id, version_id, trigger,
-          target, status, duration_ms, viewer_subject_id, sync_run_id)
+          target, status, duration_ms, viewer_subject_id, sync_run_id, limited_credential)
         values (${run.id}, ${scope.accountId}, ${scope.workspaceId}, ${run.siteId}, ${run.versionId},
-          ${run.trigger}, ${storedText(run.target, 600)}, 'running', 0, ${run.viewerSubjectId}, ${run.syncRunId ?? null})`,
+          ${run.trigger}, ${storedText(run.target, 600)}, 'running', 0, ${run.viewerSubjectId}, ${run.syncRunId ?? null},
+          ${run.limitedCredential === true ? true : null}::boolean)`,
     );
     return "started";
   });
@@ -280,28 +283,39 @@ export async function addAppServerRunOutboundBytes(
  * Count one call back to Opengeni against a live run: the run must be the
  * app's and version's, still `running` and inside its deadline, and under
  * `limit` calls. The API enforces this whatever the code does in its isolate.
- * Returns the run's viewer (recorded by the API at start) for per-call checks.
+ * Returns the run's viewer and whether a limited credential started it (both
+ * recorded by the API at start) for per-call checks.
  */
 export async function claimAppServerHostCall(
   db: Database,
   scope: Scope,
   call: { runId: string; siteId: string; versionId: string; limit: number; maxAgeMs: number },
-): Promise<{ outcome: "ok" | "ended" | "limit"; viewerSubjectId: string | null }> {
-  if (!UUID.test(call.runId)) return { outcome: "ended", viewerSubjectId: null };
+): Promise<{
+  outcome: "ok" | "ended" | "limit";
+  viewerSubjectId: string | null;
+  limitedCredential: boolean;
+}> {
+  const ended = { outcome: "ended", viewerSubjectId: null, limitedCredential: false } as const;
+  if (!UUID.test(call.runId)) return ended;
   return await withRlsContext(db, scope, async (tx) => {
-    const [row] = await rawRows<{ host_calls: number | string; viewer_subject_id: string | null }>(
+    const [row] = await rawRows<{
+      host_calls: number | string;
+      viewer_subject_id: string | null;
+      limited_credential: boolean | null;
+    }>(
       tx,
       sql`update app_server_runs set host_calls = host_calls + 1
         where id = ${call.runId} and workspace_id = ${scope.workspaceId}
           and site_id = ${call.siteId} and version_id = ${call.versionId}
           and status = 'running'
           and created_at > now() - make_interval(secs => ${call.maxAgeMs / 1000})
-        returning host_calls, viewer_subject_id`,
+        returning host_calls, viewer_subject_id, limited_credential`,
     );
-    if (!row) return { outcome: "ended", viewerSubjectId: null };
+    if (!row) return ended;
     return {
       outcome: Number(row.host_calls) > call.limit ? "limit" : "ok",
       viewerSubjectId: row.viewer_subject_id,
+      limitedCredential: row.limited_credential === true,
     };
   });
 }

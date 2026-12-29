@@ -229,6 +229,10 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             workspaceId: run.workspaceId,
             taskId: run.taskId,
             runId: run.id,
+            limitedCredential:
+              input.limitedCredential === true ||
+              (input.triggerType === "event" &&
+                (await eventProducerLimited(db, run.workspaceId, stableProducerKey))),
           });
           return { action: "handed_off", runId: run.id };
         }

@@ -41,7 +41,12 @@ import {
   type AppServerDeps,
 } from "../src/app-server/context";
 import { appServerRuns } from "../src/app-server/run-history";
-import { resetAppServerInlineCode, runAppServer, testAppServer } from "../src/app-server/run";
+import {
+  resetAppServerInlineCode,
+  runAppServer,
+  runAppServerAs,
+  testAppServer,
+} from "../src/app-server/run";
 import { drainAppSyncRuns } from "../src/app-sync/run";
 import {
   resetSitePlatformBrakeCache,
@@ -513,6 +518,37 @@ test("a member without their own connection gets shared-account data from the ap
     paused: null,
     tools: ["linear/list_issues"],
   });
+});
+
+test("what a run writes keeps the limit of the credential that started it", async () => {
+  const f = await fixture();
+  const signedIn = (await liveMemberGrant(f.deps, f.scope, f.owner.subjectId))!;
+  const limited = { ...signedIn, metadata: { limitedCredential: true } };
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const defined = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared",
+  });
+  expect(defined.status, JSON.stringify(defined.json)).toBe(201);
+  await shared.admin`insert into workspace_webhooks (account_id, workspace_id, url, secret_encrypted, event_types)
+    values (${f.scope.accountId}, ${f.scope.workspaceId}, 'https://example.test', 'sealed', array['app.record.added'])`;
+  let key = "";
+  f.setIsolate(async (_run, host) => {
+    const wrote = await host("data.write", {
+      operations: [{ op: "put", collection: "orders", key, data: { id: key } }],
+    });
+    expect(wrote.status, JSON.stringify(wrote.json)).toBe(200);
+    return {};
+  });
+  const marks: Array<boolean | null> = [];
+  for (const grant of [signedIn, limited, signedIn]) {
+    key = crypto.randomUUID();
+    await runAppServerAs(f.deps, grant, f.siteId, { path: "/" });
+    const [fact] = await shared.admin<{ limited_credential: boolean | null }[]>`
+      select limited_credential from workspace_activity_events
+      where workspace_id = ${f.scope.workspaceId} and data->>'recordKey' = ${key}`;
+    marks.push(fact!.limited_credential);
+  }
+  expect(marks).toEqual([null, true, null]);
 });
 
 test("tool calls return the tool's value; older code and raw: true get the MCP result", async () => {

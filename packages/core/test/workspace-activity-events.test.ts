@@ -230,6 +230,26 @@ describe("App data change facts as events", () => {
     });
   });
 
+  test("a limited credential's write keeps its limit through a replay, outside the event's data", () => {
+    const facts = [appFact({ limitedCredential: true }), fact({ limitedCredential: true })];
+    const replayed = workspaceDeliveryEvents(workspaceDeliveryBody([], facts), ada);
+    expect(replayed).toHaveLength(2);
+    for (const event of [
+      ...facts.map((entry) => workspaceActivityEvent(entry, ada)),
+      ...replayed,
+    ]) {
+      expect(boundEvent(event, new Date()).limitedCredential).toBe(true);
+      expect(JSON.stringify(event.data)).not.toContain("limitedCredential");
+    }
+    // Unmarked, or a value in the record itself, is not a limit.
+    const plain = appFact({ data: { limitedCredential: true } });
+    for (const event of [
+      workspaceActivityEvent(plain, ada),
+      ...workspaceDeliveryEvents(workspaceDeliveryBody([], [plain]), ada),
+    ])
+      expect(boundEvent(event, new Date())).not.toHaveProperty("limitedCredential");
+  });
+
   test("every App event type is offered with fields", () => {
     const types = workspaceEventTypeCatalog().map((entry) => entry.type);
     expect(types).toEqual(

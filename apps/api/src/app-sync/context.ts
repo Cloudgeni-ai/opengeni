@@ -93,6 +93,8 @@ export async function readInventory(
 export type AppSyncRunContext = {
   /** The run's automation chain depth; the sync's writes carry it. */
   chainDepth: number;
+  /** A credential limited to selected workspaces started or set up the sync; its writes carry it. */
+  limitedCredential?: boolean;
   /** The run, so the App's change events name the run that made them. */
   runId?: string | null;
   /** How the run started (`event` runs of a personal sync may be for one person only). */

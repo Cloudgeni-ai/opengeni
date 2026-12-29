@@ -237,6 +237,17 @@ reads as its owner:
   (members who may publish apps, and workspace administrators) unless the
   records are private (`privateRecords`), when only the owner does.
 
+A fact also records when a credential limited to selected workspaces (a
+personal key or a connected agent), or an agent's turn that keeps its limit,
+wrote the data (`limited_credential`). A run the event starts
+then has the same limit as a run such a credential starts itself: it doesn't
+use a chat's full access ([mcp-surfaces.md](mcp-surfaces.md)). App server code
+and data syncs a limited credential starts, and webhooks and syncs it makes or
+changes, pass the limit on to what they write. A personal sync someone opted in
+to with one does so for that person's part. Neither the event nor a webhook
+delivery shows it. A fact without it, such as one an older release wrote,
+starts runs as before.
+
 Workspace webhooks receive every app fact of the workspace, but without the
 record's data, key and owner when only some people may read it
 (`recordWithheld: true`): a

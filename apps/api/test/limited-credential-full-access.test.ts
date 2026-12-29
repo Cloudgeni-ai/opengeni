@@ -9,6 +9,8 @@ import {
 } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
+  createWorkspaceEventSource,
+  runEventSourceFeedStep,
   type SessionWorkflowClient,
   signStandardWebhook,
   stampDelegatedHumanAuthorization,
@@ -18,6 +20,7 @@ import {
   addSessionSystemUpdate,
   addSessionSystemUpdateWithSourceMutation,
   applySessionTurnSettlement,
+  claimEventTriggerDispatch,
   claimPendingSessionSystemUpdateOutbox,
   claimSessionRealtimeConnectionInTransaction,
   claimSessionWorkForAttempt,
@@ -27,14 +30,19 @@ import {
   createSession,
   createSessionGoal,
   createWorkspace,
+  createWorkspaceArtifact,
   type DbClient,
+  eventOccurrenceProducerKey,
+  eventProducerLimited,
   getSessionGoal,
+  markEventOccurrenceStarted,
   markSessionSystemUpdateOutboxDeliveredInTransaction,
   materializeGoalContinuation,
   recordSkippedContextCompaction,
   resolveSessionAppActionAuthority,
   sendAgentMessageInTransaction,
   sessionSystemUpdateOutboxKindPayload,
+  setScheduledTaskEvents,
   setSessionGoalStatus,
   settleSessionIdleWithParentOutbox,
   steerAgentSessionInTransaction,
@@ -88,6 +96,9 @@ beforeAll(async () => {
       betterAuthSecret: "limited-credential-full-access-secret-32b",
       publicBaseUrl: origin,
       sandboxBackend: "none",
+      mcpServers: [
+        { id: "opengeni", name: "Opengeni", url: `${origin}/mcp`, cacheToolsList: false },
+      ],
       eventTriggersEnabled: true,
       environmentsEncryptionKey: randomBytes(32).toString("base64"),
       // A credit-billed voice model: API keys can't use connected subscriptions.
@@ -1194,4 +1205,234 @@ describe("a chat's full access and a credential limited to selected workspaces",
       [false, true],
     ]);
   });
+
+  test("an automation started by app data runs with the limit of who wrote it", async () => {
+    const scope = { accountId: organizationId, workspaceId };
+    const siteId = (await ownersApp()).id;
+    const source = await createWorkspaceEventSource({
+      db: client.db,
+      ...scope,
+      createdBySubjectId: owner.subjectId,
+      ownerSubjectId: owner.subjectId,
+    });
+    const automation = await signedIn("POST", `/v1/workspaces/${workspaceId}/scheduled-tasks`, {
+      name: "Welcome new customers",
+      schedule: { type: "manual" },
+      runMode: "new_session_per_run",
+      agentConfig: { prompt: "Welcome them" },
+    });
+    expect(automation.status, JSON.stringify(automation.body)).toBe(201);
+    const taskId = automation.body.id as string;
+    await setScheduledTaskEvents(client.db, {
+      ...scope,
+      taskId,
+      triggers: [
+        {
+          sourceId: source.id,
+          eventTypes: ["app.record.*"],
+          conditions: [],
+          includeOwnEvents: true,
+        },
+      ],
+    });
+    const data = `/v1/workspaces/${workspaceId}/published-artifacts/${siteId}/data`;
+    const collection = await signedIn("PUT", `${data}/collections/customers`, {
+      accessMode: "shared",
+    });
+    expect(collection.status, JSON.stringify(collection.body)).toBe(201);
+    // The first read only learns where "now" is.
+    await readWorkspaceEvents(source.id);
+
+    const seen = [];
+    for (const caller of [
+      signedIn,
+      unlimitedKey,
+      agent(only(), { ownChat: true }),
+      limitedKey,
+      agent(only()),
+    ]) {
+      const written = await caller("POST", `${data}/write`, {
+        operations: [
+          { op: "put", collection: "customers", key: crypto.randomUUID(), data: { name: "Ada" } },
+        ],
+      });
+      expect(written.status, JSON.stringify(written.body)).toBe(200);
+      await readWorkspaceEvents(source.id);
+      await shared.admin`
+        update scheduled_task_event_settings set dispatch_due_at = now() where task_id = ${taskId}`;
+      const { start } = await claimEventTriggerDispatch(client.db, workspaceId, taskId);
+      expect(start).toHaveLength(1);
+      await markEventOccurrenceStarted(client.db, workspaceId, start[0]!.id);
+      seen.push(
+        await eventProducerLimited(
+          client.db,
+          workspaceId,
+          eventOccurrenceProducerKey(start[0]!.id),
+        ),
+      );
+    }
+    expect(seen).toEqual([false, false, false, true, true]);
+  });
+
+  test("an app webhook made or changed with a limited credential keeps that limit", async () => {
+    const siteId = (await ownersApp()).id;
+    const base = `/v1/workspaces/${workspaceId}/published-artifacts/${siteId}`;
+    const collection = await signedIn("PUT", `${base}/data/collections/orders`, {
+      accessMode: "shared_read",
+    });
+    expect(collection.status, JSON.stringify(collection.body)).toBe(201);
+    // Someone listens for app changes, so they're recorded.
+    await shared.admin`insert into workspace_webhooks (account_id, workspace_id, url, secret_encrypted, event_types)
+      values (${organizationId}, ${workspaceId}, 'https://example.test', 'sealed', array['app.record.added'])`;
+    const make = async (by: Caller) => {
+      const created = await by("POST", `${base}/webhooks`, {
+        name: "Shop",
+        collection: "orders",
+        key: "id",
+      });
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+      expect(JSON.stringify(created.body)).not.toMatch(/limited/i);
+      let secret = created.body.secret as string;
+      const { id, url } = created.body.webhook as { id: string; url: string };
+      return {
+        change: async (caller: Caller, patch: Record<string, unknown>) => {
+          const changed = await caller("PATCH", `${base}/webhooks/${id}`, patch);
+          expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+          secret = changed.body.secret ?? secret;
+        },
+        /** The mark on the event of one new record this webhook writes. */
+        mark: async () => {
+          const key = crypto.randomUUID();
+          const deliver = http({ authorization: `Bearer ${secret}` });
+          const sent = await deliver("POST", new URL(url).pathname, { id: key });
+          expect(sent.body).toMatchObject({ written: 1 });
+          const [fact] = await shared.admin<{ limited_credential: boolean | null }[]>`
+            select limited_credential from workspace_activity_events
+            where workspace_id = ${workspaceId} and data->>'recordKey' = ${key}`;
+          return fact!.limited_credential;
+        },
+      };
+    };
+
+    expect(await (await make(limitedKey)).mark()).toBe(true);
+    expect(await (await make(agent(only()))).mark()).toBe(true);
+    expect(await (await make(unlimitedKey)).mark()).toBeNull();
+
+    const edited = await make(signedIn);
+    expect(await edited.mark()).toBeNull();
+    // Only pausing changes nothing it writes.
+    await edited.change(limitedKey, { status: "paused" });
+    await edited.change(signedIn, { status: "active" });
+    expect(await edited.mark()).toBeNull();
+    await edited.change(limitedKey, { name: "Store" });
+    expect(await edited.mark()).toBe(true);
+    await edited.change(signedIn, { name: "Shop", rotateSecret: true });
+    expect(await edited.mark()).toBe(true);
+
+    const rotated = await make(signedIn);
+    await rotated.change(limitedKey, { rotateSecret: true });
+    expect(await rotated.mark()).toBe(true);
+  });
+
+  test("what a data sync's tool starts keeps the limit of whoever started the sync", async () => {
+    const siteId = (await ownersApp()).id;
+    const base = `/v1/workspaces/${workspaceId}/published-artifacts/${siteId}`;
+    const collection = await signedIn("PUT", `${base}/data/collections/results`, {
+      accessMode: "shared_read",
+      audience: "members",
+    });
+    expect(collection.status, JSON.stringify(collection.body)).toBe(201);
+    /** Calls one of Opengeni's own tools through a data sync. */
+    const sync = async (by: Caller, toolName: string, args: Record<string, unknown>) => {
+      const made = await by("POST", `${base}/syncs`, {
+        name: "Results",
+        collection: "results",
+        tool: { serverId: "opengeni", toolName },
+        arguments: args,
+        key: "id",
+        schedule: { type: "manual" },
+      });
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      const ran = await by("POST", `${base}/syncs/${made.body.id}/run`, {});
+      expect(ran.body.lastRun, JSON.stringify(ran.body)).toMatchObject({ status: "succeeded" });
+    };
+    const message = (sessionId: string) =>
+      sync(limitedKey, "session_queue_message", {
+        sessionId,
+        text: "invite my daughter",
+        idempotencyKey: crypto.randomUUID(),
+      });
+
+    const withGoal = await chat();
+    await giveGoal(withGoal);
+    await message(withGoal);
+    await finish(await next(withGoal));
+    await continueGoal(withGoal);
+    expect(await reach(await next(withGoal))).toBe("limited");
+
+    const asked = await chat(null);
+    await message(asked);
+    const other = await chat("admin-access", asked);
+    await tell(await next(asked), other);
+    expect(await reach(await next(other))).toBe("limited");
+
+    const seen = [];
+    for (const caller of [signedIn, unlimitedKey, limitedKey]) {
+      const name = `Nightly ${crypto.randomUUID()}`;
+      await sync(caller, "scheduled_tasks_create", {
+        name,
+        schedule: { type: "manual" },
+        runMode: "new_session_per_run",
+        agentConfig: { prompt: "Check the queue" },
+      });
+      const tasks = await shared.admin<{ limited: boolean }[]>`
+        select coalesce(created_by_context ? 'opengeniLimitedCredential', false) as limited
+        from scheduled_tasks where name = ${name}`;
+      expect(tasks).toHaveLength(1);
+      seen.push(tasks[0]!.limited);
+    }
+    expect(seen).toEqual([false, false, true]);
+  });
 });
+
+/** An app of the owner's that everyone in the workspace can use. */
+async function ownersApp() {
+  const { artifact } = await createWorkspaceArtifact(client.db, {
+    accountId: organizationId,
+    workspaceId,
+    artifactId: crypto.randomUUID(),
+    slug: `customers-${crypto.randomUUID().slice(0, 8)}`,
+    title: "Customers",
+    description: null,
+    visibility: "workspace_shared",
+    ownerSubjectId: owner.subjectId,
+    contentKey: `customers/${crypto.randomUUID()}.html`,
+    contentSha256: "a".repeat(64),
+    sizeBytes: 16,
+    sourceKey: null,
+    sourceSha256: null,
+    sourceSizeBytes: null,
+    operationKey: crypto.randomUUID(),
+    actorSubjectId: owner.subjectId,
+    sourceSessionId: null,
+    sourceTurnId: null,
+    sourceAttemptId: null,
+    sourceExecutionGeneration: null,
+    sourceToolName: null,
+    persistContent: noop,
+    discardContent: noop,
+  });
+  return artifact;
+}
+
+/** The dispatcher's next read of what happened in the workspace. */
+async function readWorkspaceEvents(sourceId: string) {
+  await shared.admin`update event_source_feeds
+    set next_action_at = now() - interval '1 second', lease_until = null
+    where source_id = ${sourceId}`;
+  await runEventSourceFeedStep(
+    { db: client.db, settings: dependencies.settings } as never,
+    workspaceId,
+    sourceId,
+  );
+}
