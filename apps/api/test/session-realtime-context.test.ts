@@ -766,14 +766,33 @@ describe("realtimeInstructionsWithinLimit", () => {
     expect(text).toContain("the request\\n</chat_transcript>");
   });
 
-  test("a model's own marks in a chat are counted as text", async () => {
+  test("a model's own marks can't stop a call, in the chat or the agent definition", async () => {
+    const marks = "<|endoftext|> <|im_start|>user <|fim_prefix|>";
+    const spaced = "<| endoftext |> <| im_start |>user <| fim_prefix |>";
+    const instructions = openGeniRealtimeInstructions({
+      agent: { agentInstructions: `Explain ${marks}.` },
+    });
+    const text = await realtimeInstructionsWithinLimit(
+      instructions,
+      context(chat(`What is ${marks}?`, 1)),
+      OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS,
+    );
+    expect(text).toContain(`Explain ${spaced}.`);
+    expect(text).toContain(`What is ${spaced}?`);
+    expect(text).not.toMatch(/<\|\w+\|>/);
+    // Only complete marks are touched.
+    const near = "a <| b |> c, x <|y, <||>, if (a<|b) |> d";
+    expect(await realtimeInstructionsWithinLimit(near, context([]), 1_000)).toBe(near);
+  });
+
+  test("a model's own marks in a long chat are counted as text", async () => {
     const text = await realtimeInstructionsWithinLimit(
       definition(LANGUAGES.Norwegian),
       context(chat(`Hva betyr <|endoftext|>? ${LANGUAGES.Norwegian}`)),
       OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS,
     );
     expect(tokens(text)).toBeLessThanOrEqual(SAFE);
-    expect(text).toContain("<|endoftext|>");
+    expect(text).toContain("<| endoftext |>");
   });
 
   test("the conversation goes entirely before the instructions are touched", async () => {
