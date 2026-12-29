@@ -65,7 +65,11 @@ import type { createControlActivities } from "./activities-control";
 import type { createTurnActivities } from "./activities-turn";
 import type { ActivityDependencies } from "./activities/types";
 import { closeNativeExternalVaultProviders } from "./external-vault-providers";
-import { observeDatabasePool, workerDatabaseWarmConnections } from "./database-pool";
+import {
+  countUnansweredQueries,
+  observeDatabasePool,
+  workerDatabaseWarmConnections,
+} from "./database-pool";
 import type {
   InspectSessionAttemptActivity,
   SignalCodexCapacityWorkflow,
@@ -1574,6 +1578,7 @@ export async function startWorker() {
     onCredentialEvent: credentialEvents("worker"),
     max: settings.workerDatabasePoolMax,
     poolObserver: observeDatabasePool(observability, "worker"),
+    ...countUnansweredQueries(settings, observability, "worker"),
     // Turns arrive less often than the idle timeout, so without warm
     // connections each claim's parallel reads open new, cold backends.
     warmConnections: workerDatabaseWarmConnections(role, settings),

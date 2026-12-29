@@ -22,6 +22,7 @@ import {
 } from "../session-list-notifications";
 import { transactionBeingOpened } from "../transaction-opening";
 import { defaultDatabasePreparedStatements } from "./prepared-statements";
+import { type UnansweredQueryListener, unansweredQueryMonitor } from "./unanswered-queries";
 
 // Structural cross-driver query port. Opengeni passes explicit tables to its
 // builders; it never uses Drizzle's schema-registered relational `query` API.
@@ -165,6 +166,14 @@ export type CreateDbOptions = {
    * connection lifetime still recycles them. Unset or 0 → none.
    */
   warmConnections?: number;
+  /**
+   * Ask PostgreSQL about queries that had no answer for about 30 seconds, to
+   * tell a slow query from a connection that died silently, and report what it
+   * says. Changes nothing for the query, its connection or its caller. All
+   * pools of a process share one extra connection, open only while it asks.
+   * Does nothing behind a connection pooler. Unset → no check.
+   */
+  unansweredQueries?: UnansweredQueryListener;
 };
 
 export type DatabasePoolObservation =
@@ -460,7 +469,7 @@ export function dedicatedDatabasePoolFor(
 /** What a dedicated pool may set apart from its handle's: its own diagnostics. */
 export type DedicatedDatabasePoolOverrides = Pick<
   CreateDbOptions,
-  "onCredentialEvent" | "poolObserver"
+  "onCredentialEvent" | "poolObserver" | "unansweredQueries"
 >;
 
 /** Absent for externally constructed handles or transaction-only connections. */
@@ -1114,6 +1123,16 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
           warmDatabaseConnectionIntervalMs(idleTimeoutSeconds),
         )
       : undefined;
+  const stopWatching = options.unansweredQueries
+    ? unansweredQueryMonitor.watch({
+        databaseUrl,
+        serviceName,
+        client,
+        preparedStatements,
+        password: credential && ((login) => credential.password(login)),
+        listener: options.unansweredQueries,
+      })
+    : undefined;
   const notificationDatabaseUrl = options.notificationDatabaseUrl;
   // The LISTEN connection is its own pool with its own sticky candidate. The
   // files hold one login's password, so they apply only to that same login.
@@ -1144,11 +1163,12 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
     ...(options.userProfileLookup ? { userProfileLookup: options.userProfileLookup } : {}),
     ...(sessionListChanges ? { sessionListChanges } : {}),
     dedicatedPool: (max: number, overrides: DedicatedDatabasePoolOverrides = {}) => {
-      // Without the LISTEN source, warm-up and the shared pool's observer.
+      // Without the LISTEN source, warm-up and the shared pool's diagnostics.
       const {
         notificationDatabaseUrl: _listen,
         warmConnections: _warm,
         poolObserver: _observer,
+        unansweredQueries: _unanswered,
         ...rest
       } = options;
       return createDb(databaseUrl, { ...rest, ...overrides, max });
@@ -1175,11 +1195,13 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
     db,
     close: async () => {
       stopWarming?.();
+      stopWatching?.();
       await sessionListChanges?.close();
       await client.end();
     },
     terminate: async () => {
       stopWarming?.();
+      stopWatching?.();
       await sessionListChanges?.close();
       await client.end({ timeout: 0 });
     },

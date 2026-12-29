@@ -94,6 +94,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/database/session-activity-rls.ts",
   "packages/db/src/database/shared-reads.ts",
   "packages/db/src/database/tenant-proof.ts",
+  "packages/db/src/database/unanswered-queries.ts",
   "packages/db/src/decision-cards/answered.ts",
   "packages/db/src/decision-cards/approval-titles.ts",
   "packages/db/src/decision-cards/assume.ts",
