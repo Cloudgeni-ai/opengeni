@@ -139,7 +139,8 @@ export async function provisionRoles(
   try {
     // An upgrade or another provisioning run changes the same grants, and
     // PostgreSQL fails one of two overlapping changes.
-    await acquireUpgradeLock(sql, { label: "provision-roles" });
+    // It belongs to the session, and its statement names its function in full.
+    await acquireUpgradeLock(connection, { label: "provision-roles" });
     // Converge PUBLIC drift even for dedicated-only/scoped provisioning. The
     // ordinary app grant below includes these policy predicates; dedicated
     // artifact roles must only receive their explicit entry points.

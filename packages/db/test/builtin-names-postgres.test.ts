@@ -97,6 +97,27 @@ realTest(
 );
 
 realTest(
+  "the startup inspection needs no built-in function it did not need before",
+  async () => {
+    const { admin } = fixture;
+    const client = createDb(fixture.appUrl, { max: 1 });
+    const inspect = () =>
+      inspectRuntimeDatabasePosture(client.db, { rlsStrategy: "force", targetSchema });
+    try {
+      const before = await inspect();
+      await admin.unsafe(
+        `revoke execute on function pg_catalog.concat(variadic "any") from public`,
+      );
+      expect(await inspect()).toEqual(before);
+    } finally {
+      await admin.unsafe(`grant execute on function pg_catalog.concat(variadic "any") to public`);
+      await client.close();
+    }
+  },
+  60_000,
+);
+
+realTest(
   "role provisioning changes permissions with built-in names",
   async () => {
     const { admin } = fixture;

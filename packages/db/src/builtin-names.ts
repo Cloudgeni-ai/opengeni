@@ -60,7 +60,7 @@ export async function transactionKeepingSearchPath<T>(
 }
 
 export type RoutineSignature = { schema: string; name: string };
-type SignatureRow = RoutineSignature & { oid: number };
+type SignatureRow = RoutineSignature & { oid: number; arguments: string };
 
 /**
  * Signatures as the caller's search_path prints them, which decides whether a
@@ -77,8 +77,8 @@ export async function readRoutineSignaturesForCaller(
   const result = (await tx.execute(sql`
     select p.oid,
       n.nspname::pg_catalog.text as schema,
-      pg_catalog.concat(p.proname::pg_catalog.text, '('::pg_catalog.text,
-        pg_catalog.oidvectortypes(p.proargtypes), ')'::pg_catalog.text) as name
+      p.proname::pg_catalog.text as name,
+      pg_catalog.oidvectortypes(p.proargtypes) as arguments
     from pg_catalog.pg_proc p
     join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) p.pronamespace
     where p.oid operator(pg_catalog.=)
@@ -88,7 +88,9 @@ export async function readRoutineSignaturesForCaller(
     sql.raw(`select pg_catalog.set_config('search_path', '${BUILTIN_NAMES_ONLY}', true)`),
   );
   const rows = Array.isArray(result) ? result : result.rows;
-  return new Map(rows.map(({ oid, schema, name }) => [oid, { schema, name }]));
+  return new Map(
+    rows.map((row) => [row.oid, { schema: row.schema, name: `${row.name}(${row.arguments})` }]),
+  );
 }
 
 /**
