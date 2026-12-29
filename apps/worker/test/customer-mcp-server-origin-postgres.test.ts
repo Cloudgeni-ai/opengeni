@@ -45,7 +45,13 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     await shared?.release();
   }, 60_000);
 
-  async function failedTurn(observability: Observability, server: "customer" | "deployment") {
+  async function failedTurn(
+    observability: Observability,
+    server: "customer" | "deployment",
+    // The HTTP status the server answers with; undefined means it is down.
+    httpStatus?: number,
+    customerUrl = CUSTOMER_URL,
+  ) {
     const suffix = crypto.randomUUID();
     const access = await bootstrapWorkspace(client.db, {
       accountExternalSource: "customer-mcp-server-origin",
@@ -74,7 +80,7 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
       createdBy: { kind: "subject", subjectId: grant.subjectId },
       // The customer's server arrives the way an embedding product sends it:
       // the session's own API `mcpServers`.
-      ...(server === "customer" ? { mcpServers: [{ id: serverId, url: CUSTOMER_URL }] } : {}),
+      ...(server === "customer" ? { mcpServers: [{ id: serverId, url: customerUrl }] } : {}),
     });
     await initializeSessionStartAtomically(client.db, {
       accountId: grant.accountId,
@@ -90,6 +96,7 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     // setup a bounded number of times, then fails to start.
     const mcpFetchImpl = async (url: unknown) => {
       reached.push(String(url));
+      if (httpStatus !== undefined) return new Response("nope", { status: httpStatus });
       throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
     };
     const model = new ScriptedModel("hello");
@@ -122,9 +129,13 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     const originalWarn = console.warn;
     const originalError = console.error;
     const originalLog = console.log;
-    console.warn = () => {};
-    console.error = () => {};
-    console.log = () => {};
+    const printed: string[] = [];
+    const print = (...parts: unknown[]) => {
+      printed.push(Bun.inspect(parts, { depth: 12 }));
+    };
+    console.warn = print;
+    console.error = print;
+    console.log = print;
     let turnId: string | undefined;
     let attempts = 0;
     try {
@@ -157,6 +168,7 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     if (!turnId) throw new Error("Expected a claimed turn");
     const events = await listSessionEvents(client.db, workspaceId, session.id);
     return {
+      printed: printed.join("\n"),
       reached,
       attempts,
       modelCalls: model.calls,
@@ -325,6 +337,55 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
       expect(run.exitCode, run.stdout.toString() + run.stderr.toString()).toBe(0);
     } finally {
       rmSync(directory, { recursive: true, force: true });
+    }
+  }, 240_000);
+
+  test("a customer's server refusing access is named at once, without a retry", async () => {
+    const observability = createObservability(testSettings(), { component: "worker" });
+    for (const status of [401, 403]) {
+      const refused = await failedTurn(observability, "customer", status);
+      expect(refused).toMatchObject({ attempts: 1, modelCalls: 0, turn: { status: "failed" } });
+      expect(refused.failed).toMatchObject({
+        code: "mcp_server_access_refused",
+        error:
+          "A tool server this chat needs refused access. Check the sign-in or permissions for that server, then try again.",
+        serverResponse: expect.stringContaining(String(status)),
+        failureOrigin: "customer_tool_server",
+        recoveryHint: "user",
+      });
+      // Clients append `detail` to the message; the server's own words stay out.
+      expect(refused.failed).not.toHaveProperty("detail");
+    }
+    // Any other answer, and a server the deployment runs, stay as they were.
+    const missing = await failedTurn(observability, "customer", 404);
+    expect(missing.attempts).toBe(1);
+    expect(missing.failed).not.toHaveProperty("code");
+    const broken = await failedTurn(observability, "customer", 502);
+    expect(broken.attempts).toBeGreaterThan(1);
+    expect(broken.failed).toMatchObject({ code: "mcp_transport_unavailable" });
+    const ours = await failedTurn(observability, "deployment", 401);
+    expect((ours.failed as { code?: unknown }).code).not.toBe("mcp_server_access_refused");
+    expect(ours.failed).toMatchObject({ failureOrigin: "platform" });
+  }, 240_000);
+
+  test("a refusing server with a credential in its URL is named without its address", async () => {
+    const observability = createObservability(testSettings(), { component: "worker" });
+    for (const status of [401, 403]) {
+      const refused = await failedTurn(
+        observability,
+        "customer",
+        status,
+        `${CUSTOMER_URL}?key=planted-secret`,
+      );
+      expect(refused).toMatchObject({ attempts: 1, modelCalls: 0, turn: { status: "failed" } });
+      expect(refused.failed).toMatchObject({
+        code: "mcp_server_access_refused",
+        failureOrigin: "customer_tool_server",
+        recoveryHint: "user",
+      });
+      const written = JSON.stringify(refused.failed) + refused.printed;
+      for (const part of ["planted-secret", "1.1.1.1", "kontali/mcp"])
+        expect(written).not.toContain(part);
     }
   }, 240_000);
 });

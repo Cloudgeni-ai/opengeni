@@ -13,7 +13,12 @@ export type WorkspaceControlLockMode = "none" | "share" | "update";
 export type EffectiveControlState = "active" | "paused";
 
 export type SessionCommandActor =
-  | { type: "human" | "operator"; subjectId: string }
+  | {
+      type: "human" | "operator";
+      subjectId: string;
+      /** Sent with a credential limited to selected workspaces. */
+      limitedCredential?: true;
+    }
   | {
       type: "service";
       subjectId: string;

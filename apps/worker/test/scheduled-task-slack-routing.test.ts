@@ -211,16 +211,16 @@ describe("scheduled Opengeni Slack bot routing", () => {
     ).toEqual(["connectionId", "credentialLabel", "credentialRole", "slackTeamId"]);
 
     await revokeConnection(client.db, workspace.workspaceId, connection.id, "subject-a");
-    await expect(
-      worker.dispatchScheduledTaskRun({
+    expect(
+      await worker.dispatchScheduledTaskRun({
         workspaceId: workspace.workspaceId,
         taskId: task.id,
         triggerType: "scheduled",
         producerKey: `slack-routing-${crypto.randomUUID()}`,
       }),
-    ).rejects.toThrow("not active (revoked)");
+    ).toMatchObject({ action: "blocked", reason: "scheduled_slack_authority_unavailable" });
     expect(await listScheduledTaskRuns(client.db, workspace.workspaceId, task.id, 10)).toHaveLength(
-      1,
+      2,
     );
   });
 
@@ -494,26 +494,27 @@ describe("scheduled Opengeni Slack bot routing", () => {
     const personal = await personalSlackConnection(workspace);
     const personalTask = await taskFixture(workspace, personal.id, "new_session_per_run");
     const worker = activities();
-    await expect(
-      worker.dispatchScheduledTaskRun({
+    const refused = { action: "blocked", reason: "scheduled_slack_authority_unavailable" };
+    expect(
+      await worker.dispatchScheduledTaskRun({
         workspaceId: workspace.workspaceId,
         taskId: personalTask.id,
         triggerType: "scheduled",
         producerKey: `slack-routing-${crypto.randomUUID()}`,
       }),
-    ).rejects.toThrow("Opengeni Slack bot connection");
+    ).toMatchObject(refused);
 
     const otherWorkspace = await workspaceFixture();
     const { connection: otherBot } = await botConnection(otherWorkspace);
     const crossWorkspaceTask = await taskFixture(workspace, otherBot.id, "new_session_per_run");
-    await expect(
-      worker.dispatchScheduledTaskRun({
+    expect(
+      await worker.dispatchScheduledTaskRun({
         workspaceId: workspace.workspaceId,
         taskId: crossWorkspaceTask.id,
         triggerType: "scheduled",
         producerKey: `slack-routing-${crypto.randomUUID()}`,
       }),
-    ).rejects.toThrow("Opengeni Slack bot connection");
+    ).toMatchObject(refused);
   });
 
   test("a new bot installation never silently rebinds an existing scheduled task", async () => {

@@ -208,8 +208,11 @@ export function useTimelinePin({
   ]);
 
   /**
-   * Settled away from the tip while the camera is idle — Vimium / unfocused
-   * PageUp. Folds are recovered by layout tip-follow before this fires at tip.
+   * Settled away from the tip after a scroll the reader made without a wheel,
+   * key or pointer on the timeline — Vimium / unfocused PageUp. `onScroll`
+   * marks that movement. Without it, the distance is content that grew after
+   * the camera's last write (a narrower chat wraps its text to more lines, an
+   * image finishes loading), which tip-follow recovers in the next frame.
    */
   const releasePinAfterScrollSettled = useCallback(
     (node: HTMLElement) => {
@@ -219,11 +222,11 @@ export function useTimelinePin({
       if (programmaticScrollRef.current > 0) {
         return;
       }
-      if (followRef.current.running || followFrameRef.current != null) {
-        return;
-      }
       if (isNearBottom(node) || maxScrollOf(node) <= 1) {
         clearPendingReaderLeave();
+        return;
+      }
+      if (!pendingReaderLeaveRef.current) {
         return;
       }
       releasePinFromReader();
@@ -237,6 +240,7 @@ export function useTimelinePin({
       pinnedRef,
       hasNewerRef,
       programmaticScrollRef,
+      pendingReaderLeaveRef,
     ],
   );
 

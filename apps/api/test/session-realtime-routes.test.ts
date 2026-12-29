@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { encodeCodexRealtimeV3SessionContextAppend } from "@opengeni/contracts/codex-realtime-v3";
-import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
+import type { ApiRouteDeps, DecisionCallInput, SessionWorkflowClient } from "@opengeni/core";
 import { freezeSessionRealtimeConnectionAccounts } from "@opengeni/core";
 import {
   activateSessionRealtimeConnectionInTransaction,
@@ -55,6 +55,12 @@ const settings = testSettings({
 let shared: SharedTestDatabase;
 let client: DbClient;
 let app: Hono;
+/** The same API with the spoken stop open to workspaces that turn it on. */
+let spokenStopApp: Hono;
+/** What the spoken stop asked its model, and what that answers. */
+const spokenStopRequests: Array<DecisionCallInput["request"]> = [];
+let quietProbability: number | Error = 0;
+const spokenStopMetrics: Array<{ name: string; labels?: Record<string, unknown> }> = [];
 let bus: MemoryEventBus;
 const wakes: Array<{ sessionId: string; wakeRevision: number }> = [];
 let providerCalls = 0;
@@ -166,6 +172,36 @@ beforeAll(async () => {
   registerSessionRoutes(app, deps);
   // Voice settings are workspace settings, listed by the realtime model catalog.
   registerWorkspaceRoutes(app, deps);
+  spokenStopApp = new Hono();
+  spokenStopApp.use("*", async (_c, next) => withBillingOriginOverride("app", next));
+  const record = (metric: { name: string; labels?: Record<string, unknown> }) =>
+    void spokenStopMetrics.push(metric);
+  registerSessionRoutes(spokenStopApp, {
+    ...deps,
+    settings: {
+      ...settings,
+      voiceSpokenStopMode: "opt_in",
+      voiceSpokenStopModelProvider: "openai",
+      voiceSpokenStopModelId: "gpt-6-luna",
+      voiceSpokenStopModelApiKey: "synthetic-decision-key",
+    },
+    observability: { incrementCounter: record, observeHistogram: record } as never,
+    spokenStopDecisions: {
+      decide: async ({ request }: DecisionCallInput) => {
+        spokenStopRequests.push(request);
+        if (quietProbability instanceof Error) throw quietProbability;
+        return {
+          answers: {
+            wants: {
+              type: "choice",
+              choice: "quiet",
+              probabilities: { quiet: quietProbability },
+            },
+          },
+        };
+      },
+    } as never,
+  });
 }, 180_000);
 
 afterAll(async () => {
@@ -1654,5 +1690,138 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
     expect(await response.json()).toMatchObject({
       accepted: [{ replay: false, entry: { kind: "user_transcript" } }],
     });
+  });
+});
+
+describe("the spoken stop", () => {
+  /** A call that has asked for its connection, on the API with or without the feature. */
+  async function connected(
+    api: Hono,
+    enabled: boolean | undefined,
+    model = "opengeni-azure/gpt-live-1.2",
+  ) {
+    const value = await fixture();
+    if (enabled !== undefined)
+      await updateWorkspaceSettings(client.db, value.workspaceId, {
+        voiceSpokenStopEnabled: enabled,
+      });
+    const base = `http://x/v1/workspaces/${value.workspaceId}/sessions/${value.sessionId}/realtime`;
+    const post = (path: string, body: unknown, headers = value.headers) =>
+      api.request(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+    const proof = {
+      operationId: crypto.randomUUID(),
+      browserInstanceId: `browser-${crypto.randomUUID()}`,
+      ownerKey: `owner-key-${crypto.randomUUID()}-${crypto.randomUUID()}`,
+      model,
+    };
+    const { mode } = (await (await post("", proof)).json()) as {
+      mode: { id: string; version: number };
+    };
+    const connect = () =>
+      post("/webrtc", {
+        realtimeId: mode.id,
+        operationId: "77777777-7777-4777-8777-777777777777",
+        browserInstanceId: proof.browserInstanceId,
+        ownerKey: proof.ownerKey,
+        expectedVersion: mode.version,
+        expectedConnectionEpoch: 1,
+        rotate: false,
+        browserActivation: "required",
+        sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+        version: "v3",
+      });
+    const first = await connect();
+    expect(first.status).toBe(200);
+    const answer = (await first.json()) as Record<string, unknown>;
+    const again = (await (await connect()).json()) as Record<string, unknown>;
+    expect(again.replay).toBe(true);
+    return {
+      ...value,
+      answer,
+      again,
+      mode,
+      base,
+      post,
+      check: (said: string, headers = value.headers) =>
+        post(`/${mode.id}/spoken-stop`, { said, saying: "On Tuesday, and" }, headers),
+      ended: (body: unknown) => post(`/${mode.id}/spoken-stop/ended`, body),
+    };
+  }
+
+  test.each([undefined, true])(
+    "off for the deployment, a workspace that says %p gets the answers it had",
+    async (enabled) => {
+      const asked = spokenStopRequests.length;
+      const live = await connected(app, enabled);
+      expect(Object.keys(live.answer).sort()).toEqual([
+        "connectionEpoch",
+        "connectionId",
+        "modeVersion",
+        "model",
+        "replay",
+        "sdp",
+        "startupFenceSequence",
+        "version",
+      ]);
+      expect(Object.keys(live.again).sort()).toEqual(Object.keys(live.answer).sort());
+      expect((await live.check("Stopp!")).status).toBe(404);
+      expect(spokenStopRequests).toHaveLength(asked);
+    },
+  );
+
+  test("not on in a workspace that hasn't turned it on, nor for another kind of voice", async () => {
+    const off = await connected(spokenStopApp, undefined);
+    expect(off.answer).not.toHaveProperty("spokenStop");
+    expect((await off.check("Stopp!")).status).toBe(404);
+    const other = await connected(spokenStopApp, true, "gpt-live-1-boulder-alpha");
+    expect(other.answer).not.toHaveProperty("spokenStop");
+  });
+
+  test("on, the call says so and checks words, only for the person in the call", async () => {
+    const live = await connected(spokenStopApp, true);
+    expect(live.answer.spokenStop).toBe(true);
+    expect(live.again.spokenStop).toBe(true);
+    quietProbability = 0.6;
+    const stop = await live.check("Stopp!");
+    expect(stop.status).toBe(200);
+    expect(await stop.json()).toEqual({ stop: true });
+    expect(spokenStopRequests.at(-1)!.input).toBe(
+      'The assistant was saying: "On Tuesday, and"\nThe person said: "Stopp!"',
+    );
+    quietProbability = 0.59;
+    expect(await (await live.check("Stopp heisen")).json()).toEqual({ stop: false });
+    const asked = spokenStopRequests.length;
+    expect((await live.check("x".repeat(5_000))).status).toBe(422);
+    const stranger = await fixture();
+    expect((await live.check("Stopp!", stranger.headers)).status).toBeGreaterThanOrEqual(400);
+    expect(spokenStopRequests).toHaveLength(asked);
+  });
+
+  test("counts checks and mutes, and never repeats the words", async () => {
+    const live = await connected(spokenStopApp, true);
+    spokenStopMetrics.length = 0;
+    quietProbability = new Error("refused: secret words");
+    const failed = await live.check("secret words");
+    expect(failed.status).toBe(502);
+    expect(await failed.text()).not.toContain("secret");
+    expect((await live.ended({ durationMs: 1_200, endedBy: "button" })).status).toBe(204);
+    expect((await live.ended({ durationMs: 9_000, endedBy: "button" })).status).toBe(204);
+    expect((await live.ended({ durationMs: 1, endedBy: "secret words" })).status).toBe(422);
+    const seen = JSON.stringify(spokenStopMetrics);
+    expect(seen).not.toContain("secret");
+    expect(
+      spokenStopMetrics.filter((metric) => metric.labels).map((metric) => metric.labels),
+    ).toEqual([{ outcome: "failed" }, { ended_by: "button_quick" }, { ended_by: "button" }]);
+  });
+
+  test("a person who is checked too often gets a time to wait", async () => {
+    const live = await connected(spokenStopApp, true);
+    quietProbability = 0;
+    let limited: Response | null = null;
+    for (let count = 0; count < 60 && !limited; count += 1) {
+      const response = await live.check("mm");
+      if (response.status === 429) limited = response;
+    }
+    expect(Number(limited!.headers.get("retry-after"))).toBeGreaterThan(0);
   });
 });

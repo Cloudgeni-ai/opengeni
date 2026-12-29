@@ -185,7 +185,7 @@ describe("durable working-runtime launch receipts", () => {
         { ...completed, process: null },
         { ...completed, authority: { ...authority, tokenGeneration: 2 } },
         { ...completed, launchDigest: "e".repeat(64) },
-        { ...completed, profile: { ...receipt.profile, inode: receipt.profile.inode + 1 } },
+        { ...completed, profile: { ...receipt.profile, inode: Number(receipt.profile.inode) + 1 } },
       ])
         expect(() =>
           assertWorkingRuntimeReceipt(changed, authority, launchDigest, receipt.profile),
@@ -262,7 +262,7 @@ describe("durable working-runtime launch receipts", () => {
       expect(() =>
         assertWorkingRuntimeReceipt(journal.latest(), authority, launchDigest, {
           ...receipt.profile,
-          inode: receipt.profile.inode + 1,
+          inode: Number(receipt.profile.inode) + 1,
         }),
       ).toThrow();
       expect(journal.latest()?.process?.profileDirectory === profile).toBe(true);
@@ -523,7 +523,7 @@ describe("profile identity across a reboot", () => {
         ...receipt,
         process: { ...receipt.process!, birth: `${recordedBoot}:123456` },
       };
-      const renumbered = { ...recorded.profile, device: recorded.profile.device + 2 };
+      const renumbered = { ...recorded.profile, device: Number(recorded.profile.device) + 2 };
       const afterReboot = { profileDirectory: profile, bootId: laterBoot };
 
       expect(sameRecordedProfile(recorded, renumbered, afterReboot)).toBe(true);
@@ -538,7 +538,7 @@ describe("profile identity across a reboot", () => {
         [recorded, renumbered, { profileDirectory: profile, bootId: null }],
         [recorded, renumbered, undefined],
         [receipt, renumbered, afterReboot],
-        [recorded, { ...renumbered, inode: renumbered.inode + 1 }, afterReboot],
+        [recorded, { ...renumbered, inode: Number(renumbered.inode) + 1 }, afterReboot],
         [recorded, renumbered, { profileDirectory: `${profile}-moved`, bootId: laterBoot }],
         [{ ...recorded, process: null }, renumbered, afterReboot],
       ] as const) {

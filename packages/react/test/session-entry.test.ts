@@ -306,7 +306,9 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/hooks/use-session-model-account.ts"))).toBe(
       true,
     );
-    expect(reactSources.length).toBe(156);
+    // An approval's times in the device's own time zone (a formatter, type-only imports).
+    expect(reactSources.some((id) => id.endsWith("/src/tool-review-local-times.ts"))).toBe(true);
+    expect(reactSources.length).toBe(157);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

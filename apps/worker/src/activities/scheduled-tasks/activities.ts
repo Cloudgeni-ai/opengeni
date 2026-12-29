@@ -43,6 +43,7 @@ import {
 import {
   type Database,
   ObsoleteScheduledTaskFire,
+  ScheduledTargetChatUnavailableError,
   SessionSpawnDeniedDbError,
   addSessionSystemUpdateWithSourceMutation,
   type appendSessionEvents,
@@ -54,6 +55,7 @@ import {
   enqueueAppSyncRun,
   enqueueSessionWorkflowWakeIfRunnable,
   eventProducerOwnerOnly,
+  eventProducerLimited,
   getScheduledTargetSessionExecution,
   getScheduledTask,
   getScheduledTaskCreatorPolicy,
@@ -66,11 +68,13 @@ import {
   markScheduledTaskRunFailedIfQueued,
   markScheduledTaskRunSkippedIfQueued,
   materializeScheduledTaskReusableSessionFromRun,
+  readScheduledTaskLimited,
   recordScheduledTaskAdmissionRefusal,
   recordUsageEvent,
   requireScheduledTaskIncidentAuthorityInTransaction,
   requireSession,
   requireWorkspace,
+  scheduledRunHasLimitedCredential,
   scheduledTaskPreviousRunOverlap,
   settleScheduledTaskRunInTransaction,
   upsertScheduledSessionGoalForRun,
@@ -117,6 +121,7 @@ import {
 } from "./dispatch-outcomes";
 import { replayScheduledTaskDispatch, withPreparedEvents } from "./dispatch-recovery";
 import { recordScheduledTaskDispatchFailure } from "./dispatch-failure";
+import { notifyOwnerOfUnstartedRun } from "./owner-notice";
 import { reopenSlackThreadForOneTimeWake } from "./one-time-wake";
 import { paceScheduledTaskStart } from "./start-pacing";
 import {
@@ -128,6 +133,7 @@ import {
   claimClockFire,
   isManualScheduledTaskTrigger,
   scheduledOccurrencePayloadForRun,
+  scheduledRunLimitLineage,
   scheduledSessionExecutionPolicyMetadata,
   scheduledTaskRunExecutionPolicy,
   scheduledTaskRunProducerKey,
@@ -153,6 +159,17 @@ import {
   unattendedSettingFor,
 } from "./session-policy";
 import { seedScheduledGeneratedSessionRoute } from "./session-route";
+
+/** Refusals the owner is told about as they are recorded, while the automation stays on. */
+const OWNER_NOTICES: Partial<Record<Parameters<RefuseAdmission>[0], string>> = {
+  // One text for both causes, so it never tells what became of someone else's
+  // chat. When that chat is hidden from the owner, so is this automation, and
+  // only a new one helps.
+  scheduled_target_chat_unavailable:
+    "It can't run in its chat: the chat, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time. If you can't open this automation, create a new one.",
+  scheduled_slack_authority_unavailable:
+    "The Slack bot it uses isn't connected. Reconnect that bot, or choose another one for this automation.",
+};
 
 export function createScheduledTaskActivities(services: () => Promise<ControlActivityServices>) {
   const activities = {
@@ -223,6 +240,10 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             workspaceId: run.workspaceId,
             taskId: run.taskId,
             runId: run.id,
+            limitedCredential:
+              input.limitedCredential === true ||
+              (input.triggerType === "event" &&
+                (await eventProducerLimited(db, run.workspaceId, stableProducerKey))),
           });
           return { action: "handed_off", runId: run.id };
         }
@@ -295,6 +316,20 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           producerKey: stableProducerKey,
           reason,
           retryable,
+          onRecorded: async (tx, run) => {
+            const message = OWNER_NOTICES[reason];
+            if (!message || run.triggerType === "manual") return;
+            await notifyOwnerOfUnstartedRun(tx, run, {
+              reason,
+              message,
+              // Once until a person changes or resumes the automation.
+              alreadyTold: (review, reviewed) =>
+                review.state === "notified" &&
+                review.reason === reason &&
+                review.blockedSince !== null &&
+                review.blockedSince >= reviewed.updatedAt,
+            });
+          },
         });
         if (!receipt.admissionRefusal) {
           // A concurrent delivery accepted this producer first. Follow the
@@ -328,14 +363,24 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       // Resolve this before the catalog so an existing session's retired
       // custom Gateway model remains executable without becoming selectable
       // for a new scheduled session.
-      const targetSessionExecutionBase = acceptedTargetSessionId
-        ? await getScheduledTargetSessionExecution(
+      let targetSessionExecutionBase: Awaited<
+        ReturnType<typeof getScheduledTargetSessionExecution>
+      > | null = null;
+      if (acceptedTargetSessionId) {
+        try {
+          targetSessionExecutionBase = await getScheduledTargetSessionExecution(
             db,
             task.workspaceId,
             acceptedTargetSessionId,
             taskAuthoritySubjectId,
-          )
-        : null;
+          );
+        } catch (error) {
+          // Without an owner there is nobody to tell; that run fails as before.
+          if (!(error instanceof ScheduledTargetChatUnavailableError && taskAuthoritySubjectId))
+            throw error;
+          return await refuseAdmission("scheduled_target_chat_unavailable", false, error.message);
+        }
+      }
       // A schedule made as the workspace never runs with more than its
       // person held. Its chat's permissions can be widened after it was
       // saved, so each run checks them again.
@@ -387,6 +432,17 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         task.agentConfig.model || targetSessionExecutionBase
           ? null
           : await resolveScheduledTaskDefaultModel(db, settings, task);
+      // No model provider is ready, so no model can run. Refuse as a new chat
+      // does instead of starting a run that fails inside the provider client.
+      // The task names no model, so nothing about it needs a change: later
+      // occurrences run once a provider has its key or sign-in again.
+      if (resolvedDefault?.missingCredential) {
+        return await refuseAdmission(
+          "scheduled_model_unavailable",
+          true,
+          `model is not selectable: ${resolvedDefault.model}`,
+        );
+      }
       const model = task.agentConfig.model ?? resolvedDefault?.model ?? settings.openaiModel;
       const reasoningEffort =
         (task.agentConfig.reasoningEffort
@@ -665,9 +721,12 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         // (or its target session) names an available model: record that as a
         // visible terminal run instead of exhausting activity retries.
         if (!(error instanceof TurnExecutionPolicyModelUnavailableError)) throw error;
+        // The deployment default is used only when nothing else can run. When it
+        // is the removed model, the task named nothing wrong: later occurrences
+        // run once the deployment has a usable model.
         return await refuseAdmission(
           "scheduled_model_unavailable",
-          false,
+          resolvedDefault?.source === "deployment",
           `${error.message}: ${acceptedModel}`,
         );
       }
@@ -766,6 +825,14 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
               codexCompactionMode: generatedSessionDepthPolicy!.codexCompactionMode,
             }
           : null;
+        const taskLimited = await readScheduledTaskLimited(dispatchDb, {
+          accountId: task.accountId,
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+        });
+        const eventLimited =
+          input.triggerType === "event" &&
+          (await eventProducerLimited(dispatchDb, task.workspaceId, stableProducerKey));
         const acceptedExecution: ScheduledTaskRunAcceptedExecution = {
           version: 1,
           task,
@@ -812,7 +879,12 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           connectionAuthoritySubjectId: taskConnectionAuthoritySubjectId,
           ...(degradedAccounts.length > 0 ? { degradedAccounts } : {}),
           connectionAccountIntent: taskConnectionAccountIntent,
-          triggerInitiator: input.initiator ?? { kind: "service", subjectId: "scheduler" },
+          triggerInitiator: {
+            ...(input.initiator ?? { kind: "service", subjectId: "scheduler" }),
+            ...(input.limitedCredential || taskLimited || eventLimited
+              ? { limitedCredential: true }
+              : {}),
+          },
           agentRunUsageIdempotencyKey: input.agentRunUsageIdempotencyKey ?? null,
           incidentPreflightRequired,
           alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
@@ -1272,6 +1344,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                         ? { mutationPolicy: goalSpec.mutationPolicy }
                         : {}),
                       createdBy: "scheduled_task",
+                      limitedCredential: scheduledRunHasLimitedCredential(acceptedExecution),
                     }
                   : null,
                 deferInitialTurn: true,
@@ -1329,6 +1402,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                         ? { mutationPolicy: goalSpec.mutationPolicy }
                         : {}),
                       createdBy: "scheduled_task",
+                      limitedCredential: scheduledRunHasLimitedCredential(acceptedExecution),
                     }
                   : null,
                 deferInitialTurn: true,
@@ -1398,6 +1472,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 lineage: {
                   scheduledTaskId: task.id,
                   scheduledTaskRunId: run.id,
+                  ...scheduledRunLimitLineage(acceptedExecution),
                   ...(causalHumanSubjectId ? { causalHumanSubjectId } : {}),
                   ...(taskConnectionAuthoritySubjectId
                     ? { connectionAuthoritySubjectId: taskConnectionAuthoritySubjectId }
@@ -1569,6 +1644,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                   lineage: {
                     scheduledTaskId: task.id,
                     scheduledTaskRunId: run.id,
+                    ...scheduledRunLimitLineage(acceptedExecution),
                     ...(causalHumanSubjectId ? { causalHumanSubjectId } : {}),
                     ...(taskConnectionAuthoritySubjectId
                       ? { connectionAuthoritySubjectId: taskConnectionAuthoritySubjectId }

@@ -7,7 +7,11 @@
  */
 import type { SessionAvatar } from "@opengeni/sdk";
 import { useSyncExternalStore } from "react";
-import { sessionDisplayTitle, type SessionListRow } from "../../../session-list-model";
+import {
+  scheduledTaskIdOf,
+  sessionDisplayTitle,
+  type SessionListRow,
+} from "../../../session-list-model";
 
 export type ChatRecord = {
   id: string;
@@ -27,6 +31,8 @@ export type ChatRecord = {
   parentId: string | null;
   /** That chat's title when this record was last written, for when it isn't loaded. */
   parentTitle: string | null;
+  /** The automation this chat is a run of, or null. Kept across reloads. */
+  scheduledTaskId: string | null;
   /** Present when the app holds a full or list row, needed for pin and archive. */
   row: SessionListRow | null;
   /** When `row` was last read from the server (ms), so its status is known to be current. */
@@ -63,6 +69,7 @@ type StoredRecent = {
   agentId?: string | undefined;
   parentId?: string | undefined;
   parentTitle?: string | undefined;
+  scheduledTaskId?: string | undefined;
 };
 
 const AVATAR_KINDS = new Set(["emoji", "icon", "letters", "image"]);
@@ -99,6 +106,8 @@ function parseStored(raw: string | null, workspaceId?: string): StoredRecent[] {
       const parentId = typeof entry.parentId === "string" ? entry.parentId : undefined;
       const parentTitle =
         parentId && typeof entry.parentTitle === "string" ? entry.parentTitle : undefined;
+      const scheduledTaskId =
+        typeof entry.scheduledTaskId === "string" ? entry.scheduledTaskId : undefined;
       return [
         {
           id: entry.id,
@@ -109,6 +118,7 @@ function parseStored(raw: string | null, workspaceId?: string): StoredRecent[] {
           ...(agentId ? { agentId } : {}),
           ...(parentId ? { parentId } : {}),
           ...(parentTitle ? { parentTitle } : {}),
+          ...(scheduledTaskId ? { scheduledTaskId } : {}),
         },
       ];
     });
@@ -167,6 +177,7 @@ function directory(subjectId: string): DirectoryState {
             archived: false,
             parentId: item.parentId ?? null,
             parentTitle: item.parentTitle ?? null,
+            scheduledTaskId: item.scheduledTaskId ?? null,
             row: null,
             readAt: 0,
           },
@@ -203,6 +214,7 @@ function persistRecent(subjectId: string, state: DirectoryState): void {
         ...(record.agentId ? { agentId: record.agentId } : {}),
         ...(record.parentId ? { parentId: record.parentId } : {}),
         ...(record.parentId && parentTitle ? { parentTitle } : {}),
+        ...(record.scheduledTaskId ? { scheduledTaskId: record.scheduledTaskId } : {}),
       },
     ];
   });
@@ -230,6 +242,7 @@ export function chatRecordFromRow(
     archived: Boolean(row.archived),
     parentId,
     parentTitle: parentId ? parentTitle : null,
+    scheduledTaskId: scheduledTaskIdOf(row),
     row,
     readAt,
   };
@@ -304,6 +317,7 @@ export function rememberChats(subjectId: string, rows: readonly SessionListRow[]
         current.pinned === next.pinned &&
         current.archived === next.archived &&
         current.parentTitle === next.parentTitle &&
+        current.scheduledTaskId === next.scheduledTaskId &&
         chatStatusKey(current.row) === chatStatusKey(row))
     ) {
       continue;

@@ -93,6 +93,8 @@ export type StoredEventInput = {
    * none did (every event from another app). Migration 1105.
    */
   chainDepth?: number;
+  /** A credential limited to selected workspaces caused it. Migration 2313. */
+  limitedCredential?: boolean;
 };
 
 /** The parts of a stored trigger a matcher reads. */
@@ -152,6 +154,11 @@ export type RecordEventDeliveryInput = {
    * runs can start, so those runs never pay from plan credit.
    */
   billingOrigin?: BillingOrigin;
+  /**
+   * A credential limited to selected workspaces is behind this delivery, so
+   * the runs it starts keep that limit. Never marks the automation itself.
+   */
+  limitedCredential?: boolean;
 };
 
 export type RecordEventDeliveryResult = {
@@ -274,12 +281,13 @@ export async function recordEventDeliveryInTransaction(
     tx,
     sql`insert into event_deliveries (
         account_id, workspace_id, source_id, stream_key, status, reason, dedupe_key, body,
-        body_bytes, body_sha256, headers, replay_of_delivery_id
+        body_bytes, body_sha256, headers, replay_of_delivery_id, limited_credential
       ) values (
         ${input.accountId}, ${input.workspaceId}, ${input.sourceId}, ${input.streamKey ?? ""},
         ${input.status}, ${input.reason}, ${dedupeKey},
         ${input.body ? Buffer.from(input.body) : null}, ${input.bodyBytes}, ${input.bodySha256},
-        ${JSON.stringify(input.headers)}::jsonb, ${input.replayOfDeliveryId ?? null}
+        ${JSON.stringify(input.headers)}::jsonb, ${input.replayOfDeliveryId ?? null},
+        ${input.limitedCredential ? true : null}
       )
       on conflict (source_id, dedupe_key) where replay_of_delivery_id is null
       do update set duplicate_count = event_deliveries.duplicate_count + 1,
@@ -319,6 +327,7 @@ export async function recordEventDeliveryInTransaction(
         dataTruncated: event.dataTruncated,
         gapBefore: event.gapBefore,
         chainDepth: Math.max(0, Math.min(32_767, Math.floor(event.chainDepth ?? 0))),
+        limitedCredential: event.limitedCredential === true ? true : null,
         // The write time, not the transaction's: events of one delivery
         // then list in the order the source sent them.
         receivedAt: sql`clock_timestamp()`,
@@ -468,6 +477,7 @@ type DeliveryRowRaw = {
   duplicate_count: number;
   last_duplicate_at: Date | string | null;
   replay_of_delivery_id: string | null;
+  limited_credential: boolean | null;
 };
 
 function deliveryRowFromRaw(raw: DeliveryRowRaw): DeliveryRow {
@@ -489,6 +499,7 @@ function deliveryRowFromRaw(raw: DeliveryRowRaw): DeliveryRow {
     duplicateCount: raw.duplicate_count,
     lastDuplicateAt: raw.last_duplicate_at === null ? null : asDate(raw.last_duplicate_at),
     replayOfDeliveryId: raw.replay_of_delivery_id,
+    limitedCredential: raw.limited_credential,
   };
 }
 
@@ -785,6 +796,8 @@ export type EventDeliveryForReplay = {
   headers: Record<string, string>;
   /** The MCP subscription stream it arrived on; empty for other sources. */
   streamKey: string;
+  /** A limited credential was behind it. */
+  limitedCredential: boolean;
 };
 
 export async function getEventDeliveryForReplay(
@@ -812,6 +825,7 @@ export async function getEventDeliveryForReplay(
       body: row.body,
       headers: row.headers,
       streamKey: row.streamKey,
+      limitedCredential: row.limitedCredential === true,
     };
   });
 }

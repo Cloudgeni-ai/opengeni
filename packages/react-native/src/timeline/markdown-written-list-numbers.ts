@@ -65,6 +65,9 @@ export function markdownItWrittenListNumbers(md: Parser): void {
         continue;
       }
       removed.add(list.open).add(list.close);
+      // The text a next line can go on from: items written on lines right after
+      // each other are one paragraph with line breaks, as other lines of text are.
+      let before: { inline: Token; endLine: number } | null = null;
       list.items.forEach((item, index) => {
         removed.add(item.open).add(item.close);
         const { marker } = markers[index]!;
@@ -73,6 +76,8 @@ export function markdownItWrittenListNumbers(md: Parser): void {
         while (first < item.close && removed.has(first) && !inserted.has(first)) first += 1;
         // The number of a list inside this one, already put back on its own.
         const number = inserted.get(first)?.[1];
+        const previous = before;
+        before = null;
         if (number) {
           number.content = `${marker} ${number.content}`;
           return;
@@ -80,6 +85,20 @@ export function markdownItWrittenListNumbers(md: Parser): void {
         const inline = state.tokens[first + 1];
         if (state.tokens[first]?.type === "paragraph_open" && inline?.type === "inline") {
           inline.content = `${marker} ${inline.content}`;
+          const lines = inline.map;
+          if (!lines) return;
+          // Nothing else in this item, so the next line can follow its text.
+          const alone = first + 3 === item.close;
+          if (previous && previous.endLine === lines[0]) {
+            previous.inline.content += `\n${inline.content}`;
+            removed
+              .add(first)
+              .add(first + 1)
+              .add(first + 2);
+            if (alone) before = { inline: previous.inline, endLine: lines[1] };
+          } else if (alone) {
+            before = { inline, endLine: lines[1] };
+          }
           return;
         }
         inserted.set(item.open, markerParagraph(state, state.tokens[item.open]!, marker));

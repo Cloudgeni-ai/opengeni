@@ -380,6 +380,13 @@ fn compresses_running(profile: MemoryProfile, compress: bool, meminfo: &str, sha
             "zswap's pool is small for the sandboxes' memory: compression stops once it is full"
         );
     }
+    if compute_engine::cgroup::zswap_refused().is_none() {
+        tracing::warn!(
+            "zswap does not tell how much it refuses: on a busy host a sandbox whose memory \
+             compresses may be taken for one whose memory does not, and lose a program; mount \
+             debugfs at /sys/kernel/debug"
+        );
+    }
     true
 }
 
@@ -397,6 +404,13 @@ pub(super) fn limit_vm_memory(
     policy: &HostPolicy,
     args: &ServeArgs,
 ) -> anyhow::Result<Firecracker> {
+    if let Err(refused) = compute_engine::firecracker::ends_vms_first() {
+        tracing::warn!(
+            %refused,
+            "the kernel does not let the agent end a sandbox's VM ahead of other work: on a busy \
+             host its memory may come back seconds late; give the agent CAP_SYS_NICE"
+        );
+    }
     let meminfo = std::fs::read_to_string("/proc/meminfo").context("reading /proc/meminfo")?;
     let total = memory_share(&meminfo, args.memory_total_mib)?;
     let vm_oom_score_adj = args.vm_oom_score_adj;

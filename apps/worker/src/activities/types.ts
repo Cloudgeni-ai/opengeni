@@ -595,6 +595,7 @@ export type DispatchScheduledTaskRunInput = {
       agentRunUsageIdempotencyKey?: never;
       initiator?: never;
       credentialRestriction?: never;
+      limitedCredential?: never;
     }
   | {
       /** Events matched the automation's triggers; the run acts with its own authority. */
@@ -602,6 +603,7 @@ export type DispatchScheduledTaskRunInput = {
       agentRunUsageIdempotencyKey?: never;
       initiator?: never;
       credentialRestriction?: never;
+      limitedCredential?: never;
     }
   | {
       triggerType: Extract<
@@ -613,6 +615,8 @@ export type DispatchScheduledTaskRunInput = {
       initiator: TurnInitiator;
       /** Trusted API-side caller ceiling for this occurrence, not the schedule. */
       credentialRestriction?: "developer_setup";
+      /** The caller used a credential limited to selected workspaces; limits this run only. */
+      limitedCredential?: true;
     }
 );
 
@@ -634,6 +638,8 @@ export type DispatchScheduledTaskRunResult =
         | "monthly_agent_run_limit"
         | "session_usage_limit"
         | "owner_only_event"
+        | "scheduled_target_chat_unavailable"
+        | "scheduled_slack_authority_unavailable"
         | "malformed_manual_trigger"
         | "scheduled_task_paused"
         /** A clock fire merged into a catch-up run or into the same local time's fire. */

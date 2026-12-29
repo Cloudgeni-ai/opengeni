@@ -290,5 +290,13 @@ export async function deliverSandboxFiles({
     });
   }
   const unavailableSandboxFilesNote = sandboxFileDownloadFailureNote(fileMaterializationFailures);
-  return { fileDownloadsMaterializedForRun, deliveredFileDirectories, unavailableSandboxFilesNote };
+  const unavailableSandboxFileIds: ReadonlySet<string> = new Set(
+    fileMaterializationFailures.map((failure) => failure.fileId),
+  );
+  return {
+    fileDownloadsMaterializedForRun,
+    deliveredFileDirectories,
+    unavailableSandboxFilesNote,
+    unavailableSandboxFileIds,
+  };
 }

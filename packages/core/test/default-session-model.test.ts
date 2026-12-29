@@ -4,6 +4,7 @@ import {
   applyModelCatalogDocument,
   configuredModels,
   DEFAULT_OPENROUTER_MODEL_ID,
+  OPENGENI_OPENROUTER_MODELS,
   withCodexCatalogProvider,
   type Settings,
 } from "@opengeni/config";
@@ -134,6 +135,7 @@ test("an already-read catalog balance needs no second ledger read, including an 
 function hostedSettings(overrides: Partial<Settings> = {}): Settings {
   return testSettings({
     openrouterApiKey: "openrouter-test-key",
+    resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
     openaiModel: DEFAULT_OPENROUTER_MODEL_ID,
     openaiAllowedModels: "gpt-6-astra,gpt-6-sol,gpt-6-luna",
     billingMode: "stripe",

@@ -704,7 +704,7 @@ describe("turnInput attachment projection", () => {
         return { input: [], persistedHistoryCount: 1 };
       },
     } as unknown as OpenGeniRuntime;
-    const turnWith = (payloadFileIds: string[]) =>
+    const turnWith = (payloadFileIds: string[], unavailable: string[] = []) =>
       turnInput(
         {} as Database,
         runtime,
@@ -725,6 +725,12 @@ describe("turnInput attachment projection", () => {
           toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
           turnId: "00000000-0000-4000-8000-000000000065",
           fileAuthority: { accountId: ACCOUNT_ID, subjectId: SUBJECT_ID },
+          ...(unavailable.length > 0
+            ? {
+                unavailableSandboxFilesNote: "not copied",
+                unavailableSandboxFileIds: new Set(unavailable),
+              }
+            : {}),
           providerApi: "responses",
           mountedFileResources: [
             { kind: "file", fileId: attached.id },
@@ -759,6 +765,17 @@ describe("turnInput attachment projection", () => {
       // Files supplied only as session or API resources still reach the model.
       await turnWith([]);
       expect(preparedInput?.internalContext).toBe(expectedNotice);
+
+      // A file that did not reach the sandbox is only in the notice that says
+      // so, whether the message named it or the turn mounted it.
+      await turnWith([attached.id], [attached.id]);
+      expect(preparedInput?.internalContext).toBe(
+        "not copied\n\nAttached files are available in the sandbox:\n" +
+          `- spec.pdf (application/pdf, 9 bytes): .opengeni/files/${supplied.id}/spec.pdf` +
+          `\n${ATTACHED_FILES_GUIDANCE}`,
+      );
+      await turnWith([attached.id], [attached.id, supplied.id]);
+      expect(preparedInput?.internalContext).toBe("not copied");
     } finally {
       getFilesForSubject.mockRestore();
       listUpdates.mockRestore();

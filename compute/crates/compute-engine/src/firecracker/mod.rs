@@ -47,7 +47,7 @@ pub use self::jail::BINARY_NAME;
 use self::jail::{Jail, Launch, PID_FILE, jailer_args, remove_if_present, tidy};
 use self::oom::OomScore;
 pub use self::oom::VM_OOM_SCORE_ADJ;
-pub use self::process::Exit;
+pub use self::process::{Exit, ends_vms_first};
 use self::process::{Process, in_cgroup, parse_pid};
 use self::run_state::{RunState, set_run_state};
 use self::runtime::{Binary, chosen, readable, record_runtime, recorded_runtime};
@@ -437,19 +437,23 @@ impl Firecracker {
         })
     }
 
-    /// Kills the VMM, waits for it to exit, ends whatever else is left in
-    /// its cgroup, such as holders, and releases the group and the jailer's
-    /// per-launch files. Fails without waiting if the process cannot be
-    /// signalled, and after it exited if releasing fails.
+    /// Kills the VMM, has its memory taken back at once, waits for it to
+    /// exit, ends whatever else is left in its cgroup, such as holders, and
+    /// releases the group and the jailer's per-launch files. Fails without
+    /// waiting if the process cannot be signalled, and after it exited if
+    /// releasing fails.
     async fn kill(&self, vm: &FirecrackerVm) -> Result<(), EngineError> {
         const OP: &str = "stop";
+        // First of all: the host may be out of memory but for what this one
+        // holds, and a request on its way may take it seconds to answer. A
+        // pidfd only ever signals its own process, even if it is gone.
+        vm.process
+            .kill_and_release()
+            .await
+            .map_err(|error| EngineError::caused_by(ErrorKind::Fatal, OP, error))?;
         // No balloon request reaches whatever runs behind its API socket
         // next.
         vm.balloon.end().await;
-        // A pidfd only ever signals its own process, even if it is gone.
-        vm.process
-            .kill()
-            .map_err(|error| EngineError::caused_by(ErrorKind::Fatal, OP, error))?;
         vm.process.exited().await;
         // A pager may still run in the group; it goes with the VM.
         let (cgroup, jail) = (vm.cgroup.clone(), vm.jail.clone());

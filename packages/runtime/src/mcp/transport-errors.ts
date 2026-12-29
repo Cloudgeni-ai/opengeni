@@ -43,6 +43,10 @@ const firstPartyMcpSetupFailures = new WeakSet<object>();
 // Attribution only (see MCP_SERVER_ORIGINS); never a retry or authorization input.
 const customerMcpServerFailures = new WeakSet<object>();
 
+// Those a 401 or 403 answer caused, where the SDK dropped the status because
+// the server's URL holds a credential. Their text still names that server.
+const redactedCustomerMcpAccessRefusals = new WeakSet<object>();
+
 // Thrown setup failures that also carry a failure of one of our own servers.
 // Wins over customerMcpServerFailures, so a joint failure stays ours.
 const platformMcpServerFailures = new WeakSet<object>();
@@ -321,6 +325,44 @@ export function inspectMcpTransportError(
     httpStatuses,
     statuses,
   };
+}
+
+/**
+ * Whether a server the customer attached answered its setup with HTTP 401 or
+ * 403 and nothing else. For wording a failed turn only: never a retry or
+ * authorization input.
+ */
+export function isCustomerMcpAccessRefusal(error: unknown): boolean {
+  if (!isCustomerMcpServerFailure(error)) return false;
+  // The client SDK carries a refused request's HTTP status as a numeric `code`.
+  const { complete, statuses } = inspectMcpTransportError(error);
+  return (
+    complete &&
+    statuses.every((status) => status === 401 || status === 403) &&
+    (statuses.length > 0 || isRedactedCustomerMcpAccessRefusal(error))
+  );
+}
+
+export function markRedactedCustomerMcpAccessRefusal(...errors: object[]): void {
+  for (const error of errors) redactedCustomerMcpAccessRefusals.add(error);
+}
+
+/**
+ * Whether that refusal came from a server whose URL holds a credential, so the
+ * error's own text (its host and path) must not be shown or stored.
+ */
+export function isRedactedCustomerMcpAccessRefusal(error: unknown): boolean {
+  let current = error;
+  try {
+    for (let depth = 0; depth <= MCP_TRANSPORT_ERROR_MAX_DEPTH; depth += 1) {
+      if (!current || typeof current !== "object") return false;
+      if (redactedCustomerMcpAccessRefusals.has(current)) return true;
+      current = (current as { cause?: unknown }).cause;
+    }
+  } catch {
+    // A hostile getter names no refusal.
+  }
+  return false;
 }
 
 /**

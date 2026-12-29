@@ -105,6 +105,8 @@ export {
   type DecisionModelSettings,
   type DecisionModelConfiguration,
   publicDecisionModelSettings,
+  voiceSpokenStopDecisionModelSettings,
+  voiceSpokenStopEnabled,
   decisionModelConfiguration,
   decisionModelTarget,
   decisionModelRoute,
@@ -130,6 +132,7 @@ export {
   configuredOpperWorkspaceProductModelIds,
   configuredOpperOrganizationProductModelIds,
   gatewayRequestPolicyForUpstreamModel,
+  isRemovedOpenRouterModelId,
 } from "./gateway-catalogs";
 export {
   serviceTierForLatencyMode,

@@ -37,6 +37,8 @@ const RETRY_OBJECT_FIELDS = 32;
 const MAX_PREVIEW_DEPTH = 12;
 const MAX_PREVIEW_NODES = 512;
 const MAX_MEASUREMENT_NODES = 2_048;
+/** Above anything this module emits: up to MAX_PREVIEW_NODES entries, each a few nodes when media. */
+const MAX_BOUNDED_PREVIEW_NODES = 8_192;
 const MAX_MEASUREMENT_DEPTH = 64;
 const MAX_DETAIL_RECORDS = 24;
 const APPROX_BYTES_PER_TOKEN = 4;
@@ -77,6 +79,10 @@ export type SessionEventPayloadTruncation = {
     | "database_guard";
   originalBytes: number | null;
   deliveredBytes: number;
+  /**
+   * `null` when the original size is unknown, or when stating the omitted size
+   * would itself change `deliveredBytes` so that no exact pair exists.
+   */
   omittedBytes: number | null;
   estimatedOriginalTokens: number | null;
   estimatedDeliveredTokens: number;
@@ -112,6 +118,13 @@ export type BoundSessionEventPayloadOptions = {
    * this slot; invalid values fail closed to not_retained.
    */
   fullEvidence?: unknown;
+  /**
+   * For a receiver of payloads the sender already bounded: return a payload
+   * whose truncation metadata states its exact size, and which fits maxBytes,
+   * unchanged instead of cutting its preview a second time. Anything unmarked,
+   * mis-stated, oversized or not exactly measurable is still bounded.
+   */
+  keepAlreadyBounded?: boolean;
 };
 
 export type SessionEventJsonMeasurement =
@@ -225,8 +238,18 @@ export function boundSessionEventPayload<T>(
     customStringBytes === null ? Math.min(maxBytes, TARGET_PAYLOAD_BYTES) : maxBytes;
   const fullEvidence =
     validateRetainedOutputEvidence(options.fullEvidence) ?? retainedOutputUnavailable();
-  const originalMeasurement = measureJsonBytes(payload);
+  const statedBytes =
+    options.keepAlreadyBounded === true
+      ? sessionEventPayloadTruncation(payload)?.deliveredBytes
+      : undefined;
+  const originalMeasurement = measureJsonBytes(
+    payload,
+    statedBytes === undefined ? MAX_MEASUREMENT_NODES : MAX_BOUNDED_PREVIEW_NODES,
+  );
   const originalBytes = originalMeasurement.bytes;
+  if (originalBytes !== null && originalBytes <= maxBytes && statedBytes === originalBytes) {
+    return payload;
+  }
 
   let state = previewState(stringBytes, DEFAULT_ARRAY_ENTRIES, DEFAULT_OBJECT_FIELDS);
   let preview = previewValue(payload, state, "$", 0);
@@ -240,7 +263,8 @@ export function boundSessionEventPayload<T>(
     boundaryMetadata(surface, reason, originalBytes, state, fullEvidence),
   );
 
-  if (sessionEventJsonBytes(bounded) > targetBytes) {
+  let boundedBytes = sessionEventJsonBytes(bounded);
+  if (boundedBytes > targetBytes) {
     state = previewState(retryStringBytes, RETRY_ARRAY_ENTRIES, RETRY_OBJECT_FIELDS);
     preview = previewValue(payload, state, "$", 0);
     reason = payloadTruncationReason(originalMeasurement, state);
@@ -248,9 +272,10 @@ export function boundSessionEventPayload<T>(
       preview,
       boundaryMetadata(surface, reason, originalBytes, state, fullEvidence),
     );
+    boundedBytes = sessionEventJsonBytes(bounded);
   }
 
-  if (sessionEventJsonBytes(bounded) > maxBytes) {
+  if (boundedBytes > maxBytes) {
     const identity = identityPreview(payload);
     state.changed = true;
     recordDetail(state, {
@@ -265,9 +290,10 @@ export function boundSessionEventPayload<T>(
       },
       boundaryMetadata(surface, reason, originalBytes, state, fullEvidence),
     );
+    boundedBytes = sessionEventJsonBytes(bounded);
   }
 
-  settleDeliveredSizes(bounded, maxBytes);
+  settleDeliveredSizes(bounded, boundedBytes, maxBytes);
   return bounded as T;
 }
 
@@ -547,12 +573,16 @@ function boundaryMetadata(
   };
 }
 
-function settleDeliveredSizes(payload: Record<string, unknown>, maxBytes: number): void {
+function settleDeliveredSizes(
+  payload: Record<string, unknown>,
+  payloadBytes: number,
+  maxBytes: number,
+): void {
   const truncation = payload.truncation as SessionEventPayloadTruncation;
-  convergeDeliveredSizes(payload, truncation);
+  convergeDeliveredSizes(truncation, payloadBytes);
   // This should only be reachable when a caller supplies an unusually tiny
   // custom maxBytes. Preserve explicit metadata over an accidental overshoot.
-  if (sessionEventJsonBytes(payload) > maxBytes) {
+  if (truncation.deliveredBytes > maxBytes) {
     payload.preview = "[event payload omitted at audit byte boundary]";
     for (const key of Object.keys(payload)) {
       if (key !== "preview" && key !== "truncation" && IDENTITY_FIELDS.has(key) === false) {
@@ -560,33 +590,73 @@ function settleDeliveredSizes(payload: Record<string, unknown>, maxBytes: number
       }
     }
     truncation.details = truncation.details.slice(0, 4);
-    convergeDeliveredSizes(payload, truncation);
+    convergeDeliveredSizes(truncation, sessionEventJsonBytes(payload));
   }
 }
 
+type DeliveredSizes = Pick<
+  SessionEventPayloadTruncation,
+  "deliveredBytes" | "omittedBytes" | "estimatedDeliveredTokens"
+>;
+
+/**
+ * Write the payload's own final size into its metadata. The sizes are part of
+ * the JSON they describe, so their digits change the total: this looks for a
+ * `deliveredBytes` that still holds once it is written. `payloadBytes` is the
+ * JSON size with the sizes the metadata holds now; everything else in the
+ * payload is constant, so no further serialization is needed. Always settles.
+ */
 function convergeDeliveredSizes(
-  payload: Record<string, unknown>,
   truncation: SessionEventPayloadTruncation,
+  payloadBytes: number,
 ): void {
+  const { originalBytes } = truncation;
+  const constantBytes = payloadBytes - deliveredSizeDigits(truncation);
+  const sizesFor = (deliveredBytes: number): DeliveredSizes => ({
+    deliveredBytes,
+    omittedBytes: originalBytes === null ? null : Math.max(0, originalBytes - deliveredBytes),
+    estimatedDeliveredTokens: approximateSessionEventTokens(deliveredBytes),
+  });
+  const isExact = (sizes: DeliveredSizes): boolean =>
+    constantBytes + deliveredSizeDigits(sizes) === sizes.deliveredBytes;
+
+  // More than one size can be exact. Re-measuring from the current sizes picks
+  // the one it always has, which keeps projections of stored events (some are
+  // model input) byte-identical.
+  let sizes: DeliveredSizes = truncation;
   for (let attempt = 0; attempt < 16; attempt += 1) {
-    const deliveredBytes = sessionEventJsonBytes(payload);
-    const omittedBytes =
-      truncation.originalBytes === null
-        ? null
-        : Math.max(0, truncation.originalBytes - deliveredBytes);
-    const estimatedDeliveredTokens = approximateSessionEventTokens(deliveredBytes);
-    if (
-      truncation.deliveredBytes === deliveredBytes &&
-      truncation.omittedBytes === omittedBytes &&
-      truncation.estimatedDeliveredTokens === estimatedDeliveredTokens
-    ) {
+    const next = sizesFor(constantBytes + deliveredSizeDigits(sizes));
+    if (isExact(next)) {
+      Object.assign(truncation, next);
       return;
     }
-    truncation.deliveredBytes = deliveredBytes;
-    truncation.omittedBytes = omittedBytes;
-    truncation.estimatedDeliveredTokens = estimatedDeliveredTokens;
+    sizes = next;
   }
-  throw new RangeError("Session event byte accounting did not converge");
+
+  // Re-measuring alternates forever between two sizes when `omittedBytes`
+  // gains a digit as `deliveredBytes` loses one. Leave it unstated then: the
+  // remaining digits grow by at most one per extra byte, so one size always fits.
+  const first = constantBytes + MIN_DELIVERED_SIZE_DIGITS;
+  const last = constantBytes + MAX_DELIVERED_SIZE_DIGITS;
+  for (let deliveredBytes = first; deliveredBytes <= last; deliveredBytes += 1) {
+    const candidate = { ...sizesFor(deliveredBytes), omittedBytes: null };
+    if (isExact(candidate)) {
+      Object.assign(truncation, candidate);
+      return;
+    }
+  }
+}
+
+/** One digit each, and three safe integers. */
+const MIN_DELIVERED_SIZE_DIGITS = 3;
+const MAX_DELIVERED_SIZE_DIGITS = 48;
+
+function deliveredSizeDigits(sizes: DeliveredSizes): number {
+  return (
+    String(sizes.deliveredBytes).length +
+    String(sizes.omittedBytes).length +
+    String(sizes.estimatedDeliveredTokens).length
+  );
 }
 
 function recordDetail(
@@ -751,9 +821,9 @@ function utf8Bytes(value: string): number {
  */
 type JsonMeasurement = SessionEventJsonMeasurement;
 
-function measureJsonBytes(value: unknown): JsonMeasurement {
+function measureJsonBytes(value: unknown, maxNodes = MAX_MEASUREMENT_NODES): JsonMeasurement {
   const state: JsonMeasurementState = {
-    remainingNodes: MAX_MEASUREMENT_NODES,
+    remainingNodes: maxNodes,
     seen: new WeakSet<object>(),
     failureReason: null,
   };

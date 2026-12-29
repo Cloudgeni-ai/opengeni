@@ -212,6 +212,8 @@ export type NativeCallRealtime = {
   start(): Promise<void>;
   stop(): Promise<void>;
   setInputMuted(muted: boolean): void;
+  /** Hear a voice that was asked to be quiet (`snapshot.voiceQuiet`) again. */
+  hearVoiceAgain?(): void;
   /** Live video on the call (models that take it), with the shared track for a preview. */
   video?:
     | {
@@ -286,6 +288,13 @@ export type NativeRealtimeCall = {
    * up no sound, or a reply arrived but did not play. Null while audio flows.
    */
   notice?: string | null | undefined;
+  /**
+   * The person asked the voice to be quiet, so it is muted. Show that, with a
+   * button that calls `hearVoiceAgain`, as `OpenGeniNativeCallView` does.
+   * Happens only when `useNativeSessionRealtime` got `canShowVoiceQuiet`.
+   */
+  voiceQuiet?: boolean | undefined;
+  hearVoiceAgain?(): void;
   /**
    * The call is recorded for the chat's agent: `recording` while it keeps
    * up (and while the recording is starting, since the caller's voice is
@@ -563,6 +572,8 @@ export function useNativeRealtimeCall(options: {
     [call],
   );
 
+  const hearVoiceAgain = useCallback(() => realtimeRef.current.hearVoiceAgain?.(), []);
+
   const openCamera = options.camera;
   const [facing, setFacing] = useState<NativeCameraFacing>("back");
   const [cameraDenied, setCameraDenied] = useState(false);
@@ -643,6 +654,9 @@ export function useNativeRealtimeCall(options: {
     microphoneFailure,
     connectedAt,
     notice,
+    // While the connection is lost, "Reconnecting" matters more.
+    voiceQuiet: phase === "active" && realtime.snapshot.voiceQuiet === true,
+    hearVoiceAgain,
     recording,
     systemCall,
     canStart: !callId && realtime.canStart,

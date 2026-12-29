@@ -18,6 +18,8 @@ export const SESSION_EVENT_ENVELOPE_MAX_BYTES = 80 * 1024;
 export type BoundSessionEventOptions = {
   surface?: SessionEventBoundarySurface;
   maxBytes?: number;
+  /** See `BoundSessionEventPayloadOptions.keepAlreadyBounded`. */
+  keepAlreadyBounded?: boolean;
 };
 
 /**
@@ -164,7 +166,10 @@ export function boundSessionEvent(
     : "[event payload accessor omitted at bounded projection boundary]";
   const payload =
     envelopeFields.length === 0
-      ? boundSessionEventPayload(rawPayload, { surface })
+      ? boundSessionEventPayload(rawPayload, {
+          surface,
+          keepAlreadyBounded: options.keepAlreadyBounded === true,
+        })
       : boundSessionEventPayload(
           {
             preview: "[legacy event envelope normalized at bounded projection boundary]",

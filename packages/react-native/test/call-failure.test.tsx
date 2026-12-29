@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { act, createElement, useState, type ReactNode } from "react";
+import { act, createElement, useEffect, useState, type ReactNode } from "react";
 import type { OpenGeniClient } from "@opengeni/sdk";
 import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
 import type { NativeCallAdapter } from "../src/realtime/native-call";
@@ -13,6 +13,7 @@ import { registerDom, renderComponent } from "../../react/test/render-hook";
 registerDom();
 
 const openedSettings: string[] = [];
+const announced: string[] = [];
 const host = (props: { children?: ReactNode; testID?: string }) =>
   createElement("div", { "data-testid": props.testID }, props.children);
 mock.module("react-native", () => ({
@@ -32,6 +33,7 @@ mock.module("react-native", () => ({
   Modal: (props: { visible: boolean; children?: ReactNode }) =>
     props.visible ? host(props) : null,
   Alert: { alert() {} },
+  AccessibilityInfo: { announceForAccessibility: (said: string) => void announced.push(said) },
   Linking: { openSettings: async () => void openedSettings.push("settings") },
   StyleSheet: { create: (value: unknown) => value, absoluteFill: {} },
   Platform: { OS: "ios" },
@@ -64,10 +66,14 @@ mock.module("@opengeni/react/session", () => ({
   useSession: () => ({ session: { title: "Test session", status: "idle" } }),
   useTurnQueue: () => ({ effectiveControl: { state: "active", settlement: null } }),
 }));
-type Voice = Pick<SessionRealtimeControllerSnapshot, "status" | "error" | "microphone">;
+type Voice = Pick<SessionRealtimeControllerSnapshot, "status" | "error" | "microphone"> & {
+  voiceQuiet?: boolean;
+};
 let setVoice: (voice: Voice) => void = () => {};
+let realtimeOptions: { canShowVoiceQuiet?: boolean } = {};
 mock.module("../src/realtime/use-native-session-realtime", () => ({
-  useNativeSessionRealtime: () => {
+  useNativeSessionRealtime: (options: { canShowVoiceQuiet?: boolean }) => {
+    realtimeOptions = options;
     // Voice starts connecting and stays there until a test fails it.
     const [voice, set] = useState<Voice>({ status: "idle", error: null, microphone: "inactive" });
     setVoice = set;
@@ -79,6 +85,7 @@ mock.module("../src/realtime/use-native-session-realtime", () => ({
       start: async () => set({ status: "starting", error: null, microphone: "acquiring" }),
       stop: async () => set({ status: "idle", error: null, microphone: "inactive" }),
       setInputMuted() {},
+      hearVoiceAgain: () => set((current) => ({ ...current, voiceQuiet: false })),
       snapshot: { ...voice, inputMuted: false, diagnostic: null },
     };
   },
@@ -109,10 +116,14 @@ const press = async (label: string) => {
 const labels = () =>
   [...document.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
 
-async function startCall() {
-  let calls!: ReturnType<typeof useNativeAgentCall>;
+let calls!: ReturnType<typeof useNativeAgentCall>;
+async function startCall({ hidesPill = true } = {}) {
   function Child() {
     calls = useNativeAgentCall();
+    // As a chat does: its own call button returns to the call, not the pill.
+    const { hidePillFor } = calls;
+    const onCall = hidesPill && calls.sessionId === "s";
+    useEffect(() => (onCall ? hidePillFor("s") : undefined), [hidePillFor, onCall]);
     return null;
   }
   const rendered = await renderComponent(
@@ -175,7 +186,9 @@ describe("a call whose microphone fails", () => {
   test("a failure while minimized shows on the pill", async () => {
     const rendered = await startCall();
     await press("Back to chat");
-    expect(text()).toContain("Connecting…");
+    // In the call's own chat the call button says it is on, and the pill hides.
+    expect(calls.sessionId).toBe("s");
+    expect(text()).toBe("");
     await act(async () =>
       setVoice({
         status: "error",
@@ -183,8 +196,59 @@ describe("a call whose microphone fails", () => {
         microphone: "track_ended",
       }),
     );
+    // The chat is no longer on a call, so its button is the ordinary one.
+    expect(calls.sessionId).toBeNull();
     expect(text()).toContain("Call failed · Test session");
-    expect(text()).not.toContain("Connecting…");
+    // Pressing the button shows why, and Close ends it.
+    await act(async () => calls.callSession("s"));
+    expect(document.querySelector('[data-testid="opengeni-call"]')).not.toBeNull();
+    expect(text()).toContain("Call failed");
+    await press("Close");
+    expect(text()).toBe("");
+    // The next press starts a new call.
+    await act(async () => calls.callSession("s"));
+    expect(text()).toContain("Connecting…");
+    expect(calls.sessionId).toBe("s");
     await rendered.unmount();
   });
+});
+
+describe("a voice muted because the person asked it to be quiet", () => {
+  const live = { status: "active", error: null, microphone: "active" } as const;
+  const line = "Voice muted, as you asked";
+
+  test("is explained on the call screen, with a button that turns it on", async () => {
+    const rendered = await startCall();
+    expect(realtimeOptions.canShowVoiceQuiet).toBe(true);
+    await act(async () => setVoice(live));
+    expect(text()).not.toContain(line);
+    announced.length = 0;
+    await act(async () => setVoice({ ...live, voiceQuiet: true }));
+    expect(text()).toContain(line);
+    expect(announced).toEqual([line]);
+    await press("Turn on");
+    expect(text()).not.toContain(line);
+    // A lost connection hears nothing they say, which matters more.
+    await act(async () => setVoice({ ...live, status: "recovering", voiceQuiet: true }));
+    expect(text()).toContain("Reconnecting");
+    expect(text()).not.toContain(line);
+    await rendered.unmount();
+  });
+
+  for (const hidesPill of [true, false])
+    test(`is explained beside a chat that ${hidesPill ? "hides" : "shows"} the pill`, async () => {
+      const rendered = await startCall({ hidesPill });
+      await act(async () => setVoice(live));
+      await press("Back to chat");
+      const pill = text();
+      if (hidesPill) expect(pill).toBe("");
+      else expect(pill).toContain("Test session");
+      announced.length = 0;
+      await act(async () => setVoice({ ...live, voiceQuiet: true }));
+      expect(text()).toContain(line);
+      expect(announced).toEqual([line]);
+      await press("Turn on");
+      expect(text()).toBe(pill);
+      await rendered.unmount();
+    });
 });

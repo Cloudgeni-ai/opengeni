@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 crc32c = "0.6"
+libc = "0.2"
 rustix = { version = "1", features = ["event", "fs", "param", "process", "std"] }
 serde_json = "1"
 thiserror = "2"

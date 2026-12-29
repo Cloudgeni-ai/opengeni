@@ -5527,7 +5527,7 @@ describe("adopting a verified copy of a preserved working directory", () => {
         expect(launched).toHaveLength(1);
         expect(await readAdoptionRecord(paths, operationId)).toMatchObject({ phase: "adopted" });
         const profile = await stat(join(live, "profile"));
-        expect({ device: profile.dev, inode: profile.ino }).toEqual(staging.profile);
+        expect(staging.profile).toEqual({ device: profile.dev, inode: profile.ino });
         expect(launched[0]!.profileDirectory).toBe(join(live, "profile"));
         expect(launched[0]!.restoredProfile).toBe(false);
         expect(
@@ -5593,7 +5593,7 @@ describe("adopting a verified copy of a preserved working directory", () => {
           // The original stays live; the staged copy is kept, never made live.
           expect((await stat(live)).ino).toBe(restored.ino);
           const staged = await stat(join(rootDirectory, "sessions", record.stagingName));
-          expect({ device: staged.dev, inode: staged.ino }).toEqual(record.staging!.session);
+          expect(record.staging!.session).toEqual({ device: staged.dev, inode: staged.ino });
         } finally {
           await supervisor.close();
         }

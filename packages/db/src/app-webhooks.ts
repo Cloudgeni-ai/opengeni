@@ -1,5 +1,11 @@
 import { sql } from "drizzle-orm";
-import { rawRows, withRlsContext, withWorkspaceRls, type Database } from "./database";
+import {
+  rawRows,
+  withRlsContext,
+  withWorkspaceRls,
+  WorkspaceNotFoundError,
+  type Database,
+} from "./database";
 import { storedText } from "./stored-text";
 
 /**
@@ -32,6 +38,11 @@ export type AppWebhookRow = {
   lastDeliveryAt: string | null;
   lastStatus: "succeeded" | "failed" | "rejected" | null;
   lastError: string | null;
+  /**
+   * A credential limited to selected workspaces set it up or changed it, so
+   * the records it writes carry that limit. A later edit doesn't lift it.
+   */
+  limitedCredential: boolean;
 };
 
 type Record_ = {
@@ -53,6 +64,7 @@ type Record_ = {
   last_delivery_at: Date | string | null;
   last_status: AppWebhookRow["lastStatus"];
   last_error: string | null;
+  limited_credential: boolean | null;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -84,6 +96,7 @@ function toRow(record: Record_): AppWebhookRow {
     lastDeliveryAt: record.last_delivery_at === null ? null : iso(record.last_delivery_at),
     lastStatus: record.last_status,
     lastError: record.last_error,
+    limitedCredential: record.limited_credential === true,
   };
 }
 
@@ -107,6 +120,7 @@ export async function createAppWebhook(
     secretHash: string;
     secretEncrypted: string;
     createdBySubjectId: string;
+    limitedCredential?: boolean;
   },
 ): Promise<AppWebhookRow | "limit"> {
   return await withRlsContext(db, scope, async (tx) => {
@@ -119,11 +133,13 @@ export async function createAppWebhook(
     const [row] = await rawRows<Record_>(
       tx,
       sql`insert into app_webhooks (account_id, workspace_id, site_id, name, collection,
-          records_path, key_path, fields, status, secret_hash, secret_encrypted, created_by_subject_id)
+          records_path, key_path, fields, status, secret_hash, secret_encrypted, created_by_subject_id,
+          limited_credential)
         values (${scope.accountId}, ${scope.workspaceId}, ${input.siteId}, ${input.name},
           ${input.collection}, ${input.recordsPath}, ${input.key},
           ${input.fields === null ? null : JSON.stringify(input.fields)}::jsonb, ${input.status},
-          ${input.secretHash}, ${input.secretEncrypted}, ${input.createdBySubjectId})
+          ${input.secretHash}, ${input.secretEncrypted}, ${input.createdBySubjectId},
+          ${input.limitedCredential === true ? true : null}::boolean)
         returning *`,
     );
     return toRow(row!);
@@ -155,13 +171,20 @@ export async function getAppWebhook(
   webhookId: string,
 ): Promise<AppWebhookRow | null> {
   if (!UUID.test(workspaceId) || !UUID.test(webhookId)) return null;
-  return await withWorkspaceRls(db, workspaceId, async (tx) => {
-    const [row] = await rawRows<Record_>(
-      tx,
-      sql`select * from app_webhooks where workspace_id = ${workspaceId} and id = ${webhookId}`,
-    );
-    return row ? toRow(row) : null;
-  });
+  try {
+    return await withWorkspaceRls(db, workspaceId, async (tx) => {
+      const [row] = await rawRows<Record_>(
+        tx,
+        sql`select * from app_webhooks where workspace_id = ${workspaceId} and id = ${webhookId}`,
+      );
+      return row ? toRow(row) : null;
+    });
+  } catch (error) {
+    // A sender can keep an address longer than its workspace exists: the
+    // webhook is absent. Every other failure stays a failure.
+    if (error instanceof WorkspaceNotFoundError && error.workspaceId === workspaceId) return null;
+    throw error;
+  }
 }
 
 export async function updateAppWebhook(
@@ -173,6 +196,8 @@ export async function updateAppWebhook(
     secretEncrypted?: string;
     /** The person saving it takes the webhook over. */
     createdBySubjectId?: string;
+    /** Whether this change limits the webhook; false leaves an earlier limit in place. */
+    limitedCredential?: boolean;
   },
 ): Promise<AppWebhookRow | null> {
   return await withRlsContext(db, scope, async (tx) => {
@@ -185,6 +210,7 @@ export async function updateAppWebhook(
           secret_hash = coalesce(${input.secretHash ?? null}, secret_hash),
           secret_encrypted = coalesce(${input.secretEncrypted ?? null}, secret_encrypted),
           created_by_subject_id = coalesce(${input.createdBySubjectId ?? null}, created_by_subject_id),
+          limited_credential = coalesce(${input.limitedCredential === true ? true : null}::boolean, limited_credential),
           updated_at = now()
         where workspace_id = ${scope.workspaceId} and id = ${webhookId}
         returning *`,

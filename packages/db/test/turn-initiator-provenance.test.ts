@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { resolveTurnExecutionPolicyV1 } from "@opengeni/config";
 import {
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
   metadataWithTurnExecutionPolicyV1,
   ServiceTurnInitiatorContext,
 } from "@opengeni/contracts";
@@ -8,12 +9,74 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   clipAgentProvenanceHops,
   contextForCausalTurn,
+  contextForResubmission,
   contextWithFrozenCredentialRestrictions,
   frozenCredentialRestriction,
   frozenInitiatorForCommandActor,
   frozenScheduledOccurrenceInitiator,
+  goalMetadataForCaller,
+  scheduledRunHasLimitedCredential,
+  sentWithLimitedCredentialContext,
   UNATTRIBUTED_LEGACY_INITIATOR,
 } from "../src/turn-initiator";
+
+describe("the limit of a credential for selected workspaces", () => {
+  const limited = { [LIMITED_CREDENTIAL_CONTEXT_KEY]: true };
+
+  test("a host application cannot set or clear it", () => {
+    expect(ServiceTurnInitiatorContext.safeParse(limited).success).toBe(false);
+    expect(
+      ServiceTurnInitiatorContext.safeParse({ [LIMITED_CREDENTIAL_CONTEXT_KEY]: false }).success,
+    ).toBe(false);
+  });
+
+  test("work that follows keeps it, even when its history is shortened", () => {
+    const follow = (context: Record<string, unknown>) =>
+      contextForCausalTurn(
+        {},
+        {
+          initiator: { kind: "subject", subjectId: "user:maja" },
+          context: { ...context, via: Array.from({ length: 40 }, () => ({ kind: "agent" })) },
+        },
+        { sessionId: "source", turnId: "source-turn" },
+      );
+    const once = follow(limited);
+    expect(once.viaTruncated).toBe(true);
+    expect(sentWithLimitedCredentialContext(once)).toBe(true);
+    expect(sentWithLimitedCredentialContext(follow(once))).toBe(true);
+    expect(sentWithLimitedCredentialContext(follow({}))).toBe(false);
+    // Rows from before this existed, and unreadable history, stay as they were.
+    for (const context of [null, undefined, {}, { via: "?" }, { via: [{ kind: "agent" }] }]) {
+      expect(sentWithLimitedCredentialContext(context)).toBe(false);
+    }
+  });
+
+  test("a resubmitted message follows the credential it is resubmitted with", () => {
+    const human = { type: "human" as const, subjectId: "user:maja" };
+    expect(contextForResubmission({ label: "Maja", ...limited }, human)).toEqual({ label: "Maja" });
+    expect(
+      contextForResubmission({ label: "Maja" }, { ...human, limitedCredential: true }),
+    ).toEqual({ label: "Maja", ...limited });
+  });
+
+  test("a goal follows whoever last set it, and nothing else about it changes", () => {
+    expect(goalMetadataForCaller({ own: 1 }, true)).toEqual({ own: 1, ...limited });
+    expect(goalMetadataForCaller({ own: 1, ...limited }, false)).toEqual({ own: 1 });
+    expect(goalMetadataForCaller({ own: 1, ...limited }, undefined)).toEqual({
+      own: 1,
+      ...limited,
+    });
+  });
+
+  test("a scheduled run has it from its schedule or from who asked for the run", () => {
+    const run = (createdByContext: Record<string, unknown>, limitedCredential?: true) =>
+      scheduledRunHasLimitedCredential({
+        task: { createdByContext },
+        triggerInitiator: { kind: "subject", subjectId: "user:maja", limitedCredential },
+      } as never);
+    expect([run({}), run(limited), run({}, true)]).toEqual([false, true, true]);
+  });
+});
 
 describe("frozen setup credential provenance", () => {
   test("public service context cannot forge or overwrite the protected restriction", () => {

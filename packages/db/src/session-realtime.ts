@@ -89,6 +89,8 @@ export type BeginSessionRealtimeInput = {
   mcpAccountBindings?: McpConnectionAccountBinding[] | null;
   /** The voice owner's account intent, carried by the turns this lease admits. */
   connectionAccountIntent?: ConnectionAccountIntent | null;
+  /** The caller uses a credential limited to selected workspaces. */
+  limitedCredential?: boolean | undefined;
   now?: Date;
   leaseMs?: number;
 };
@@ -161,6 +163,8 @@ export type EndSessionRealtimeInput = Omit<RenewSessionRealtimeInput, "leaseMs" 
   ownerSubjectLabel?: string | null | undefined;
   /** What the ending person's request may do through app actions, for the flushed tail's turn. */
   appActionGrant?: TurnAppActionGrant | null | undefined;
+  /** The ending request came from a credential limited to selected workspaces. */
+  limitedCredential?: boolean | undefined;
 };
 
 export type AssertSessionRealtimeOwnerInput = Omit<
@@ -345,7 +349,10 @@ async function endWithEvent(
   row: RealtimeRow,
   reason: SessionRealtimeEndReason,
   now: Date,
-  owner: Pick<EndSessionRealtimeInput, "ownerSubjectLabel" | "appActionGrant"> & {
+  owner: Pick<
+    EndSessionRealtimeInput,
+    "ownerSubjectLabel" | "appActionGrant" | "limitedCredential"
+  > & {
     /** Without a request, whether the hand-off keeps the call's own access; default true. */
     inheritAppActionGrant?: boolean;
   } = {},
@@ -387,6 +394,7 @@ async function endWithEvent(
     ownerSubjectId: ended.ownerSubjectId,
     ownerSubjectLabel: owner.ownerSubjectLabel,
     appActionGrant: owner.appActionGrant,
+    limitedCredential: owner.limitedCredential,
     inheritAppActionGrant: owner.inheritAppActionGrant ?? true,
     now,
   });
@@ -545,6 +553,7 @@ export async function beginSessionRealtimeInTransaction(
           lastHeartbeatAt: now,
           leaseExpiresAt: leaseExpiry(now, input.leaseMs),
           updatedAt: now,
+          ...(input.limitedCredential ? { limitedCredential: true } : {}),
         })
         .where(eq(schema.sessionRealtimeModes.id, operation.id))
         .returning();
@@ -614,6 +623,7 @@ export async function beginSessionRealtimeInTransaction(
       ),
       mcpAccountBindings: parseAcceptedMcpAccountBindings(input.mcpAccountBindings),
       connectionAccountIntent: parseConnectionAccountIntent(input.connectionAccountIntent),
+      ...(input.limitedCredential ? { limitedCredential: true } : {}),
       model: input.model,
       state: incomingCall ? "preparing" : "active",
       incomingCallId: input.incomingCall?.callId,

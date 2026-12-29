@@ -6,9 +6,9 @@ import {
 } from "@opengeni/react/session-realtime";
 import { OpenGeniApiError, type EffectiveSessionControl, type OpenGeniClient } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useNativeTimelineTheme } from "../timeline/theme";
+import { BAR_MAX_FONT_SCALE, useNativeTimelineTheme } from "../timeline/theme";
 import {
   NativeAgentCallContext,
   useNativeAgentCall,
@@ -395,7 +395,9 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
   const prepareCalls = props.prepareCalls ?? !props.beforeCall;
   const value = useMemo(
     () => ({
-      sessionId: target?.ringing ? null : (target?.sessionId ?? null),
+      // A failed call is over, so its chat is not on a call: the call button
+      // is the ordinary one and the pill says why (a chat on a call hides it).
+      sessionId: target?.ringing || phase === "failed" ? null : (target?.sessionId ?? null),
       live: Boolean(target && !target.ringing && nativeCallPhaseLive(phase)),
       callSession,
       callFromOutside,
@@ -546,6 +548,8 @@ function ActiveAgentCall(
     instantConnect: voice.capabilities?.instantConnect === true,
     preNegotiatedDataChannel: voice.capabilities?.preNegotiatedDataChannel === true,
     callRecording: props.recordCalls === true,
+    // The call screen and the pill say that the voice is muted and turn it on.
+    canShowVoiceQuiet: true,
     webrtc: props.webrtc,
   });
   const title = nativeCallTitle(session.session, messages.untitledSession);
@@ -660,11 +664,13 @@ function ActiveAgentCall(
           />,
         )}
       </CallSurfaceLayer>
-      {!props.expanded && !props.pillHidden
+      {/* A muted voice is always explained, also where a chat hides the pill. */}
+      {!props.expanded && (!props.pillHidden || call.voiceQuiet)
         ? surface(
             <OnCallPill
               call={call}
               title={title}
+              labels={messages.call}
               topOffset={props.pillTopOffset ?? 56}
               status={
                 call.phase === "active"
@@ -720,6 +726,7 @@ function CallScreen(props: {
 function OnCallPill(props: {
   call: ReturnType<typeof useNativeRealtimeCall>;
   title: string;
+  labels: Partial<OpenGeniNativeCallLabels>;
   status: string;
   failed: boolean;
   topOffset: number;
@@ -731,6 +738,13 @@ function OnCallPill(props: {
   // The same elapsed time as the call screen, from the call's own start.
   const duration = useNativeCallDuration(props.call);
   const status = useNativeCallBusyText(props.call)?.shown ?? props.status;
+  const t = useOpenGeniText();
+  const quiet = props.call.voiceQuiet === true;
+  const quietText = props.labels.voiceQuiet ?? t("realtime.realtimeControl.voiceQuiet");
+  const turnOn = props.labels.voiceQuietTurnOn ?? t("realtime.realtimeControl.voiceQuietTurnOn");
+  useEffect(() => {
+    if (quiet) AccessibilityInfo.announceForAccessibility(quietText);
+  }, [quiet, quietText]);
   const time =
     duration !== null && !props.call.muted ? ` · ${formatNativeCallDuration(duration)}` : "";
   return (
@@ -740,10 +754,11 @@ function OnCallPill(props: {
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={props.accessibilityLabel(status, props.title)}
+        accessibilityLabel={props.accessibilityLabel(quiet ? quietText : status, props.title)}
         onPress={props.onPress}
         style={({ pressed }) => [
           styles.pill,
+          quiet && styles.pillBesideTurnOn,
           { backgroundColor: theme.colors.fg, opacity: pressed ? 0.85 : 1 },
         ]}
       >
@@ -760,26 +775,61 @@ function OnCallPill(props: {
             },
           ]}
         />
-        <Text numberOfLines={1} style={[styles.pillText, { color: theme.colors.bg }]}>
-          {status}
-          {time} · {props.title}
+        <Text
+          numberOfLines={quiet ? 3 : 1}
+          maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+          style={[styles.pillText, { color: theme.colors.bg }]}
+        >
+          {quiet ? quietText : `${status}${time} · ${props.title}`}
         </Text>
       </Pressable>
+      {quiet ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={turnOn}
+          hitSlop={6}
+          onPress={() => props.call.hearVoiceAgain?.()}
+          style={({ pressed }) => [
+            styles.pill,
+            styles.pillTurnOn,
+            { backgroundColor: theme.colors.fg, opacity: pressed ? 0.85 : 1 },
+          ]}
+        >
+          <Text
+            numberOfLines={1}
+            maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+            style={[styles.pillText, { color: theme.colors.bg }]}
+          >
+            {turnOn}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  pillLayer: { position: "absolute", left: 0, right: 0, alignItems: "center" },
+  pillLayer: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 6,
+  },
   pill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     maxWidth: "80%",
     paddingHorizontal: 14,
-    height: 34,
+    minHeight: 34,
+    paddingVertical: 4,
     borderRadius: 17,
   },
+  pillBesideTurnOn: { maxWidth: undefined, flexShrink: 1, marginLeft: 12 },
+  pillTurnOn: { flexShrink: 0, marginRight: 12 },
   pillDot: { width: 8, height: 8, borderRadius: 4 },
-  pillText: { fontSize: 14, fontWeight: "600" },
+  pillText: { flexShrink: 1, fontSize: 14, fontWeight: "600" },
 });

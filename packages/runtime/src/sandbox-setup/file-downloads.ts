@@ -12,6 +12,11 @@ import { errorMessage } from "@opengeni/contracts/values";
 import { posix as posixPath } from "node:path";
 import { sandboxCommandExitCode, sandboxCommandOutput } from "../sandbox/command-result";
 import { withSandboxOperationPurpose } from "../sandbox/operation-purpose";
+import {
+  isConnectedMachineAbsolutePath,
+  isWindowsConnectedMachinePath,
+  resolveConnectedMachinePath,
+} from "../sandbox/selfhosted/workspace-path";
 import { TurnSandboxCommandCancelledError } from "../sandbox/turn-tool-cancellation/types";
 import {
   SANDBOX_LIFECYCLE_COMMAND_TIMEOUT_MS,
@@ -237,6 +242,10 @@ async function materializeOneSandboxFileDownload(
   }
   let result: unknown;
   try {
+    if (isWindowsConnectedMachinePath(workspaceRoot)) {
+      // The download command below is written for a POSIX shell.
+      throw new Error("Files can't be copied to a Windows machine yet");
+    }
     result = await runSandboxLifecycleCommand(
       session,
       {
@@ -329,9 +338,11 @@ export function sandboxFileDownloadFailureNote(failures: SandboxFileDownloadFail
     return "";
   }
   return [
-    "The following attached files could not be loaded into the sandbox and are unavailable this turn:",
-    ...failures.map((failure) => `- ${failure.filename} (${failure.reason})`),
-    "Continue without them or tell the user.",
+    "These attached files could not be copied into the sandbox and are not in their mountDirectory:",
+    ...failures.map(
+      (failure) => `- ${failure.filename} (fileId=${failure.fileId}): ${failure.reason}`,
+    ),
+    "If you need one, call files__files_get_download_url with its fileId and download it with the shell, or tell the user.",
   ].join("\n");
 }
 
@@ -413,14 +424,17 @@ function sandboxDownloadRelativePath(download: SandboxFileDownload): string {
 
 function sandboxSessionWorkspaceRoot(session: SandboxSessionLike): string {
   const root = (session as { state?: { manifest?: { root?: unknown } } }).state?.manifest?.root;
-  return typeof root === "string" && posixPath.isAbsolute(root) ? root : "/workspace";
+  return typeof root === "string" && isConnectedMachineAbsolutePath(root) ? root : "/workspace";
 }
 
 function sandboxDownloadLogicalPath(
   download: SandboxFileDownload,
   workspaceRoot = "/workspace",
 ): string {
-  return posixPath.join(workspaceRoot, sandboxDownloadRelativePath(download));
+  const relativePath = sandboxDownloadRelativePath(download);
+  return isWindowsConnectedMachinePath(workspaceRoot)
+    ? resolveConnectedMachinePath(workspaceRoot, relativePath)
+    : posixPath.join(workspaceRoot, relativePath);
 }
 
 function sandboxFileDownloadCommand(download: SandboxFileDownload, targetPath: string): string {

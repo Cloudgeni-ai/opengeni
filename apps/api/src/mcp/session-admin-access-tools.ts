@@ -463,6 +463,10 @@ export function createSessionAdminReach(input: {
     (acting.kind === "read_only" && acting.permissions.includes("account:admin"))
       ? { personInChat: true }
       : {}),
+    // Full access is theirs as they are, not through a limited credential.
+    ...(acting.kind === "full_access" || acting.kind === "workspace_access"
+      ? { ownChat: true }
+      : {}),
     // Without full access a change runs only once they confirmed it.
     ...(acting.kind === "confirm" || (acting.kind === "workspace_access" && call.confirmed === true)
       ? { personPresent: "confirmed" as const }

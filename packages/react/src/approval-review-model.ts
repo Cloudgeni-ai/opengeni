@@ -20,7 +20,11 @@ import type { PendingApproval } from "./approvals";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolDisplayName } from "./timeline/tool-display-name";
 import { builtInToolStep } from "./timeline/tool-steps";
-import { toolActionTitle, wordedToolActionReview } from "./tool-action-wording";
+import {
+  toolActionTitle,
+  toolActionTitleInWords,
+  wordedToolActionReview,
+} from "./tool-action-wording";
 
 export { accessAlreadyAllowed, type ApprovalAccessNeeded } from "./approval-access";
 export {
@@ -64,6 +68,7 @@ export {
   type ToolReviewUnsentOutcome,
 } from "./tool-review-unsent-model";
 
+const TARGET_PATH = "/$target/";
 /** Fields that only identify the selection; the count, examples and details cover them. */
 const SELECTION_PATHS = new Set([
   "/messageIds",
@@ -73,6 +78,8 @@ const SELECTION_PATHS = new Set([
   "/removeLabelIds",
   "/labelIds",
 ]);
+/** Those of them that say which messages or conversation it is. */
+const SELECTED_PATHS = ["/messageIds", "/messageId", "/threadId"];
 /** Only shorten a review when the full set is one tap away in Details. */
 export const VISIBLE_REVIEW_FIELDS = 6;
 /** A card names at most this many of the records an action acts on. */
@@ -99,13 +106,14 @@ export type ReviewSampleIcon = "mail" | "conversation" | "record";
 export type ReviewConsequenceIcon = "irreversible" | "external" | "note";
 
 export function reviewSampleIcon(
-  review: Pick<ToolActionReview, "selectionKind">,
+  review: Pick<ToolActionReview, "selectionKind" | "samples">,
 ): ReviewSampleIcon {
-  return review.selectionKind === "messages"
+  if (review.selectionKind === "threads") return "conversation";
+  // A mailbox names only emails; a host's own records may be anything.
+  return review.selectionKind === "messages" ||
+    review.samples?.some((sample) => sample.provenance === "provider_metadata")
     ? "mail"
-    : review.selectionKind === "threads"
-      ? "conversation"
-      : "record";
+    : "record";
 }
 
 /**
@@ -146,9 +154,7 @@ export function reviewFacts(review: ToolActionReview) {
   const selection =
     review.selectionCount === undefined
       ? undefined
-      : review.fields.find((field) =>
-          ["/messageIds", "/messageId", "/threadId"].includes(field.path),
-        );
+      : review.fields.find((field) => SELECTED_PATHS.includes(field.path));
   const fields = selection
     ? review.fields.filter((field) => !SELECTION_PATHS.has(field.path))
     : review.fields;
@@ -233,6 +239,36 @@ export function approvalReach(review: ToolActionReview, t: OpenGeniText): ToolRe
   return toolReviewReach(wordedToolActionReview(review, t));
 }
 
+/** How much of an email's subject a row shows, so its sender always follows. */
+const ROW_SUBJECT_LIMIT = 100;
+
+/** Which emails or conversations an action works on, as its row's first facts. */
+function sampleFacts(review: ToolActionReview, t: OpenGeniText): ApprovalReachFact[] {
+  const { samples, sampleIcon } = reviewFacts(review);
+  if (sampleIcon === "record") return [];
+  const label = t(
+    sampleIcon === "conversation" ? "toolActionReview.conversation" : "toolActionReview.email",
+  );
+  return samples.map(({ id, title, subtitle, unread }) => {
+    const letters = [...title];
+    const subject =
+      letters.length > ROW_SUBJECT_LIMIT
+        ? `${letters
+            .slice(0, ROW_SUBJECT_LIMIT - 1)
+            .join("")
+            .trimEnd()}…`
+        : title;
+    return {
+      // Read from the provider, so never clipped: the address stays with the name.
+      path: `${TARGET_PATH}sample/${id}`,
+      label,
+      values: [unread || !subtitle ? subject : `${subject} · ${subtitle}`],
+      people: false,
+      about: true,
+    };
+  });
+}
+
 /** How much of a new chat's first message a row shows; the chat shows the rest. */
 const ROW_MESSAGE_LIMIT = 240;
 
@@ -261,10 +297,14 @@ function leftOutOfRow(
   t: OpenGeniText,
 ): string | undefined {
   const shown = new Set(facts.map((fact) => fact.path));
+  const samples = review.samples ?? [];
+  const named = samples.filter(({ id }) => shown.has(`${TARGET_PATH}sample/${id}`)).length;
+  const selects = Math.max(review.selectionCount ?? 0, samples.length);
+  // Every email it works on is named, so its IDs say nothing more.
+  if (named > 0 && named === selects) for (const path of SELECTED_PATHS) shown.add(path);
   const leftOut =
     review.moreFields > 0 ||
-    (review.selectionCount ?? 0) > 0 ||
-    (review.samples?.length ?? 0) > 0 ||
+    named < selects ||
     review.fields.some(
       (field) =>
         field.truncated ||
@@ -308,8 +348,11 @@ export function inboxApprovalState(
       deny: true,
     };
   }
-  const { review } = outcome;
-  const { facts, complete, unread } = approvalReach(review, t);
+  const review = wordedToolActionReview(outcome.review, t);
+  const reach = toolReviewReach(review);
+  const { complete, unread } = reach;
+  const facts = [...sampleFacts(review, t), ...reach.facts];
+  const unreadSample = review.samples?.find((sample) => sample.unread)?.unread;
   if (review.status !== "pending") return { facts, approve: "none", deny: false };
   const warns = review.consequence?.trim();
   const starts = changed ? undefined : reviewFirstMessageLine(review, ROW_MESSAGE_LIMIT);
@@ -352,11 +395,17 @@ export function inboxApprovalState(
       note:
         unread.length > 0
           ? t("approvalReach.couldntLoadNames", { names: unread.join(", ") })
-          : review.approveOnCard
-            ? t("approvalReach.seeWhatItChanges")
-            : facts.some((fact) => fact.people || isTargetFact(fact))
-              ? t("approvalReach.someRecipientsArentShown")
-              : t("approvalReach.couldntLoadTheRecipients"),
+          : unreadSample
+            ? t(
+                unreadSample === "conversation"
+                  ? "approvalReach.checkWhichConversation"
+                  : "approvalReach.checkWhichEmail",
+              )
+            : review.approveOnCard
+              ? t("approvalReach.seeWhatItChanges")
+              : reach.facts.some((fact) => fact.people || isTargetFact(fact))
+                ? t("approvalReach.someRecipientsArentShown")
+                : t("approvalReach.couldntLoadTheRecipients"),
       approve: "open-session",
       deny,
     };
@@ -374,10 +423,10 @@ function declineOnlyNote(review: ToolActionReview, t: OpenGeniText): string {
 
 /**
  * What the review read from the provider: an event and its guests, a chat and
- * its members. It may list people, so it is never clipped.
+ * its members, an email and its sender. It may list people, so it is never clipped.
  */
 export function isTargetFact(fact: Pick<ApprovalReachFact, "path">): boolean {
-  return fact.path.startsWith("/$target/");
+  return fact.path.startsWith(TARGET_PATH);
 }
 
 /** A longer list starts with this many recipients, and says how many more there are. */
@@ -601,7 +650,9 @@ export function pendingApprovalReview(
     kind: "generic" as const,
     title:
       hostTitle ||
-      (approval.display?.title ??
+      ((titleOnly
+        ? toolActionTitleInWords(titleOnly.t, toolName, approval.display?.title)
+        : approval.display?.title) ??
         (titleOnly ? formatApprovalToolName(titleOnly.t, toolName) : formatToolName(toolName))),
     ...(!titleOnly && approvalTargetFacts(approval)),
   };

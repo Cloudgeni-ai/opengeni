@@ -219,6 +219,47 @@ test("App writes record facts only while someone listens, and unchanged writes n
   });
 });
 
+test("a limited credential's writes mark their facts, and webhook payloads don't show it", async () => {
+  const store = createPostgresSiteDataStore(client.db);
+  const a = await app();
+  await shared.admin`insert into workspace_webhooks (account_id, workspace_id, url, secret_encrypted, event_types)
+    values (${a.accountId}, ${a.workspaceId}, 'https://example.test', 'sealed',
+      array['app.record.added', 'app.sql.changed'])`;
+  const manager = a.caller(OWNER, "manager");
+  await store.defineCollection(manager, { name: "contacts", accessMode: "shared" }, limits);
+  const scope = { accountId: a.accountId, workspaceId: a.workspaceId, siteId: a.siteId };
+  for (const limitedCredential of [undefined, false, true]) {
+    const mark = limitedCredential === undefined ? {} : { limitedCredential };
+    await store.write(
+      { ...manager, ...mark },
+      [{ op: "put", collection: "contacts", key: String(limitedCredential), data: { name: "A" } }],
+      { limits },
+    );
+    await recordAppSqlChange(
+      client.db,
+      scope,
+      { principal: `user:${OWNER}`, writerKind: "manager", ...mark },
+      { query: "add_lead", rowsWritten: 1 },
+    );
+  }
+  const marks = await shared.admin<Array<{ type: string; limited_credential: boolean | null }>>`
+    select type, limited_credential from workspace_activity_events
+    where workspace_id = ${a.workspaceId} order by created_at, id`;
+  expect(marks.map((row) => [row.type, row.limited_credential])).toEqual([
+    ["app.record.added", null],
+    ["app.sql.changed", null],
+    ["app.record.added", null],
+    ["app.sql.changed", null],
+    ["app.record.added", true],
+    ["app.sql.changed", true],
+  ]);
+  const payloads = await shared.admin<Array<{ payload: string }>>`
+    select payload::text as payload from workspace_webhook_deliveries
+    where workspace_id = ${a.workspaceId}`;
+  expect(payloads).toHaveLength(6);
+  for (const { payload } of payloads) expect(payload).not.toMatch(/limited_?credential/i);
+});
+
 test("per-person records are visible to their owner and, unless private, the App's managers", async () => {
   const store = createPostgresSiteDataStore(client.db);
   const a = await app();

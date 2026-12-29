@@ -26,8 +26,8 @@ import {
 import { liveSessionHistoryItem } from "../session-history-live";
 import { stopHoldSequenceTx } from "../session-input-hold";
 import {
-  type SessionRealtimeContinuityEntry,
-  listSessionRealtimeContinuityEntriesInTransaction,
+  type SessionRealtimeContinuity,
+  readSessionRealtimeContinuityInTransaction,
 } from "../session-realtime-context";
 import {
   assertPendingToolCallCheckpointScope,
@@ -344,25 +344,25 @@ export async function getActiveSessionHistoryItems(
   });
 }
 
-/** Bounded finalized voice turns used only to resume a later realtime call. */
-export async function getSessionRealtimeContinuityEntries(
+/** Bounded finalized voice lines a call's connection starts from. */
+export async function getSessionRealtimeContinuity(
   db: Database,
   workspaceId: string,
   sessionId: string,
-  maximumEntries = 20,
-): Promise<SessionRealtimeContinuityEntry[]> {
+  options: { maximumEntries?: number; now?: Date } = {},
+): Promise<SessionRealtimeContinuity> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [session] = await scopedDb
       .select({ accountId: schema.sessions.accountId })
       .from(schema.sessions)
       .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
       .limit(1);
-    if (!session) return [];
-    return await listSessionRealtimeContinuityEntriesInTransaction(scopedDb, {
+    if (!session) return { thisCall: [], earlierCall: [] };
+    return await readSessionRealtimeContinuityInTransaction(scopedDb, {
       accountId: session.accountId,
       workspaceId,
       sessionId,
-      maximumEntries,
+      ...options,
     });
   });
 }

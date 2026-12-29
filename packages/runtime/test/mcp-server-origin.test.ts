@@ -5,7 +5,9 @@ import {
   PrefixedMcpServer,
   configureRuntimeMetricsHooks,
   connectMcpServersInBatches,
+  isCustomerMcpAccessRefusal,
   isCustomerMcpServerFailure,
+  isRedactedCustomerMcpAccessRefusal,
   mcpServerOriginLabel,
   prepareAgentTools,
   type RuntimeMetricsHooks,
@@ -30,6 +32,7 @@ async function strictConnect(options: {
   connectionRef?: { providerDomain: string; kind: "oauth2" };
   optional?: boolean;
   settings?: Parameters<typeof testSettings>[0];
+  fetch?: (url: unknown, init?: RequestInit) => Promise<Response>;
 }): Promise<{ error: unknown; lifecycle: LifecycleObservation[] }> {
   const lifecycle: LifecycleObservation[] = [];
   configureRuntimeMetricsHooks({
@@ -66,9 +69,10 @@ async function strictConnect(options: {
           connectionId: crypto.randomUUID(),
           headers: { Authorization: "Bearer test-only" },
         }),
-        mcpFetchImpl: async () => {
-          throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
-        },
+        mcpFetchImpl: (options.fetch ??
+          (async () => {
+            throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+          })) as never,
       },
     ).catch((caught: unknown) => {
       error = caught;
@@ -156,6 +160,94 @@ describe("MCP server origin", () => {
     expect(lifecycle.map(({ policy, outcome, origin }) => ({ policy, outcome, origin }))).toEqual([
       { policy: "strict", outcome: "failed", origin: "customer" },
     ]);
+  });
+
+  test("only a customer's server answering 401 or 403 counts as refusing access", async () => {
+    const setupFailure = async (origin: "platform" | "customer", failure: Error) =>
+      await prefixed(
+        stubServer({
+          async listTools() {
+            throw failure;
+          },
+        }),
+        origin,
+      )
+        .listTools()
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+    const failure = (fields: object) => Object.assign(new Error("tools/list failed"), fields);
+    for (const fields of [{ code: 401 }, { code: 403 }, { status: 403 }])
+      expect(isCustomerMcpAccessRefusal(await setupFailure("customer", failure(fields)))).toBe(
+        true,
+      );
+    for (const fields of [
+      {},
+      { code: 404 },
+      { code: 502 },
+      { code: "ECONNREFUSED" },
+      { code: 401, cause: failure({ status: 502 }) },
+    ])
+      expect(isCustomerMcpAccessRefusal(await setupFailure("customer", failure(fields)))).toBe(
+        false,
+      );
+    // Ours, or a model provider's 401, is never blamed on a tool server.
+    expect(isCustomerMcpAccessRefusal(await setupFailure("platform", failure({ code: 401 })))).toBe(
+      false,
+    );
+    expect(isCustomerMcpAccessRefusal(failure({ status: 401 }))).toBe(false);
+  });
+
+  test("a credential in the server's URL doesn't hide that it refused access", async () => {
+    const url = "https://1.1.1.1/kontali/mcp?key=planted-secret";
+    // Answers each MCP request (POST) with the next step, then the last one.
+    const failure = async (steps: Array<number | "down">, origin?: "customer") => {
+      let request = 0;
+      const { error } = await strictConnect({
+        id: "kontali",
+        url,
+        ...(origin ? { origin } : {}),
+        fetch: async (_url, init) => {
+          if (init?.method !== "POST") return new Response(null, { status: 401 });
+          const step = steps[Math.min(request++, steps.length - 1)]!;
+          if (step === "down")
+            throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+          const { id, method, params } = JSON.parse(String(init.body)) as {
+            id?: number;
+            method: string;
+            params?: { protocolVersion?: string };
+          };
+          if (step !== 200) return new Response("nope planted-secret", { status: step });
+          if (id === undefined) return new Response(null, { status: 202 });
+          return Response.json({
+            jsonrpc: "2.0",
+            id,
+            result:
+              method === "initialize"
+                ? {
+                    protocolVersion: params?.protocolVersion,
+                    capabilities: { tools: {} },
+                    serverInfo: { name: "kontali", version: "1" },
+                  }
+                : {},
+          });
+        },
+      });
+      expect(error).toBeInstanceOf(Error);
+      return error;
+    };
+    for (const steps of [[401], [403], [200, 403], [200, 200, 401]]) {
+      const error = await failure(steps, "customer");
+      expect(isCustomerMcpAccessRefusal(error)).toBe(true);
+      expect(isRedactedCustomerMcpAccessRefusal(new Error("failed", { cause: error }))).toBe(true);
+    }
+    for (const steps of [[404], [500], ["down"]] as const) {
+      const error = await failure([...steps], "customer");
+      expect(isCustomerMcpAccessRefusal(error)).toBe(false);
+      expect(isRedactedCustomerMcpAccessRefusal(error)).toBe(false);
+    }
+    expect(isCustomerMcpAccessRefusal(await failure([401]))).toBe(false);
   });
 
   test("an untagged required server failing stays ours", async () => {

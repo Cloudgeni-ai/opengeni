@@ -1,5 +1,5 @@
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
-import type { MediaGenerationResult } from "@opengeni/contracts";
+import { LIMITED_CREDENTIAL_CONTEXT_KEY, type MediaGenerationResult } from "@opengeni/contracts";
 import { type CanonicalVideoGenerationRequest, videoGenerationRequestDigest } from "@opengeni/core";
 import {
   addSessionSystemUpdateWithSourceMutation,
@@ -17,6 +17,7 @@ import {
   rescheduleVideoGenerationOperation,
   settleVideoGenerationFailure,
   settleVideoGenerationReady,
+  turnHasLimitedCredential,
   type VideoGenerationOperationWithReferences,
   cancelVideoGenerationBeforeSubmit,
   SUBSCRIPTION_CORE_XAI,
@@ -536,6 +537,10 @@ async function deliverTerminalResult(
     return;
   }
   const payload = await terminalPayload(service, operation);
+  // The result keeps the limit of the turn that asked for the video.
+  const limited =
+    operation.turnId !== null &&
+    (await turnHasLimitedCredential(service.db, operation.workspaceId, operation.turnId));
   const result = await addSessionSystemUpdateWithSourceMutation(
     service.db,
     {
@@ -551,7 +556,10 @@ async function deliverTerminalResult(
           ? "The requested video is ready and available in the workspace."
           : payload.boundedPublicReason,
       payload,
-      lineage: { operationId: operation.id },
+      lineage: {
+        operationId: operation.id,
+        ...(limited ? { [LIMITED_CREDENTIAL_CONTEXT_KEY]: true } : {}),
+      },
     },
     async (tx, _wakeEventId, updateId) => {
       const marked = await markVideoGenerationTerminalUpdateInTransaction(tx, {

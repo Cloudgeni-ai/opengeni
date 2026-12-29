@@ -1,5 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { DEFAULT_OPENROUTER_MODEL_ID, type Settings } from "@opengeni/config";
+import {
+  DEFAULT_OPENROUTER_MODEL_ID,
+  type Settings,
+  OPENGENI_OPENROUTER_MODELS,
+} from "@opengeni/config";
 import * as opengeniDb from "@opengeni/db";
 import type { Database } from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
@@ -18,6 +22,7 @@ afterEach(() => {
 function settings(overrides: Partial<Settings> = {}): Settings {
   return testSettings({
     openrouterApiKey: "openrouter-test-key",
+    resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
     openaiModel: DEFAULT_OPENROUTER_MODEL_ID,
     openaiAllowedModels: "gpt-6-astra,gpt-6-sol,gpt-6-luna",
     billingMode: "stripe",

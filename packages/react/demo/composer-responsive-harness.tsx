@@ -41,6 +41,43 @@ const responsiveBasis = params.get("basis") === "viewport" ? "viewport" : "conta
 const voiceMenu = params.get("menu") === "context" ? "context" : "split";
 // `?endCall=Avslutt samtalen` shows the row with a translated "End call".
 const endCallLabel = params.get("endCall");
+// `?quiet=1` shows a voice muted by a spoken stop, and `?quiet=<words>|<button>`
+// shows it with translated words.
+const quietParam = params.get("quiet");
+const initialVoiceQuiet = quietParam !== null;
+const [quietWords, quietButton] = quietParam?.split("|") ?? [];
+// `?notice=<kind>|<words>` shows a call that says something, in these words:
+// failure, busy, reconnecting, microphone, replies, silent or camera.
+const [noticeKind, noticeWords] = params.get("notice")?.split("|") ?? [];
+const noticeSnapshot: Partial<SessionRealtimeControllerSnapshot> =
+  noticeKind === "failure"
+    ? { status: "error", error: "x", failureCode: "allowance_exhausted" }
+    : noticeKind === "busy"
+      ? { status: "starting", busyRetry: { retryAt: Date.now() + 25_000, reconnecting: false } }
+      : noticeKind === "reconnecting"
+        ? { status: "recovering", microphone: "active" }
+        : noticeKind === "replies"
+          ? { audibleOutput: "blocked" }
+          : noticeKind === "microphone" || noticeKind === "silent"
+            ? {
+                diagnostic: {
+                  kind: noticeKind === "silent" ? "output_silent" : "no_input_audio",
+                  message: "x",
+                  recoverable: true,
+                  connectionGeneration: 1,
+                  attempt: 0,
+                },
+              }
+            : {};
+const noticeKey = {
+  failure: "realtime.startFailure.usageLimitReached",
+  busy: "realtime.busyRetry.busy",
+  reconnecting: "realtime.realtimeControl.reconnecting",
+  microphone: "realtime.realtimeControl.noMicrophoneSound",
+  replies: "realtime.realtimeControl.tapToHearReplies",
+  silent: "realtime.realtimeControl.replyNotPlayed",
+  camera: "realtime.realtimeControl.cameraNotAllowed",
+}[noticeKind ?? ""];
 // `?context=excel` adds a host context pill, as the Excel add-in's selection shows.
 const contextStore =
   params.get("context") === "excel"
@@ -242,6 +279,7 @@ function ResponsiveComposerHarness() {
     : undefined;
   const [density, setDensity] = useState(initialDensity);
   const [theme, setTheme] = useState(initialTheme);
+  const [voiceQuiet, setVoiceQuiet] = useState(initialVoiceQuiet);
   const [paused, setPaused] = useState(params.get("paused") === "1");
   const [voiceActive, setVoiceActive] = useState(initialVoiceActive);
   const [value, setValue] = useState("A long prompt remains editable while the panel resizes.");
@@ -312,10 +350,12 @@ function ResponsiveComposerHarness() {
         inputMuted: false,
         audibleOutput: "audible",
         outputMuted: false,
+        voiceQuiet,
         connectionGeneration: 1,
         reconnectAttempt: 0,
         diagnostic: null,
         error: null,
+        ...noticeSnapshot,
       }
     : {
         status: "idle",
@@ -330,6 +370,7 @@ function ResponsiveComposerHarness() {
         reconnectAttempt: 0,
         diagnostic: null,
         error: null,
+        ...(noticeKind === "failure" ? noticeSnapshot : undefined),
       };
 
   return (
@@ -477,6 +518,14 @@ function ResponsiveComposerHarness() {
                   onRetryAudibleOutput={async () => {}}
                   onSetInputMuted={() => {}}
                   onSetOutputMuted={() => {}}
+                  onHearVoiceAgain={() => setVoiceQuiet(false)}
+                  {...(noticeKind === "camera"
+                    ? {
+                        video: { available: true, source: null },
+                        onShareVideo: () =>
+                          Promise.reject(new DOMException("Not allowed", "NotAllowedError")),
+                      }
+                    : undefined)}
                 />
               }
               commands={commands}
@@ -498,9 +547,18 @@ function ResponsiveComposerHarness() {
 createRoot(document.getElementById("root")!).render(
   <AppHostProvider host={contextHost}>
     <OpenGeniMessagesProvider
-      messages={
-        endCallLabel ? { "realtime.realtimeControl.endVoiceConversation": endCallLabel } : undefined
-      }
+      messages={{
+        ...(endCallLabel
+          ? { "realtime.realtimeControl.endVoiceConversation": endCallLabel }
+          : undefined),
+        ...(noticeKey && noticeWords ? { [noticeKey]: noticeWords } : undefined),
+        ...(quietWords && quietButton
+          ? {
+              "realtime.realtimeControl.voiceQuiet": quietWords,
+              "realtime.realtimeControl.voiceQuietTurnOn": quietButton,
+            }
+          : undefined),
+      }}
     >
       <ResponsiveComposerHarness />
     </OpenGeniMessagesProvider>

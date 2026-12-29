@@ -42,11 +42,13 @@ import {
   classifyProviderQuotaError,
   findAnthropicRequestSizeError,
   findInferenceRegionRestrictedError,
+  isCustomerMcpAccessRefusal,
   isMcpTransportConnectivityError,
   isModalCommandStartOutcomeUnknownError,
   isModalTaskExecStartPreDispatchUnavailableError,
   isModelWithoutProviderError,
   isProviderCommandObservationUnavailableError,
+  isRedactedCustomerMcpAccessRefusal,
   isRoutingMutationOutcomeUnknownError,
   isRoutingMutationOutputRejectedError,
   isTransientModelProviderFailure,
@@ -104,6 +106,7 @@ import {
 } from "./compaction";
 import {
   FILE_UNAVAILABLE_CODE,
+  MCP_SERVER_ACCESS_REFUSED_CODE,
   POST_COMPACTION_CONTINUATION_EMPTY_CODE,
   RETAINED_ATTACHMENT_UNAVAILABLE_CODE,
   RETAINED_ATTACHMENT_UNREADABLE_CODE,
@@ -430,6 +433,8 @@ export function baseAgentRunFailurePayload(
   code?: string;
   retryable?: boolean;
   detail?: string;
+  /** A refusing tool server's own words, for diagnosis. Clients show `detail`, never this. */
+  serverResponse?: string;
   timeoutClass?: string;
   responseObserved?: boolean;
   requestId?: string;
@@ -1030,6 +1035,19 @@ export function baseAgentRunFailurePayload(
       code: "provider_request_rejected",
       retryable: false,
       detail: message,
+    };
+  }
+  // A server the customer attached turned the chat away while it was set up.
+  // It was not retried before it had a code, and still isn't.
+  if (isCustomerMcpAccessRefusal(error)) {
+    return {
+      error:
+        "A tool server this chat needs refused access. Check the sign-in or permissions for that server, then try again.",
+      code: MCP_SERVER_ACCESS_REFUSED_CODE,
+      retryable: false,
+      // A server with a credential in its URL is refused without its text,
+      // which would only name the host and path.
+      ...(isRedactedCustomerMcpAccessRefusal(error) ? {} : { serverResponse: message }),
     };
   }
   return { error: message };

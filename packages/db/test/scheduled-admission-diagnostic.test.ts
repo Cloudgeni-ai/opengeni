@@ -209,6 +209,24 @@ test("an admission refusal is a terminal or skipped receipt, never accepted exec
       runId: transient.id,
     }),
   ).toBeNull();
+  // A chat its owner can't use is terminal (migration 2310).
+  expect(
+    await db.recordScheduledTaskAdmissionRefusal(client.db, {
+      ...base,
+      producerKey: `refusal-chat:${suffix}`,
+      reason: "scheduled_target_chat_unavailable",
+      retryable: false,
+    }),
+  ).toMatchObject({ status: "failed", error: "scheduled_target_chat_unavailable" });
+  // So is a Slack bot that isn't connected (migration 2314).
+  expect(
+    await db.recordScheduledTaskAdmissionRefusal(client.db, {
+      ...base,
+      producerKey: `refusal-slack:${suffix}`,
+      reason: "scheduled_slack_authority_unavailable",
+      retryable: false,
+    }),
+  ).toMatchObject({ status: "failed", error: "scheduled_slack_authority_unavailable" });
   // The same producer replays its receipt; it never becomes a second run.
   expect(
     await db.recordScheduledTaskAdmissionRefusal(client.db, {
@@ -252,5 +270,5 @@ test("an admission refusal is a terminal or skipped receipt, never accepted exec
     (async () =>
       await shared.admin`update scheduled_task_runs set status = 'queued' where id = ${transient.id}`)(),
   ).rejects.toThrow();
-  expect(await db.listScheduledTaskRuns(client.db, task.workspaceId, task.id, 10)).toHaveLength(3);
+  expect(await db.listScheduledTaskRuns(client.db, task.workspaceId, task.id, 10)).toHaveLength(5);
 });

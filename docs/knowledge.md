@@ -442,6 +442,51 @@ apply only at execution; previously stored model inputs and tool outputs are
 never rewritten. No adoption marker, catalog version or compaction rewrite is
 introduced.
 
+### Approximate vector index
+
+Vector search ranks every authorized chunk exactly. An approximate (HNSW) index
+is being added in rolling steps, and none of them changes a result until the
+retrieval path ships:
+
+- Migration 2308 adds `knowledge_ann_v1(model, dimensions, embedding)`, an
+  `IMMUTABLE` SQL function that maps a `text-embedding-3-large` or
+  `text-embedding-3-small` vector of at least 1,024 dimensions to its first
+  1,024, normalized, as `halfvec(1024)`. Every other row maps to `NULL`, which
+  HNSW does not index, so it stays on exact search. The index is an expression
+  index over this function, so no column is stored.
+- Its body is a parsed SQL `RETURN` body, so PostgreSQL binds every pgvector
+  object when the function is created. PostgreSQL 17+ index builds (search path
+  `pg_catalog`) and inserts from any session resolve them, and they keep
+  working after pgvector moves to another schema
+  (`ALTER EXTENSION vector SET SCHEMA`). A `SET search_path` clause would stop
+  the planner from inlining it into every index insert.
+- It is owned by the migration owner and no other role has `EXECUTE`: only
+  owner-run `SECURITY DEFINER` code writes or searches `knowledge_entry_vectors`.
+- It needs pgvector 0.8.0 (`-- opengeni:requires-extension vector>=0.8.0`, see
+  [migrations](migrations-expand-contract.md)). On an older pgvector the
+  migration waits unapplied and runs after the upgrade; search stays exact.
+- Migration 2312 builds `knowledge_entry_vectors_ann`, an HNSW index
+  (`halfvec_cosine_ops`, `m` 16, `ef_construction` 64) on
+  `knowledge_ann_v1(model, dimensions, embedding)::halfvec(1024)`. It builds
+  concurrently after the release (post phase), carries the same pgvector 0.8.0
+  requirement, and costs every later chunk insert a graph insert (about 1 ms per
+  chunk measured at 20,000 to 50,000 chunks; more as the graph grows). Nothing
+  reads it until the retrieval path ships, and that path uses it only when
+  `pg_index.indisvalid` is true.
+- A different model list or dimension means a new `_v2` function and index,
+  built beside this one; never change this function in place.
+
+### Search windows (in preparation)
+
+Multi-page retrieval search will keep the entries its first page chose in an
+owner-only private table for 24 hours, so later pages admit nothing else. This
+release only prepares the cleanup: runtime posture knows the owner-only
+`opengeni_private.prune_knowledge_search_windows_v1(integer)` and withholds its
+grant, and the control worker's `knowledge-search-window-sweep` cadence (every
+10 minutes, again at once while a call deletes a full batch of up to 10,000)
+checks that grant on every tick. Until a later migration creates the table and
+grants the routine, the sweep reports itself unavailable and deletes nothing.
+
 ### Measuring search
 
 Search and reads publish content-free metrics from the API process, through the

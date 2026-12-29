@@ -23,7 +23,7 @@ import { withEffectiveSessionPolicy } from "../../session-execution-policy";
 import { SessionTurnAuthorityCopyError, insertSessionTurn } from "../../session-turn-creation";
 import { parsedPersonalConnectionDelegations } from "../../session-turn-mapping";
 import { subscriptionAuthorityV2OrEmpty } from "../../subscription-core-acceptance-authority";
-import type { FrozenTurnInitiator } from "../../turn-initiator";
+import { type FrozenTurnInitiator, contextWithLimitedCredential } from "../../turn-initiator";
 import { namedSubjectLeftWorkspace } from "../../workspaces/authority";
 import {
   CompactionConnectionAccountRefusal,
@@ -48,14 +48,6 @@ export async function claimCompactionTurn(
   const turnId = crypto.randomUUID();
   const triggerEventId = crypto.randomUUID();
   const dispatchGeneration = 1;
-  const compactionInitiator: FrozenTurnInitiator = {
-    initiator: {
-      kind: "service",
-      subjectId: "compaction",
-      label: "Opengeni compaction",
-    },
-    context: {},
-  };
   const [{ position } = { position: 1 }] = await tx
     .select({
       position: sql<number>`coalesce(max(${schema.sessionTurns.position}), 0) + 1`,
@@ -68,6 +60,16 @@ export async function claimCompactionTurn(
       ),
     );
   const latestStarted = await latestStartedSessionTurnRow(tx, workspaceId, sessionId);
+  const compactionInitiator: FrozenTurnInitiator = {
+    initiator: {
+      kind: "service",
+      subjectId: "compaction",
+      label: "Opengeni compaction",
+    },
+    // Work that continues after the compaction keeps the limit of the turn
+    // it compacts.
+    context: contextWithLimitedCredential({}, [latestStarted?.initiatorContext]),
+  };
   const [effectivePolicy] = await withEffectiveSessionPolicy(tx, workspaceId, [session]);
   const compactionInitiatingHumanSubjectId =
     latestStarted?.initiatingHumanSubjectId ??

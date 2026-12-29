@@ -6,7 +6,7 @@ import { cn } from "../../lib/cn";
 import { type OpenGeniText, useOpenGeniText } from "../../messages/runtime";
 import type { MicrophoneAccess } from "../microphone-access";
 import type { RealtimeLoadState } from "../session-realtime";
-import { realtimeBusyRetryText } from "../microphone-failure-text";
+import { hostWordsOr, realtimeBusyRetryText } from "../microphone-failure-text";
 import { realtimeRefusalLabel } from "./providers";
 
 export type RealtimeVisualPhase =
@@ -39,6 +39,13 @@ export function statusContent(
   // The same words through every wait and try, so they are read out once.
   const busy = realtimeBusyRetryText(t, snapshot);
   if (busy) return { phase: "busy", label: busy, detail: "" };
+  if (snapshot.status === "active" && snapshot.voiceQuiet) {
+    return {
+      phase: "listening",
+      label: t("realtime.realtimeControl.voiceQuiet"),
+      detail: t("realtime.realtimeControl.voiceQuietDetail"),
+    };
+  }
   if (snapshot.audibleOutput === "blocked" && !snapshot.outputMuted) {
     return {
       phase: "blocked",
@@ -111,7 +118,7 @@ export function statusContent(
               ? t("realtime.sessionRealtime.thisVoiceModelIsUnavailable")
               : snapshot.failureCode
                 ? (errorText ?? snapshot.refusal.message)
-                : snapshot.refusal.message,
+                : hostWordsOr(t, "realtime.startFailure.generic", snapshot.refusal.message),
         };
       }
       return {

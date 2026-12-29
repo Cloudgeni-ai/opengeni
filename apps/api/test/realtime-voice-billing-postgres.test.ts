@@ -1375,6 +1375,8 @@ describe("live voice without credit billing counts toward usage allowances (real
         from session_realtime_modes where id = ${call.mode.id}::uuid`;
       expect((await heartbeat(app, value, call)).stop).toMatchObject({
         code: "allowance_exhausted",
+        scope,
+        resetsAt: expect.any(String),
       });
       const [after] = await shared.admin`select lease_expires_at from session_realtime_modes
         where id = ${call.mode.id}::uuid`;
@@ -1388,7 +1390,7 @@ describe("live voice without credit billing counts toward usage allowances (real
       expect(await reconnect.json()).toMatchObject({ code: "allowance_exhausted", scope });
       const again = await begin(app, value, AZURE_MODEL);
       expect(again.response.status).toBe(402);
-      expect(await again.response.json()).toMatchObject({ code: "allowance_exhausted" });
+      expect(await again.response.json()).toMatchObject({ code: "allowance_exhausted", scope });
       expect(providerCalls).toBe(calls);
       await expectNoCharge(value);
     },
@@ -1740,5 +1742,23 @@ describe("live voice without credit billing counts toward usage allowances (real
     expect(await used(value)).toEqual({ workspace: 2 * MINUTE, member: 2 * MINUTE });
     expect(await costEvents(value)).toHaveLength(2);
     expect(await storedCosts(call)).toEqual([null]);
+  });
+
+  test("a call whose lease ran out is billed to its last heartbeat, not to the end of the lease", async () => {
+    const app = appFor(pricedSettings);
+    const value = await memberFixture({ minutes: 100 });
+    await applyCreditLedgerEntry(client.db, {
+      accountId: value.accountId,
+      amountMicros: 10 * MINUTE,
+      type: "grant",
+      idempotencyKey: `grant:${value.accountId}`,
+    });
+    const call = await startCall(app, value);
+    const base = Date.now();
+    // Last seen in the first minute; its lease ends in the second.
+    await renew(value, call, [{ now: base + 25_000 }, { now: base + 40_000 }]);
+    expect((await settle(value, call, base + 75_000, pricedSettings)).debitedMicros).toBe(0);
+    expect(await used(value)).toEqual({ workspace: MINUTE, member: MINUTE });
+    expect(await costEvents(value)).toHaveLength(1);
   });
 });

@@ -315,6 +315,13 @@ export type TurnCredentialLeases = {
   servingLost: () => boolean;
 };
 
+/** Ends the renewal of every provider's lease. One still held then only expires. */
+export function stopTurnLeaseRenewals(leases: TurnCredentialLeases): void {
+  for (const lease of Object.values(leases)) {
+    if (typeof lease !== "function") lease.stopHeartbeat();
+  }
+}
+
 export function createTurnCredentialLeases(deps: TurnCredentialLeaseDeps): TurnCredentialLeases {
   const codex = new CodexTurnLease(deps);
   const xai = new XaiTurnLease(deps);

@@ -13,7 +13,7 @@ import {
   claimSessionWorkForAttempt,
   createApiKey,
 } from "@opengeni/db";
-import { DEFAULT_OPENROUTER_MODEL_ID } from "@opengeni/config";
+import { DEFAULT_OPENROUTER_MODEL_ID, OPENGENI_OPENROUTER_MODELS } from "@opengeni/config";
 import { signDelegatedAccessToken } from "@opengeni/contracts";
 import { createApp } from "../src/app";
 import { applyConnectedModelToNewSessionDraft } from "../../../packages/react/src/app/lib/model-access-onboarding";
@@ -136,6 +136,7 @@ test("scoped checkout through first use, policy changes and paid top-ups stays c
       sandboxBackend: "none",
       openaiModel: DEFAULT_OPENROUTER_MODEL_ID,
       openrouterApiKey: "test-key",
+      resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
       openaiAllowedModels: "gpt-6-astra,gpt-6-sol,gpt-6-luna",
     });
     const app = createApp({

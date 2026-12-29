@@ -239,6 +239,7 @@ async function syncAccess(
       // chain limit. The run itself stays off them: a sync runs no model, so
       // its writes aren't Opengeni's own and triggers hear them by default.
       chainDepth: context.chainDepth,
+      ...(context.limitedCredential ? { limitedCredential: true } : {}),
       // Shared-account data: the store keeps it to members-only
       // collections and databases in the write's own transaction.
       ...(sharedAccount ? { sharedAccount: true } : {}),

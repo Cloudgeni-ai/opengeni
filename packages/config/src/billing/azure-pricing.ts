@@ -10,9 +10,9 @@ import {
 /**
  * Azure list prices of the Standard deployment types, relative to Global
  * Standard, in basis points, by base model and data zone. Global Standard is
- * the catalogue rate for every model listed here (the same rate as the
- * OpenAI API list price), so a Global deployment is priced at the catalogue
- * rate unchanged.
+ * the catalogue rate (the same rate as the OpenAI API list price) for every
+ * model listed here, except those in `azureGlobalStandardPricing`, which has
+ * Azure's own Global Standard rate.
  *
  * Reviewed 2026-12-09 against the Azure Retail Prices API
  * (https://prices.azure.com/api/retail/prices, serviceName 'Foundry Models',
@@ -58,7 +58,7 @@ export const reviewedAzureDataZonePriceBps: Readonly<
 
 /**
  * The price of an Azure deployment of `baseModelId` relative to its Global
- * Standard catalogue rate, in basis points, from the deployment type its
+ * Standard rate, in basis points, from the deployment type its
  * residency record declares; null when that price is not verified.
  *
  * The default is explicit: an Azure deployment that declares no deployment

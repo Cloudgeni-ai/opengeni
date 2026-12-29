@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "e5d3a797e70fba3ebae2fd02fc92739b5a1f27970f5c669ce1e8fc9d7019feb8"
+      "sha256": "8ac30f3385690c8a03f615cb703e0352ae96ebba7741e0210ab8fdb024cf59f5"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "1a104ef2aaacd2790f13e238f2c7a960745ba7880f12505a0a51d3173fd712cd"
+      "sha256": "8eb1561673c732d33b73ad405b09e4e1c822df9e8c46d627b498095508cac0f5"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -304,8 +304,14 @@
     {
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "cua-windows",
-      "step": "Open controller databases at long Windows paths",
-      "sha256": "44bfa6cdc9a7cecbb3a0a8384622e3e47295f146ba0a09b5cc4075604b167495"
+      "step": "Open controller databases and browsers at long Windows paths",
+      "sha256": "c3f3e1f557c2cdab700077fa3da69323500c11ddac5b50954266a89062e7c5ea"
+    },
+    {
+      "workflow": ".github/workflows/agent-ci.yml",
+      "job": "cua-windows",
+      "step": "Record a browser launch on real Windows directories",
+      "sha256": "81d31c2f7301f79fedfad9fec9d9141805b2d6a8452408da571a2e37fdef057c"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",

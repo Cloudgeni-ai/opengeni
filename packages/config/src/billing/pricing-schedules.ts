@@ -1,4 +1,5 @@
 import { bedrockModelsRevision } from "../bedrock";
+import { configuredProviders } from "../models/configured-providers";
 import { configuredRegistryProviders } from "../models/configured-registry";
 import { configuredModelDefinitions } from "../models/live-definitions";
 import type { InternalRegistryProvider } from "../models/provider-registry-schema";
@@ -6,6 +7,7 @@ import { normalizeModelPricingSchedule } from "../models/registry-normalization"
 import { splitCsv, uniqueValues } from "../settings/env-values";
 import type { Settings } from "../settings/schema";
 import { derivedFromSettings } from "../settings-derived";
+import { azureGlobalStandardPricing } from "./azure-global-pricing";
 import {
   type ModelPricingScheduleV1,
   type ModelPricingSchedules,
@@ -77,8 +79,24 @@ function deriveConfiguredModelPricingSchedules(
   );
   return {
     ...defaults,
+    ...azureServedDefaults(settings),
     ...registry,
     ...configured,
     ...live,
   };
+}
+
+/** Azure's own rate for the built-in models an Azure route of this deployment serves. */
+function azureServedDefaults(settings: Settings): Record<string, ModelPricingScheduleV1> {
+  const providers = configuredProviders(settings);
+  const registry = configuredRegistryProviders(settings);
+  return Object.fromEntries(
+    Object.entries(azureGlobalStandardPricing).filter(([id]) => {
+      const owner = registry.find((provider) => provider.models.some((model) => model.id === id));
+      const provider = providers.find((candidate) =>
+        owner ? candidate.id === owner.id : candidate.builtin,
+      );
+      return provider?.wireProfile === "azure-openai";
+    }),
+  );
 }

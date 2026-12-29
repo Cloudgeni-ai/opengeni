@@ -21,6 +21,7 @@
 import { sql } from "drizzle-orm";
 import type { Settings } from "@opengeni/config";
 import type { InboundEvent, ScheduledTask, ScheduledTaskRun } from "@opengeni/contracts";
+import { withScheduledTaskAudience } from "@opengeni/core";
 import {
   eventOccurrenceIdFromProducerKey,
   getEventOccurrenceForRun,
@@ -122,6 +123,7 @@ export function refusedRunPullRequests(
  * neutral: the people on a pull request may be outside the workspace.
  */
 const USAGE_LIMIT = "the workspace it runs in has reached a usage limit";
+const TARGET_CHAT_UNAVAILABLE = "scheduled_target_chat_unavailable";
 const CAUSE_TEXT: Record<string, string> = {
   scheduled_run_authority_proof_rejected:
     "the access its owner saved it with has changed, so its owner needs to open it in Opengeni and save it again",
@@ -136,13 +138,14 @@ const CAUSE_TEXT: Record<string, string> = {
   scheduled_slack_authority_changed:
     "the Slack access its owner saved it with has changed, so its owner needs to open it in Opengeni and save it again",
   scheduled_slack_authority_unavailable:
-    "the Slack access its owner saved it with has changed, so its owner needs to open it in Opengeni and save it again",
+    "the Slack bot it uses isn't connected, so its owner needs to reconnect that bot or choose another one in Opengeni",
   scheduled_agent_unavailable: "its agent was deleted or is no longer shared",
-  scheduled_target_session_unavailable: "the chat it runs in is no longer available",
+  scheduled_target_session_unavailable:
+    "the chat it runs in, or that chat's sandbox environment, is no longer available",
   scheduled_generated_session_binding_missing: "the chat it runs in is no longer available",
   scheduled_generated_session_changed: "the chat it runs in is no longer available",
   scheduled_machine_unavailable: "the machine it runs on is no longer available",
-  scheduled_model_unavailable: "its model is no longer available",
+  scheduled_model_unavailable: "its model isn't available",
   scheduled_session_spawn_denied: "the workspace doesn't allow it to start chats right now",
   scheduled_workspace_paused: "agent activity in the workspace is paused",
   connection_account_unavailable: "a connected account it needs can no longer be used",
@@ -171,8 +174,25 @@ export function refusedRunCause(
   if ((run.status !== "failed" && run.status !== "skipped") || run.sessionId !== null) return null;
   if (run.error === SCHEDULED_TASK_DISPATCH_EXHAUSTED) return null;
   if (run.admissionDiagnostic) return "connection_account_unavailable";
+  // Never tell a chat that is out of reach from one that was deleted.
+  if (run.admissionRefusal?.reason === TARGET_CHAT_UNAVAILABLE)
+    return "scheduled_target_session_unavailable";
   if (run.admissionRefusal) return run.admissionRefusal.reason;
   return run.error && CAUSE_TEXT[run.error] ? run.error : null;
+}
+
+/**
+ * The automation's name when the pull request may show it. `task` carries the
+ * visibility people have of it now (`withScheduledTaskAudience`), so an Only me
+ * chat keeps its automation's name out too, and so does a chat out of its
+ * owner's reach.
+ */
+export function refusedRunAutomationName(
+  run: Pick<ScheduledTaskRun, "admissionRefusal">,
+  task: Pick<ScheduledTask, "name" | "visibility"> | null,
+): string | null {
+  if (run.admissionRefusal?.reason === TARGET_CHAT_UNAVAILABLE) return null;
+  return task?.visibility === "workspace" ? task.name.trim() || null : null;
 }
 
 /** The hidden marker that finds an earlier comment for the same cause. */
@@ -306,19 +326,14 @@ async function commentOnRefusedPullRequestsUnsafe(
     producerKey: input.producerKey,
   });
   const cause = run ? refusedRunCause(run) : null;
-  if (!cause) return 0;
+  if (!run || !cause) return 0;
   const occurrence = await getEventOccurrenceForRun(deps.db, input.workspaceId, occurrenceId);
   if (!occurrence || occurrence.taskId !== input.taskId) return 0;
   const pullRequests = refusedRunPullRequests(occurrence.events);
   if (pullRequests.length === 0) return 0;
-  const task: ScheduledTask | null = await getScheduledTask(
-    deps.db,
-    input.workspaceId,
-    input.taskId,
-  );
-  // An Only me automation's name stays out of the pull request.
-  const automation =
-    task && task.visibility === "workspace" && task.name.trim() ? task.name.trim() : null;
+  const stored = await getScheduledTask(deps.db, input.workspaceId, input.taskId);
+  const [task = null] = stored ? await withScheduledTaskAudience(deps.db, [stored]) : [];
+  const automation = refusedRunAutomationName(run, task);
 
   const installationFor = new Map<number, number>();
   for (const installationId of await listGitHubInstallationIdsForWorkspace(

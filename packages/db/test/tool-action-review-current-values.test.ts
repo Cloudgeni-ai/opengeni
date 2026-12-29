@@ -556,3 +556,55 @@ test("a card leaves out idempotency keys where the workspace has decision cards"
   });
   expect(details!.items.map((item) => item.path)).toEqual(["/title", "/idempotencyKey", "/header"]);
 }, 180_000);
+
+test("an email a call names only by its ID is named to everyone who can open the approval", async () => {
+  if (!shared) return;
+  const email = {
+    id: "AAMk/m1==",
+    title: "Roof offer",
+    subtitle: "Kari <kari@example.com> · Mon 28 Dec 2026, 09:12 (UTC)",
+    provenance: "provider_metadata",
+  };
+  const time = { text: "Mon 28 Dec 2026, 09:12 (UTC)", start: "2026-12-28T09:12:00.000Z" };
+  const deleting = (toolName: string, context: Record<string, unknown>) =>
+    waitingApproval({
+      serverId: "outlook",
+      toolName,
+      connectionId: crypto.randomUUID(),
+      arguments: { path: { "message-id": email.id } },
+      reviewContext: () => ({
+        kind: "api",
+        title: "Delete message",
+        server: "https://graph.microsoft.com",
+        detailsOnly: ["/path/message-id"],
+        ...context,
+      }),
+    });
+  const read = { samples: [email], times: [time, { ...time, text: "Told nowhere" }] };
+  const { alice, bob, review } = await deleting("me_deletemessages", read);
+  for (const viewer of [alice, bob, undefined]) {
+    const shown = await review(viewer);
+    expect(shown?.samples).toEqual([email] as never);
+    expect(shown?.fields).toEqual([]);
+    // Only the moments the card's own words name.
+    expect(shown?.times).toEqual([time]);
+    expect(shown?.approveOnCard).toBeUndefined();
+  }
+
+  const failed = {
+    samples: [{ ...email, title: "Couldn't read this email", subtitle: "Its ID is in Details." }],
+    unreadSamples: [email.id],
+  };
+  // A draft reply may be approved from a notification, but not to an unknown email.
+  for (const [context, unseen] of [
+    [read, true],
+    [failed, false],
+  ] as const) {
+    const reply = await deleting("me_messages_message_createreply", context);
+    const shown = (await reply.review(reply.alice))!;
+    expect(approvableUnseen(shown)).toBe(unseen);
+    expect(shown.approveOnCard ?? false).toBe(!unseen);
+    expect(shown.samples?.[0]?.unread).toBe(unseen ? undefined : "message");
+    expect(shown.availableActions).toContain("approve");
+  }
+}, 180_000);

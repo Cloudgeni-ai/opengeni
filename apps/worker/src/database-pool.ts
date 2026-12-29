@@ -1,7 +1,7 @@
 import type { Settings } from "@opengeni/config";
 
 // Shared with the API, which reports its pool the same way.
-export { observeDatabasePool } from "@opengeni/db";
+export { countUnansweredQueries, observeDatabasePool } from "@opengeni/db";
 
 /**
  * Turn workers keep enough warm connections for one claim's parallel reads.

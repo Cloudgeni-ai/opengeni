@@ -481,6 +481,8 @@ describe("ordinary session Codex realtime control", () => {
     const factory: SessionRealtimeControllerFactory = (options) => {
       factoryCalls += 1;
       capturedContext = options.getModelContext;
+      // A host with its own controls has not said that it shows a muted voice.
+      expect(options.canShowVoiceQuiet).toBeUndefined();
       return {
         snapshot: () => idle,
         subscribe(listener) {
@@ -1195,6 +1197,77 @@ describe("ordinary session Codex realtime control", () => {
     expect(note()?.textContent).toBe("Reply not played");
   });
 
+  test("a voice muted by a spoken stop says so, with a button that opens it", async () => {
+    const calls: string[] = [];
+    const render = async (patch: Partial<typeof idle>) =>
+      await act(async () => {
+        root.render(
+          <RealtimeVoiceControl
+            snapshot={{
+              ...idle,
+              status: "active",
+              realtimeId: "redacted-realtime-id",
+              mode: activeMode,
+              ...patch,
+            }}
+            canStart={false}
+            modelAvailable={true}
+            onStart={async () => undefined}
+            onStop={async () => undefined}
+            onRetry={async () => undefined}
+            onRetryAudibleOutput={async () => undefined}
+            onSetInputMuted={() => undefined}
+            onSetOutputMuted={() => undefined}
+            onHearVoiceAgain={() => calls.push("hear")}
+          />,
+        );
+      });
+    const line = () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="realtime-voice-quiet"]');
+    const announced = () => container.querySelector('[role="status"][aria-live]')?.textContent;
+    const muteVoice = () => container.querySelector('[aria-label="Mute voice audio"]');
+    const attachedMenu = () => container.querySelector("[data-attached-voice-menu]");
+    await render({});
+    expect(line()).toBeNull();
+    expect(muteVoice()).not.toBeNull();
+    expect(attachedMenu()).not.toBeNull();
+    await render({ voiceQuiet: true });
+    // The line has the row's room: a cut "Turn on" would leave silence with no way out.
+    expect(muteVoice()).toBeNull();
+    expect(attachedMenu()).toBeNull();
+    expect(line()?.innerHTML).not.toContain("line-clamp");
+    expect(line()?.lastElementChild?.textContent).toBe("Turn on");
+    expect(line()?.textContent).toBe("Voice muted, as you asked Turn on");
+    expect(announced()).toContain("Voice muted, as you asked");
+    expect(container.querySelector("[data-call-open]")?.getAttribute("data-live-notice")).toBe(
+      "quiet",
+    );
+    await act(async () => line()?.click());
+    expect(calls).toEqual(["hear"]);
+    // Whatever else is wrong with the sound, the silence is explained and can be undone.
+    await render({
+      voiceQuiet: true,
+      audibleOutput: "blocked",
+      diagnostic: {
+        kind: "output_silent",
+        message: "silent",
+        recoverable: true,
+        connectionGeneration: 1,
+        attempt: 0,
+      },
+    });
+    expect(line()).not.toBeNull();
+    expect(container.querySelector('[data-testid="realtime-audio-blocked"]')).toBeNull();
+    // A lost connection hears nothing they say, which matters more.
+    await render({ voiceQuiet: true, status: "recovering" });
+    expect(line()).toBeNull();
+    expect(announced()).not.toContain("Voice muted");
+    await render({ voiceQuiet: true });
+    expect(line()).not.toBeNull();
+    await render({ voiceQuiet: false });
+    expect(line()).toBeNull();
+  });
+
   test("notifies the host when voice becomes active so dictate can soft-hide", async () => {
     const activeUpdates: boolean[] = [];
     let current = {
@@ -1204,7 +1277,9 @@ describe("ordinary session Codex realtime control", () => {
       mode: activeMode,
     };
     const listeners = new Set<(snapshot: typeof current) => void>();
-    const factory: SessionRealtimeControllerFactory = () => {
+    const factory: SessionRealtimeControllerFactory = (options) => {
+      // The stock control has the line and the button.
+      expect(options.canShowVoiceQuiet).toBe(true);
       const controller: SessionRealtimeController = {
         snapshot: () => current,
         subscribe(listener) {
@@ -1404,7 +1479,9 @@ describe("ordinary session Codex realtime control", () => {
     await wait(1_700);
     expect(text()).toBe("Reconnecting…");
     // What the stylesheet needs to make room for it in a narrow composer.
-    expect(container.querySelector("[data-reconnecting] .og-realtime-mutes")).not.toBeNull();
+    expect(
+      container.querySelector('[data-live-notice="reconnecting"] .og-realtime-mutes'),
+    ).not.toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Reconnecting…");
     await render({ ...live, status: "active" });
     expect(text()).toBeUndefined();
@@ -2723,6 +2800,42 @@ describe("ordinary session Codex realtime control", () => {
     });
     expect(container.textContent).toContain("You've reached the usage limit for voice calls.");
     expect(container.textContent).not.toContain("Server says");
+  });
+
+  test("a refusal with a code nobody knows reads in the host's general words", async () => {
+    const render = async (messages?: Record<string, string>) =>
+      await act(async () => {
+        root.render(
+          <OpenGeniMessagesProvider messages={messages}>
+            <RealtimeVoiceControl
+              snapshot={{
+                ...idle,
+                status: "error",
+                error: "Server says something new.",
+                refusal: { code: "new_code", message: "Server says something new." },
+                failureCode: null,
+              }}
+              canStart={true}
+              modelAvailable={true}
+              audioRef={createRef<HTMLAudioElement>()}
+              onStart={async () => undefined}
+              onStop={async () => undefined}
+              onRetry={async () => undefined}
+              onRetryAudibleOutput={async () => undefined}
+              onSetInputMuted={() => undefined}
+              onSetOutputMuted={() => undefined}
+            />
+          </OpenGeniMessagesProvider>,
+        );
+      });
+    const reason = () => container.querySelector('[data-testid="realtime-failure-reason"]');
+    await render();
+    expect(reason()?.textContent).toBe("Server says something new.");
+    // The row grows with the words, however long they are.
+    expect(reason()?.innerHTML).not.toMatch(/line-clamp|truncate/);
+    await render({ "realtime.startFailure.generic": "Samtalen kunne ikke starte." });
+    expect(reason()?.textContent).toBe("Samtalen kunne ikke starte.");
+    expect(container.innerHTML).not.toContain("Server says");
   });
 
   test("starting dictation in the same composer retires a stale start failure", async () => {

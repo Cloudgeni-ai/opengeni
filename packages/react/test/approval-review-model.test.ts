@@ -6,6 +6,7 @@ import {
   approvalReach,
   approvalReviewOutcome,
   inboxApprovalState,
+  isTargetFact,
   pendingApprovalReview,
   splitRecipients,
 } from "../src/approval-review-model";
@@ -798,6 +799,88 @@ describe("what an inbox row leaves out of an action it can approve", () => {
     });
     // One that was decided elsewhere has nothing left to open.
     expect(row("send_message", { ...review, status: "completed" }, true).approve).toBe("none");
+  });
+});
+
+describe("an inbox row for an email the action names only by its ID", () => {
+  const email = (more: object = {}) => ({
+    id: "m1",
+    title: "Roof offer",
+    subtitle: "Kari Nordmann <kari@example.com>",
+    provenance: "provider_metadata" as const,
+    ...more,
+  });
+  const row = (samples: object[], more: object = {}, tool = "me_deletemessages") =>
+    inboxApprovalState(
+      {
+        kind: "review",
+        review: { ...saved(tool, {}), samples, ...more } as unknown as ToolActionReview,
+      },
+      t,
+    );
+
+  test("says which it is, and offers Approve", () => {
+    expect(row([email()])).toEqual({
+      facts: [
+        {
+          path: "/$target/sample/m1",
+          label: "Email",
+          values: ["Roof offer · Kari Nordmann <kari@example.com>"],
+          people: false,
+          about: true,
+        },
+      ],
+      approve: "offered",
+      deny: true,
+    });
+    const conversation = row(
+      [email()],
+      { selectionKind: "threads", selectionCount: 1 },
+      "trash_thread",
+    );
+    expect(conversation.facts[0]?.label).toBe("Conversation");
+    expect(conversation).not.toHaveProperty("more");
+  });
+
+  test("a move also says where it goes", () => {
+    const target = { path: "/$target/0", label: "To folder", preview: "Archive", truncated: false };
+    expect(row([email()], { fields: [target] }).facts.map((fact) => fact.label)).toEqual([
+      "Email",
+      "To folder",
+    ]);
+  });
+
+  test("the chat shows the rest of a longer selection", () => {
+    const samples = ["m1", "m2", "m3"].map((id) => email({ id }));
+    expect(row(samples, { selectionCount: 12 }).more).toBe("See what it changes in the chat");
+    expect(row(samples, { selectionCount: 3 })).not.toHaveProperty("more");
+  });
+
+  test("one that couldn't be read is approved in the chat, where its ID is", () => {
+    const unread = email({
+      title: "Couldn't read this email",
+      subtitle: "Its ID is in Details.",
+      unread: "message",
+    });
+    const state = row([unread], { approveOnCard: true });
+    expect(state).toMatchObject({
+      note: "Check which email it is in the chat.",
+      approve: "open-session",
+      deny: true,
+    });
+    expect(state.facts[0]?.values).toEqual(["Couldn't read this email"]);
+  });
+
+  test("a long subject never pushes the sender's address out", () => {
+    const [fact] = row([email({ title: "🏠".repeat(100) })]).facts;
+    expect(fact!.values[0]).toBe(`${"🏠".repeat(100)} · Kari Nordmann <kari@example.com>`);
+    const [cut] = row([email({ title: "🏠".repeat(101) })]).facts;
+    expect(cut!.values[0]).toBe(`${"🏠".repeat(99)}… · Kari Nordmann <kari@example.com>`);
+    expect(isTargetFact(cut!)).toBe(true);
+  });
+
+  test("a host's own records aren't called emails", () => {
+    expect(row([email({ provenance: "host" })]).facts).toEqual([]);
   });
 });
 

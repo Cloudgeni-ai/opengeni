@@ -105,6 +105,37 @@ CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS widgets_external_id ON widgets (e
 The same marker placement works with `-- opengeni:batched-backfill ...`.
 Do not edit shipped migrations to add markers; their hashes remain immutable.
 
+**Extension requirements.** A rolling migration that needs a newer extension
+than a self-hosted database may have declares it in the leading comment block:
+on line 2 of an ordinary file, or below the execution directive of a
+concurrent-index or batched-backfill file.
+
+```sql
+-- deployment-mode: rolling
+-- opengeni:requires-extension vector>=0.8.0
+```
+
+Before it splits the pending files into phases, the runner leaves out a file
+whose extension is installed at an older version (`pg_extension.extversion`,
+compared as dotted numbers), and with it every later file guarded on the same
+extension, even one a migration earlier in the same run would satisfy by
+upgrading the extension: a later guarded file may build on the waiting one.
+`--plan` applies the same rule, so the phases it lists are the phases the
+runner applies. A file whose extension is not installed yet is checked again
+when the runner reaches it, since an earlier pending file (the baseline) may
+install it; if the extension is still missing or older then, that file and
+every later file guarded on the extension wait the same way. A waiting file
+stays out of `schema_migrations`, the runner prints a notice on stderr, and the
+first run after the upgrade applies it, in its phase. The phase receipt and
+`--plan` list waiting files in `waitingForExtension`, present only when there
+are any, and leave them out of `remaining`, `pending` and `phases`. Only
+rolling migrations may carry a requirement, because the file can run in any
+later release, after files with higher ordinals: it may depend only on objects
+that earlier files create, and a later file that depends on it carries the same
+requirement.
+`check:migration-deployment-mode` rejects a malformed, repeated or non-rolling
+requirement.
+
 From `packages/db`, the ops contract is:
 
 | Command | Work applied |
@@ -215,6 +246,24 @@ To drop an index of a hot table, put `DROP INDEX CONCURRENTLY IF EXISTS` for tha
 one index, without a schema, under the same directive. An ordinary `DROP INDEX`
 takes `ACCESS EXCLUSIVE` on the table, so traffic queues behind it while it waits
 for open transactions.
+
+**Concurrent-index settings.** Two more settings apply to the concurrent
+statement only, and the runner restores both, with `lock_timeout`, before the
+next file:
+
+- `search_path`: an index statement may name pgvector's types and operator
+  classes (`halfvec`, `halfvec_cosine_ops`), and a file cannot know which schema
+  holds the extension. When that schema is not already on the path, which
+  happens only after `ALTER EXTENSION vector SET SCHEMA`, the runner appends it,
+  quoted, as the last entry, so it never shadows a name the path resolves.
+  Ordinary files keep the runner's path unchanged.
+- `maintenance_work_mem`: an optional `maintenance-work-mem=<n>kB|MB|GB` after
+  the lock timeout (`-- opengeni:concurrent-index lock-timeout=5s
+  maintenance-work-mem=2GB`) sets it for that build. Without it, the build uses
+  the migration connection's value, which an operator can raise for one release
+  through the connection's startup options. An HNSW build is fast only while
+  its graph fits in this memory, and pgvector's parallel build allocates it as
+  shared memory.
 
 **Ordinary migrations retry short lock waits.** An ordinary file runs as one
 transaction with its ledger row. Each lock waits at most 300 ms; a file that
@@ -408,6 +457,14 @@ activity_scopes.retry_after and activity_dirty_hours before judging latency.
 The worker seeds existing workspaces by primary key after DDL commits. A
 failed replacement rolls back before the worker records a per-workspace
 cooldown; all affected intervals still use source data.
+The Knowledge search window prune routine,
+`opengeni_private.prune_knowledge_search_windows_v1(integer)`, is registered and
+deferred the same way before anything creates it, and the control worker's sweep
+ships with it, dormant: it checks the grant on every tick, because a migration
+grants it, and a rolled-back provisioner revokes it, under a running worker. A
+later migration creates the window table and the routine and grants it, once
+production and the pin contain the registration; another release after that
+writes windows.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
 2036 created the six workspace archive retirement definers withheld and 2081
@@ -615,8 +672,10 @@ it fails when:
 
 - line 1 is not exactly `-- deployment-mode: rolling` or
   `-- deployment-mode: maintenance`;
-- an execution `-- opengeni:` directive sits anywhere but line 2, or a concurrent-index
+- an execution `-- opengeni:` directive sits anywhere but line 2 (release
+  markers and `requires-extension` may follow it), or a concurrent-index
   migration is declared maintenance;
+- a `requires-extension` is malformed, repeated or in a non-rolling migration;
 - `post-release` marks anything other than a valid rolling concurrent-index or
   batched-backfill migration, or both release markers appear together;
 - `pre-release` appears without a valid concurrent-index or batched-backfill

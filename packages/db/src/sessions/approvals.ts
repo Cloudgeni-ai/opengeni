@@ -39,6 +39,7 @@ import {
   mirrorSessionRealtimeContextInTransaction,
   renderRealtimeToolApprovalResponseContext,
 } from "../session-realtime-mirror";
+import { markTurnLimitedInTransaction } from "../turn-initiator";
 import {
   approvalDecisionRound,
   latestApprovalDecisionForRound,
@@ -188,6 +189,8 @@ export async function acceptSessionApprovalDecision(
     mcpCredentialUpdates?: UpdateSessionMcpServerCredentialsInput[];
     /** Bounded decider kind for the parent's resolution notice; `human` when omitted. */
     respondedByKind?: ChildRequiresActionRespondedByKind;
+    /** The decision was sent with a limited credential, so the rest of the turn keeps its limit. */
+    limitedCredential?: boolean;
     /**
      * The decider is signed in where an app-action change may be confirmed:
      * the app itself, or an embed the deployment opted in; never a key, chat
@@ -605,6 +608,9 @@ export async function acceptSessionApprovalDecision(
           tx as unknown as Database,
           input,
         );
+        if (input.limitedCredential) {
+          await markTurnLimitedInTransaction(tx as unknown as Database, liveTurn);
+        }
         const [event] = await tx
           .insert(schema.sessionEvents)
           .values(

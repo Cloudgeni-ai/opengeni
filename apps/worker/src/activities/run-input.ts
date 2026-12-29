@@ -181,6 +181,8 @@ export type TurnInputOptions = {
   /** An earlier execution of this turn was cut off; see turnExecutionInterrupted. */
   recovering?: boolean;
   unavailableSandboxFilesNote?: string;
+  /** Files named by `unavailableSandboxFilesNote`; never also listed as available. */
+  unavailableSandboxFileIds?: ReadonlySet<string>;
   runCredentialsNote?: string;
   mcpAvailabilityNote?: string;
   codemodeContinuationNote?: string;
@@ -1266,10 +1268,13 @@ export async function turnInput(
           resources,
         ),
     );
-    const attachmentContext = userMessageAttachmentsContext([
-      ...fileAttachments,
-      ...(await mountedFileAttachmentsNotIn(db, trigger.workspaceId, options, fileAttachments)),
-    ]);
+    const attachmentContext = userMessageAttachmentsContext(
+      [
+        ...fileAttachments,
+        ...(await mountedFileAttachmentsNotIn(db, trigger.workspaceId, options, fileAttachments)),
+      ],
+      options.unavailableSandboxFileIds,
+    );
     return await messageInput(
       db,
       runtime,
@@ -1298,6 +1303,7 @@ export async function turnInput(
     }
     const mountedContext = userMessageAttachmentsContext(
       await mountedFileAttachmentsNotIn(db, trigger.workspaceId, options, []),
+      options.unavailableSandboxFileIds,
     );
     return await messageInput(
       db,
@@ -1775,11 +1781,14 @@ export const ATTACHED_FILES_GUIDANCE =
 
 function userMessageAttachmentsContext(
   attachments: UserMessageFileAttachment[],
+  unavailableFileIds?: ReadonlySet<string>,
 ): string | undefined {
-  const attachedFiles = attachments.map(
-    ({ resource, file }) =>
-      `- ${file.filename} (${file.contentType}, ${file.sizeBytes} bytes): ${sandboxFilePath(resource, file)}`,
-  );
+  const attachedFiles = attachments
+    .filter(({ file }) => !unavailableFileIds?.has(file.id))
+    .map(
+      ({ resource, file }) =>
+        `- ${file.filename} (${file.contentType}, ${file.sizeBytes} bytes): ${sandboxFilePath(resource, file)}`,
+    );
   if (attachedFiles.length === 0) {
     return undefined;
   }

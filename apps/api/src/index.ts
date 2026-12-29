@@ -16,6 +16,7 @@ import {
   resolveControlSigning,
   resolveNatsComponentAuth,
   retryStartupDependency,
+  sandboxPlanLimits,
   startupRetryOptions,
   temporalConnectionOptions,
 } from "@opengeni/config";
@@ -35,6 +36,7 @@ import {
   type ReadinessPool,
   databasePasswordFileOptions,
   dedicatedDatabasePoolFor,
+  countUnansweredQueries,
   observeDatabasePool,
   databasePoolOptions,
   observeDatabaseCredentialEvents,
@@ -42,6 +44,7 @@ import {
   markSessionWorkflowWakeDelivered,
   reportRuntimeDatabaseDegraded,
   runtimeDatabaseReadyCheck,
+  sandboxCardTrialUsedUp,
   type Database,
   type EventOccurrenceToStart,
   settleSubscriptionRefreshes,
@@ -413,6 +416,7 @@ export async function startApi(options: StartApiOptions = {}) {
         readinessPool?.sharedAnswered();
       }
     },
+    ...countUnansweredQueries(settings, observability, "api"),
   });
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   let workflowClient: Awaited<ReturnType<typeof createTemporalWorkflowClient>> | undefined;
@@ -557,6 +561,7 @@ export async function startApi(options: StartApiOptions = {}) {
     settings.githubWebhookSecret?.trim() && githubWebhooksReachSources(settings)
       ? dedicatedDatabasePoolFor(dbClient.db, GITHUB_WEBHOOK_PROCESS_CONCURRENCY + 1, {
           onCredentialEvent: observeDatabaseCredentialEvents("api-github-webhooks", observability),
+          ...countUnansweredQueries(settings, observability, "api-github-webhooks"),
         })
       : null;
   const githubWebhookIntake = githubWebhookQueue
@@ -760,6 +765,12 @@ export async function startApi(options: StartApiOptions = {}) {
     db: dbClient.db,
     sync: (task) => workflowClient.client.syncScheduledTask({ task }),
     bus,
+    cardTrialUsedUp: (input) =>
+      sandboxCardTrialUsedUp(dbClient.db, {
+        ...input,
+        limits: sandboxPlanLimits(settings),
+        subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+      }),
     observability,
   });
   const stopEventTriggerDispatchPump = startEventTriggerDispatchPump({
@@ -936,9 +947,13 @@ export async function startApi(options: StartApiOptions = {}) {
       ]);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);
-      await routeDeps.decisions?.flushUsage().catch(() => {
-        observability.error("Decision usage receipts remain pending at shutdown");
-      });
+      await Promise.all(
+        [routeDeps.decisions, routeDeps.spokenStopDecisions].map((service) =>
+          service?.flushUsage().catch(() => {
+            observability.error("Decision usage receipts remain pending at shutdown");
+          }),
+        ),
+      );
       await Promise.allSettled([
         vaultProvidersClosed,
         Promise.resolve(editableArtifactComposition?.close()),

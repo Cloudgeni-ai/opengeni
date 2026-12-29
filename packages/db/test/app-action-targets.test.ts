@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { appActionTargetFacts } from "@opengeni/contracts/app-actions";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
 import {
@@ -286,7 +287,7 @@ test("a colleague's Only me Site or schedule is never named; shared ones and you
     return row!.id;
   };
   // A schedule's owner is the person who created it, signed in.
-  const schedule = async (name: string, owner: string | null) =>
+  const schedule = async (name: string, owner: string | null, runs: object = { type: "manual" }) =>
     await shared!.admin.begin(async (tx) => {
       await tx`select set_config('opengeni.initiating_human_subject_id', ${owner ?? ""}, true)`;
       const [row] = await tx<{ id: string }[]>`
@@ -294,7 +295,7 @@ test("a colleague's Only me Site or schedule is never named; shared ones and you
           (account_id, workspace_id, name, schedule, temporal_schedule_id, agent_config,
            execution_digest, visibility, owner_subject_id, created_by_kind, created_by_subject_id)
         values (${org.accountId}, ${org.workspaceId}, ${name},
-          ${tx.json({ type: "manual" })}, ${`t-${crypto.randomUUID()}`}, ${tx.json({})},
+          ${tx.json(runs as never)}, ${`t-${crypto.randomUUID()}`}, ${tx.json({})},
           ${"d".repeat(64)}, ${owner ? "user_private" : "workspace_shared"}, ${owner},
           'subject', ${owner ?? person})
         returning id`;
@@ -324,9 +325,29 @@ test("a colleague's Only me Site or schedule is never named; shared ones and you
     {
       kind: "scheduled task",
       name: "Daily digest",
-      facts: expect.arrayContaining([{ label: "Runs", value: "Only when started" }]),
+      facts: expect.arrayContaining([{ label: "Runs", value: "Only when started", text: true }]),
     },
   );
+  // A long schedule reaches the card whole, with the time zone it runs in.
+  const workdays = removeSchedule(
+    await schedule("Workdays", null, {
+      type: "calendar",
+      hour: 9,
+      minute: 0,
+      timeZone: "America/Los_Angeles",
+      daysOfWeek: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+    }),
+  );
+  expect(
+    appActionTargetFacts(
+      workdays,
+      { workspaceId: org.workspaceId, sessionId: crypto.randomUUID() },
+      await resolveAppActionTargets(client.db, scope, workdays),
+    ),
+  ).toContainEqual({
+    label: "Runs",
+    value: "Mondays, Tuesdays, Wednesdays, Thursdays and Fridays at 09:00 (America/Los_Angeles)",
+  });
   expect(
     await named(removeSchedule(await schedule("Their reminders", colleague)), "taskId"),
   ).toEqual({ kind: "scheduled task" });
