@@ -21,6 +21,7 @@ import { BrowserControlServer } from "./server";
 import { type ControllerFailureContext } from "./server/types";
 import { BrowserSupervisor } from "./supervisor";
 import { retainControllerDiagnostic } from "./controller-diagnostics";
+import { shortControllerRoot } from "./short-root";
 
 /** Exact release identity baked into compiled sidecars. Development builds share
  * one explicit marker with the Rust agent. Missing/mismatched identities fail
@@ -195,7 +196,10 @@ type BrowserdConfig = {
 };
 
 async function browserdConfig(environment: NodeJS.ProcessEnv): Promise<BrowserdConfig> {
-  const rootDirectory = resolve(requiredEnvironment(environment, "OPENGENI_BROWSERD_ROOT"));
+  const rootDirectory = await controllerRoot(
+    resolve(requiredEnvironment(environment, "OPENGENI_BROWSERD_ROOT")),
+    environment.USERPROFILE,
+  );
   const tokenFile = resolve(requiredEnvironment(environment, "OPENGENI_BROWSERD_ADMIN_TOKEN_FILE"));
   return {
     rootDirectory,
@@ -239,6 +243,20 @@ async function browserdConfig(environment: NodeJS.ProcessEnv): Promise<BrowserdC
         }
       : {}),
   };
+}
+
+/** The controller still starts at the long path when no short one can be made:
+ * only a browser with a profile there may fail. */
+async function controllerRoot(root: string, userProfile: string | undefined): Promise<string> {
+  try {
+    return await shortControllerRoot(root, userProfile);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "unknown";
+    process.stderr.write(
+      `opengeni-browserd: could not shorten the controller's path (${code}); a browser may not start\n`,
+    );
+    return root;
+  }
 }
 
 export function computerRuntimeConfig(

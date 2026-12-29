@@ -341,6 +341,9 @@ export async function prepareAgentTools(
         // The SDK can replace a size refusal's error (a later page, an SSE
         // disconnect); this record lets the server still recognise it.
         const listSizeRefusal = { refused: false };
+        // The SDK drops the status from errors of a server whose URL holds a
+        // credential, so the last request's refusal is kept here.
+        const accessRefusal: { status?: number } = {};
         // Protocol negotiation can replace the original fetch error. Keep the
         // bounded reason beside this physical server, like list size refusals.
         const destinationPolicyFailure: McpDestinationPolicyFailure = {};
@@ -376,6 +379,12 @@ export async function prepareAgentTools(
           },
         );
         const guardedFetch: typeof guardedTransport = async (input, init) => {
+          // Only POSTs carry MCP requests; the optional event stream and the
+          // session's end may be refused without failing the setup.
+          const carriesRequest =
+            (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() ===
+            "POST";
+          if (carriesRequest) delete accessRefusal.status;
           options.requestSignal?.throwIfAborted();
           await options.authorizeProviderRequest?.();
           options.requestSignal?.throwIfAborted();
@@ -398,6 +407,8 @@ export async function prepareAgentTools(
           let response: Response;
           try {
             response = await guardedTransport(input, requestInit);
+            if (carriesRequest && (response.status === 401 || response.status === 403))
+              accessRefusal.status = response.status;
             delete destinationPolicyFailure.reason;
             delete destinationPolicyFailure.report;
           } catch (error) {
@@ -593,6 +604,7 @@ export async function prepareAgentTools(
         );
         if (!bridge) {
           server.listSizeRefusal = listSizeRefusal;
+          server.accessRefusal = accessRefusal;
           server.destinationPolicyFailure = destinationPolicyFailure;
           if (toolListCache && toolListRecorder) {
             server.toolListCache = mcpToolListCacheBinding(

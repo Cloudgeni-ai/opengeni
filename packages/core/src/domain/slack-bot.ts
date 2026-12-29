@@ -67,6 +67,17 @@ export function hasReservedOpenGeniSlackBotSessionMetadata(
 }
 
 /**
+ * The selected bot can't be used until a person reconnects it or chooses
+ * another one, unlike a connection in a state that may clear by itself.
+ */
+export class OpenGeniSlackBotUnavailableError extends HTTPException {
+  constructor(message: string) {
+    super(422, { message });
+    this.name = "OpenGeniSlackBotUnavailableError";
+  }
+}
+
+/**
  * Internal, pre-authorized lookup used by the scheduler and Slack tool adapter.
  * Public callers must perform their permission check before calling this helper.
  */
@@ -84,14 +95,15 @@ export async function requireOpenGeniSlackBotConnection(
     ).find((candidate) => candidate.id === connectionId) ??
     null;
   if (!connection || !isOpenGeniSlackBotConnection(connection)) {
-    throw new HTTPException(422, {
-      message: "slackBotConnectionId must reference an Opengeni Slack bot connection",
-    });
+    throw new OpenGeniSlackBotUnavailableError(
+      "slackBotConnectionId must reference an Opengeni Slack bot connection",
+    );
   }
   if (connection.status !== "active") {
-    throw new HTTPException(422, {
-      message: `Opengeni Slack bot connection is not active (${connection.status})`,
-    });
+    const message = `Opengeni Slack bot connection is not active (${connection.status})`;
+    if (connection.status === "revoked" || connection.status === "needs_reauth")
+      throw new OpenGeniSlackBotUnavailableError(message);
+    throw new HTTPException(422, { message });
   }
   return connection;
 }

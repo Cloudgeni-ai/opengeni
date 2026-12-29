@@ -1,8 +1,16 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { CreateScheduledTaskRequest, type AccessGrant } from "@opengeni/contracts";
+import {
+  CreateScheduledTaskRequest,
+  OPENGENI_SLACK_BOT_CREDENTIAL_LABEL,
+  OPENGENI_SLACK_BOT_CREDENTIAL_ROLE,
+  OPENGENI_SLACK_BOT_REQUIRED_SCOPES,
+  type AccessGrant,
+  type OpenGeniSlackBotConnectionMetadata,
+} from "@opengeni/contracts";
 import { createValidatedScheduledTask } from "@opengeni/core";
 import {
   ScheduledTargetChatUnavailableError,
+  bindAuthorizedGitHubInstallationRepositories,
   bootstrapWorkspace,
   createDb,
   createRig,
@@ -12,7 +20,9 @@ import {
   getOrganizationPrivateSessionSettings,
   getScheduledTargetSessionExecution,
   listScheduledTaskRuns,
+  persistSlackBotInstallationWithSuccessAudit,
   reviewScheduledTaskBlockers,
+  setConnectionStatus,
   transitionSessionVisibility,
   updateOrganizationPrivateSessionSettings,
 } from "@opengeni/db";
@@ -25,6 +35,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { decideScheduledTaskBlocker } from "../../api/src/scheduled-task-blockers";
 import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
+import { commentOnRefusedPullRequests } from "../src/scheduled-refusal-pr-comments";
 
 // An automation that continues a chat its owner can no longer use: a colleague
 // made the chat Only me, or the chat's sandbox environment is gone. No attempt
@@ -65,8 +76,8 @@ async function member(accountId: string, subjectId: string, role: "owner" | "mem
   return personal!.id;
 }
 
-/** One person's automation that continues a colleague's chat, shared at first. */
-async function fixture(options: { environment?: boolean } = {}) {
+/** One person's automation that continues a colleague's chat (or their own), shared at first. */
+async function fixture(options: { environment?: boolean; ownChat?: boolean } = {}) {
   const subjectId = `user:unusable-target:${crypto.randomUUID()}`;
   const access = await bootstrapWorkspace(app.db, {
     accountExternalSource: "unusable-target",
@@ -80,10 +91,13 @@ async function fixture(options: { environment?: boolean } = {}) {
   const grant: AccessGrant = access.workspaceGrants[0]!;
   const workspaceId = grant.workspaceId!;
   await member(grant.accountId, subjectId, "owner");
-  const colleague = `user:unusable-target:${crypto.randomUUID()}`;
-  await member(grant.accountId, colleague, "member");
-  await shared.admin`insert into workspace_memberships (account_id, workspace_id, subject_id, role)
-    values (${grant.accountId}, ${workspaceId}, ${colleague}, 'member')`;
+  const colleague = options.ownChat ? subjectId : `user:unusable-target:${crypto.randomUUID()}`;
+  if (!options.ownChat) {
+    await member(grant.accountId, colleague, "member");
+    await shared.admin`insert into workspace_memberships
+      (account_id, workspace_id, subject_id, role)
+      values (${grant.accountId}, ${workspaceId}, ${colleague}, 'member')`;
+  }
   const scope = { accountId: grant.accountId, workspaceId, subjectId };
   const rig = options.environment
     ? await createRig(app.db, { ...scope, scope: "workspace", name: "Ours" })
@@ -126,11 +140,12 @@ async function fire(
   ctx: Ctx,
   triggerType: "scheduled" | "event" | "manual" = "scheduled",
   producerKey = `unusable-target:${crypto.randomUUID()}`,
+  overrides: Parameters<typeof testSettings>[0] = {},
 ) {
   return await createScheduledTaskActivities(
     async () =>
       ({
-        settings: settings(),
+        settings: { ...settings(), ...overrides },
         db: app.db,
         bus,
         wakeSessionWorkflow: async () => undefined,
@@ -395,4 +410,182 @@ test("a failure that may pass is still thrown and tried again", async () => {
   await expect(
     getScheduledTargetSessionExecution(app.db, ctx.workspaceId, ctx.chatId, null),
   ).resolves.toBeDefined();
+});
+
+/** The same person's automation that runs in a new chat with a Slack bot. */
+async function slackFixture() {
+  const ctx = await fixture({ ownChat: true });
+  const suffix = crypto.randomUUID().replaceAll("-", "");
+  const metadata: OpenGeniSlackBotConnectionMetadata = {
+    credentialRole: OPENGENI_SLACK_BOT_CREDENTIAL_ROLE,
+    credentialLabel: OPENGENI_SLACK_BOT_CREDENTIAL_LABEL,
+    slackTeamId: `T${suffix}`,
+    slackTeamName: "Unusable target",
+    botUserId: `U${suffix}`,
+    botId: `B${suffix}`,
+    botDisplayName: "Opengeni",
+    verifiedAt: new Date(0).toISOString(),
+  };
+  /** Connects the bot, or reconnects the same one, as the Slack install does. */
+  const connectBot = async () =>
+    await persistSlackBotInstallationWithSuccessAudit(app.db, {
+      accountId: ctx.grant.accountId,
+      workspaceId: ctx.workspaceId,
+      subjectId: ctx.grant.subjectId!,
+      credentialRole: OPENGENI_SLACK_BOT_CREDENTIAL_ROLE,
+      credentialLabel: OPENGENI_SLACK_BOT_CREDENTIAL_LABEL,
+      slackTeamId: metadata.slackTeamId,
+      credentialEncrypted: "fixture-bot",
+      grantedScopes: [...OPENGENI_SLACK_BOT_REQUIRED_SCOPES],
+      verifiedInstallAt: new Date(metadata.verifiedAt),
+      metadata,
+    });
+  const bot = await connectBot();
+  const task = await createValidatedScheduledTask({
+    settings: settings(),
+    db: app.db,
+    objectStorage: null,
+    grant: ctx.grant,
+    payload: CreateScheduledTaskRequest.parse({
+      name: "Post the deploys",
+      schedule: { type: "manual" },
+      agentConfig: {
+        prompt: "Post the deploys",
+        resources: [],
+        tools: [],
+        metadata: {},
+        slackBotConnectionId: bot.id,
+      },
+      runMode: "new_session_per_run",
+      overlapPolicy: "allow_concurrent",
+    }),
+  });
+  const setBot = async (connectionStatus: "revoked" | "needs_reauth" | "error") =>
+    expect(
+      await setConnectionStatus(app.db, ctx.workspaceId, connectionStatus, null, {
+        id: bot.id,
+        version: bot.version,
+        subjectId: null,
+      }),
+    ).toBe(true);
+  return { ...ctx, taskId: task.id, setBot, connectBot };
+}
+
+test.each(["revoked", "needs_reauth"] as const)(
+  "a Slack bot that is %s refuses the run at once, tells the owner once, and pauses nothing",
+  async (connectionStatus) => {
+    const reason = "scheduled_slack_authority_unavailable";
+    const ctx = await slackFixture();
+    await ctx.setBot(connectionStatus);
+    for (let round = 0; round < 3; round += 1)
+      expect(await fire(ctx, "event")).toMatchObject({
+        action: "blocked",
+        reason,
+        refusal: { version: 1, reason, retryable: false },
+      });
+    await apiReview(ctx);
+    expect(await status(ctx)).toBe("active");
+    expect(await runs(ctx)).toMatchObject(
+      Array.from({ length: 3 }, () => ({ status: "failed", error: reason, sessionId: null })),
+    );
+    expect(await review(ctx)).toMatchObject({
+      state: "notified",
+      reason,
+      message: expect.stringContaining("The Slack bot it uses isn't connected."),
+    });
+    expect(await inbox(ctx)).toMatchObject([{ status: "open" }]);
+    // Reconnecting the same bot is enough.
+    await ctx.connectBot();
+    expect(await fire(ctx)).toMatchObject({ action: "start" });
+  },
+);
+
+test("a Slack bot in an error state is still thrown and tried again", async () => {
+  const ctx = await slackFixture();
+  await ctx.setBot("error");
+  await expect(fire(ctx)).rejects.toThrow("not active (error)");
+  expect(await runs(ctx)).toEqual([]);
+  expect(await review(ctx)).toBeUndefined();
+});
+
+/** Refuses a run a pull request event started, for want of credits, and returns the comment. */
+async function pullRequestComment(ctx: Ctx) {
+  const occurrenceId = crypto.randomUUID();
+  const eventId = crypto.randomUUID();
+  const scope = { accountId: ctx.grant.accountId, workspaceId: ctx.workspaceId };
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    const [source] = await tx<Array<{ id: string }>>`
+      insert into event_sources
+        (account_id, workspace_id, name, kind, visibility, external_key, created_by_subject_id)
+      values (${scope.accountId}, ${scope.workspaceId}, 'GitHub', 'github', 'workspace',
+        ${crypto.randomUUID()}, ${ctx.grant.subjectId!}) returning id`;
+    await tx`insert into inbound_events
+      (id, account_id, workspace_id, source_id, type, occurred_at, summary, actor_kind, actor_name,
+        data)
+      values (${eventId}, ${scope.accountId}, ${scope.workspaceId}, ${source!.id},
+        'pull_request.opened', now(), 'Opened', 'person', 'octocat', ${tx.json({
+          repository: { id: 42, full_name: "acme/api" },
+          pull_request: { number: 7 },
+        })})`;
+    await tx`insert into scheduled_task_event_occurrences
+      (id, account_id, workspace_id, task_id, trigger_ids, event_count, event_ids, events)
+      values (${occurrenceId}, ${scope.accountId}, ${scope.workspaceId}, ${ctx.taskId},
+        array[gen_random_uuid()], 1, array[${eventId}::uuid], '[]'::jsonb)`;
+  });
+  const checkedAt = new Date();
+  await bindAuthorizedGitHubInstallationRepositories(app.db, {
+    ...scope,
+    installationId: 7000,
+    githubAccountId: 9001,
+    accountLogin: "acme",
+    accountType: "User",
+    linkedBySubjectId: ctx.grant.subjectId!,
+    githubActorId: 9001,
+    githubActorLogin: "acme",
+    authorityKind: "personal_owner",
+    authorityCheckedAt: checkedAt,
+    authorityExpiresAt: new Date(checkedAt.getTime() + 600_000),
+    authorityNonce: crypto.randomUUID(),
+    repositoryIds: [42],
+    eventRouteSecret: null,
+  });
+  const producerKey = `scheduled-task-event:${occurrenceId}`;
+  expect(
+    await fire(ctx, "event", producerKey, { billingMode: "stripe", usageLimitsMode: "managed" }),
+  ).toMatchObject({ action: "blocked", reason: "insufficient_credits" });
+  const posted: string[] = [];
+  const warnings: unknown[] = [];
+  await commentOnRefusedPullRequests(
+    {
+      db: app.db,
+      settings: { ...settings(), githubAppSlug: "opengeni" },
+      lookup: (async () => ({ id: 42 })) as never,
+      mintToken: async () => "token",
+      fetch: async (_url, init) => {
+        if (init.method !== "POST") return Response.json([]);
+        posted.push((JSON.parse(String(init.body)) as { body: string }).body);
+        return Response.json({}, { status: 201 });
+      },
+      warn: (...warning) => warnings.push(warning),
+    },
+    { workspaceId: ctx.workspaceId, taskId: ctx.taskId, producerKey },
+  );
+  expect(warnings).toEqual([]);
+  expect(posted).toHaveLength(1);
+  return posted[0]!;
+}
+
+test("a pull request comment names an automation only while its chat is shared", async () => {
+  const ctx = await fixture({ ownChat: true });
+  expect(await pullRequestComment(ctx)).toStartWith(
+    "Opengeni couldn't run the automation `Check the deploys` on this pull request: ",
+  );
+  // Making the chat Only me hides its automation from everyone else, whatever
+  // refuses the next run.
+  const hidden = await fixture({ ownChat: true });
+  await setVisibility(hidden, "user_private");
+  const comment = await pullRequestComment(hidden);
+  expect(comment).toStartWith("Opengeni couldn't run an automation on this pull request: ");
+  expect(comment).not.toContain("Check the deploys");
 });

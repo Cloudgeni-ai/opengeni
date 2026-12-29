@@ -156,6 +156,8 @@ import {
   isMcpConnectionLostError,
   isMcpServerUnreachableError,
   markCustomerMcpServerFailure,
+  markRedactedCustomerMcpAccessRefusal,
+  isRedactedCustomerMcpAccessRefusal,
   mcpTransportErrorWithRetryMetadata,
 } from "./transport-errors";
 
@@ -219,6 +221,8 @@ export class PrefixedMcpServer implements MCPServer {
   private toolFailureLogged = false;
   /** Set by this server's transport when a tools/list response is refused for size. */
   listSizeRefusal: { refused: boolean } | undefined;
+  /** Set by this server's transport while its last MCP request was refused with 401 or 403. */
+  accessRefusal: { status?: number } | undefined;
   destinationPolicyFailure: McpDestinationPolicyFailure | undefined;
   /**
    * Set for a remote server whose tools/list may come from the cross-turn
@@ -397,6 +401,7 @@ export class PrefixedMcpServer implements MCPServer {
       delete this.destinationPolicyFailure.reason;
       delete this.destinationPolicyFailure.report;
     }
+    if (this.accessRefusal) delete this.accessRefusal.status;
     try {
       if (this.inner instanceof PrefixedMcpServer) {
         await this.inner.connectWithLifecycleMetric(false, cancelled);
@@ -427,7 +432,7 @@ export class PrefixedMcpServer implements MCPServer {
       const publicError = publicMcpLifecycleError(exactError, "connect", this.registryId, {
         recoverySafeSetup: this.recoverySafeSetup,
       });
-      if (this.serverOrigin === "customer") markCustomerMcpServerFailure(exactError, publicError);
+      this.markCustomerSetupFailure(error, exactError, publicError);
       this.lifecycleFailures.connect = {
         phase: "connect",
         publicError,
@@ -454,6 +459,18 @@ export class PrefixedMcpServer implements MCPServer {
         );
       }
     }
+  }
+
+  /** Marks what a failed setup throws, for wording and attribution only. */
+  private markCustomerSetupFailure(original: unknown, ...surfaced: Error[]): void {
+    if (this.serverOrigin !== "customer") return;
+    markCustomerMcpServerFailure(...surfaced);
+    const redactedBySdk = original instanceof Error && original.name === "MCPTransportError";
+    if (
+      (redactedBySdk && this.accessRefusal?.status !== undefined) ||
+      isRedactedCustomerMcpAccessRefusal(original)
+    )
+      markRedactedCustomerMcpAccessRefusal(...surfaced);
   }
 
   async close(): Promise<void> {
@@ -1043,7 +1060,7 @@ export class PrefixedMcpServer implements MCPServer {
         const setupError = mcpTransportErrorWithRetryMetadata(error, {
           recoverySafeSetup: this.recoverySafeSetup,
         });
-        if (this.serverOrigin === "customer") markCustomerMcpServerFailure(setupError);
+        this.markCustomerSetupFailure(error, setupError);
         throw setupError;
       }
       // Best-effort isolation. The SDK's run-time getAllMcpTools calls listTools
