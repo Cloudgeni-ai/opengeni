@@ -75,13 +75,18 @@ const SHORT_CALL = sql`(
   from (select substring(e.payload ->> 'arguments' from '"name"\\s*:\\s*"([^"]{1,255})"') as name)
     named)`;
 
-/** What stays in the row, or null when the whole payload does. */
+/**
+ * What stays in the row, or null when the whole payload does, as for a call that
+ * the conversation shows itself. The oldest rows have its name only in the payload.
+ */
 const SHORTENED: SQL = sql`(select short.payload from (
   select case when jsonb_typeof(e.payload) is distinct from 'object'
         or e.payload -> ${key} is not null
         or octet_length(e.payload::text) <= ${sql.raw(String(LARGE_PAYLOAD_BYTES))} then null
       when e.type = 'agent.toolCall.output' then ${SHORT_OUTPUT}
-      when e.type = 'agent.toolCall.created' then ${SHORT_CALL} end as payload offset 0) short
+      when e.type = 'agent.toolCall.created'
+          and not ${presentedToolName(sql`coalesce(e.tool_name, e.payload ->> 'name', '')`)}
+        then ${SHORT_CALL} end as payload offset 0) short
   where octet_length(short.payload::text) * 2 <= octet_length(e.payload::text)
     and pg_column_size(short.payload) <= ${sql.raw(String(SHORTENED_PAYLOAD_MAX_BYTES))})`;
 
@@ -110,8 +115,14 @@ export const sessionToolCallFiles = chatFiles<StoredToolCall>({
     });
     const [taken] = await rawRows<{ moved: number }>(
       tx,
+      // Older rows have neither name nor call ID: the trigger session_events_fill_tool_identity
+      // fills them in at the first update, and then as the whole payload gives them.
       sql`with same as materialized (
-          select e.id, e.sequence, e.tool_name, e.tool_call_id,
+          select e.id, e.sequence,
+            coalesce(e.tool_name, case when e.type = 'agent.toolCall.created'
+              then e.payload ->> 'name' end) as tool_name,
+            coalesce(e.tool_call_id, e.payload ->> 'callId', e.payload ->> 'call_id',
+              e.payload ->> 'id') as tool_call_id,
             octet_length(e.payload::text) as bytes, ${SHORTENED} as short,
             e.type = 'agent.toolCall.output'
               and ${toolOutputIsJson(sql`e.payload -> 'output'`)} as json
@@ -184,7 +195,7 @@ export async function listSessionToolCallsToStore(
     }>(
       tx,
       sql`with scanned as materialized (
-          select e.id, e.sequence, e.type, e.turn_id, e.created_at, e.tool_name,
+          select e.id, e.sequence, e.turn_id, e.created_at,
             e.type in ('agent.toolCall.created', 'agent.toolCall.output') as call,
             pg_column_size(e.payload)::bigint as size
           from session_events e
@@ -205,7 +216,6 @@ export async function listSessionToolCallsToStore(
           from scanned e
           where e.call and e.turn_id is not null and e.size > ${LARGE_PAYLOAD_STORED_BYTES}
             and e.sequence < coalesce((select sequence from stop), 2147483647)
-            and (e.type <> 'agent.toolCall.created' or not ${presentedToolName(sql`coalesce(e.tool_name, '')`)})
         ), taken as materialized (
           select id, sequence, size from large where before_it < ${input.storedBytes}
         ), cut as (
@@ -377,7 +387,6 @@ export async function noteToolCallsRead(
               limit 1) tool on e.type = 'agent.toolCall.output'
           where e.type in ('agent.toolCall.created', 'agent.toolCall.output')
             and e.turn_id is not null and short.payload is not null
-            and (e.type <> 'agent.toolCall.created' or not ${presentedToolName(sql`coalesce(e.tool_name, '')`)})
         ), asked as materialized (
           select file, chars, case when type = 'agent.toolCall.created' then 'arguments'
               when leaf = 'run_on' then 'run_on'

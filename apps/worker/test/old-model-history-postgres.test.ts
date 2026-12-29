@@ -211,6 +211,64 @@ describe("old model history of live chats", () => {
     expect(await worker("move", storage).pass()).toMatchObject({ chats: 1, comparedFiles: 0 });
   }, 120_000);
 
+  test("older rows without a call ID move, and get the one their item gives", async () => {
+    const text = long("older");
+    const items: [Item, string | null][] = [
+      [{ type: "function_call", callId: "a", call_id: "b", id: "c", arguments: text }, "a"],
+      [{ type: "shell_call", callId: "", call_id: "b", id: "c", action: text }, "b"],
+      [
+        {
+          type: "shell_call_output",
+          callId: 7,
+          providerData: { callId: "d" },
+          id: "c",
+          output: text,
+        },
+        "d",
+      ],
+      [
+        { type: "function_call_result", providerData: { callId: "", call_id: "e" }, output: text },
+        "e",
+      ],
+      [{ type: "computer_call", providerData: "none", id: "c", action: text }, "c"],
+      [{ type: "tool_search_output", output: text }, null],
+      [{ type: "reasoning", id: "c", encrypted_content: text }, null],
+    ];
+    const chat = await compactedChat(items.map(([item]) => item));
+    const before = await itemsOf(chat);
+    // What the trigger gave them when they were written.
+    const ids = before.slice(-1 - items.length, -1).map((row) => row.call);
+    expect(ids).toEqual(items.map(([, id]) => id));
+    await old.direct(async (sql) => {
+      await sql`update session_history_items set tool_call_id = null
+        where session_id = ${chat.sessionId}`;
+    });
+    const { storage } = memoryStorage();
+    expect(await worker("move", storage).pass()).toMatchObject({
+      movedRows: items.length,
+      differentRows: 0,
+      failedChats: 0,
+    });
+    expect((await itemsOf(chat)).filter((row) => row.file).map((row) => row.call)).toEqual(ids);
+    await fork(chat, storage);
+    expect(await itemsOf(chat)).toEqual(before);
+  }, 120_000);
+
+  test("an item whose call ID would change keeps its file from moving", async () => {
+    const chat = await compactedChat();
+    await old.direct(async (sql) => {
+      await sql`update session_history_items set tool_call_id = 'other'
+        where session_id = ${chat.sessionId} and item_ordered ->> 'type' = 'function_call'
+          and tool_call_id = 'c1'`;
+    });
+    const before = await itemsOf(chat);
+    const { storage } = memoryStorage();
+    const { movedRows, differentRows } = await worker("move", storage).pass();
+    expect(movedRows).toBe(0);
+    expect(differentRows).toBeGreaterThan(0);
+    expect(await itemsOf(chat)).toEqual(before);
+  }, 120_000);
+
   test("what may still be needed stays", async () => {
     const { objects, storage } = memoryStorage();
     await compactedChat(REPLACED, 13);

@@ -293,6 +293,83 @@ describe("old tool calls", () => {
     expect(await shortened(chat)).toHaveLength(LARGE);
   }, 120_000);
 
+  test("older rows without a name and call ID move, and get those of their payload", async () => {
+    const chat = await chatWith([
+      ...large(),
+      ["agent.toolCall.created", { callId: "a", call_id: "b", id: "c", arguments: long("x") }],
+      ["agent.toolCall.output", { call_id: "b", id: "c", name: "read", output: long("x") }],
+    ]);
+    const calls = async () => (await rowsOf(chat)).filter((row) => /toolCall/.test(row.type));
+    const identity = (rows: Row[]) => rows.map((row) => [row.tool, row.call]);
+    const before = await calls();
+    expect(identity(before).slice(-2)).toEqual([
+      [null, "a"],
+      [null, "b"],
+    ]);
+    await old.direct(async (sql) => {
+      await sql`update session_events set tool_name = null, tool_call_id = null
+        where session_id = ${chat.sessionId}`;
+    });
+    const { storage } = memoryStorage();
+    expect(await worker("move", storage).pass()).toMatchObject({
+      movedRows: LARGE + 2,
+      differentRows: 0,
+      failedChats: 0,
+    });
+    expect(identity(await calls())).toEqual(identity(before));
+    await reader(storage).read(chat);
+    expect(await calls()).toEqual(before);
+  }, 120_000);
+
+  test("older calls without a name that the conversation shows stay whole", async () => {
+    const shown = [
+      "x__sandbox_file_publish",
+      "generate_image",
+      "opengeni__knowledge_save",
+      "opengeni__admin_action_call",
+    ];
+    const chat = await chatWith([
+      ...large(),
+      ...shown.map((name, n) => created(`p${n}`, name, long("shown"))),
+    ]);
+    const named = (name: string | null) =>
+      old.direct(async (sql) => {
+        await sql`update session_events set tool_name = ${name}
+          where session_id = ${chat.sessionId} and payload ->> 'name' = any(${shown})`;
+      });
+    const { storage } = memoryStorage();
+    // Files that were written with the shown calls in them, as before they were recognized.
+    await named("other");
+    expect(await worker("compare", storage).pass()).toMatchObject({
+      comparedRows: LARGE + shown.length,
+    });
+    await named(null);
+    const { pass } = worker("move", storage);
+    const first = await pass();
+    expect(first).toMatchObject({ movedRows: LARGE, failedChats: 0 });
+    expect(first.differentRows).toBeGreaterThan(0);
+    const rows = await rowsOf(chat);
+    expect(rows.filter((row) => row.file)).toHaveLength(LARGE);
+    expect(rows.filter((row) => row.payload.includes("shown") && row.file)).toEqual([]);
+    await shared.admin`update session_tool_call_storage set check_after = now()`;
+    expect(await pass()).toMatchObject({ differentRows: 0, movedRows: 0, failedChats: 0 });
+  }, 120_000);
+
+  test("a call whose ID would change keeps its file from moving", async () => {
+    const chat = await chatWith();
+    await old.direct(async (sql) => {
+      await sql`update session_events set tool_call_id = 'other'
+        where session_id = ${chat.sessionId} and tool_call_id = 'c1'
+          and type = 'agent.toolCall.created'`;
+    });
+    const before = await contents(chat);
+    const { storage } = memoryStorage();
+    const { movedRows, differentRows } = await worker("move", storage).pass();
+    expect(movedRows).toBe(0);
+    expect(differentRows).toBeGreaterThan(0);
+    expect(await contents(chat)).toEqual(before);
+  }, 120_000);
+
   test("only a full read puts the content back; the event is then exactly what it was", async () => {
     const chat = await chatWith();
     const before = await contents(chat);
