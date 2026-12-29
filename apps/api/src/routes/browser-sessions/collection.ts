@@ -83,6 +83,7 @@ import {
   interactionHolderId,
   isTerminalOperation,
   parseJsonBody,
+  provisionController,
   releaseInteractionHolder,
   requestOrigin,
   requireOperationGeneration,
@@ -91,6 +92,7 @@ import {
   sameInteractionPlacement,
 } from "./requests";
 import { createStoredBrowserCleanup } from "./stored-browsers";
+import { endBrowserOpenedForStoppedTurn } from "./stopped-opening";
 import { prepareBrowserStateRestore, resolveBrowserNetworkRouteLaunch } from "./restore";
 import type { BrowserSuspension } from "./suspension";
 import { withInitialView } from "./targets";
@@ -489,7 +491,15 @@ export function registerBrowserCollectionRoutes(
                 display: launch.result?.display ?? null,
               });
               stages.mark("activate");
-              return activated;
+              return await endBrowserOpenedForStoppedTurn(deps, {
+                grant,
+                workspaceId,
+                operationId: request.operationId,
+                opened: activated,
+                controllerHostSandboxGroupId: placement.controllerHostSandboxGroupId,
+                connect: async () =>
+                  await provisionController(deps, grant, record, placement, origin),
+              });
             } finally {
               restore?.dataKey.fill(0);
               restore?.aad.fill(0);
