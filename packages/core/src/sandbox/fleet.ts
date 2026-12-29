@@ -1299,6 +1299,8 @@ function runOnOperationAdmission(
     transactionalFsWriteMachineSupported:
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
+    fileFetchSupported: enrollment.agentCapabilities.fileFetch === true,
+    fileSendSupported: enrollment.agentCapabilities.fileSend === true,
     runAsSupported: enrollment.agentCapabilities.runAs === true,
     githubGatewayProxySupported: enrollment.agentCapabilities.githubGatewayProxy === true,
   };

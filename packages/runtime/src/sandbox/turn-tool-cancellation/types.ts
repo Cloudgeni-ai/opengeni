@@ -309,6 +309,12 @@ export type TurnToolCancellationFence = {
     args: ChannelAExecArgs,
   ): Promise<SynchronousCommandResult>;
   /**
+   * Run work that a turn owns but that is no command, such as a file transfer
+   * the machine runs itself. Cancelling the turn aborts `signal`; the work then
+   * stops what it started and rejects, and the drain waits for that.
+   */
+  runCancellable?<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T>;
+  /**
    * While active, every model-facing foreground wait (the exec_command and
    * write_stdin wait windows) returns at its next provider slice with the
    * process's live handle, exactly as when its window ends: the process keeps

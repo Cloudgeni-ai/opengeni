@@ -612,6 +612,32 @@ describe("S3 streams (SDK stubs, no provider)", () => {
 });
 
 describe("the largest object each backend stores", () => {
+  test("a checksum is signed only when asked for, and the uploader is told to send it", async () => {
+    const storage = s3Storage();
+    const args = {
+      key: "files/a.bin",
+      contentType: "application/octet-stream",
+      sha256: "ab".repeat(32),
+      sizeBytes: 5,
+    };
+    const plain = await createObjectUpload(storage, args);
+    const checked = await createObjectUpload(storage, { ...args, verifySha256: true });
+    if (plain.kind !== "single" || checked.kind !== "single") throw new Error("not one PUT");
+    expect(plain.requiredHeaders).not.toHaveProperty("x-amz-checksum-sha256");
+    expect(checked.requiredHeaders["x-amz-checksum-sha256"]).toBe(
+      Buffer.from("ab".repeat(32), "hex").toString("base64"),
+    );
+    expect(new URL(checked.url).searchParams.get("X-Amz-SignedHeaders")).toContain(
+      "x-amz-checksum-sha256",
+    );
+  });
+
+  test("an upload keeps to the number of addresses its uploader can take", () => {
+    const parts = planMultipartUpload(100 * GiB, S3_MULTIPART_LIMITS, S3_MIN_PART_BYTES, 300).parts;
+    expect(parts.length).toBeLessThanOrEqual(300);
+    expect(parts.at(-1)!.offset + parts.at(-1)!.sizeBytes).toBe(100 * GiB);
+  });
+
   test("is the backend's own maximum: parts on S3 and Azure, one PUT on GCS", () => {
     const s3 = s3Storage();
     expect([s3.maxSinglePutSizeBytes, objectStorageMaxObjectBytes(s3)]).toEqual([

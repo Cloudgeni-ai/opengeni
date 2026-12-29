@@ -46,6 +46,10 @@ import {
 
 /** Runs commands of the turn itself, not of the model. @internal */
 export class TurnSandboxCommands extends TurnToolDrain {
+  runCancellable<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    return this.track(() => work(this.observationCancellation.signal));
+  }
+
   runSandboxCommand(
     session: TurnSandboxCommandSession,
     args: TurnSandboxCommandArgs,

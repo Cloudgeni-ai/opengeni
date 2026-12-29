@@ -666,6 +666,8 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
               liveMachineEnrollment?.agentCapabilities.transactionalFsWriteMachine === true,
             browserControlHttpSupported:
               liveMachineEnrollment?.agentCapabilities.browserControlHttp === true,
+            fileFetchSupported: liveMachineEnrollment?.agentCapabilities.fileFetch === true,
+            fileSendSupported: liveMachineEnrollment?.agentCapabilities.fileSend === true,
             runAsSupported: liveMachineEnrollment?.agentCapabilities.runAs === true,
             githubGatewayProxySupported:
               liveMachineEnrollment?.agentCapabilities.githubGatewayProxy === true,
@@ -1295,6 +1297,7 @@ export async function bindLazySandboxProvisioner(
                       ? {
                           commandRunner:
                             setupCommandFence.runSandboxCommand.bind(setupCommandFence),
+                          runCancellable: setupCommandFence.runCancellable?.bind(setupCommandFence),
                         }
                       : {}),
                     ...(sandboxState.sandboxGroupId && sandboxState.sandboxHolderId

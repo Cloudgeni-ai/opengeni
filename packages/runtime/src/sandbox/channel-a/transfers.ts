@@ -25,7 +25,7 @@ import {
   ChannelAValidationError,
   WorkspaceTransferGoneError,
 } from "./errors";
-import { ChannelAFiles } from "./files";
+import { ChannelADirectTransfers, isDirectFingerprint } from "./direct-transfers";
 import {
   PORTABLE_REALPATH_EXISTING_FUNCTION,
   PORTABLE_SHA256_FILE_FUNCTION,
@@ -67,7 +67,7 @@ import type {
 import { assertPortableWorkspaceFilePath, assertSafeRelPath } from "./workspace-paths";
 
 /** Moves whole files between the workspace and file storage, in steps that survive a lost connection. @internal */
-export class ChannelATransfers extends ChannelAFiles {
+export class ChannelATransfers extends ChannelADirectTransfers {
   /** Start a workspace transfer job's launch script. The script prints its
    * launch marker and then becomes the job, which keeps running after the
    * launch yields; a small transfer may finish before that. */
@@ -250,6 +250,23 @@ export class ChannelATransfers extends ChannelAFiles {
     }
     const expectedSha256 = workspaceImportSha256(req.sha256);
     workspaceImportSource(req.source);
+    const machine = await this.directMachine("send");
+    if (machine) {
+      const { entry } = await machine.statFile({
+        path: this.joinRoot(destinationPath),
+        ...(this.runAs ? { runAs: this.runAs } : {}),
+      });
+      if (!entry || entry.size !== req.sizeBytes) return null;
+      const found = await this.digestWorkspaceFile(destinationPath);
+      if (found.sha256 !== expectedSha256) return null;
+      const step = await this.importedStep(
+        destinationPath,
+        req.sizeBytes,
+        expectedSha256,
+        "replayed",
+      );
+      return step.state === "completed" ? step.receipt : null;
+    }
     const destination = this.workspaceRoot
       ? this.joinRoot(destinationPath)
       : `./${destinationPath}`;
@@ -320,6 +337,9 @@ export class ChannelATransfers extends ChannelAFiles {
     const path = shell
       ? this.shellFilePath(req.path)
       : assertSafeRelPath(req.path, this.workspaceRoot);
+    const machine = await this.directMachine("send");
+    if (machine)
+      return await this.directDigest(machine, req.transferKey, path, shell, options.waitMs);
     let dir: string;
     try {
       dir = workspaceTransferDirectory("digest", req.transferKey);
@@ -459,14 +479,17 @@ export class ChannelATransfers extends ChannelAFiles {
     options: SandboxFilePathOptions = {},
   ): Promise<WorkspaceFileDigest & { fingerprint: string }> {
     const transferKey = crypto.randomUUID();
+    let fingerprint: string | undefined;
     try {
       const step = await this.beginWorkspaceFileDigest({ transferKey, path }, options);
       if (step.state !== "completed") {
         throw new ChannelAUnavailableError("Workspace file digest did not finish.");
       }
+      fingerprint = step.digest.fingerprint;
       return step.digest;
     } finally {
-      await this.finishWorkspaceFileExport(transferKey).catch(() => undefined);
+      if (!fingerprint || !isDirectFingerprint(fingerprint))
+        await this.finishWorkspaceFileExport(transferKey).catch(() => undefined);
     }
   }
 
@@ -484,7 +507,7 @@ export class ChannelATransfers extends ChannelAFiles {
     if (step.state !== "completed") {
       throw new ChannelAUnavailableError("Workspace file upload did not finish.");
     }
-    await this.finishWorkspaceFileExport(transferKey);
+    await this.finishWorkspaceFileExport(transferKey, req.fingerprint);
     return step.digest;
   }
 
@@ -528,6 +551,17 @@ export class ChannelATransfers extends ChannelAFiles {
     const fingerprint = req.fingerprint.trim();
     if (!fingerprint || fingerprint.length > 256 || /[\n\r]/u.test(fingerprint)) {
       throw new ChannelAValidationError("workspace export fingerprint is invalid");
+    }
+    if (isDirectFingerprint(fingerprint)) {
+      const machine = await this.directMachine("send");
+      // The file was read on a machine or by an agent that is not there now.
+      if (!machine) throw new WorkspaceTransferGoneError("lost");
+      return await this.directExport(
+        machine,
+        { ...req, path, sha256: expectedSha256, fingerprint },
+        shell,
+        options.waitMs,
+      );
     }
     let dir: string;
     try {
@@ -706,8 +740,13 @@ export class ChannelATransfers extends ChannelAFiles {
 
   /** Remove the finished upload job `transferKey` names, and its digest,
    * once the caller has made the upload durable. Removing an absent job is a
-   * no-op; a job still running is stopped. */
-  async finishWorkspaceFileExport(transferKey: string): Promise<void> {
+   * no-op; a job still running is stopped. `fingerprint` is the digest's. */
+  async finishWorkspaceFileExport(transferKey: string, fingerprint?: string): Promise<void> {
+    if (fingerprint && isDirectFingerprint(fingerprint)) {
+      const machine = await this.directMachine("send");
+      if (machine) await this.finishDirectExport(machine, fingerprint);
+      return;
+    }
     let exportDir: string;
     let digestDir: string;
     try {
@@ -739,6 +778,9 @@ export class ChannelATransfers extends ChannelAFiles {
     fingerprint: string;
     transferredBytes: number;
   } | null> {
+    // A machine that uploads by itself is asked for the digest instead, which
+    // it answers at once while it knows it.
+    if (await this.directMachine("send")) return null;
     let dir: string;
     try {
       dir = workspaceTransferDirectory("export", transferKey);
@@ -936,6 +978,12 @@ export class ChannelATransfers extends ChannelAFiles {
     }
     const expectedSha256 = workspaceImportSha256(req.sha256);
     const source = workspaceImportSource(req.source);
+    const machine = await this.directMachine("fetch");
+    if (machine) {
+      const outcome = await this.directImport(machine, req, options);
+      if (typeof outcome === "object") return outcome;
+      return await this.importedStep(destinationPath, req.sizeBytes, expectedSha256, outcome);
+    }
     const destination = this.workspaceRoot
       ? this.joinRoot(destinationPath)
       : `./${destinationPath}`;
@@ -1213,28 +1261,34 @@ export class ChannelATransfers extends ChannelAFiles {
       throw new ChannelAUnavailableError("Workspace file import returned an invalid receipt.");
     }
     if (!options.keepResult) await this.removeWorkspaceTransfer(dir);
-    if (outcome === "replayed") return replayedReceipt;
-    this.revision++;
-    await this.emitFsChanged(
-      [
-        {
-          path: destinationPath,
-          kind: outcome === "created" ? "created" : "modified",
-          isDir: false,
-          sizeBytes: req.sizeBytes,
-        },
-      ],
-      "write",
-    );
+    return await this.importedStep(destinationPath, req.sizeBytes, expectedSha256, outcome);
+  }
+
+  /** Report one finished import, with the change it made to the workspace. */
+  private async importedStep(
+    destinationPath: string,
+    sizeBytes: number,
+    sha256: string,
+    outcome: "created" | "replaced" | "replayed",
+  ): Promise<WorkspaceFileImportStep> {
+    const replayed = outcome === "replayed";
+    if (!replayed) {
+      this.revision++;
+      await this.emitFsChanged(
+        [
+          {
+            path: destinationPath,
+            kind: outcome === "created" ? "created" : "modified",
+            isDir: false,
+            sizeBytes,
+          },
+        ],
+        "write",
+      );
+    }
     return {
       state: "completed",
-      receipt: {
-        destinationPath,
-        sizeBytes: req.sizeBytes,
-        sha256: expectedSha256,
-        replayed: false,
-        revision: this.revision,
-      },
+      receipt: { destinationPath, sizeBytes, sha256, replayed, revision: this.revision },
     };
   }
 
@@ -1243,6 +1297,9 @@ export class ChannelATransfers extends ChannelAFiles {
    * recorded. Removing an absent job is a no-op; one still running is
    * stopped. */
   async finishWorkspaceFileImport(operationId: string): Promise<void> {
+    const machine = await this.directMachine("fetch");
+    if (machine)
+      return await this.finishDirectImport(machine, workspaceImportOperationId(operationId));
     let dir: string;
     try {
       dir = workspaceTransferDirectory("import", workspaceImportOperationId(operationId));

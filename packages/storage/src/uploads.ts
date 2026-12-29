@@ -33,6 +33,7 @@ export async function createObjectUpload(
     key: args.key,
     contentType: args.contentType,
     ...(args.sha256 ? { sha256: args.sha256 } : {}),
+    ...(args.verifySha256 ? { verifySha256: true } : {}),
     ...(args.expiresInSeconds === undefined ? {} : { expiresInSeconds: args.expiresInSeconds }),
     ...(args.audience ? { audience: args.audience } : {}),
   });

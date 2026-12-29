@@ -70,6 +70,8 @@ export interface SelfhostedConnectionBinding {
   transactionalFsWriteSupported?: boolean;
   transactionalFsWriteMachineSupported?: boolean;
   browserControlHttpSupported?: boolean;
+  fileFetchSupported?: boolean;
+  fileSendSupported?: boolean;
   runAsSupported?: boolean;
   githubGatewayProxySupported?: boolean;
 }
@@ -420,6 +422,8 @@ export function makeActiveBackendResolver(
         transactionalFsWriteMachineSupported:
           connection.transactionalFsWriteMachineSupported === true,
         browserControlHttpSupported: connection.browserControlHttpSupported === true,
+        fileFetchSupported: connection.fileFetchSupported === true,
+        fileSendSupported: connection.fileSendSupported === true,
         runAsSupported: connection.runAsSupported === true,
         githubGatewayProxySupported: connection.githubGatewayProxySupported === true,
         // The routing proxy caches this session by sandbox+epoch, but command

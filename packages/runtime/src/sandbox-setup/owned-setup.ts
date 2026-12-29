@@ -38,6 +38,7 @@ import {
   unionCredentialHooks,
 } from "./agent-hooks";
 import { runBeforeAgentStartHooks, sandboxLifecycleHooksForIds } from "./before-agent-start";
+import type { TurnToolCancellationFence } from "../sandbox/turn-tool-cancellation/types";
 import { materializeSandboxFileDownloads } from "./file-downloads";
 import {
   type SandboxLifecycleCommandRunner,
@@ -88,6 +89,7 @@ export async function runOwnedSandboxSetup(
     codemodeTokenSeedOverride?: string;
     codemodeClientDownloadOverride?: ManagedCodemodeClientDownload;
     commandRunner?: SandboxLifecycleCommandRunner;
+    runCancellable?: TurnToolCancellationFence["runCancellable"] | undefined;
     measureSetup?: SandboxLifecycleHookContext["measureSetup"];
     /** Durable host coordinator for immutable rig setup on one exact managed
      * sandbox. Turn-private hooks always run after this callback returns. */
@@ -244,6 +246,7 @@ export async function runOwnedSandboxSetup(
       sandboxBackend: agentActiveSandboxBackend.get(agent),
       ...(opts.onRuntimeEvent ? { onRuntimeEvent: opts.onRuntimeEvent } : {}),
       ...(opts.commandRunner ? { commandRunner: opts.commandRunner } : {}),
+      runCancellable: opts.runCancellable,
     });
     if (opts.preparedInput) {
       appendSandboxFileDownloadFailureNote(opts.preparedInput, materialized.failures);

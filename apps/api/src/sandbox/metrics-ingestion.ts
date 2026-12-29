@@ -1086,6 +1086,8 @@ export function helloRuntimeCapabilities(hello: Hello): Record<string, boolean> 
     transactionalFsWriteMachine: caps.transactionalFsWriteMachine === true,
     credentialRenew: caps.credentialRenew === true,
     browserControlHttp: caps.browserControlHttp === true,
+    fileFetch: caps.fileFetch === true,
+    fileSend: caps.fileSend === true,
     runAs: caps.runAs === true,
     opRelease: caps.opRelease === true,
     githubGatewayProxy: caps.githubGatewayProxy === true,

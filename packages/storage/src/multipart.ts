@@ -93,7 +93,12 @@ export async function planObjectUpload(
     }
     return { kind: "single", ...(await backend.single(expiresIn)), expiresAt };
   }
-  const plan = planMultipartUpload(args.sizeBytes, backend.limits!, backend.partBytes);
+  const plan = planMultipartUpload(
+    args.sizeBytes,
+    backend.limits!,
+    backend.partBytes,
+    args.maxSignedParts,
+  );
   const signed = await backend.parts!(plan, expiresIn);
   return {
     kind: "multipart",

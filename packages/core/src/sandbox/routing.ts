@@ -382,6 +382,8 @@ export function channelAConnectionBinding(
     transactionalFsWriteMachineSupported:
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
+    fileFetchSupported: enrollment.agentCapabilities.fileFetch === true,
+    fileSendSupported: enrollment.agentCapabilities.fileSend === true,
   };
 }
 

@@ -70,6 +70,8 @@ export type ObjectStorage = {
     key: string;
     contentType: string;
     sha256?: string | null;
+    /** See {@link CreateObjectUploadArgs.verifySha256}. */
+    verifySha256?: boolean;
     expiresInSeconds?: number;
     /** Select the network endpoint embedded in the signed URL. */
     audience?: "public" | "sandbox";

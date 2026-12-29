@@ -217,6 +217,8 @@ export async function withRunOnMachine<T>(
       transactionalFsWriteMachineSupported:
         enrollment.agentCapabilities.transactionalFsWriteMachine === true,
       browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
+      fileFetchSupported: enrollment.agentCapabilities.fileFetch === true,
+      fileSendSupported: enrollment.agentCapabilities.fileSend === true,
       runAsSupported: enrollment.agentCapabilities.runAs === true,
       abandonCommand: directRequestAbandonCommand(db, {
         accountId: ctx.accountId,
@@ -609,6 +611,8 @@ async function withChannelAOperation<T>(
           transactionalFsWriteMachineSupported:
             enrollment.agentCapabilities.transactionalFsWriteMachine === true,
           browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
+          fileFetchSupported: enrollment.agentCapabilities.fileFetch === true,
+          fileSendSupported: enrollment.agentCapabilities.fileSend === true,
           runAsSupported: enrollment.agentCapabilities.runAs === true,
           abandonCommand: directRequestAbandonCommand(db, {
             accountId,

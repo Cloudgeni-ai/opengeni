@@ -119,6 +119,8 @@ export type SelfhostedTurnSessionArgs = {
   transactionalFsWriteSupported?: boolean;
   transactionalFsWriteMachineSupported?: boolean;
   browserControlHttpSupported?: boolean;
+  fileFetchSupported?: boolean;
+  fileSendSupported?: boolean;
   runAsSupported?: boolean;
   githubGatewayProxySupported?: boolean;
   /** The active pointer's epoch — the control-op fence echoed to the agent. */
@@ -212,6 +214,8 @@ export function connectionBindingFor(
     transactionalFsWriteMachineSupported:
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
+    fileFetchSupported: enrollment.agentCapabilities.fileFetch === true,
+    fileSendSupported: enrollment.agentCapabilities.fileSend === true,
     runAsSupported: enrollment.agentCapabilities.runAs === true,
     githubGatewayProxySupported: enrollment.agentCapabilities.githubGatewayProxy === true,
   };
@@ -340,6 +344,8 @@ export async function establishSelfhostedTurnSession(
     transactionalFsWriteSupported: args.transactionalFsWriteSupported === true,
     transactionalFsWriteMachineSupported: args.transactionalFsWriteMachineSupported === true,
     browserControlHttpSupported: args.browserControlHttpSupported === true,
+    fileFetchSupported: args.fileFetchSupported === true,
+    fileSendSupported: args.fileSendSupported === true,
     runAsSupported: args.runAsSupported === true,
     githubGatewayProxySupported: args.githubGatewayProxySupported === true,
     resolveOperationAdmission: async () => {

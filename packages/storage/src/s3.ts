@@ -40,6 +40,8 @@ import {
 } from "./s3-metadata-probe";
 import { OBJECT_READ_STALL_MS, type ObjectRead, failWhenObjectReadStalls } from "./stalled-read";
 
+const S3_SHA256_CHECKSUM_HEADER = "x-amz-checksum-sha256";
+
 export function createS3CompatibleObjectStorage(
   settings: ObjectStorageSettings,
   multipart: ResolvedMultipartOptions,
@@ -216,8 +218,19 @@ export function createS3CompatibleObjectStorage(
     {
       const expiresIn = args.expiresInSeconds ?? UPLOAD_URL_TTL_SECONDS;
       const signedHeader = Boolean(args.sha256) && !(await keepsQueryMetadata());
+      // S3 compares the body with a signed checksum header and refuses other
+      // content; a store without that check ignores the header.
+      const checksum =
+        args.verifySha256 && args.sha256
+          ? Buffer.from(args.sha256, "hex").toString("base64")
+          : null;
+      const signedHeaders = new Set([
+        ...(signedHeader ? [S3_SHA256_METADATA_HEADER] : []),
+        ...(checksum ? [S3_SHA256_CHECKSUM_HEADER] : []),
+      ]);
       const requiredHeaders: Record<string, string> = {
         "content-type": args.contentType,
+        ...(checksum ? { [S3_SHA256_CHECKSUM_HEADER]: checksum } : {}),
         // Azure and GCS sign their metadata headers and return them here the
         // same way.
         ...(signedHeader ? { [S3_SHA256_METADATA_HEADER]: args.sha256! } : {}),
@@ -227,6 +240,7 @@ export function createS3CompatibleObjectStorage(
         Key: args.key,
         ContentType: args.contentType,
         Metadata: args.sha256 ? { sha256: args.sha256 } : undefined,
+        ...(checksum ? { ChecksumSHA256: checksum } : {}),
       });
       return {
         url: await getSignedUrl(
@@ -234,7 +248,7 @@ export function createS3CompatibleObjectStorage(
           command,
           {
             expiresIn,
-            ...(signedHeader ? { unhoistableHeaders: new Set([S3_SHA256_METADATA_HEADER]) } : {}),
+            ...(signedHeaders.size > 0 ? { unhoistableHeaders: signedHeaders } : {}),
           },
         ),
         requiredHeaders,
@@ -432,6 +446,7 @@ export function createS3CompatibleObjectStorage(
             key: args.key,
             contentType: args.contentType,
             ...(args.sha256 ? { sha256: args.sha256 } : {}),
+            ...(args.verifySha256 ? { verifySha256: true } : {}),
             expiresInSeconds,
             ...(args.audience ? { audience: args.audience } : {}),
           }),

@@ -1,3 +1,4 @@
+import type { DirectFileTransfers } from "../selfhosted/direct-transfer";
 import type { FileSystemRouteIdentity, SessionEventType } from "@opengeni/contracts";
 import type { RemoteOperationObservation } from "../op-correlation";
 import type { ProviderCommandSession } from "../provider-command-session";
@@ -37,6 +38,17 @@ export type ChannelAEditor = {
 export type ChannelASession = ProviderCommandSession & {
   /** Trusted native SDK stream capture; never inferred from presentation text. */
   getSynchronousCommandOutput?(result: unknown): SynchronousCommandPage | null;
+  /** Files a Connected Machine moves straight between it and storage, once its
+   * live agent says it can. Absent or false on every other backend. */
+  directFileTransfers?: DirectFileTransfers["directFileTransfers"];
+  claimDirectFileTransfer?: DirectFileTransfers["claimDirectFileTransfer"];
+  startDirectFileTransfer?: DirectFileTransfers["startDirectFileTransfer"];
+  queryDirectFileTransfer?: DirectFileTransfers["queryDirectFileTransfer"];
+  cancelDirectFileTransfer?: DirectFileTransfers["cancelDirectFileTransfer"];
+  statFile?(args: { path: string; runAs?: string }): Promise<{
+    exists: boolean;
+    entry?: { size: number; modifiedMs: number } | undefined;
+  }>;
   /** Commit a provider output page only after durable capture succeeds. */
   acknowledgeCommandOutput?(result: string): Promise<void>;
   exec?(args: ChannelAExecArgs): Promise<ChannelAExecResult>;
@@ -158,6 +170,8 @@ export type WorkspaceFileImportRequest = {
   source: {
     url: string;
     expiresAt: string;
+    /** Sign a new address once this one has expired. */
+    renew?: () => Promise<{ url: string; expiresAt: string }>;
   };
 };
 

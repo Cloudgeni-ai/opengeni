@@ -250,6 +250,7 @@ export class ToolResultStore implements ModelToolResultStore {
       filename: file.safeFilename,
       url: signed.url,
       expiresAt: signed.expiresAt,
+      renewUrl: async () => await downloadStorage.createGetUrl({ key: file.objectKey }),
       sizeBytes: file.sizeBytes,
       ...(file.sha256 ? { sha256: file.sha256 } : {}),
     };
@@ -266,7 +267,12 @@ export class ToolResultStore implements ModelToolResultStore {
         onRuntimeEvent: async (event) => {
           await publish?.([{ type: event.type, payload: event.payload }], true);
         },
-        ...(fence ? { commandRunner: fence.runSandboxCommand.bind(fence) } : {}),
+        ...(fence
+          ? {
+              commandRunner: fence.runSandboxCommand.bind(fence),
+              runCancellable: fence.runCancellable?.bind(fence),
+            }
+          : {}),
       },
     );
     return materialized.failures.length === 0;

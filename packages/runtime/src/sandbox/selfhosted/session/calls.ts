@@ -89,6 +89,8 @@ export class SelfhostedCalls {
   private readonly transactionalFsWriteSupported: boolean;
   private readonly transactionalFsWriteMachineSupported: boolean;
   private readonly browserControlHttpSupported: boolean;
+  private readonly fileFetchSupported: boolean;
+  private readonly fileSendSupported: boolean;
   private readonly runAsSupported: boolean;
   /** The runner advertised the per-command GitHub gateway proxy when this session was built. */
   readonly githubGatewayProxySupported: boolean;
@@ -170,6 +172,8 @@ export class SelfhostedCalls {
     this.transactionalFsWriteSupported = deps.transactionalFsWriteSupported === true;
     this.transactionalFsWriteMachineSupported = deps.transactionalFsWriteMachineSupported === true;
     this.browserControlHttpSupported = deps.browserControlHttpSupported === true;
+    this.fileFetchSupported = deps.fileFetchSupported === true;
+    this.fileSendSupported = deps.fileSendSupported === true;
     this.runAsSupported = deps.runAsSupported === true;
     this.githubGatewayProxySupported = deps.githubGatewayProxySupported === true;
     this.githubGatewayRequired = deps.githubGatewayRequired === true;
@@ -205,6 +209,8 @@ export class SelfhostedCalls {
             transactionalFsWriteSupported: this.transactionalFsWriteSupported,
             transactionalFsWriteMachineSupported: this.transactionalFsWriteMachineSupported,
             browserControlHttpSupported: this.browserControlHttpSupported,
+            fileFetchSupported: this.fileFetchSupported,
+            fileSendSupported: this.fileSendSupported,
             runAsSupported: this.runAsSupported,
             githubGatewayProxySupported: this.githubGatewayProxySupported,
           })
@@ -301,6 +307,8 @@ export class SelfhostedCalls {
     transactionalFsWriteSupported: boolean;
     transactionalFsWriteMachineSupported: boolean;
     browserControlHttpSupported: boolean;
+    fileFetchSupported: boolean;
+    fileSendSupported: boolean;
     runAsSupported: boolean;
     githubGatewayProxySupported: boolean;
     controlWorkspaceId: string;
@@ -327,6 +335,8 @@ export class SelfhostedCalls {
         transactionalFsWriteSupported: this.transactionalFsWriteSupported,
         transactionalFsWriteMachineSupported: this.transactionalFsWriteMachineSupported,
         browserControlHttpSupported: this.browserControlHttpSupported,
+        fileFetchSupported: this.fileFetchSupported,
+        fileSendSupported: this.fileSendSupported,
         runAsSupported: this.runAsSupported,
         githubGatewayProxySupported: this.githubGatewayProxySupported,
       };
@@ -368,6 +378,8 @@ export class SelfhostedCalls {
       transactionalFsWriteSupported: resolved.transactionalFsWriteSupported === true,
       transactionalFsWriteMachineSupported: resolved.transactionalFsWriteMachineSupported === true,
       browserControlHttpSupported: resolved.browserControlHttpSupported === true,
+      fileFetchSupported: resolved.fileFetchSupported === true,
+      fileSendSupported: resolved.fileSendSupported === true,
       runAsSupported: resolved.runAsSupported === true,
       githubGatewayProxySupported: resolved.githubGatewayProxySupported === true,
     };

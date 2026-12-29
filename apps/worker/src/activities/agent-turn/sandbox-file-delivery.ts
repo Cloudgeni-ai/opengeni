@@ -121,6 +121,7 @@ export async function collectSandboxFileDownloads({
         filename: file.filename,
         url: signed.url,
         expiresAt: signed.expiresAt,
+        renewUrl: async () => await downloadStorage.createGetUrl({ key: file.objectKey }),
         sizeBytes: file.sizeBytes,
         sha256: file.sha256,
       });
@@ -222,6 +223,10 @@ export async function deliverSandboxFiles({
                   ? {
                       commandRunner:
                         eventing.toolCancellationFenceRef.current.runSandboxCommand.bind(
+                          eventing.toolCancellationFenceRef.current,
+                        ),
+                      runCancellable:
+                        eventing.toolCancellationFenceRef.current.runCancellable?.bind(
                           eventing.toolCancellationFenceRef.current,
                         ),
                     }

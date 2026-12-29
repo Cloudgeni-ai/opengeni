@@ -492,13 +492,17 @@ export function registerBrowserDownloadRoutes(
           // The task's current placement imports the file: a Connected Machine
           // the task moved to reads a public URL even when the browser ran in
           // a sandbox.
-          const get = await objectStorage.createGetUrl({
-            key: upload.file.objectKey,
-            expiresInSeconds: BROWSER_WORKSPACE_FILE_AUTHORITY_TTL_SECONDS,
-            audience: sourceSession.activeSandboxId
-              ? "public"
-              : signedUrlAudienceForPlacement(controllerRecord.session.placement),
-          });
+          const signSource = async () => {
+            const signed = await objectStorage.createGetUrl({
+              key: upload.file.objectKey,
+              expiresInSeconds: BROWSER_WORKSPACE_FILE_AUTHORITY_TTL_SECONDS,
+              audience: sourceSession.activeSandboxId
+                ? "public"
+                : signedUrlAudienceForPlacement(controllerRecord.session.placement),
+            });
+            return { url: signed.url, expiresAt: signed.expiresAt.toISOString() };
+          };
+          const source = await signSource();
           await authorizeSourceSession(deps, grant, save.sourceSessionId, "session.control");
           const dispatched = await dispatchBrowserDownloadSave(deps.db, identity);
           const imported = await withChannelA(
@@ -526,10 +530,7 @@ export function registerBrowserDownloadRoutes(
                 createParents: true,
                 sizeBytes: save.download.receivedBytes,
                 sha256: save.download.sha256!,
-                source: {
-                  url: get.url,
-                  expiresAt: get.expiresAt.toISOString(),
-                },
+                source: { ...source, renew: signSource },
               };
               // The import is a job in the sandbox, followed in bounded steps;
               // a caller that asked not to wait gets its progress after one.
