@@ -23,6 +23,7 @@ import { createSiteAuthMaintenanceActivities } from "./activities/site-auth-main
 import { createSessionStateActivities } from "./activities/session-state";
 import { createCodeCallAnswerActivities } from "./activities/code-call-answers";
 import { createOldModelHistoryActivities } from "./activities/old-model-history";
+import { createOldCommandOutputActivities } from "./activities/old-command-output";
 import { createOldToolCallActivities } from "./activities/old-tool-calls";
 import { createTechnicalEventActivities } from "./activities/technical-events";
 import { createSessionArchiveActivities } from "./activities/session-archive";
@@ -55,6 +56,7 @@ export function createControlActivitiesFromServices(
     ...createTechnicalEventActivities(services),
     ...createOldModelHistoryActivities(services),
     ...createOldToolCallActivities(services),
+    ...createOldCommandOutputActivities(services),
     ...createScheduledTaskActivities(services),
     ...createSiteAuthMaintenanceActivities(services),
     ...createGoalActivities(services),

@@ -906,6 +906,41 @@ describe("session_wait and command_wait MCP tools (real PostgreSQL, in-memory ev
       state: "exited",
       exitCode: 0,
     });
+
+    // Its older output is in object storage, and this server has none: the agent
+    // gets an error, never a shorter output.
+    const fileId = crypto.randomUUID();
+    await shared.admin`insert into session_command_output_files (id, account_id, workspace_id,
+        session_id, object_key, first_sequence, last_sequence, events, bytes, sha256, compared_at,
+        moved_at)
+      values (${fileId}, ${accountId}, ${workspaceId}, ${claimSessionId}, 'moved-output', 1, 2, 2,
+        10, ${"0".repeat(64)}, now(), now())`;
+    await shared.admin`insert into session_command_output_spans
+      values (${commandId}, ${fileId}, ${accountId}, ${workspaceId}, ${claimSessionId}, 1, 2, 2)`;
+    const handlers = (
+      attemptServer as unknown as {
+        server: {
+          _requestHandlers: Map<string, (request: unknown, extra: unknown) => Promise<unknown>>;
+        };
+      }
+    ).server._requestHandlers;
+    for (const name of ["command_read", "command_wait"]) {
+      expect(
+        await handlers.get("tools/call")!(
+          { method: "tools/call", params: { name, arguments: { commandId } } },
+          {},
+        ),
+      ).toMatchObject({
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "This command's older output can't be read right now. It isn't lost; try the same read again in a few minutes.",
+          },
+        ],
+      });
+    }
+    await shared.admin`delete from session_command_output_files where id = ${fileId}`;
     expect(commandResult.completionObservedAt).not.toBeNull();
     expect(
       (await listOutstandingSessionSystemUpdates(client.db, workspaceId, claimSessionId)).filter(

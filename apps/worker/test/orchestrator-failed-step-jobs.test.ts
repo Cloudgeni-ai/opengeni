@@ -97,6 +97,7 @@ describe("workflows with a step that fails for good", () => {
       "storeTechnicalEvents",
       "storeOldModelHistory",
       "storeOldToolCalls",
+      "storeOldCommandOutput",
     ]);
     expect(run).toMatchObject({ status: "failed", error: "storage unreachable" });
     expect(run.warnings).toHaveLength(1);

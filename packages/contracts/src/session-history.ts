@@ -8,6 +8,15 @@
  * reasoning or command output. A turn whose window skips any of these has
  * steps a reader can open.
  */
+/**
+ * Newest output rows the terminal reads when it opens: one page, which the
+ * server also bounds to 1 MB. xterm keeps 1,000 lines of scrollback, so older
+ * pages would scroll straight out of it. The server also keeps this many of a
+ * chat's rows of command output in the database when older ones move to object
+ * storage, so the terminal never reads past what is there.
+ */
+export const SANDBOX_TERMINAL_HISTORY_ROWS = 1000;
+
 export const SESSION_EVENT_CONTENT_STEP_TYPES = [
   "agent.toolCall.created",
   "agent.toolCall.output",

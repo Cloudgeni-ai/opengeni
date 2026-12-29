@@ -143,6 +143,7 @@ export const storeCodeCallAnswers = defaultControlActivities.storeCodeCallAnswer
 export const storeTechnicalEvents = defaultControlActivities.storeTechnicalEvents;
 export const storeOldModelHistory = defaultControlActivities.storeOldModelHistory;
 export const storeOldToolCalls = defaultControlActivities.storeOldToolCalls;
+export const storeOldCommandOutput = defaultControlActivities.storeOldCommandOutput;
 export const stopArchivedSessionWork = defaultControlActivities.stopArchivedSessionWork;
 export const storeArchivedSession = defaultControlActivities.storeArchivedSession;
 export const restoreArchivedSessions = defaultControlActivities.restoreArchivedSessions;

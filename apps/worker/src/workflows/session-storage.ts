@@ -32,6 +32,10 @@ const toolCallsActivity = proxyActivities<Pick<typeof activities, "storeOldToolC
   WORKFLOW_ACTIVITY_OPTIONS.storeOldToolCalls,
 );
 
+const commandOutputActivity = proxyActivities<Pick<typeof activities, "storeOldCommandOutput">>(
+  WORKFLOW_ACTIVITY_OPTIONS.storeOldCommandOutput,
+);
+
 /**
  * One bounded session storage maintenance pass; the Temporal Schedule owns the
  * cadence. A step that fails does not keep the later ones from running.
@@ -44,5 +48,6 @@ export async function sessionStorageMaintenanceWorkflow(): Promise<void> {
   await steps.run(() => eventsActivity.storeTechnicalEvents());
   await steps.run(() => historyActivity.storeOldModelHistory());
   await steps.run(() => toolCallsActivity.storeOldToolCalls());
+  await steps.run(() => commandOutputActivity.storeOldCommandOutput());
   steps.finish();
 }
