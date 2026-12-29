@@ -89,7 +89,7 @@ export const PR_SHARED_SHARD_CAP = 6;
  * runs every unit test, in as many shards as ci.yml's unit shards.
  */
 export const PR_PATCH_DIRECTORY = "patches/";
-export const PR_PATCH_SHARDS = 14;
+export const PR_PATCH_SHARDS = 16;
 /**
  * Estimated seconds one unit file adds to the fast job's unit step, by how
  * run-unit-shard.ts runs it. From Batch CI's per-file times (Batch CI run

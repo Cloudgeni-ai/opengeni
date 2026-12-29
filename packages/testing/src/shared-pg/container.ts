@@ -362,7 +362,24 @@ function sharedTestContainerOptions(): string[] {
   ];
 }
 
-const SHARED_TEST_SERVER_ARGS = ["-c", "max_connections=1000", "-c", "shared_buffers=256MB"];
+/*
+ * The server holds only throwaway test databases, so it never waits for the
+ * disk: that wait was about a third of the database files' time. Commits stay
+ * visible, ordered and safe across a PostgreSQL crash. Only a machine crash can
+ * damage the data; then remove the container and the next test run rebuilds it.
+ */
+const SHARED_TEST_SERVER_ARGS = [
+  "-c",
+  "max_connections=1000",
+  "-c",
+  "shared_buffers=256MB",
+  "-c",
+  "fsync=off",
+  "-c",
+  "synchronous_commit=off",
+  "-c",
+  "full_page_writes=off",
+];
 
 /** Fingerprint of everything that shapes the container; stamped on it as a label. */
 export function sharedTestContainerSpec(): string {

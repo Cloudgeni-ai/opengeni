@@ -1,9 +1,11 @@
 #!/usr/bin/env bun
 // Builds scripts/ci/unit-shard-profile.gen.json from Batch CI unit shard logs.
 //
+//   bun scripts/ci/unit-shard-profile.ts --latest 5
 //   bun scripts/ci/unit-shard-profile.ts <runId>[:<attempt>] ...
 //
-// Each file's weight is the lower median of its observed times. A time is the
+// `--latest` reads the newest batches that passed on their first attempt. Each
+// file's weight is the lower median of its observed times. A time is the
 // runner's `[unit-shard] finished:` record for a single-file process that
 // passed. Logs from before that record match bun's `Ran N tests across 1 file.
 // [T]` line to the start line T earlier, only when no other file started
@@ -17,6 +19,7 @@ import { join } from "node:path";
 import { UNIT_SHARD_PROFILE } from "./workspace";
 
 const REPOSITORY = "Cloudgeni-ai/opengeni";
+const USAGE = "usage: unit-shard-profile.ts --latest <count> | <runId>[:<attempt>] ...";
 const START = /\[unit-shard\] [A-Za-z-]+: .*files=(\S+)/;
 const RAN = /Ran \d+ tests? across 1 file\. \[([\d.]+)(ms|s)\]/;
 const FINISHED = /\[unit-shard\] finished: exitCode=(\d+) elapsedMs=(\d+) files=(\S+)$/;
@@ -80,18 +83,41 @@ function gh(args: string[]): string {
   }
 }
 
+/** The newest `count` batch runs that passed on their first attempt. */
+export function latestBatchRuns(
+  runs: readonly { id: number; head_branch: string | null; run_attempt: number }[],
+  count: number,
+): { runId: number; attempt: number }[] {
+  const latest = runs
+    .filter((run) => run.head_branch?.startsWith("batch/") && run.run_attempt === 1)
+    .slice(0, count)
+    .map((run) => ({ runId: run.id, attempt: 1 }));
+  if (latest.length < count) throw new Error(`found only ${latest.length} passed batch run(s)`);
+  return latest;
+}
+
+function requestedRuns(args: readonly string[]): { runId: number; attempt: number }[] {
+  if (args[0] === "--latest") {
+    const count = Number(args[1]);
+    if (args.length !== 2 || !Number.isSafeInteger(count) || count < 1) throw new Error(USAGE);
+    // GitHub lists the newest runs first.
+    const path = `repos/${REPOSITORY}/actions/workflows/ci.yml/runs?event=push&status=success&per_page=100`;
+    return latestBatchRuns(JSON.parse(gh(["api", path])).workflow_runs, count);
+  }
+  const runs = args.map((value) => {
+    const [runId, attempt = "1"] = value.split(":");
+    return { runId: Number(runId), attempt: Number(attempt) };
+  });
+  if (runs.length === 0 || runs.some((run) => !run.runId || !run.attempt)) throw new Error(USAGE);
+  return runs;
+}
+
 function sha256(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
 async function main(): Promise<void> {
-  const runs = process.argv.slice(2).map((value) => {
-    const [runId, attempt = "1"] = value.split(":");
-    return { runId: Number(runId), attempt: Number(attempt) };
-  });
-  if (runs.length === 0 || runs.some((run) => !run.runId || !run.attempt)) {
-    throw new Error("usage: unit-shard-profile.ts <runId>[:<attempt>] ...");
-  }
+  const runs = requestedRuns(process.argv.slice(2));
   const observed = new Map<string, number[]>();
   const sources = [];
   for (const { runId, attempt } of runs) {

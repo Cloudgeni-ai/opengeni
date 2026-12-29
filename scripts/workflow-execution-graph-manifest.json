@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "06d3cd9ffc2900f9a3fe0913151d79b47d846ef361a11518dda7f8b92566035a"
+      "sha256": "6ff29bb2d39a4e223e5cbff278fdd2352a271ab8cc7d3b5887202fd0cae807b2"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -1169,7 +1169,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "plan",
       "step": "Build fail-closed impact plan",
-      "sha256": "77f351abb0bb66f7a174917e772aab225ada6119ee3492246d8ee8763de20043"
+      "sha256": "7a5c3066a33864197b9157d41da76dd445fe9f9157ca9b85c98684e915e585e0"
     },
     {
       "workflow": ".github/workflows/ci.yml",
