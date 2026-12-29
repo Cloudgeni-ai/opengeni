@@ -46,7 +46,14 @@ export const NATIVE_APP_CODE_TTL_MS = 2 * 60 * 1_000;
 const CODE_IDENTIFIER_PREFIX = "opengeni-native-app-code:";
 const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/u;
 const PKCE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/u;
-const MANAGED_PROVIDERS = ["credential", "google", "github", "apple", "microsoft"] as const;
+const MANAGED_PROVIDERS = [
+  "credential",
+  "google",
+  "github",
+  "apple",
+  "microsoft",
+  "passkey",
+] as const;
 export const NATIVE_APP_PLATFORMS = [
   "ios",
   "android",
@@ -121,6 +128,8 @@ const PushDeviceBody = z.object({
 const StoredGrant = z.object({
   userId: z.string().min(1),
   providerId: z.enum(MANAGED_PROVIDERS),
+  /** The approving session; absent from a code an older server issued. */
+  sourceSessionId: z.string().min(1).optional(),
   redirectUri: z.string(),
   codeChallenge: z.string().regex(PKCE_CHALLENGE),
   platform: z.enum(NATIVE_APP_PLATFORMS),
@@ -256,8 +265,14 @@ export function registerNativeAppAuthRoutes(
       (candidate) => candidate.id === approving?.loginBindingId && candidate.status === "active",
     );
     const providerId = MANAGED_PROVIDERS.find((provider) => provider === binding?.providerId);
-    if (!providerId) throw new HTTPException(409, { message: "Sign-in method unavailable" });
-    return { userId: actor.authUserId, providerId };
+    if (!approving || !providerId) {
+      throw new HTTPException(409, { message: "Sign-in method unavailable" });
+    }
+    return {
+      userId: actor.authUserId,
+      providerId,
+      sourceSessionId: actor.authSessionId,
+    };
   };
 
   const checkRedirect = (redirectUri: string) => {
@@ -426,6 +441,23 @@ export function registerNativeAppAuthRoutes(
     });
     if (!session?.token || new Date(session.expiresAt).getTime() <= Date.now()) {
       return context.json({ error: "access_denied" }, 403);
+    }
+    // The browser session that approved must still be live: signing out, a new
+    // or reset password and a removed passkey all end it, and the code with it.
+    // Checked after the app session exists, so a change that lands in between is
+    // seen here or ends the app session itself; the lock waits for one under way.
+    if (grant.sourceSessionId !== undefined) {
+      const [source] = await rows<{ live: boolean }>(
+        deps,
+        sql`select true as live from auth_sessions
+            where id = ${grant.sourceSessionId} and user_id = ${grant.userId}
+              and expires_at > clock_timestamp()
+            for share`,
+      );
+      if (!source) {
+        await deps.db.execute(sql`delete from auth_sessions where token = ${session.token}`);
+        return context.json({ error: "access_denied" }, 403);
+      }
     }
     return context.json({
       accessToken: `${NATIVE_APP_CREDENTIAL_PREFIX}${session.token}`,

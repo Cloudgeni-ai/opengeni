@@ -1231,7 +1231,15 @@ export function createManagedAuth(
       },
       session: {
         create: {
-          before: async (session, context) => {
+          before: async (created, context) => {
+            // Only an app sign-in stores a platform. Any other session's label is
+            // the browser's own header, so it may not read like an app's
+            // (nativeAppPlatformOfSession trusts the stored label of old ones).
+            const session =
+              created.nativeAppPlatform == null &&
+              /^opengeni app \(/iu.test(created.userAgent ?? "")
+                ? { ...created, userAgent: null }
+                : created;
             if (settings.allowedUserEmails !== undefined) {
               const result = await pool.query<{ email: string; email_verified: boolean }>(
                 "select email, email_verified from auth_users where id = $1",

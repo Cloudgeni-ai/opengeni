@@ -40,6 +40,8 @@ test("sign-out forgets unsent messages, drafts and other per-person entries", ()
     "opengeni:vite-preload-recovery-build",
     "opengeni:sign-in-change-feedback",
     "opengeni:organization-invitation-continuation:v1",
+    // Signing in again to delete an account signs out first, then returns to it.
+    "opengeni:account-deletion-return",
     // Not Opengeni's: an embedding host's own entry.
     "host.cart",
   ];

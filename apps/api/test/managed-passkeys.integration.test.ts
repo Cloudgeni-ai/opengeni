@@ -1,6 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash, randomBytes } from "node:crypto";
 import postgres from "postgres";
-import { createDb, type DbClient } from "@opengeni/db";
+import {
+  createDb,
+  saveEntraSsoConnection,
+  updateEntraSsoConnection,
+  type DbClient,
+} from "@opengeni/db";
 import {
   getCanonicalHumanIdentityProjection,
   synchronizeCanonicalHumanLoginBindings,
@@ -11,6 +17,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import type { ManagedEmailMessage, ManagedEmailTransport } from "@opengeni/core";
 import { isPasskeyOnlyAccountEmail } from "@opengeni/contracts/managed-sign-in-methods";
 import { createManagedAuth, hashManagedAuthPassword } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { createApp } from "../src/app";
 import { createBetterAuthSessionAdapter } from "../src/auth/managed-auth-session-adapter";
 import {
@@ -156,9 +163,9 @@ async function methods(rt: Runtime, cookie: string) {
   };
 }
 
-async function passwordFixture() {
+async function passwordFixture(domain = "example.test") {
   const userId = crypto.randomUUID();
-  const email = `${userId}@example.test`;
+  const email = `${userId}@${domain}`;
   await admin`insert into auth_users(id,name,email,email_verified) values(${userId},'Password Person',${email},true)`;
   await admin`insert into auth_identities(id,user_id,provider_id,account_id,password,created_at,updated_at)
     values(${crypto.randomUUID()},${userId},'credential',${userId},${await hashManagedAuthPassword("fixture-password-123")},now(),now())`;
@@ -480,4 +487,284 @@ describe("passkey sign-in and passkey-only accounts", () => {
     expect(refused.status).toBe(403);
     expect(await refused.json()).toMatchObject({ code: "SIGN_IN_METHOD_PASSKEY_LIMIT" });
   });
+});
+
+const APP_REDIRECT = "opengeni://auth/callback";
+
+/** Asks for an app sign-in from this browser session, as the approval page does. */
+async function approveApp(rt: Runtime, cookie: string) {
+  const codeVerifier = randomBytes(32).toString("base64url");
+  const response = await post(
+    rt,
+    "/v1/native-app/authorize",
+    {
+      redirectUri: APP_REDIRECT,
+      codeChallenge: createHash("sha256").update(codeVerifier).digest("base64url"),
+      codeChallengeMethod: "S256",
+      platform: "macos",
+    },
+    { cookie },
+  );
+  if (response.status !== 200) return { status: response.status, exchange: null };
+  const { redirectUrl } = (await response.json()) as { redirectUrl: string };
+  const code = new URL(redirectUrl).searchParams.get("code");
+  return {
+    status: response.status,
+    exchange: () =>
+      post(rt, "/v1/native-app/token", { code, codeVerifier, redirectUri: APP_REDIRECT }),
+  };
+}
+
+/** The app's credential, and the cookie its desktop window signs in with. */
+async function appSession(rt: Runtime, cookie: string) {
+  const exchanged = await (await approveApp(rt, cookie)).exchange!();
+  expect(exchanged.status).toBe(200);
+  const { accessToken } = (await exchanged.json()) as { accessToken: string };
+  const window = await rt.app.request("/v1/native-app/web-session", {
+    method: "POST",
+    headers: { authorization: `Bearer ${accessToken}` },
+  });
+  expect(window.status).toBe(200);
+  return { token: accessToken.replace("ogapp_", ""), window: sessionCookie(window) };
+}
+
+/** Someone with a password and a passkey, signed in in this browser with the passkey. */
+async function passkeyFixture(rt: Runtime, domain?: string) {
+  const person = await passwordFixture(domain);
+  const { passkey, response } = await addPasskey(rt, await legacyCookie(rt, person.token));
+  expect(response.status).toBe(200);
+  const signedIn = await signIn(rt, passkey);
+  expect(signedIn.response.status).toBe(200);
+  return { ...person, passkey, cookie: sessionCookie(signedIn.response) };
+}
+
+async function appSessions(userId: string) {
+  return await admin`select id from auth_sessions
+    where user_id=${userId} and native_app_platform is not null`;
+}
+
+describe("signing in to the apps from a passkey session", () => {
+  test("works, also for an account with only a passkey", async () => {
+    const rt = runtime();
+    const only = await signUp(rt);
+    const both = await passkeyFixture(rt);
+    for (const cookie of [sessionCookie(only.response), both.cookie]) {
+      const app = await appSession(rt, cookie);
+      const [stored] = await admin<{ platform: string; provider: string }[]>`
+        select s.native_app_platform as platform, b.provider_id as provider
+        from auth_sessions s join canonical_human_login_bindings b on b.id=s.login_binding_id
+        where s.token=${app.token}`;
+      expect(stored).toEqual({ platform: "macos", provider: "passkey" });
+    }
+  }, 60_000);
+
+  test("a company sign-in rule that refuses the passkey also refuses the app", async () => {
+    const rt = runtime();
+    const domain = `${crypto.randomUUID().slice(0, 8)}.example`;
+    const person = await passkeyFixture(rt, domain);
+    const pending = await approveApp(rt, person.cookie);
+    expect(pending.status).toBe(200);
+    const [session] = await admin`select * from auth_sessions where user_id=${person.userId}`;
+
+    const owner = await passwordFixture(domain);
+    const created = await post(
+      rt,
+      "/v1/organizations",
+      { name: "SSO organization", operationId: crypto.randomUUID() },
+      { cookie: await legacyCookie(rt, owner.token) },
+    );
+    expect(created.status).toBe(201);
+    const accountId = ((await created.json()) as { organization: { id: string } }).organization.id;
+    await saveEntraSsoConnection(client.db, {
+      accountId,
+      tenantId: crypto.randomUUID(),
+      tenantName: null,
+      verifiedDomains: [domain],
+      connectedBySubjectId: `user:${owner.userId}`,
+      connectedByLabel: null,
+    });
+    await updateEntraSsoConnection(client.db, accountId, {
+      expectedRevision: 1,
+      domains: [domain],
+      enabled: true,
+      requireSso: true,
+      emergencyOwnerSubjectId: `user:${owner.userId}`,
+    });
+
+    // A code from just before the rule buys nothing.
+    const late = await pending.exchange!();
+    expect(late.status).toBe(403);
+    expect(await late.json()).toMatchObject({ error: "access_denied" });
+    // The rule ended the browser session, so it can't approve again.
+    expect((await approveApp(rt, person.cookie)).status).toBe(401);
+    // Nor does a session the rule missed get the app in.
+    await admin`insert into auth_sessions ${admin(session!)}`;
+    const missed = await approveApp(rt, person.cookie);
+    if (missed.exchange) expect((await missed.exchange()).status).toBe(403);
+    expect(await appSessions(person.userId)).toHaveLength(0);
+  }, 60_000);
+
+  test("a person taken off the allowed list, or whose passkey or password changed, gets no app session", async () => {
+    const rt = runtime();
+    const restricted = runtime({ allowedUserEmails: ["someone-else@example.test"] });
+
+    const disallowed = await passkeyFixture(rt);
+    const blocked = await approveApp(rt, disallowed.cookie);
+    const blockedCode = await approveApp(restricted, disallowed.cookie);
+    if (blockedCode.exchange) expect((await blockedCode.exchange()).status).toBe(403);
+    expect(blocked.status).toBe(200);
+
+    const removed = await passkeyFixture(rt);
+    const pending = await approveApp(rt, removed.cookie);
+    const account = await methods(rt, removed.cookie);
+    const removal = await post(
+      rt,
+      "/v1/auth/sign-in-methods/passkey/remove",
+      {
+        operationId: crypto.randomUUID(),
+        expectedIdentityId: account.identityId,
+        expectedIdentityRevision: account.identityRevision,
+        passkeyId: account.passkeys[0]!.id,
+      },
+      { cookie: removed.cookie },
+    );
+    expect(removal.status).toBe(200);
+    expect((await pending.exchange!()).status).toBe(403);
+    expect((await approveApp(rt, removed.cookie)).status).toBe(401);
+
+    // The same for a password changed since the approval.
+    const changed = await passwordFixture();
+    const changedCookie = await legacyCookie(rt, changed.token);
+    const changedPending = await approveApp(rt, changedCookie);
+    const changedAccount = await methods(rt, changedCookie);
+    const change = await post(
+      rt,
+      "/v1/auth/sign-in-methods/password",
+      {
+        operationId: crypto.randomUUID(),
+        expectedIdentityId: changedAccount.identityId,
+        expectedIdentityRevision: changedAccount.identityRevision,
+        currentPassword: "fixture-password-123",
+        newPassword: "fixture-password-456",
+      },
+      { cookie: changedCookie },
+    );
+    expect(change.status).toBe(200);
+    expect((await changedPending.exchange!()).status).toBe(403);
+
+    const revoked = await passkeyFixture(rt);
+    const revokedPending = await approveApp(rt, revoked.cookie);
+    await admin`update canonical_human_login_bindings set status='revoked', revoked_at=now()
+      where provider_account_id=${revoked.userId} and provider_id='passkey'`;
+    expect((await revokedPending.exchange!()).status).toBe(403);
+    expect((await approveApp(rt, revoked.cookie)).status).not.toBe(200);
+
+    const expired = await passkeyFixture(rt);
+    const expiredCode = await approveApp(rt, expired.cookie);
+    await admin`update auth_sessions set expires_at=now()-interval '1 second'
+      where user_id=${expired.userId}`;
+    expect((await approveApp(rt, expired.cookie)).status).toBe(401);
+    await admin`update auth_verifications set expires_at=now()-interval '1 second'
+      where value like ${`%${expired.userId}%`}`;
+    expect((await expiredCode.exchange!()).status).toBe(400);
+
+    for (const { userId } of [disallowed, removed, changed, revoked, expired]) {
+      expect(await appSessions(userId)).toHaveLength(0);
+    }
+  }, 60_000);
+
+  test("a code ends with the browser session that approved it", async () => {
+    const rt = runtime();
+    const reset = await passwordFixture();
+    const resetPending = await approveApp(rt, await legacyCookie(rt, reset.token));
+    await post(rt, "/v1/auth/request-password-reset", { email: reset.email });
+    // The reset email is sent after the answer.
+    await settleDeferredManagedAuthEmails();
+    const link = rt.messages
+      .find((message) => message.kind === "password_reset" && message.to === reset.email)!
+      .text.match(/reset-password\/([^?\s]+)/u)!;
+    const done = await post(rt, "/v1/auth/reset-password", {
+      token: link[1],
+      newPassword: "fixture-password-456",
+    });
+    expect(done.status).toBe(200);
+    expect((await resetPending.exchange!()).status).toBe(403);
+
+    const signedOut = await passkeyFixture(rt);
+    const signedOutPending = await approveApp(rt, signedOut.cookie);
+    expect((await post(rt, "/v1/auth/sign-out", {}, { cookie: signedOut.cookie })).status).toBe(
+      200,
+    );
+    expect((await signedOutPending.exchange!()).status).toBe(403);
+
+    for (const { userId } of [reset, signedOut]) expect(await appSessions(userId)).toHaveLength(0);
+
+    // A code from a server without this check doesn't name the session.
+    const older = await passwordFixture();
+    const olderCode = await approveApp(rt, await legacyCookie(rt, older.token));
+    await admin`update auth_verifications
+      set value=((value::jsonb) - 'sourceSessionId')::text
+      where value like ${`%${older.userId}%`}`;
+    expect((await olderCode.exchange!()).status).toBe(200);
+  }, 60_000);
+
+  test("a code exchanged while the approving session is being ended gets no app session", async () => {
+    const rt = runtime();
+    const person = await passkeyFixture(rt);
+    const pending = await approveApp(rt, person.cookie);
+    let exchange: Promise<Response> | undefined;
+    await admin.begin(async (transaction) => {
+      await transaction`delete from auth_sessions where user_id=${person.userId}`;
+      exchange = pending.exchange!();
+      // Commit only once the exchange has met the uncommitted change, or is done.
+      const answered = exchange.then(() => true);
+      for (let attempt = 0; attempt < 500; attempt += 1) {
+        const waiting = await admin`select 1 from pg_stat_activity
+          where datname=current_database() and wait_event_type='Lock'
+            and query like '%for share%' and query like '%auth_sessions%'`;
+        if (waiting.length > 0) break;
+        if (await Promise.race([answered, Bun.sleep(10)])) break;
+      }
+    });
+    expect((await exchange!).status).toBe(403);
+    expect(await appSessions(person.userId)).toHaveLength(0);
+  }, 60_000);
+
+  test("an approving session that ends just before the app session exists refuses the code", async () => {
+    const rt = runtime();
+    const person = await passkeyFixture(rt);
+    const pending = await approveApp(rt, person.cookie);
+    const { internalAdapter } = await rt.auth.$context;
+    const createSession = internalAdapter.createSession;
+    let ended = 0;
+    internalAdapter.createSession = async (...args) => {
+      ended = (await admin`delete from auth_sessions where user_id=${person.userId}`).count;
+      return await createSession(...args);
+    };
+    expect((await pending.exchange!()).status).toBe(403);
+    expect(ended).toBe(1);
+    expect(await appSessions(person.userId)).toHaveLength(0);
+  }, 60_000);
+
+  test("the app session is as recent a sign-in as one approved with a password, and no more", async () => {
+    const rt = runtime();
+    const passwordOnly = await passwordFixture();
+    const people = [
+      { userId: passwordOnly.userId, cookie: await legacyCookie(rt, passwordOnly.token) },
+      await passkeyFixture(rt),
+    ];
+    const answers = [];
+    for (const { userId, cookie } of people) {
+      const app = await appSession(rt, cookie);
+      const change = async () =>
+        (await post(rt, "/v1/auth/sign-in-methods/passkey/options", {}, { cookie: app.window }))
+          .status;
+      const fresh = await change();
+      await admin`update auth_sessions set created_at=now()-interval '10 minutes'
+        where user_id=${userId}`;
+      answers.push([fresh, await change()]);
+    }
+    expect(answers[1]).toEqual(answers[0]);
+    expect(answers[1]![1]).toBe(403);
+  }, 60_000);
 });
