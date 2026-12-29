@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import Ajv, { type ValidateFunction } from "ajv";
 import {
+  callerHasLimitedCredential,
   hasLiteralPermission,
   hasPermission,
   outsideAgentReach,
@@ -912,14 +913,14 @@ export async function resolveSiteDataAccess(
   const grant = authority;
   const scope = { accountId: grant.accountId, workspaceId: grant.workspaceId };
   const agentIds = agentSessionIds(grant);
-  const [scheduledRun, automationCause] = agentIds
-    ? await Promise.all([
-        getSiteDataScheduledRun(deps.db, scope, agentIds.sessionId),
-        // The run behind this agent's turn (also through the chats that
-        // started it), so App change events carry its chain depth.
-        getAppAutomationCause(deps.db, scope, agentIds).catch(() => null),
-      ])
-    : [null, null];
+  const [limitedCredential, scheduledRun, automationCause] = await Promise.all([
+    // Work this caller's changes start keeps its limit.
+    callerHasLimitedCredential(deps.db, grant),
+    agentIds ? getSiteDataScheduledRun(deps.db, scope, agentIds.sessionId) : null,
+    // The run behind this agent's turn (also through the chats that
+    // started it), so App change events carry its chain depth.
+    agentIds ? getAppAutomationCause(deps.db, scope, agentIds).catch(() => null) : null,
+  ]);
   const scheduledTaskId = scheduledRun?.taskId ?? null;
   const framed = surface.frameSiteId !== undefined && surface.frameSiteId !== null;
   if (surface.frameSiteId != null && surface.frameSiteId !== siteId)
@@ -956,6 +957,7 @@ export async function resolveSiteDataAccess(
     principal: siteDataPrincipal(grant, viewer.subjectId, scheduledTaskId),
     actor: siteDataActor(grant, viewer.subjectId),
     framed,
+    ...(limitedCredential ? { limitedCredential: true } : {}),
     ...(automationCause
       ? {
           chainDepth: automationCause.chainDepth,

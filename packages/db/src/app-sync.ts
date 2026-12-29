@@ -112,16 +112,24 @@ export async function latestAppSyncRuns(
  * Queue a sync run for the executor; queuing the same run again does nothing.
  * `chainDepth` is the run's automation chain depth when an automation's agent
  * started it (its run's depth plus one); scheduled and event runs keep the
- * depth recorded on the run itself.
+ * depth recorded on the run itself. `limitedCredential` says a credential
+ * limited to selected workspaces started it, so its writes carry that limit.
  */
 export async function enqueueAppSyncRun(
   db: Database,
-  input: Scope & { taskId: string; runId: string; chainDepth?: number },
+  input: Scope & {
+    taskId: string;
+    runId: string;
+    chainDepth?: number;
+    limitedCredential?: boolean | undefined;
+  },
 ): Promise<void> {
   const depth = Math.max(1, Math.min(32767, Math.trunc(input.chainDepth ?? 1)));
   await withWorkspaceRls(db, input.workspaceId, async (tx) => {
-    await tx.execute(sql`insert into app_sync_queue (run_id, account_id, workspace_id, task_id, chain_depth)
-      values (${input.runId}::uuid, ${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.taskId}::uuid, ${depth})
+    await tx.execute(sql`insert into app_sync_queue (run_id, account_id, workspace_id, task_id, chain_depth,
+        limited_credential)
+      values (${input.runId}::uuid, ${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.taskId}::uuid, ${depth},
+        ${input.limitedCredential === true ? true : null}::boolean)
       on conflict (run_id) do nothing`);
   });
 }
@@ -151,6 +159,8 @@ export type ClaimedAppSyncRun = {
   workspaceId: string;
   attempts: number;
   chainDepth: number;
+  /** A credential limited to selected workspaces started it. */
+  limitedCredential: boolean;
   triggerType: string;
   /** Another run of the same sync holds a live lease: this one must not run (overlap `skip`). */
   overlapping: boolean;
@@ -184,6 +194,7 @@ export async function claimAppSyncRun(
       account_id: string;
       attempts: number;
       chain_depth: number | string;
+      limited_credential: boolean | null;
       lease_token: string;
     }>(
       tx,
@@ -193,7 +204,7 @@ export async function claimAppSyncRun(
           where run_id = ${input.runId}::uuid
             and workspace_id = ${input.workspaceId}::uuid
             and (lease_until is null or lease_until < now())
-          returning task_id, account_id, attempts, chain_depth, lease_token`,
+          returning task_id, account_id, attempts, chain_depth, limited_credential, lease_token`,
     );
     if (!claimed) return null;
     const [run] = await rawRows<{
@@ -239,6 +250,7 @@ export async function claimAppSyncRun(
       workspaceId: input.workspaceId,
       attempts: Number(claimed.attempts),
       chainDepth,
+      limitedCredential: claimed.limited_credential === true,
       triggerType: run.trigger_type,
       overlapping: other !== undefined,
       leaseToken: claimed.lease_token,

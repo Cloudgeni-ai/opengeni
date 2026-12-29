@@ -249,6 +249,11 @@ must start with a letter and be at most 64 characters. Saving may leave
   sync: the chain stops at depth 3. Tool calls are metered by the tool
   gateway as today. No session usage limit applies because no session runs.
 - Interval schedules run at most every 5 minutes.
+- A sync made or changed with a credential limited to selected workspaces (a
+  personal key or a connected agent) keeps that limit on every run, like any
+  schedule: automations started by what it writes don't use a chat's full
+  access. Starting a run with one limits that run only. Only pausing a sync
+  doesn't count.
 
 ## Surfaces
 

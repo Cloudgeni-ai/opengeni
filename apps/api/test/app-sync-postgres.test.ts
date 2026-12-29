@@ -51,8 +51,10 @@ import {
 } from "../src/site-tool-routing";
 import {
   appSyncStatusForSite,
+  createAppSync,
   createAppSyncFromDefinition,
   listAppSyncDefinitions,
+  updateAppSync,
 } from "../src/app-sync/manage";
 import { drainAppSyncRuns, runAppSyncNow } from "../src/app-sync/run";
 import { type AppSyncDeps, type AppSyncToolCaller } from "../src/app-sync/context";
@@ -382,6 +384,76 @@ test("a shared sync upserts kept fields by key, with no session, and reports its
     lastRun: { status: "succeeded", error: null },
   });
   expect(typeof status.json.syncs[0].lastRun.at).toBe("string");
+});
+
+test("a sync a limited credential made, changed or started keeps that limit on what it writes", async () => {
+  const f = await fixture();
+  const signedIn = f.owner.grant;
+  const limited: AccessGrant = { ...signedIn, metadata: { limitedCredential: true } };
+  const defined = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared_read",
+  });
+  expect(defined.status, JSON.stringify(defined.json)).toBe(201);
+  await shared.admin`insert into workspace_webhooks (account_id, workspace_id, url, secret_encrypted, event_types)
+    values (${f.accountId}, ${f.workspace.id}, 'https://example.test', 'sealed', array['app.record.added'])`;
+  const make = async (grant: AccessGrant) =>
+    (
+      await createAppSync(f.deps, grant, f.siteId, {
+        name: "Orders",
+        collection: "orders",
+        tool,
+        key: "id",
+        schedule: { type: "interval", everySeconds: 900 },
+      })
+    ).id;
+  const change = async (grant: AccessGrant, syncId: string, patch: Record<string, unknown>) =>
+    await updateAppSync(f.deps, grant, f.siteId, syncId, patch);
+  /** The mark on the event of the one new record a run writes. */
+  const markOf = async (start: (callTool: AppSyncToolCaller) => Promise<unknown>) => {
+    const key = crypto.randomUUID();
+    await start(fakeTool(() => ({ items: [{ id: key }] })).callTool);
+    const facts = await shared.admin<{ limited_credential: boolean | null }[]>`
+      select limited_credential from workspace_activity_events
+      where workspace_id = ${f.workspace.id} and data->>'recordKey' = ${key}`;
+    expect(facts).toHaveLength(1);
+    return facts[0]!.limited_credential;
+  };
+  const onTime = (syncId: string, limitedCredential?: boolean) =>
+    markOf(async (callTool) => {
+      const run = await createScheduledTaskRun(f.deps.db, {
+        workspaceId: f.workspace.id,
+        taskId: syncId,
+        triggerType: "scheduled",
+        producerKey: `test:${crypto.randomUUID()}`,
+      });
+      await enqueueAppSyncRun(f.deps.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspace.id,
+        taskId: syncId,
+        runId: run.id,
+        ...(limitedCredential === undefined ? {} : { limitedCredential }),
+      });
+      await drainAppSyncRuns(f.deps, { limit: 50, callTool });
+    });
+  const now = (syncId: string, grant: AccessGrant) =>
+    markOf((callTool) => runAppSyncNow(f.deps, grant, f.siteId, syncId, callTool));
+
+  const plain = await make(signedIn);
+  expect(await onTime(plain)).toBeNull();
+  expect(await now(plain, signedIn)).toBeNull();
+  // The limit of one run doesn't stay with the sync.
+  expect(await now(plain, limited)).toBe(true);
+  expect(await onTime(plain, true)).toBe(true);
+  expect(await onTime(plain)).toBeNull();
+  // Only pausing changes nothing it does.
+  await change(limited, plain, { status: "paused" });
+  await change(signedIn, plain, { status: "active" });
+  expect(await onTime(plain)).toBeNull();
+  await change(limited, plain, { name: "Shop orders" });
+  expect(await onTime(plain)).toBe(true);
+  await change(signedIn, plain, { name: "Orders" });
+  expect(await onTime(plain)).toBe(true);
+  expect(await onTime(await make(limited))).toBe(true);
 });
 
 test("a failing tool fails the run in history and shows as the App's last sync error", async () => {

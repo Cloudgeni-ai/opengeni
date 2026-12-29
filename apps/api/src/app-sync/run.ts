@@ -31,6 +31,7 @@ import {
   listAppSyncSubscriptions,
   listDueAppSyncRuns,
   listMissingAppSyncKeys,
+  readScheduledTaskLimited,
   recordAppSyncKeys,
   recordAppSyncSubscriptionRun,
   renewAppSyncLease,
@@ -175,6 +176,7 @@ async function runServerCodeForSync(
   ).appServerRunAnswer(deps, grant, action.siteId, request, {
     chainDepth: context.chainDepth,
     ...(context.runId ? { syncRunId: context.runId } : {}),
+    ...(context.limitedCredential ? { limitedCredential: true } : {}),
   });
   // The code's error and body stay in its server runs, where only managers
   // who may use its tools read them; the sync's status is seen more widely.
@@ -571,11 +573,19 @@ export async function executeQueuedAppSyncRun(
   if (!task) return await settle("skipped", "The sync was deleted.", null);
   if (task.status !== "active" && claimed.triggerType !== "manual")
     return await settle("skipped", "The sync is paused.", null);
+  const limitedCredential =
+    claimed.limitedCredential ||
+    (await readScheduledTaskLimited(deps.db, {
+      accountId: claimed.accountId,
+      workspaceId: claimed.workspaceId,
+      taskId: claimed.taskId,
+    }));
   const result = await executeAppSync(
     deps,
     task,
     {
       chainDepth: claimed.chainDepth,
+      limitedCredential,
       runId: claimed.runId,
       triggerType: claimed.triggerType,
       renew: async () =>
@@ -706,6 +716,7 @@ export async function runAppSyncNow(
     taskId: task.id,
     runId: run.id,
     chainDepth,
+    limitedCredential: access.caller.limitedCredential,
   });
   const result = await executeQueuedAppSyncRun(
     deps,

@@ -229,6 +229,7 @@ async function readWorkspaceFeed(
     automationId: event.automationId,
     automationRunId: event.automationRunId,
     chainDepth: event.chainDepth,
+    ...(event.limitedCredential ? { limitedCredential: true } : {}),
     data: event.data,
     chatTitle: event.chatTitle,
     automationName: event.automationName,

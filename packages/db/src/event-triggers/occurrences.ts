@@ -191,7 +191,8 @@ export async function eventProducerLimited(
   const events = await withWorkspaceRls(db, workspaceId, (scoped) =>
     rawRows<{ limited: boolean | null; turn_id: string | null }>(
       scoped,
-      sql`select distinct delivery.limited_credential as limited,
+      sql`select distinct
+          (delivery.limited_credential is true or event.limited_credential is true) as limited,
           case when source.kind = 'workspace' then event.data ->> 'turnId' end as turn_id
         from scheduled_task_event_occurrences occurrence
         join inbound_events event

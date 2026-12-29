@@ -504,7 +504,9 @@ or admin manages.
   makes, edits or runs, messages to other sessions and their results, and turns
   after a compaction. The same goes for a call it starts or adds to, and for a
   run started by an event it sends as a test, replays, or signs with a webhook
-  secret it set or received. Answering a question or deciding an approval with
+  secret it set or received. App data written with one, by server code or a
+  data sync it starts, or by an app webhook or data sync it made or changed,
+  carries the limit to the runs that data starts. Answering a question or deciding an approval with
   one limits the rest of that turn. The turn records this in its initiator
   context (`opengeniLimitedCredential`), which only ever takes access away and
   can be added but not removed; a turn without it runs as before. The granter's next message sent signed in, or with

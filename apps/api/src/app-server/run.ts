@@ -189,7 +189,7 @@ function runError(result: AppServerGatewayRunResult | null, fallback: string): s
   return result.status >= 500 ? `Answered HTTP ${result.status}` : null;
 }
 
-type AppServerSync = { chainDepth: number; syncRunId?: string };
+type AppServerSync = { chainDepth: number; syncRunId?: string; limitedCredential?: boolean };
 
 /**
  * After a gateway that predates leaving the code out (during a rolling
@@ -238,6 +238,8 @@ export type AppServerRunInput = {
   /** The automation chain depth of the sync run that started it, carried by its writes. */
   chainDepth?: number;
   syncRunId?: string;
+  /** A credential limited to selected workspaces started it; its writes carry that. */
+  limitedCredential?: boolean | undefined;
 };
 
 /**
@@ -291,6 +293,7 @@ export async function runAppServer(
       trigger: input.trigger,
       target: `${request.method} ${request.path}`,
       viewerSubjectId: input.viewer?.id ?? null,
+      limitedCredential: input.limitedCredential,
     },
     {
       perApp: APP_SERVER_RUNS_PER_MINUTE,
@@ -574,6 +577,7 @@ export async function runAppServerAs(
     viewer,
     trigger: "request",
     request,
+    limitedCredential: access.caller.limitedCredential,
   });
 }
 
@@ -599,6 +603,7 @@ export async function testAppServer(
     request,
     ...(sync ? { chainDepth: sync.chainDepth } : {}),
     ...(sync?.syncRunId ? { syncRunId: sync.syncRunId } : {}),
+    limitedCredential: access.caller.limitedCredential === true || sync?.limitedCredential === true,
   });
 }
 

@@ -192,7 +192,7 @@ async function run(taskId: string, start: Start) {
 async function eventFor(
   taskId: string,
   kind: "webhook" | "workspace",
-  behind: { limitedCredential?: boolean; turnId?: string },
+  behind: { limitedCredential?: boolean; turnId?: string; events?: Array<boolean | undefined> },
 ): Promise<Start> {
   const scope = { accountId: ctx.accountId, workspaceId: ctx.workspaceId };
   const { source } = await createEventSource(app.db, {
@@ -223,21 +223,20 @@ async function eventFor(
     bodyBytes: body.byteLength,
     bodySha256: createHash("sha256").update(body).digest("hex"),
     headers: {},
-    events: [
-      {
-        externalId: crypto.randomUUID(),
-        streamKey: "",
-        type: "order.created",
-        occurredAt: new Date(),
-        subject: null,
-        summary: "Order created",
-        url: null,
-        actor: { kind: "opengeni", name: null },
-        data: { visibility: "workspace", ...(behind.turnId ? { turnId: behind.turnId } : {}) },
-        dataTruncated: false,
-        gapBefore: false,
-      },
-    ],
+    events: (behind.events ?? [undefined]).map((limitedCredential) => ({
+      externalId: crypto.randomUUID(),
+      streamKey: "",
+      type: "order.created",
+      occurredAt: new Date(),
+      subject: null,
+      summary: "Order created",
+      url: null,
+      actor: { kind: "opengeni" as const, name: null },
+      data: { visibility: "workspace", ...(behind.turnId ? { turnId: behind.turnId } : {}) },
+      dataTruncated: false,
+      gapBefore: false,
+      ...(limitedCredential === undefined ? {} : { limitedCredential }),
+    })),
     match: eventMatchesTrigger,
     settleMs: 0,
     ...(behind.limitedCredential ? { limitedCredential: true } : {}),
@@ -369,6 +368,17 @@ describe("a schedule and a credential limited to selected workspaces", () => {
     const behind =
       kind === "webhook" ? { limitedCredential: limited } : { turnId: await earlierTurn(limited) };
     await run(task.id, await eventFor(task.id, kind, behind));
+    expect(await reach(sessionId)).toBe(expected);
+  });
+
+  test.each<[string, Array<boolean | undefined>, string]>([
+    ["none marked", [undefined, false], "full_access"],
+    ["marked", [true], "limited"],
+    ["one of several marked", [undefined, true, false], "limited"],
+  ])("app data events in a chat with full access: %s", async (_name, events, expected) => {
+    const sessionId = await chatWithFullAccess();
+    const task = await schedule(false, { sessionId });
+    await run(task.id, await eventFor(task.id, "workspace", { events }));
     expect(await reach(sessionId)).toBe(expected);
   });
 });

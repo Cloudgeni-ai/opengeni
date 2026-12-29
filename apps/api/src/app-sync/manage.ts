@@ -16,6 +16,7 @@ import {
   isAppSyncServerCodeTool,
 } from "@opengeni/contracts";
 import {
+  callerHasLimitedCredential,
   deleteScheduledTaskLifecycle,
   noteSecretReferencesSaved,
   scheduledTaskTemporalScheduleId,
@@ -37,6 +38,7 @@ import {
   getScheduledTask,
   latestAppSyncRuns,
   listAppSyncTaskIds,
+  markScheduledTaskLimited,
   updateScheduledTask,
 } from "@opengeni/db";
 import {
@@ -351,6 +353,7 @@ async function insertSync(
     subjectId: grant.subjectId,
     value: { action, events: request.events },
   });
+  const limited = await callerHasLimitedCredential(deps.db, grant);
   const task = await deps.db.transaction(async (tx) => {
     const created = await createScheduledTask(tx, {
       id,
@@ -369,6 +372,12 @@ async function insertSync(
       metadata: { appSync: { siteId } },
     });
     if (events && events.triggers.length > 0) await writeScheduledTaskEvents(tx, created, events);
+    if (limited)
+      await markScheduledTaskLimited(tx, {
+        accountId: created.accountId,
+        workspaceId: created.workspaceId,
+        taskId: created.id,
+      });
     return created;
   });
   await syncCreatedScheduledTask({ db: deps.db, workflowClient: deps.workflowClient, task });
@@ -530,6 +539,11 @@ export async function updateAppSync(
     stableJson(action.paging ?? null) !== stableJson(nextAction.paging ?? null) ||
     action.collection !== nextAction.collection ||
     action.mode !== nextAction.mode;
+  // An edit with a limited credential limits every later run, except pausing.
+  const pauseOnly =
+    patch.status === "paused" &&
+    Object.entries(patch).every(([key, value]) => key === "status" || value === undefined);
+  const limited = !pauseOnly && access.caller.limitedCredential === true;
   // Keys this sync wrote name records in one place; written elsewhere they
   // mean nothing, so removeMissing starts over.
   const keysMoved =
@@ -549,6 +563,12 @@ export async function updateAppSync(
     if (events) await writeScheduledTaskEvents(tx, next, events);
     if (consentChanged) await clearAppSyncSubscriptions(tx, grant.workspaceId, task.id);
     if (keysMoved) await clearAppSyncKeys(tx, grant.workspaceId, task.id);
+    if (limited)
+      await markScheduledTaskLimited(tx, {
+        accountId: task.accountId,
+        workspaceId: task.workspaceId,
+        taskId: task.id,
+      });
     return next;
   });
   await syncUpdatedScheduledTask({

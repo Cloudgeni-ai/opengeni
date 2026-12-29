@@ -93,6 +93,8 @@ export type StoredEventInput = {
    * none did (every event from another app). Migration 1105.
    */
   chainDepth?: number;
+  /** A credential limited to selected workspaces caused it. Migration 2313. */
+  limitedCredential?: boolean;
 };
 
 /** The parts of a stored trigger a matcher reads. */
@@ -325,6 +327,7 @@ export async function recordEventDeliveryInTransaction(
         dataTruncated: event.dataTruncated,
         gapBefore: event.gapBefore,
         chainDepth: Math.max(0, Math.min(32_767, Math.floor(event.chainDepth ?? 0))),
+        limitedCredential: event.limitedCredential === true ? true : null,
         // The write time, not the transaction's: events of one delivery
         // then list in the order the source sent them.
         receivedAt: sql`clock_timestamp()`,
