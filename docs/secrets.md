@@ -693,27 +693,37 @@ sent, stays.
   password and query values of the URL, and path segments of 16 characters or
   more with both letters and digits (not for Opengeni's own servers).
 - **A tool call**, whose result the model reads: only credentials. A value is one
-  by the last word of its header, parameter or cookie name (`X-Auth-Token`, but not
-  `X-Token-Type` or `X-Project-Key`), as the user name or password in the URL or a
-  Basic header, in a published token format such as `ghp_…`, or when a connected
-  account's sign-in supplies it (16 characters or more with both letters and
-  digits, unless its name is that of an id, version or similar). Every other
-  setting stays in the server's results: a tenant or project name, a region, an
-  address, an id in the URL's path. Tool arguments that the protocol copies into
-  `Mcp-Param-*` headers are never treated as credentials.
+  - by the last word of its header, parameter or cookie name, before any version
+    or number: `X-Auth-Token` and `X-Api-Key-V2`, but not `X-Token-Type`. The key
+    of an account, such as `X-Project-Key`, counts only when its value mixes
+    letters and digits like a generated key;
+  - as the password in the URL or a Basic header, or as the user name when the
+    password is a filler;
+  - in a published token format such as `ghp_…`;
+  - when a connected account's sign-in supplies it: 16 characters or more with
+    both letters and digits, unless the header's name ends in id, name, user,
+    email, url, uri, host, domain, region, version, type, workspace, space,
+    tenant, project, org, organization, account, customer, team, site, env or
+    environment.
 
-So a secret in the URL's path, or in a configured header with an unusual name such
-as `X-Acme`, is removed from a failed setup but not from a tool result. Also not
-found: a value split across two content parts, percent-encoded twice, in
-hexadecimal, inside an image, or used as an object key, and what a server writes
-in its tool descriptions.
+  Every other setting stays in the server's results: a tenant or project name, a
+  region, an address, an id in the URL's path. Tool arguments that the protocol
+  copies into `Mcp-Param-*` headers are never treated as credentials.
+
+So a secret in the URL's path, or in a configured header or cookie with an unusual
+name such as `X-Acme` or `cf_clearance`, is removed from a failed setup but not
+from a tool result. Also not found: a value split across two content parts,
+percent-encoded twice, in hexadecimal, inside an image, or used as an object key,
+and what a server writes in its tool descriptions.
 
 This never changes bytes already sent to a model, and an answer that repeats
 nothing is passed on unchanged. It can hide ordinary text that happens to equal a
 value sent. It costs one in-memory scan per answer, a few milliseconds per MiB of
 ordinary text, and never fails a call. A result over the size limit is refused
-before the scan, and only the first 1 MiB of an error text is scanned and kept.
-A failed turn keeps at most 4 KiB of a tool server's text.
+before the scan. The matching work for one answer is limited: an answer built to
+look like a sent value millions of times is cut where the limit is reached and
+ends with `[redacted secret: text left unchecked]`. A failed turn keeps at most
+4 KiB of a tool server's text.
 
 ## Agent-visible content
 

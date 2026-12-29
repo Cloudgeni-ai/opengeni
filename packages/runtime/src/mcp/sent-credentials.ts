@@ -20,8 +20,8 @@ type SentValueUse = "sent" | "credential";
 
 const LABEL = "tool server credential";
 const MAX_VALUES = 64;
-/** Of a longer error text, this much is scanned and kept. A result is refused above it. */
-const MAX_TEXT_CHARS = 1024 * 1024;
+/** Candidate checks for one answer: seconds at worst, and far above what ordinary text needs. */
+const MAX_WORK = 10_000_000;
 
 /** Request headers with nothing of the account's in them. */
 const PLAIN_HEADERS = new Set([
@@ -44,28 +44,46 @@ const PLAIN_HEADERS = new Set([
 const ARGUMENT_HEADER_PREFIX = "mcp-param-";
 /**
  * Names whose value is a credential. The last word decides: `X-Auth-Token` is
- * one, while `X-Token-Type`, `X-Auth-Region` and `X-Project-Key` are settings.
+ * one, while `X-Token-Type` and `X-Auth-Region` are settings.
  */
 const CREDENTIAL_NAME =
-  /(?:auth|authorization|token|secret|password|passwd|passphrase|pwd|credentials?|signature|sig|assertion|jwt|bearer|session|session[-_]?id|calling-workspace)$/i;
+  /(?:auth|authorization|token|secret|password|passwd|passphrase|pwd|credentials?|signature|sig|assertion|jwt|bearer|session|session[-_]?id|secret[-_]?id|calling-workspace)$/i;
 const KEY_NAME = /key$/i;
-/** Keys that name a thing, as in `project_key`. */
+/** What may follow the word that decides, as in `X-Api-Key-V2` and `X-Access-Tokens`. */
+const NAME_ENDING = /(?:[-_.]value|[-_.]?v?\d+|(?<=token|key|secret|credential)s)$/i;
+/** Keys that name a thing. */
 const PLAIN_KEY_NAME =
-  /(?:project|workspace|space|tenant|team|org|organi[sz]ation|issue|customer|region|language|locale|idempotency|dedupe|cache|partition|sort|primary|foreign|routing|object|public)[-_.]?key$/i;
+  /(?:issue|region|language|locale|idempotency|dedupe|cache|partition|sort|primary|foreign|routing|object|public)[-_.]?key$/i;
+/** Keys that name an account (`acme-billing`) or belong to it (a random value). */
+const ACCOUNT_KEY_NAME =
+  /(?:project|workspace|space|tenant|team|org|organi[sz]ation|customer)[-_.]?key$/i;
 const SESSION_COOKIE = /(?:sid|sess)$/i;
-/** Names of what a sign-in supplies beside its credential, such as an account id. */
-const SUPPLIED_PLAIN_NAME = /(?:id|name|user|email|url|uri|host|domain|region|version|type)$/i;
+/** Names of what a sign-in supplies beside its credential, such as the account's workspace. */
+const SUPPLIED_PLAIN_NAME =
+  /(?:id|name|user|email|url|uri|host|domain|region|version|type|workspace|space|tenant|project|org|organi[sz]ation|account|customer|team|site|env|environment)$/i;
 const AUTH_SCHEME = /^[A-Za-z][A-Za-z0-9_-]*\s+(?=\S)/u;
 /** A path segment or supplied header that is an id or a token rather than a plain word. */
 const OPAQUE_VALUE = /^(?=.*\d)(?=.*[A-Za-z]).{16,}$/u;
 /** Published token formats: a value sent under any name is a credential in one of these. */
 const TOKEN_FORMAT =
-  /^(?:(?:sk-|gh[oprsu]_|github_pat_|glpat-|xox[abeoprs]-)[A-Za-z0-9_-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/u;
+  /^(?:(?:sk-|gh[oprsu]_|github_pat_|glpat-|xox[abdeoprs]-|xapp-)[A-Za-z0-9_%-]{8,}|(?:[rs]k_(?:live|test)_|hf_|npm_|lin_api_|ntn_|dop_v1_|figd_|ATATT)[A-Za-z0-9_=-]{16,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/u;
 /** Passwords that only fill the field beside a token given as the user name. */
 const PLACEHOLDER_PASSWORD = /^(?:x|x-oauth-basic|api_token)?$/i;
+/** Words also used as a filler, or as a poor password beside an ordinary user name. */
+const FILLER_PASSWORD = /^(?:.{0,7}|password|api[-_]?token)$/iu;
 
-const isCredentialName = (name: string) =>
-  CREDENTIAL_NAME.test(name) || (KEY_NAME.test(name) && !PLAIN_KEY_NAME.test(name));
+/** Letters and digits mixed without a break, as in a generated key; not `portal-2026` or a UUID. */
+const isRandom = (value: string) =>
+  (value.match(/[A-Za-z0-9]{16,}/gu) ?? []).some(
+    (run) => (run.match(/\d(?=[A-Za-z])|[A-Za-z](?=\d)/gu) ?? []).length >= 3,
+  );
+
+function isCredentialName(fullName: string, value: string): boolean {
+  const name = fullName.replace(NAME_ENDING, "");
+  if (CREDENTIAL_NAME.test(name)) return true;
+  if (!KEY_NAME.test(name) || PLAIN_KEY_NAME.test(name)) return false;
+  return !ACCOUNT_KEY_NAME.test(name) || isRandom(value);
+}
 
 let processKey: SecretRedactionKey | undefined;
 
@@ -117,7 +135,7 @@ export class McpSentCredentials {
         this.configuredHeaders?.has(name) === false &&
         !SUPPLIED_PLAIN_NAME.test(name) &&
         OPAQUE_VALUE.test(value);
-      const use: SentValueUse = isCredentialName(name) || supplied ? "credential" : "sent";
+      const use: SentValueUse = isCredentialName(name, value) || supplied ? "credential" : "sent";
       const scheme = AUTH_SCHEME.exec(value)?.[0] ?? "";
       const credential = value.slice(scheme.length).trim();
       // `Bearer` and the like stay readable, unless what follows is too short to match alone.
@@ -145,7 +163,7 @@ export class McpSentCredentials {
       const cut = pair.indexOf("=");
       if (cut < 0) continue;
       const raw = pair.slice(cut + 1);
-      const use = isCredentialName(decoded(pair.slice(0, cut))) ? "credential" : "sent";
+      const use = isCredentialName(decoded(pair.slice(0, cut)), raw) ? "credential" : "sent";
       this.add(raw, use);
       this.add(decoded(raw.replace(/\+/gu, " ")), use);
     }
@@ -161,7 +179,7 @@ export class McpSentCredentials {
     for (const part of credential.split(/[\s,;]+/u)) {
       const [, name = "", mark = "", rest = ""] = /^([^=:]+)([=:])(.*)$/u.exec(part) ?? [];
       const value = rest.replace(/^"|"$/gu, "");
-      this.add(value, mark === ":" || isCredentialName(name) ? "credential" : "sent");
+      this.add(value, mark === ":" || isCredentialName(name, value) ? "credential" : "sent");
     }
   }
 
@@ -170,7 +188,7 @@ export class McpSentCredentials {
     const cut = pair.indexOf("=");
     const name = pair.slice(0, Math.max(cut, 0)).trim();
     const value = pair.slice(cut + 1).trim();
-    const credential = isCredentialName(name) || SESSION_COOKIE.test(name);
+    const credential = isCredentialName(name, value) || SESSION_COOKIE.test(name);
     this.add(value, credential ? "credential" : "sent");
   }
 
@@ -184,7 +202,9 @@ export class McpSentCredentials {
 
   /** A user name without a real password is the credential itself. */
   private addAccount(username: string, password: string): void {
-    this.add(username, PLACEHOLDER_PASSWORD.test(password) ? "credential" : "sent");
+    const token =
+      PLACEHOLDER_PASSWORD.test(password) || (FILLER_PASSWORD.test(password) && isRandom(username));
+    this.add(username, token ? "credential" : "sent");
     this.add(password, "credential");
   }
 
@@ -215,11 +235,7 @@ export class McpSentCredentials {
           fieldKind: "concealed" as const,
           material: { type: "text" as const, value },
         }));
-      redactor = new SecretOutputRedactor(
-        key,
-        secretRedactionEntriesFor(key, values),
-        MAX_TEXT_CHARS,
-      );
+      redactor = new SecretOutputRedactor(key, secretRedactionEntriesFor(key, values), MAX_WORK);
       this.redactors.set(use, redactor);
     }
     return redactor;

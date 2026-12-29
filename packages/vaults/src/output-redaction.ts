@@ -62,6 +62,11 @@ const ROLLING_TAIL_AFTER_HITS = 256;
 /** Largest prime below 2^26: products of two residues stay exact in a double. */
 const WHOLE_PRIME = 67_108_859;
 const WHOLE_SHIFT = 2 ** 26;
+/** What confirming one candidate costs of `maxWork`, beside its length. */
+const CONFIRM_WORK = 64;
+/** Characters hashed for one unit of `maxWork`. */
+const HASHED_CHARS_PER_WORK = 8;
+const UNCHECKED_LABEL = "text left unchecked";
 /** Confirmed (or refused) candidate texts remembered while scanning one text. */
 const MAX_CONFIRMED_TEXTS = 1024;
 const KEY_LABEL = "opengeni secret output redaction v1";
@@ -660,14 +665,19 @@ export class SecretOutputRedactor {
   /** Markers this redactor writes. */
   private readonly markers = new Set<string>();
   private count = 0;
-  /** Characters of the longest text matched, edge characters included. */
-  private longest = 0;
+  /** What is left of `maxWork` for the value being redacted. */
+  private work = Number.POSITIVE_INFINITY;
 
-  /** `maxTextChars`: `redactText` keeps this much of a longer text, never a cut value. */
+  /**
+   * `maxWork`: how many candidate checks one `redact`, `redactError` or
+   * `redactText` call may cost, over all its texts. Ordinary text has almost
+   * no candidates. A text made to have millions is replaced by a marker from
+   * the first one that is left unchecked.
+   */
   constructor(
     readonly key: SecretRedactionKey,
     entries: Iterable<SecretRedactionEntry> = [],
-    private readonly maxTextChars = Number.POSITIVE_INFINITY,
+    private readonly maxWork = Number.POSITIVE_INFINITY,
   ) {
     this.add(entries);
   }
@@ -728,7 +738,6 @@ export class SecretOutputRedactor {
       if (!entry.wordBounded) group.allWordBounded = false;
       this.markers.add(secretRedactionMarker(cutText(entry.label, MAX_LABEL_CHARS)));
       this.anchors[entry.anchor] = 1;
-      this.longest = Math.max(this.longest, entry.length + 2);
       this.count += 1;
       added += 1;
     }
@@ -756,7 +765,7 @@ export class SecretOutputRedactor {
 
   /** Matched spans in `text`, sorted, overlapping ones merged. */
   spans(text: string): SecretRedactionSpan[] {
-    return mergeSecretRedactionSpans(this.scan(text, true));
+    return this.bounded(() => mergeSecretRedactionSpans(this.scan(text, true)));
   }
 
   /**
@@ -765,7 +774,18 @@ export class SecretOutputRedactor {
    * recognise a copy stored by a writer that knew only some of them).
    */
   matches(text: string): SecretRedactionSpan[] {
-    return this.scan(text, false);
+    return this.bounded(() => this.scan(text, false));
+  }
+
+  /** Runs `read` (never async) with a whole budget, or inside the one it is part of. */
+  private bounded<T>(read: () => T): T {
+    if (this.work !== Number.POSITIVE_INFINITY) return read();
+    this.work = this.maxWork;
+    try {
+      return read();
+    } finally {
+      this.work = Number.POSITIVE_INFINITY;
+    }
   }
 
   /** With `merged`, matches that could not change the merged spans are left out. */
@@ -789,7 +809,7 @@ export class SecretOutputRedactor {
     let runStart = 0;
     let runEnd = 0;
     let hash = 0;
-    for (let index = 0; index < text.length; index += 1) {
+    scanning: for (let index = 0; index < text.length; index += 1) {
       hash = (Math.imul(hash, base) + text.charCodeAt(index)) | 0;
       if (index >= ANCHOR_CHARS) {
         hash = (hash - Math.imul(text.charCodeAt(index - ANCHOR_CHARS), dropFactor)) | 0;
@@ -800,6 +820,13 @@ export class SecretOutputRedactor {
       const start = index + 1 - ANCHOR_CHARS;
       for (const group of this.groups.get(anchor) ?? []) {
         const end = start + group.length;
+        if (this.work <= 0) {
+          // The character before may hold a base64 value's first bits.
+          found.push({ start: Math.max(start - 1, 0), end: text.length, label: UNCHECKED_LABEL });
+          edged = true;
+          break scanning;
+        }
+        this.work -= 1;
         if (end > text.length) continue;
         // Wholly inside a run, edge characters included: adds nothing to it.
         if (merged && start - 1 > runStart && end + 1 <= runEnd) continue;
@@ -846,6 +873,7 @@ export class SecretOutputRedactor {
           if (mac === undefined) {
             const slice = text.slice(start, end);
             hashed += slice.length;
+            this.work -= CONFIRM_WORK + slice.length / HASHED_CHARS_PER_WORK;
             mac =
               edges === 0
                 ? this.key.mac(slice)
@@ -897,11 +925,6 @@ export class SecretOutputRedactor {
 
   /** `text` with every match replaced by its marker (the same string when none). */
   redactText(text: string): string {
-    const kept = this.maxTextChars;
-    if (text.length > kept) {
-      const spans = this.spans(text.slice(0, kept + this.longest));
-      return replaceSecretRedactionSpansInRange(text, spans, 0, kept);
-    }
     return replaceSecretRedactionSpans(text, this.spans(text));
   }
 
@@ -911,7 +934,7 @@ export class SecretOutputRedactor {
    */
   redact<T>(value: T): T {
     if (this.count === 0) return value;
-    return this.redactValue(value, 0) as T;
+    return this.bounded(() => this.redactValue(value, 0) as T);
   }
 
   private redactValue(value: unknown, depth: number): unknown {
@@ -1026,7 +1049,15 @@ export class SecretOutputRedactor {
   redactError<T>(error: T): T {
     if (this.count === 0) return error;
     if (!(error instanceof Error)) return this.redact(error);
-    this.redactErrorFields(error, new Set(), 0);
+    let before: string;
+    let stackBefore: string | undefined;
+    try {
+      before = String(error.message);
+      stackBefore = error.stack;
+    } catch {
+      return error;
+    }
+    this.bounded(() => this.redactErrorFields(error, new Set(), 0));
     // A frozen error, or one whose message is a getter, keeps its text: throw
     // a plain copy with the redacted text instead.
     let message: string;
@@ -1037,8 +1068,11 @@ export class SecretOutputRedactor {
     } catch {
       return error;
     }
-    const redactedMessage = this.redactText(message);
-    const redactedStack = stack === undefined ? undefined : this.redactText(String(stack));
+    // Text that changed was redacted in place.
+    const [redactedMessage, redactedStack] = this.bounded(() => [
+      message === before ? this.redactText(message) : message,
+      stack === undefined || stack !== stackBefore ? stack : this.redactText(String(stack)),
+    ]);
     if (redactedMessage === message && redactedStack === stack) return error;
     const replacement = new Error(redactedMessage);
     replacement.name = error.name;

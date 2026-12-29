@@ -408,16 +408,48 @@ describe("secret output redaction", () => {
     }
   });
 
-  test("a length limit never leaves part of a value", () => {
+  test("a work limit bounds hostile text, and shows nothing it didn't check", () => {
+    const key = new SecretRedactionKey("test-server-secret").scoped("workspace");
+    const values = Array.from({ length: 60 }, (_, i) => `aaaaaaaa/&"${"a".repeat(50 + i * 3)}b`);
+    const redactor = new SecretOutputRedactor(
+      key,
+      secretRedactionEntriesFor(
+        key,
+        values.map((value) => resolved(value)),
+      ),
+      1_000_000,
+    );
+    const hostile = `aaaaaaaa/&"${"a".repeat(80)}`.repeat(10_000);
+    const start = performance.now();
+    const out = redactor.redact({ type: "text", parts: [hostile, hostile, values[3]!, "fine"] });
+    // Without the limit this takes about 10 seconds.
+    expect(performance.now() - start).toBeLessThan(3_000);
+    expect(out.type).toBe("text");
+    expect(out.parts[0]!.length).toBeLessThan(hostile.length);
+    expect(out.parts[0]).toEndWith("[redacted secret: text left unchecked]");
+    expect(out.parts[2]).not.toContain("aaaaaaaa");
+    expect(out.parts[3]).toBe("fine");
+    // The next value has the whole limit again, and an error keeps its class.
+    expect(redactor.redactText(`a ${values[3]} b`)).toBe(`a ${MARKER} b`);
+    class ToolError extends Error {}
+    const error = new ToolError(hostile);
+    expect(redactor.redactError(error)).toBe(error);
+    expect(error.message).toEndWith("[redacted secret: text left unchecked]");
+  }, 30_000);
+
+  test("a work limit cuts no value in two, and leaves ordinary text whole", () => {
     const key = new SecretRedactionKey("test-server-secret").scoped("workspace");
     const entries = secretRedactionEntriesFor(key, [resolved(SECRET)]);
-    const redactor = new SecretOutputRedactor(key, entries, 100);
-    for (let lead = 60; lead <= 100; lead += 1) {
-      const out = redactor.redactText(`${"x ".repeat(50).slice(0, lead)}${SECRET} tail`);
+    for (let limit = 1; limit < 400; limit += 7) {
+      const redactor = new SecretOutputRedactor(key, entries, limit);
+      const out = redactor.redactText(
+        `x ${SECRET} ${Buffer.from(`ab${SECRET}`).toString("base64")} ${SECRET} tail`,
+      );
       expect(out).not.toContain(SECRET.slice(0, 6));
-      expect(out.length).toBeLessThan(100 + MARKER.length + 1);
+      expect(out).toStartWith("x [redacted secret: ");
     }
-    expect(redactor.redactText("short")).toBe("short");
+    const long = "row 7f3a9c2e5b1d4f60 ok\n".repeat(200_000);
+    expect(new SecretOutputRedactor(key, entries, 100_000).redactText(long)).toBe(long);
   });
 
   test("a thrown string or object is redacted like a result", () => {

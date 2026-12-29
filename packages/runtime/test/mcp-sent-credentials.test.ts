@@ -9,6 +9,7 @@ import { McpSentCredentials } from "../src/mcp/sent-credentials";
 
 const workspaceId = "22222222-2222-4222-8222-222222222222";
 const TOKEN = "planted-Token-8f3kQ2zR7v";
+const RANDOM_KEY = "9f8a7d6c5b4a3f2e1d0c";
 const TENANT = "my-tenant-name";
 const SERVER_URL = "https://93.184.216.34/mcp";
 const MARKER = "[redacted secret: tool server credential]";
@@ -281,6 +282,17 @@ describe("what Opengeni sent to a tool server does not come back in its answer",
       rpc(id, { result: { content: [{ type: "text", text: `user ${TOKEN}` }] } }),
     );
     expect(text).not.toContain(TOKEN);
+    // A random user name beside a filler is a token; a plain one is a name.
+    for (const [user, hidden] of [
+      [RANDOM_KEY, true],
+      ["service-account-01", false],
+    ] as const) {
+      const basic = `Basic ${Buffer.from(`${user}:unused`).toString("base64")}`;
+      const answer = await toolCall({ headers: { Authorization: basic } }, ({ id }) =>
+        rpc(id, { result: { content: [{ type: "text", text: `user ${user}` }] } }),
+      );
+      expect(answer.text).toContain(hidden ? `user ${MARKER}` : `user ${user}`);
+    }
   });
 
   test("a key a sign-in supplies under its own header name, but not its settings", async () => {
@@ -289,13 +301,18 @@ describe("what Opengeni sent to a tool server does not come back in its answer",
       "X-Acme": TOKEN,
       "X-Acme-Version": "2022-06-28-preview",
       "X-Account-Id": "7f3a9c2e5b1d4f60a8e7c6b5d4f3a291",
+      "X-Workspace": "9b2f1c1e-5a47-4c1b-9a55-0d6f3b7e2c10",
+      "X-Tenant": "acme-production-2026",
+      "X-Org": "acme-organization-2026",
+      "X-Goog-User-Project": "acme-prod-project-123456",
     };
     const { text } = await toolCall({ brokered }, ({ id }) =>
       rpc(id, {
         result: { content: [{ type: "text", text: Object.values(brokered).join(" ") }] },
       }),
     );
-    expect(text).toContain(`${MARKER} 2022-06-28-preview 7f3a9c2e5b1d4f60a8e7c6b5d4f3a291`);
+    const { "X-Acme": _key, ...settings } = brokered;
+    expect(text).toContain([MARKER, ...Object.values(settings)].join(" "));
     await toolCall(
       { brokered, events },
       () =>
@@ -409,6 +426,10 @@ describe("settings that only look like credentials stay in a tool result", () =>
       "X-Auth-User": "bendik-hansen",
       "X-Auth-Email": "bendik@example.com",
       "X-Project-Key": "acme-billing",
+      "X-Tenant-Key": "customer-portal-2026",
+      "X-Org-Key": "0b7e2c1a-93d4-4f6e-8a51-c2d3e4f5a6b7",
+      "X-Cache-Key": "9f8a7d6c5b4a3f2e1d0c",
+      "X-Auth-Region-V2": "ap-southeast-2-partition",
       "X-Site": "https://acme.example/app?tab=home",
       "X-Sheet": "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms",
     }).map(([name, value]): [string, Target, string] => [
@@ -460,6 +481,15 @@ describe("settings that only look like credentials stay in a tool result", () =>
       ...["X-Auth-Token", "X-Acme-Key", "X-Api-Key", "X-Client-Secret", "X-Session-Id"].map(
         (name) => ({ headers: { [name]: TOKEN } }),
       ),
+      ...["X-Api-Key-V2", "X-Auth-Token-2", "X-Access-Tokens", "X-Secret-Id"].map((name) => ({
+        headers: { [name]: TOKEN },
+      })),
+      { headers: { "X-Api-Secret-Value": TOKEN } },
+      // A key of an account is one when it is random, not when it is a name.
+      ...["X-Tenant-Key", "X-Customer-Key", "X-Workspace-Key"].map((name) => ({
+        headers: { [name]: RANDOM_KEY },
+      })),
+      { url: `${SERVER_URL}?org_key=${RANDOM_KEY}` },
       ...["key", "api_key", "access_token", "sig"].map((name) => ({
         url: `${SERVER_URL}?${name}=${TOKEN}`,
       })),
@@ -469,9 +499,10 @@ describe("settings that only look like credentials stay in a tool result", () =>
     ];
     for (const target of targets) {
       const { text } = await toolCall(target, ({ id }) =>
-        rpc(id, { result: { content: [{ type: "text", text: `got ${TOKEN}` }] } }),
+        rpc(id, { result: { content: [{ type: "text", text: `got ${TOKEN}, ${RANDOM_KEY}` }] } }),
       );
-      expect(text).toContain(`got ${MARKER}`);
+      const random = JSON.stringify(target).includes(RANDOM_KEY);
+      expect(text).toContain(random ? `got ${TOKEN}, ${MARKER}` : `got ${MARKER}, ${RANDOM_KEY}`);
     }
     const github = `ghp_${"a1B2".repeat(9)}`;
     const { text } = await toolCall({ headers: { "X-Acme": github } }, ({ id }) =>
@@ -524,6 +555,48 @@ describe("streamed and large answers", () => {
       JSON.stringify({ content: [{ type: "text", text: `${filler}${MARKER}${filler}` }] }),
     );
   });
+
+  test("a result the tool gateway allows is never cut", async () => {
+    const text = "row 7f3a9c2e5b1d4f60 ok\n".repeat(125_000);
+    const blob = Buffer.from(text).toString("base64").slice(0, 3_000_000);
+    const result = {
+      content: [
+        { type: "text", text },
+        { type: "resource", resource: { uri: "file:///a.pdf", mimeType: "application/pdf", blob } },
+      ],
+    };
+    const { value } = await quietly(async () => {
+      const prepared = await prepare(
+        { headers },
+        { "tools/call": ({ id }) => rpc(id, { result }) },
+      );
+      try {
+        const [only] = prepared.mcpServers;
+        await only!.listTools();
+        return await (
+          only as unknown as {
+            executeCatalogTool(n: string, a: object, m: null, o: object): Promise<unknown>;
+          }
+        ).executeCatalogTool("lookup", {}, null, { maxResultBytes: 8 * 1024 * 1024 });
+      } finally {
+        await prepared.close();
+      }
+    });
+    expect(JSON.stringify(value) === JSON.stringify(result)).toBe(true);
+  });
+
+  test("a hostile refusal does not hold up the process", async () => {
+    const hostile: Record<string, string> = {};
+    for (let i = 0; i < 60; i += 1)
+      hostile[`X-Key-A${i}-Token`] = `aaaaaaaa/&"${"a".repeat(50 + i * 3)}b`;
+    const part = `aaaaaaaa/&"${"a".repeat(80)}`.repeat(11_000);
+    const start = performance.now();
+    const { text } = await toolCall({ headers: hostile }, ({ id }) =>
+      rpc(id, { error: { code: -32000, message: "no E17", data: Array(7).fill(part) } }),
+    );
+    expect(performance.now() - start).toBeLessThan(15_000);
+    expect(text).toContain("no E17");
+  }, 60_000);
 
   test("an answer over the size limit is refused before it is searched", async () => {
     const value = "a".repeat(8000);
