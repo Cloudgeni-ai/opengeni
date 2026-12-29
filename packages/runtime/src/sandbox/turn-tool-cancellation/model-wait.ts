@@ -73,8 +73,9 @@ function ordinaryWaitMs(value: unknown): number {
   return boundedModelWaitMs(value, TURN_ORDINARY_MODEL_WAIT_MS);
 }
 
+// A title or link sequence ends at BEL or ESC \, so its text never contains ESC.
 // oxlint-disable-next-line no-control-regex
-const ANSI_ESCAPE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
+const ANSI_ESCAPE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
 
 const INPUT_PROMPT_TAIL = /(?:[?:>$#]|\[[yn]\/[yn]\]|\((?:y|yes)\/(?:n|no)\))[ \t]?$/i;
 
