@@ -127,6 +127,8 @@ const REALTIME_PROVIDER_VALUE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 export const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["mcpCallKey", /^mcp_[0-9a-f]{32}$/],
   ["sandboxLeaseKey", /^slk_[0-9a-f]{32}$/],
+  // The mode of a pass that moves chat rows to storage. Log only.
+  ["storage", /^(?:off|compare|move)$/],
   // One logical turn across its attempts (turnTelemetryKey), one MCP server
   // route in one workspace (mcpServerTelemetryKey), and who runs that server.
   // Log only: neither key is ever a metric label.
@@ -341,6 +343,24 @@ export const PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS = new Set([
  * unsettled. Non-negative numbers only. */
 export const PUBLIC_GITHUB_REDELIVERY_NUMBER_FIELDS = new Set(["redelivered", "unsettled"]);
 
+/** What a pass that moves chat rows to storage did (apps/worker
+ * code-call-answers.ts and chat-rows-pass.ts). Non-negative numbers only. */
+export const PUBLIC_STORED_ROWS_NUMBER_FIELDS = new Set([
+  "chats",
+  "comparedFiles",
+  "comparedRows",
+  "comparedAnswers",
+  "comparedChars",
+  "differentRows",
+  "differentAnswers",
+  "movedFiles",
+  "movedRows",
+  "movedAnswers",
+  "expiredFiles",
+  "unfinishedFiles",
+  "failedChats",
+]);
+
 /**
  * A failed provider request's own error message, the one other free-text
  * field, reviewed as a deliberate exception so a failed speech-to-text call
@@ -473,6 +493,7 @@ export const PUBLIC_TELEMETRY_ERROR_CLASSES = new Set([
   "SessionArchiveOperationError",
   "SnapshotOperationError",
   "StartupDependencyError",
+  "StoredRowsOperationError",
   "TelemetryExportError",
   "TemporalSdkOperationError",
   "CodemodeOperationError",
@@ -566,6 +587,11 @@ export const PUBLIC_TELEMETRY_ERROR_CODES = new Set([
   "snapshot_operation_failed",
   "startup_dependency_retry",
   "startup_dependency_waiting",
+  "stored_rows_different",
+  "stored_rows_failed",
+  "stored_rows_hash_mismatch",
+  "stored_rows_object_missing",
+  "stored_rows_storage_failed",
   "temporal_sdk_failure_logged",
   "tool_list_too_large",
   "tool_result_too_large",

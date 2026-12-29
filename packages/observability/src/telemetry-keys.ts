@@ -17,6 +17,12 @@ export function sandboxLeaseTelemetryKey(workspaceId: string, sandboxGroupId: st
     .slice(0, 32)}`;
 }
 
+/** The `sessionKey` of error logs: finds a chat for whoever can read the
+ * database (docs/session-storage-lifecycle.md), without its id in the log. */
+export function sessionTelemetryKey(sessionId: string): string {
+  return createHash("sha256").update(sessionId).digest("hex").slice(0, 16);
+}
+
 /** Content-free lookup key for a worker execution attempt, never a metric label.
  * Operators derive it from authorized session/attempt records to find a trace
  * without publishing raw tenancy or conversation identifiers to telemetry. */

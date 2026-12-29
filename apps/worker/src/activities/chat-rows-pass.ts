@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   chatFiles,
-  nestedPostgresSqlState,
   StoredFileMismatchError,
   type Database,
   type DueRow,
@@ -19,6 +18,7 @@ import {
 } from "@opengeni/storage";
 import { withActivityLivenessHeartbeat, type ActivityLivenessOptions } from "./activity-liveness";
 import { withStoredFile } from "./code-call-answers";
+import { storedRowsFailureAttributes } from "./stored-rows-failure";
 import type { ControlActivityServices } from "./types";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
@@ -159,13 +159,10 @@ export function createChatRowsPass<Row>(
             result.differentRows += error.rows;
           }
           result.failedChats += 1;
-          observability.warn(`${kind.name} could not be stored; they stay in the database`, {
-            workspaceId: chat.workspaceId,
-            sessionId: chat.sessionId,
-            // Never the message: a database error can echo row values.
-            errorName: error instanceof Error ? error.name : "unknown",
-            sqlState: nestedPostgresSqlState(error) ?? undefined,
-          });
+          observability.warn(
+            `${kind.name} could not be stored; they stay in the database`,
+            storedRowsFailureAttributes(chat, error),
+          );
         }
       }
     }

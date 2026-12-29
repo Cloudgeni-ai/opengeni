@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { failureDiagnostic, type FailureDiagnosticInput } from "./failure-diagnostic";
+import { sessionTelemetryKey } from "./telemetry-keys";
 
 // Reviewed invariant messages only. Driver/provider text can contain SQL,
 // credentials or user content and must never be copied into public logs.
@@ -61,7 +62,7 @@ export function operationalErrorDiagnostic(input: FailureDiagnosticInput) {
       ...(message && REASONS.has(message) ? { failureReason: REASONS.get(message)! } : {}),
       ...(diagnostic.sqlState ? { failureSqlState: diagnostic.sqlState } : {}),
       ...(frame ? { failureSource: frame.source!, failureLine: frame.line } : {}),
-      ...(diagnostic.sessionId ? { sessionKey: opaque(diagnostic.sessionId)! } : {}),
+      ...(diagnostic.sessionId ? { sessionKey: sessionTelemetryKey(diagnostic.sessionId) } : {}),
       ...(diagnostic.parentSessionId
         ? { parentSessionKey: opaque(diagnostic.parentSessionId)! }
         : {}),

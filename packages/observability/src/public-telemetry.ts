@@ -13,6 +13,7 @@ import {
   PUBLIC_GITHUB_REDELIVERY_NUMBER_FIELDS,
   PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS,
   PUBLIC_RECORDING_NUMBER_FIELDS,
+  PUBLIC_STORED_ROWS_NUMBER_FIELDS,
   PUBLIC_TELEMETRY_ATTRIBUTE_KEYS,
   PUBLIC_TELEMETRY_CLIENT_ERROR_TEXT_ATTRIBUTES,
   PUBLIC_TELEMETRY_ERROR_CLASSES,
@@ -43,6 +44,7 @@ export function projectPublicTelemetryAttributes(attributes: Attributes): Attrib
       ...projectSnapshotDiagnosticAttributes(attributes),
       ...projectSqlStateDiagnosticAttributes(attributes),
       ...projectSandboxReaperDiagnosticAttributes(attributes),
+      ...projectStoredRowsDiagnosticAttributes(attributes),
       ...projectIndependentSessionTitleDiagnosticAttributes(attributes),
       ...projectTemporalSdkDiagnosticAttributes(attributes),
       ...projectContextCompactionAttributes(attributes),
@@ -63,7 +65,8 @@ export function projectPublicTelemetryAttributes(attributes: Attributes): Attrib
         if (
           PUBLIC_RECORDING_NUMBER_FIELDS.has(key) ||
           PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS.has(key) ||
-          PUBLIC_GITHUB_REDELIVERY_NUMBER_FIELDS.has(key)
+          PUBLIC_GITHUB_REDELIVERY_NUMBER_FIELDS.has(key) ||
+          PUBLIC_STORED_ROWS_NUMBER_FIELDS.has(key)
         ) {
           return typeof value === "number" && Number.isFinite(value) && value >= 0;
         }
@@ -208,6 +211,7 @@ function projectSandboxReaperDiagnosticAttributes(attributes: Attributes): Attri
 const SQLSTATE_DIAGNOSTIC_ERROR_CLASSES = new Set([
   "KnowledgeIndexOperationError",
   "SessionArchiveOperationError",
+  "StoredRowsOperationError",
 ]);
 
 function projectSqlStateDiagnosticAttributes(attributes: Attributes): Attributes {
@@ -222,6 +226,22 @@ function projectSqlStateDiagnosticAttributes(attributes: Attributes): Attributes
 }
 
 const SESSION_TITLE_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+/**
+ * A chat whose rows could not be moved to storage (worker
+ * stored-rows-failure.ts): the hash an operator finds the chat by, and the thrown
+ * error's class name. Never message text or ids. Log only, never a metric label.
+ */
+function projectStoredRowsDiagnosticAttributes(attributes: Attributes): Attributes {
+  if (attributes.errorClass !== "StoredRowsOperationError") return {};
+  const { sessionKey, causeClass } = attributes;
+  return {
+    ...(typeof sessionKey === "string" && /^[0-9a-f]{16}$/.test(sessionKey) ? { sessionKey } : {}),
+    ...(typeof causeClass === "string" && SANDBOX_REAPER_CAUSE_CLASS_PATTERN.test(causeClass)
+      ? { causeClass }
+      : {}),
+  };
+}
 
 function projectIndependentSessionTitleDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "IndependentSessionTitleError") return {};
