@@ -345,6 +345,7 @@ async function runAll(flags: Map<string, string>) {
 
 async function runLocked(flags: Map<string, string>, outDir: string, limit: number | null) {
   const resultsFile = join(outDir, "results.jsonl");
+  const concurrency = countFlag("--concurrency", flags.get("concurrency"), 4);
   const api = await new OpengeniApi(env("OPENGENI_EVAL_API_URL"), authFromEnv()).init();
   await applyDefaultWorkspaces(async (workspaceId) => {
     try {
@@ -386,7 +387,7 @@ async function runLocked(flags: Map<string, string>, outDir: string, limit: numb
   } else {
     const cases = selectCases(flags.get("cases"), skip, include);
     const cells = parseCells(flags.get("cells"), api.clientConfig);
-    const repeats = countFlag(flags.get("repeats"), 1);
+    const repeats = countFlag("--repeats", flags.get("repeats"), 1);
     jobs = [];
     for (let repeat = 1; repeat <= repeats; repeat += 1) {
       for (const cell of cells) for (const testCase of cases) jobs.push({ testCase, cell, repeat });
@@ -435,7 +436,6 @@ async function runLocked(flags: Map<string, string>, outDir: string, limit: numb
   const workspaceKey = await workspaceApprovalKey(api.baseUrl);
   const budget = new Budget(limit, outDir);
 
-  const concurrency = countFlag(flags.get("concurrency"), 4);
   // `--integration-concurrency slack=1,linear=2` caps parallel chats that
   // reach one service (its API rate limits), apart from not_connected rows.
   const caps = new Map<string, number>(

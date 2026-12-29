@@ -577,6 +577,46 @@ describe("cleanup", () => {
     expect((await cli(["cleanup", "--out", out])).code).toBe(0);
   }, 20_000);
 
+  test("a write cut off in a chat the agent started is looked for too", async () => {
+    opengeni.agent = async (chat) => {
+      const child = opengeni.child(chat);
+      await child.call({
+        label: "ClickUp",
+        name: "clickup_create_task",
+        args: { name: `Halcyon eval ${chat.run}: order lanyards`, list_id: "9001" },
+        run: () => child.fail(0.25 * DOLLAR),
+      });
+      chat.finish("It failed.", 0.25 * DOLLAR);
+    };
+    const env = { OPENGENI_EVAL_GRACE_MS: "600000" };
+    await run("clickup.write.task", [], env);
+    const [record] = records();
+    expect(record).toMatchObject({
+      charge: { micros: 0.5 * DOLLAR },
+      cleanup: { ok: false, detail: expect.stringContaining("may still appear") },
+    });
+    services.tasks.push({
+      id: services.id(),
+      name: `Halcyon eval ${record!.runId}: order lanyards`,
+    });
+    expect((await cli(["cleanup", "--out", out], env)).code).toBe(1);
+    expect(services.tasks).toEqual([]);
+    expect((await cli(["cleanup", "--out", out])).code).toBe(0);
+  }, 20_000);
+
+  test("a question to the person that was cut off leaves nothing to look for", async () => {
+    opengeni.agent = async (chat) => {
+      await chat.call({
+        label: "",
+        name: "request_human_input",
+        args: { questions: [] },
+        run: () => chat.fail(0),
+      });
+    };
+    await run("clickup.write.task", [], { OPENGENI_EVAL_GRACE_MS: "600000" });
+    expect(records()[0]!.cleanup).toEqual({ ok: true, detail: "nothing to remove" });
+  });
+
   test("against another API it fails and keeps the charge it knew", async () => {
     services.fail = (method) => (method === "DELETE" ? 403 : null);
     await run("clickup.write.task");
@@ -705,6 +745,9 @@ describe("list, regrade and report", () => {
       ["--integration-concurrency", "clickup=0"],
       ["--integration-concurrency", "clickup"],
       ["--rerun", join(root, "missing.jsonl")],
+      ["--repeats", "x"],
+      ["--concurrency", "abc"],
+      ["--concurrency", "0"],
     ])
       expect([flags, (await run("clickup.not_connected.task", flags)).code]).toEqual([flags, 1]);
     for (const cases of ["clickup.write.tsk", "clickup.not_connected.task,clickupp", "core,all"])

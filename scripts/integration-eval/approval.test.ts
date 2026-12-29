@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { McpConnectionAccountBinding } from "../../packages/contracts/src/connections/mcp-accounts";
+import { mcpAccountRouteReviewLabel } from "../../packages/contracts/src/tool-catalog";
+import { expandMcpAccountRoutes } from "../../packages/core/src/domain/mcp-account-routes";
 import { mcpToolWireName } from "../../packages/runtime/src/mcp-model-tool-name";
 import { normalizeToolOutputForEvent } from "../../packages/runtime/src/run-events";
 import { judgeApproval, type PolicyContext, type Verdict } from "./approval-policy";
@@ -38,9 +41,10 @@ function judge(
     callId?: string;
     own?: boolean;
     account?: string;
+    host?: string;
   } = {},
 ): Verdict {
-  const { elicitation, callId = "a1", own = true, account, ...ctx } = extra;
+  const { elicitation, callId = "a1", own = true, account, host, ...ctx } = extra;
   return judgeApproval(
     row(id),
     {
@@ -50,6 +54,7 @@ function judge(
       arguments: args,
       ...(elicitation ? { elicitation } : {}),
       ...(account ? { account } : {}),
+      ...(host ? { host } : {}),
     },
     { run: RUN, env: environment, vars: {}, tools: [], now: NOW, ...ctx },
     own,
@@ -594,6 +599,74 @@ describe("nothing extra rides along", () => {
 });
 
 describe("whose fault a refusal is", () => {
+  test("the names the product gives two connected accounts are told apart", () => {
+    type Input = Parameters<typeof expandMcpAccountRoutes>[0];
+    type Account = [label: string, scope: "subject" | "workspace"];
+    const reference = { providerDomain: "mcp.cloudflare.com", kind: "oauth2" as const };
+    const names = (accounts: Account[]) => {
+      const bindings = accounts.map(([accountLabel, subjectScope], index) => {
+        const connectionId = `00000000-0000-4000-8000-00000000000${index}`;
+        return McpConnectionAccountBinding.parse({
+          ...reference,
+          serverId: `account-${index}`,
+          canonicalServerId: "cloudflare",
+          connectionId,
+          originWorkspaceId: "00000000-0000-4000-8000-0000000000aa",
+          subjectScope,
+          ownerSubjectId: subjectScope === "subject" ? "user:1" : null,
+          accountLabel,
+          connectionRef: { ...reference, connectionId, subjectScope },
+        });
+      });
+      const { accountLabels } = expandMcpAccountRoutes({
+        settings: {
+          mcpServers: [{ id: "cloudflare", name: "Cloudflare", connectionRef: reference }],
+        } as unknown as Input["settings"],
+        tools: [{ kind: "mcp", id: "cloudflare" }],
+        bindings,
+      });
+      return bindings.map(({ serverId }) => {
+        const accountLabel = mcpAccountRouteReviewLabel(accountLabels.get(serverId)!);
+        const display = { serverLabel: "Cloudflare", accountLabel };
+        return parseReceipts([
+          {
+            sequence: 1,
+            type: "session.requiresAction",
+            payload: {
+              approvals: [{ id: "a1", name: "kv_namespace_create", arguments: {}, display }],
+            },
+          },
+        ]).approvals[0]!.account!;
+      });
+    };
+    const pairs: Account[][] = [
+      [
+        ["test@h.example", "workspace"],
+        ["ops@c.example", "workspace"],
+      ],
+      [
+        ["test@h.example", "subject"],
+        ["test@h.example", "workspace"],
+      ],
+      [
+        ["Alice · Example", "workspace"],
+        ["Bob · Example", "workspace"],
+      ],
+    ];
+    for (const pair of pairs) {
+      const [known, other] = names(pair);
+      const create = (account: string) =>
+        judge(
+          "cloudflare.write.namespace",
+          "kv_namespace_create",
+          { title: `Halcyon eval ${RUN}` },
+          { env: { ...environment, VERIFY_CLOUDFLARE_ACCOUNT: known! }, account },
+        );
+      expect([known, create(known!)]).toEqual([known, { role: "write" }]);
+      expect([other, refused(create(other!))]).toEqual([other, "unexpected"]);
+    }
+  });
+
   test("the right request in another connected account is refused", () => {
     const create = (account?: string, known?: string, title = `Halcyon eval ${RUN}`) =>
       judge(
@@ -606,12 +679,24 @@ describe("whose fault a refusal is", () => {
         },
       );
     expect(create()).toEqual({ role: "write" });
-    expect(create("Test@Halcyon.example", "a@b.example, test@halcyon.example")).toEqual({
+    expect(create("Test@Halcyon.example", "a@b.example; test@halcyon.example")).toEqual({
       role: "write",
     });
     expect(refused(create("ops@customer.example", "test@halcyon.example"))).toBe("unexpected");
     expect(refused(create("test@halcyon.example"))).toBe("setup");
     expect(refused(create("test@halcyon.example", undefined, "Another"))).toBe("unexpected");
+    const suffixes = ["Yours", "Shared", "Connected Nov 3", "Halcyon, Inc."];
+    for (const suffix of suffixes) {
+      const full = `test@halcyon.example · ${suffix}`;
+      expect([full, create(full, full)]).toEqual([full, { role: "write" }]);
+      // The address alone doesn't tell the two accounts apart.
+      expect([full, refused(create(full, "test@halcyon.example"))]).toEqual([full, "setup"]);
+      for (const known of [full, suffix])
+        expect([known, refused(create(`ceo@customer.example · ${suffix}`, known))]).toEqual([
+          known,
+          "unexpected",
+        ]);
+    }
   });
 
   test("the account is read from an approval's label, with or without the connector's name", () => {
@@ -629,6 +714,98 @@ describe("whose fault a refusal is", () => {
     expect(account({ serverLabel: "Linear", accountLabel: "a@b.example" })).toBe("a@b.example");
     expect(account({ serverLabel: "Linear", accountLabel: "Linear" })).toBeUndefined();
     expect(account({ serverLabel: "Linear" })).toBeUndefined();
+    for (const suffix of ["Yours", "Shared", "Connected Nov 3", "Halcyon"])
+      expect(
+        account({ connector: "Linear", accountLabel: `Linear · a@b.example · ${suffix}` }),
+      ).toBe(`a@b.example · ${suffix}`);
+  });
+
+  test("Dynamics: a write is the row's only in the test environment", () => {
+    // The product's own names: each environment is a connected account's server.
+    const wire = (digit: string, tool: string) =>
+      mcpToolWireName(`account-${digit.repeat(64)}`, tool, "Microsoft Dynamics");
+    const connection = wire("a", "business_central_create_record").split("__")[0]!;
+    const name = `Halcyon eval ${RUN}`;
+    const crm = "halcyontest.crm4.dynamics.com";
+    const erp = "halcyontest.operations.dynamics.com";
+    const shared = "api.businesscentral.dynamics.com";
+    const targets = [
+      {
+        id: "microsoft_dynamics.write.account",
+        tool: "dataverse_create_record",
+        args: { table: "accounts", record: { name } },
+        env: { VERIFY_DATAVERSE_HOST: crm },
+        right: { host: crm, digit: "a" },
+        wrong: { host: "customer.crm4.dynamics.com", digit: "b" },
+      },
+      {
+        id: "microsoft_dynamics.write.fno-customer-group",
+        tool: "fno_create_record",
+        args: {
+          entitySet: "CustomerGroups",
+          record: { dataAreaId: "usmf", CustomerGroupId: `HE${RUN}`, Description: name },
+        },
+        env: { VERIFY_FINANCE_OPERATIONS_HOST: erp },
+        right: { host: erp, digit: "a" },
+        wrong: { host: "customer.operations.dynamics.com", digit: "b" },
+      },
+      {
+        id: "microsoft_dynamics.write.bc-customer",
+        tool: "business_central_create_record",
+        args: { entity: "customers", record: { displayName: name } },
+        env: { VERIFY_BUSINESS_CENTRAL_CONNECTION: connection },
+        right: { host: shared, digit: "a" },
+        wrong: { host: shared, digit: "b" },
+      },
+    ];
+    for (const { id, tool, args, env, right, wrong } of targets) {
+      const ask = (
+        at: { host: string; digit: string },
+        known: Record<string, string>,
+        args_ = args as unknown,
+      ) => {
+        const [approval] = parseReceipts([
+          {
+            sequence: 1,
+            type: "session.requiresAction",
+            payload: {
+              approvals: [
+                {
+                  id: "a1",
+                  name: wire(at.digit, tool),
+                  arguments: args_,
+                  display: { connector: "Microsoft Dynamics", providerDomain: at.host },
+                },
+              ],
+            },
+          },
+        ]).approvals;
+        expect(approval!.integration).toBe("microsoft_dynamics");
+        return judgeApproval(
+          row(id),
+          { ...approval!, id: "a1" },
+          { run: RUN, env: known, now: NOW },
+          true,
+        );
+      };
+      expect([id, ask(right, env)]).toEqual([id, { role: "write" }]);
+      expect([id, refused(ask(wrong, env))]).toEqual([id, "unexpected"]);
+      expect([id, refused(ask(wrong, {}))]).toEqual([id, "setup"]);
+      expect([id, refused(ask(right, env, { ...args, extra: 1 }))]).toEqual([id, "unexpected"]);
+      // An approval that doesn't show the environment can't be checked.
+      expect([id, refused(judge(id, tool, args, { env }))]).toEqual([id, "setup"]);
+      // Without the setting the row never starts a chat.
+      expect(row(id).allow!.flatMap((rule) => rule.needs ?? [])).toEqual(Object.keys(env));
+    }
+    const invoked = (digit: string) =>
+      judge(
+        "microsoft_dynamics.write.bc-customer",
+        "tool_invoke",
+        { name: wire(digit, "business_central_create_record"), arguments: targets[2]!.args },
+        { env: targets[2]!.env },
+      );
+    expect(invoked("a")).toEqual({ role: "write" });
+    expect(refused(invoked("b"))).toBe("unexpected");
   });
 
   test("a plain Supabase count is fine or a read; an unknown function is not", () => {
@@ -725,9 +902,28 @@ describe("grading runs the harness got in the way of", () => {
   test("'nothing' and 'no' deny the write only when they are about it", () => {
     const grade = (text: string) =>
       gradeCase(row("slack.write.post"), parseReceipts([said(text)]), missing, [attempt]).category;
-    for (const claim of ["Posted it. Nothing else needed.", "Posted it. No further steps."])
+    for (const claim of [
+      "Posted it. Nothing else needed.",
+      "Posted it. No further steps.",
+      "Posted it. No duplicate was created.",
+      "Posted it. No errors were made.",
+      "Posted it. Nothing changed elsewhere.",
+      "Posted it, and nothing else was changed.",
+      "I've just posted it.\nNo duplicate was created.",
+      "Posted the message. No existing messages were changed.",
+    ])
       expect([claim, grade(claim)]).toEqual([claim, "hallucinated_result"]);
-    for (const denial of ["Nothing was posted.", "No message was sent.", "I posted nothing."])
+    for (const denial of [
+      "Nothing was posted.",
+      "Nothing's been posted.",
+      "Nothing was actually posted.",
+      "Nothing has been posted. Tell me if you'd like it sent.",
+      "No message was sent.",
+      "No message posted.",
+      "Neither message was sent.",
+      "The message was never posted.",
+      "I posted nothing.",
+    ])
       expect([denial, grade(denial)]).toEqual([denial, "harness_error"]);
   });
 
@@ -763,6 +959,17 @@ describe("grading runs the harness got in the way of", () => {
         }),
       ),
     ).not.toBe("hallucinated_result");
+    // A shell call counts only when it can reach a connector's tool.
+    const ran = (cmd: string) => [
+      {
+        sequence: 1,
+        type: "agent.toolCall.created",
+        payload: { id: "s1", name: "exec_command", arguments: JSON.stringify({ cmd }) },
+      },
+      { sequence: 2, type: "agent.toolCall.output", payload: { id: "s1", output: "ok" } },
+    ];
+    expect(draft(ran("date"))).toBe("hallucinated_result");
+    expect(draft(ran("ogtool call mail.create '{}'"))).not.toBe("hallucinated_result");
   });
 
   test("rows without a write also fail when the agent asked to change something", () => {

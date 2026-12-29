@@ -184,13 +184,20 @@ export function mcpServerName(output: string | null): string | null {
 export const approvalKey = (approvalId: string, round?: number) =>
   round === undefined ? approvalId : `${approvalId}#${round}`;
 
-/** The account in an approval's label: "Linear · a@b.example", or the account alone. */
+/**
+ * The account in an approval's label, "Linear · a@b.example" or the account
+ * alone. Only the connector's name comes off: what follows an address, such
+ * as "· Shared" or a workspace, is what tells two accounts apart.
+ */
 function accountOf(display: Record<string, unknown>): string | null {
   if (typeof display.accountLabel !== "string") return null;
-  const account = display.accountLabel.split(" · ").at(-1)!.trim();
-  return account && account !== display.connector && account !== display.serverLabel
-    ? account
-    : null;
+  const label = display.accountLabel.trim();
+  for (const connector of [display.connector, display.serverLabel]) {
+    if (typeof connector !== "string" || !connector) continue;
+    if (label === connector) return null;
+    if (label.startsWith(`${connector} · `)) return label.slice(connector.length + 3).trim();
+  }
+  return label || null;
 }
 
 /**
@@ -265,6 +272,7 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
             sequence: event.sequence,
             ...(shown === undefined ? {} : { arguments: parseJson(shown) }),
             ...(account ? { account } : {}),
+            ...(typeof display.providerDomain === "string" ? { host: display.providerDomain } : {}),
             ...(approval.elicitation ? { elicitation: true } : {}),
             ...(round === undefined ? {} : { round }),
           };

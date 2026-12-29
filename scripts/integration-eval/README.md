@@ -95,6 +95,9 @@ missing.
 | Cloudflare write | `VERIFY_CLOUDFLARE_API_TOKEN` (edit Workers KV), `VERIFY_CLOUDFLARE_ACCOUNT_ID` |
 | Supabase read and write | `VERIFY_SUPABASE_PROJECT_REF`; the write also `VERIFY_SUPABASE_SERVICE_KEY` |
 | Sentry write | `VERIFY_SENTRY_DSN`, `VERIFY_SENTRY_TOKEN` (scope `event:admin`), `VERIFY_SENTRY_ORG` |
+| Dynamics account writes | `VERIFY_DATAVERSE_HOST`, such as `halcyontest.crm4.dynamics.com` |
+| Dynamics customer group write | `VERIFY_FINANCE_OPERATIONS_HOST`, such as `halcyontest.operations.dynamics.com` |
+| Business Central write | `VERIFY_BUSINESS_CENTRAL_CONNECTION`: the part before `__` in the test connection's tool names, such as `dynamics_3f2a1c` |
 
 `VERIFY_LINEAR_TEAM_ID`, `VERIFY_SLACK_CHANNEL_ID`,
 `VERIFY_BUSINESS_CENTRAL_COMPANY` and `VERIFY_CLICKUP_WORKSPACE_ID` are needed
@@ -104,10 +107,18 @@ gives the Jira site as an address. `VERIFY_<SERVICE>_API_URL`
 points ClickUp, PostHog, Cloudflare, Supabase or Sentry at another host, such
 as PostHog's EU region.
 
-Where an integration has several connections, as Microsoft Dynamics does here,
-an approval names the connected account. `VERIFY_<INTEGRATION>_ACCOUNT`, such
-as `VERIFY_MICROSOFT_DYNAMICS_ACCOUNT`, lists the accounts its rows may use,
-separated by commas.
+Where a connector has several accounts, an approval names the account.
+`VERIFY_<INTEGRATION>_ACCOUNT`, such as `VERIFY_LINEAR_ACCOUNT`, then lists the
+accounts its rows may use, separated by semicolons. Give each name in full as
+the approval shows it after the connector, such as `test@halcyon.example · Shared`.
+An approval of a connector with one account names none, so that account must be
+the test account.
+
+Each Microsoft Dynamics environment is a connector of its own, so its approvals
+usually name no account; the write rows compare the environment instead.
+Business Central environments all share one host, so that row compares the
+connection. Connecting the environment again changes its value; the tool names in
+the chat of a Business Central read row show it.
 
 Cloudflare's create tool takes only a title, so the connection's active
 account must be the test account; the check afterwards reads that account.

@@ -801,11 +801,11 @@ describe("grid", () => {
     ]);
   });
 
-  test("count flags fall back on bad input", () => {
-    expect(countFlag("3", 1)).toBe(3);
-    expect(countFlag("abc", 4)).toBe(4);
-    expect(countFlag("0", 2)).toBe(2);
-    expect(countFlag(undefined, 1)).toBe(1);
+  test("a count is a whole number above 0, or the default when it isn't given", () => {
+    expect(countFlag("--repeats", "3", 1)).toBe(3);
+    expect(countFlag("--repeats", undefined, 1)).toBe(1);
+    for (const value of ["abc", "0", "-1", "1.5", ""])
+      expect(() => countFlag("--repeats", value, 1)).toThrow("--repeats");
   });
 
   test("the newest record of a job wins", () => {

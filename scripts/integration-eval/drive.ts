@@ -9,20 +9,23 @@ import { ownIntegration } from "./grade";
 import { approvalKey, parseReceipts } from "./receipts";
 import type { ApprovalAttempt, ApprovalReceipt, EvalCase, Receipts } from "./types";
 
-/** A positive whole-number flag, or the default when it is missing or not a number. */
-export function countFlag(value: string | undefined, fallback: number): number {
-  const parsed = Math.floor(Number(value));
-  if (value !== undefined && !(Number.isFinite(parsed) && parsed >= 1))
-    console.warn(`ignoring "${value}"; using ${fallback}`);
-  return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
+/** A whole number above 0, or the default when it isn't given. Anything else is an error. */
+export function countFlag(name: string, value: string | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!/^[1-9]\d*$/.test(value))
+    throw new Error(`${name}: "${value}" is not a whole number above 0`);
+  return Number(value);
 }
 
-const RUN_TIMEOUT_MS = countFlag(process.env.OPENGENI_EVAL_RUN_TIMEOUT_MS, 20 * 60_000);
-const POLL_MS = countFlag(process.env.OPENGENI_EVAL_POLL_MS, 4_000);
+const milliseconds = (name: string, fallback: number) =>
+  countFlag(name, process.env[name] || undefined, fallback);
+
+const RUN_TIMEOUT_MS = milliseconds("OPENGENI_EVAL_RUN_TIMEOUT_MS", 20 * 60_000);
+const POLL_MS = milliseconds("OPENGENI_EVAL_POLL_MS", 4_000);
 /** How long to wait for a chat to stop once it is told to. */
-const SETTLE_MS = countFlag(process.env.OPENGENI_EVAL_SETTLE_MS, 60_000);
+const SETTLE_MS = milliseconds("OPENGENI_EVAL_SETTLE_MS", 60_000);
 /** A chat parked waiting for model capacity this long is abandoned as a harness error. */
-const CAPACITY_GIVE_UP_MS = countFlag(process.env.OPENGENI_EVAL_CAPACITY_GIVE_UP_MS, 5 * 60_000);
+const CAPACITY_GIVE_UP_MS = milliseconds("OPENGENI_EVAL_CAPACITY_GIVE_UP_MS", 5 * 60_000);
 const WAKE_GRACE_MS = 30_000;
 const SHORT_WAKE_MS = 5 * 60_000;
 /** Reason the harness gives when it stops a chat at the run deadline. */

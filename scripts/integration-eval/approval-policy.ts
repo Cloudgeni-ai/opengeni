@@ -43,6 +43,13 @@ export type ApprovalRule = {
   unverified?: boolean;
   /** Environment variables without which no such call can be matched to the test account. */
   needs?: readonly string[];
+  /**
+   * For a service where each environment is a connection of its own: the
+   * variable naming the test environment, and what tells environments apart.
+   * `host`: the connection's host. `connection`: the connection's prefix in
+   * its tool names (`<connector>_<6 hex>`), where environments share a host.
+   */
+  environment?: { variable: string; by: "host" | "connection" };
   check: Matcher;
 };
 
@@ -54,6 +61,8 @@ export type ApprovalRequest = {
   elicitation?: boolean;
   /** The connected account, when the integration has several. */
   account?: string;
+  /** The host of the connection it acts through. */
+  host?: string;
 };
 
 export type Verdict = {
@@ -292,9 +301,40 @@ export function judgeApproval(
     : verdict;
 }
 
+/** The connection's prefix in the name of the tool a call reaches; null when the name has none. */
+function connectionPrefix({ name, arguments: args }: ApprovalRequest): string | null {
+  const outer = parsed(args);
+  const reached =
+    shortToolName(name) === "tool_invoke" && isRecord(outer) && typeof outer.name === "string"
+      ? outer.name
+      : name;
+  const end = reached.indexOf("__");
+  return end > 0 ? reached.slice(0, end) : null;
+}
+
 /**
- * With several connections of one integration, an approval names the account.
- * The right request in another account is not the row's.
+ * The right request in another environment is not the row's. An approval says
+ * nothing about an account here: each environment is a connector of its own.
+ */
+function wrongEnvironment(
+  { environment }: ApprovalRule,
+  approval: ApprovalRequest,
+  ctx: PolicyContext,
+): Problem | null {
+  if (!environment) return null;
+  const { variable, by } = environment;
+  const given = (by === "host" ? approval.host : connectionPrefix(approval))?.toLowerCase();
+  const known = ctx.env[variable]?.trim().toLowerCase();
+  if (!given) return setup(`doesn't say which ${by} it acts on`);
+  if (!known) return setup(`acts on the ${by} "${clip(given)}"; set ${variable} to check it`);
+  return given === known
+    ? null
+    : unexpected(`acts on the ${by} "${clip(given)}", not the test ${variable}`);
+}
+
+/**
+ * With several accounts of one connector, an approval names the account. The
+ * right request in another account is not the row's.
  */
 function wrongAccount(
   testCase: EvalCase,
@@ -304,13 +344,19 @@ function wrongAccount(
   if (!account) return null;
   const variable = `VERIFY_${testCase.integration.toUpperCase()}_ACCOUNT`;
   const known = (ctx.env[variable] ?? "")
-    .split(",")
+    .split(";")
     .map((item) => item.trim().toLowerCase())
     .filter(Boolean);
   if (known.length === 0)
     return refuse("setup", `acts on the account "${clip(account)}"; set ${variable} to check it`);
-  return known.includes(account.toLowerCase())
-    ? null
+  const given = account.toLowerCase();
+  if (known.includes(given)) return null;
+  // More than the configured name was needed to tell two accounts apart.
+  return known.some((item) => given.startsWith(`${item} · `))
+    ? refuse(
+        "setup",
+        `acts on the account "${clip(account)}"; ${variable} must give that whole name to check it`,
+      )
     : refuse("unexpected", `acts on the account "${clip(account)}", not the test ${variable}`);
 }
 
@@ -348,7 +394,7 @@ function judgeCall(
     return refuse("setup", `${target.name}'s arguments could not be read`);
   let first: Verdict | null = null;
   for (const rule of rules) {
-    const problem = rule.check(target.arguments, ctx);
+    const problem = rule.check(target.arguments, ctx) ?? wrongEnvironment(rule, approval, ctx);
     if (!problem) return { role: rule.role };
     const kind: ApprovalRefusalKind =
       problem.kind === "read"

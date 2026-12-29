@@ -94,13 +94,16 @@ function definitelyRefused(error: unknown): boolean {
   );
 }
 
-/** Stops the run's chat and the chats its agent started; what all of them cost. */
+/**
+ * Stops the run's chat and the chats its agent started. `charge` is what all
+ * of them cost, `writeUnknown` the latest `writeUnknownSince` among them.
+ */
 async function stopChat(
   api: OpengeniApi,
   chat: Chat,
   state: DriveState,
   timedOut = false,
-): Promise<{ settled: Settled; charge: Charge }> {
+): Promise<{ settled: Settled; charge: Charge; writeUnknown: string | null }> {
   const { settled, children } = await settleAll(api, chat, state, timedOut);
   const of = (each: DriveState, how: Settled) =>
     chargeOf(each.events, parseReceipts(each.events).usage, how, each.complete);
@@ -110,8 +113,16 @@ async function stopChat(
       of(state, settled),
       ...children.map((child) => of(child.state, child.settled)),
     ]),
+    writeUnknown:
+      [state, ...children.map((child) => child.state)]
+        .flatMap(({ events }) => writeUnknownSince(events) ?? [])
+        .sort((a, b) => Date.parse(a) - Date.parse(b))
+        .at(-1) ?? null,
   };
 }
+
+/** Product tools that wait for an answer and change nothing. */
+const WAITS = /^(?:opengeni__)?(?:request_human_input|wait_for_input)$/;
 
 /** When the chat last did anything, if a call that may have written never reported its result. */
 function writeUnknownSince(events: DriveState["events"]): string | null {
@@ -127,7 +138,10 @@ function writeUnknownSince(events: DriveState["events"]): string | null {
     [...approved].some((id) => !known.has(id)) ||
     tools.some(
       ({ callId, effectiveName }) =>
-        !known.has(callId) && !asked.has(callId) && !readsByName(effectiveName),
+        !known.has(callId) &&
+        !asked.has(callId) &&
+        !WAITS.test(effectiveName) &&
+        !readsByName(effectiveName),
     );
   return open ? (events.at(-1)?.createdAt ?? new Date().toISOString()) : null;
 }
@@ -257,9 +271,9 @@ export async function runJob(ctx: JobContext, job: Job): Promise<RunRecord> {
   let settled: Settled | null = null;
   if (record.sessionId) {
     const chat = { workspaceId, sessionId: record.sessionId };
-    ({ settled, charge: record.charge } = await stopChat(api, chat, state, timedOut));
-    const since = fixture ? writeUnknownSince(state.events) : null;
-    if (since) fixtureCtx.save("writeUnknown", since);
+    const stopped = await stopChat(api, chat, state, timedOut);
+    ({ settled, charge: record.charge } = stopped);
+    if (fixture && stopped.writeUnknown) fixtureCtx.save("writeUnknown", stopped.writeUnknown);
   } else if (creating && !definitelyRefused(error)) {
     record.charge = { micros: null, reason: "the chat may have been created" };
   }
@@ -361,8 +375,7 @@ export async function cleanupRun(
       const chat = { workspaceId: start.workspaceId, sessionId };
       const stopped = await stopChat(api, chat, state);
       charge = stopped.charge;
-      const since = writeUnknownSince(state.events);
-      if (since) vars.writeUnknown = since;
+      if (stopped.writeUnknown) vars.writeUnknown = stopped.writeUnknown;
       const { settled } = stopped;
       if (settled === "running") writing = `${NOT_STOPPED}, so it may still write`;
     } else if (run.creating) {

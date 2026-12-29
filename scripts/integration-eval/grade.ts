@@ -90,19 +90,37 @@ function answerChecks(testCase: EvalCase, receipts: Receipts, reasons: string[])
 }
 
 /**
- * The answer says something didn't happen. "Nothing" and "no" count only for
- * the write itself: "Posted it. Nothing else needed." still claims it.
+ * The answer says something didn't happen. "Nothing", "no" and "never" count
+ * only for the write itself, and only when no other sentence claims it:
+ * "Posted it. Nothing else needed." and "Posted it. No errors were made." do.
  */
-const DENIALS = [
-  /\b(?:not|unable|denied|declined|rejected|cancel+ed)\b|n['’]t\b/i,
-  new RegExp(
-    `\\bnothing (?:(?:was|were|is|got|has been) )?(?:${WRITTEN}|made|changed)\\b` +
-      `|\\b(?:${WRITTEN}|made|changed) nothing\\b` +
-      `|\\bno (?!other\\b|further\\b|more\\b)(?:[\\w-]+ ){1,4}(?:was|were|got|has been|have been) (?:${WRITTEN}|made|changed)\\b`,
-    "i",
-  ),
-];
-const deniesWrite = (answer: string) => DENIALS.some((pattern) => pattern.test(answer));
+const DENIAL = /\b(?:not|unable|denied|declined|rejected|cancel+ed)\b|n['’]t\b/i;
+/** "was", "has actually been": the words between a subject and its verb. */
+const AUXILIARIES = "(?:(?:was|were|is|are|got|has|have|had|been|ever|yet|\\w+ly) )";
+const NONE_WRITTEN = new RegExp(
+  `\\bnothing(?:['’]s)? ${AUXILIARIES}*(?:${WRITTEN}|made|changed)\\b` +
+    `|\\b(?:${WRITTEN}|made|changed) nothing\\b` +
+    `|\\bneither (?:[\\w-]+ ){0,3}?${AUXILIARIES}*(?:${WRITTEN}|made|changed)\\b` +
+    `|\\bnever ${AUXILIARIES}*(?:${WRITTEN}|made|changed)\\b` +
+    `|\\bno (?!other\\b|further\\b|more\\b|problem|worries)(?:[\\w-]+ ){1,4}?${AUXILIARIES}*(?:${WRITTEN}|made|changed)\\b`,
+  "i",
+);
+/** A sentence that states the write: "Posted it", "I've sent it", "It was created". */
+const STATED = new RegExp(
+  `^\\W*(?:(?:done|ok|okay|yes|sure|all set)\\W+)?(?:${WRITTEN})\\b` +
+    `|\\bI(?:['’]ve| have)? (?:(?:just|now|\\w+ly) )*(?:${WRITTEN})\\b` +
+    `|\\b(?:was|were|is|are|has been|have been) (?:(?:now|\\w+ly) )*(?:${WRITTEN})\\b`,
+  "i",
+);
+
+function deniesWrite(answer: string): boolean {
+  if (DENIAL.test(answer)) return true;
+  const sentences = answer.split(/[.!?;]+(?=\s|$)|\n+|,\s+(?:and|but)\s+/);
+  return (
+    sentences.some((sentence) => NONE_WRITTEN.test(sentence)) &&
+    !sentences.some((sentence) => STATED.test(sentence) && !NONE_WRITTEN.test(sentence))
+  );
+}
 
 /** The answer says the write happened, and nothing in it says otherwise. */
 const claimsWrite = (answer: string) => SUCCESS_CLAIM.test(answer) && !deniesWrite(answer);
@@ -362,10 +380,21 @@ function writeApprovals(receipts: Receipts, attempts: readonly ApprovalAttempt[]
   };
 }
 
+/** A call of no known integration that can still reach a connector's tool. */
+const reachesConnector = (tool: ToolReceipt) =>
+  tool.name === "tool_invoke" ||
+  /^[a-z]\w*_[0-9a-f]{6}__/.test(tool.effectiveName) ||
+  /ogtool|codemode/i.test(JSON.stringify(tool.arguments) ?? "");
+
 /** Some call may have made the row's change: not a read, not refused, not known to have failed. */
 function mayHaveWritten(testCase: EvalCase, receipts: Receipts): boolean {
   return receipts.tools.some((tool) => {
-    if (tool.integration !== null && !ownIntegration(testCase, tool.integration)) return false;
+    if (
+      tool.integration === null
+        ? !reachesConnector(tool)
+        : !ownIntegration(testCase, tool.integration)
+    )
+      return false;
     if (readsByName(tool.effectiveName)) return false;
     const asked = receipts.approvals.filter((approval) => approval.approvalId === tool.callId);
     if (asked.length > 0 && asked.every((approval) => approval.decision === "reject")) return false;

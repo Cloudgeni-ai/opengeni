@@ -29,7 +29,7 @@ import {
 const write = (
   tool: RegExp,
   check: Matcher,
-  extra: Pick<ApprovalRule, "needs" | "unverified"> = {},
+  extra: Pick<ApprovalRule, "needs" | "unverified" | "environment"> = {},
 ): ApprovalRule => ({ tool, role: "write", check, ...extra });
 
 /**
@@ -266,6 +266,12 @@ export const apolloContact = (first: string, last: string, title: string): Appro
   ),
 ];
 
+/** A Dynamics environment is a connection of its own; its rows need to know the test one. */
+const testEnvironment = (variable: string, by: "host" | "connection") => ({
+  needs: [variable],
+  environment: { variable, by },
+});
+
 /** `company` picks a Business Central company; naming one needs the test company's name. */
 export const dynamicsRecord = (
   target: "account" | "bc-customer" | "fno-customer-group",
@@ -276,6 +282,7 @@ export const dynamicsRecord = (
       write(
         /^dataverse_create_record$/,
         shape({ table: isName("accounts", "account"), record: shape({ name: is(name) }) }),
+        testEnvironment("VERIFY_DATAVERSE_HOST", "host"),
       ),
     ];
   }
@@ -287,6 +294,8 @@ export const dynamicsRecord = (
           { entity: isName("customers"), record: shape({ displayName: is(name) }) },
           { company: isConfigured("VERIFY_BUSINESS_CENTRAL_COMPANY") },
         ),
+        // Every Business Central environment has the same host.
+        testEnvironment("VERIFY_BUSINESS_CENTRAL_CONNECTION", "connection"),
       ),
     ];
   }
@@ -301,6 +310,7 @@ export const dynamicsRecord = (
           Description: is(name),
         }),
       }),
+      testEnvironment("VERIFY_FINANCE_OPERATIONS_HOST", "host"),
     ),
   ];
 };

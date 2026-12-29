@@ -184,8 +184,10 @@ export type ApprovalReceipt = {
   name: string;
   integration: IntegrationId | null;
   decision: "approve" | "reject" | null;
-  /** The connected account it acts on; shown only when the connector has several. */
+  /** The connected account it acts on, as shown; only when the connector has several. */
   account?: string;
+  /** The host of the connection it acts through, such as `org.crm4.dynamics.com`. */
+  host?: string;
   sequence: number;
   /** What the approval showed the person it would run. */
   arguments?: unknown;
