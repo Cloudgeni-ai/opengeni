@@ -1132,7 +1132,13 @@ export function createCodexRealtimeController(
           return;
         }
       }
-    } else if (error instanceof OpenGeniApiError && !error.retryable && !connectedInMode) {
+    } else if (
+      error instanceof OpenGeniApiError &&
+      !error.retryable &&
+      // The provider refuses what every new connection would send, so a call
+      // that lost its connection can't get another.
+      (!connectedInMode || (failureCode === "invalid_request" && !active?.connected()))
+    ) {
       await endAfterFailure(message, { failureCode: codexRealtimeFailureCode(error) });
       return;
     } else if (error instanceof OpenGeniApiError && !error.retryable && !kept) {

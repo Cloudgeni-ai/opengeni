@@ -104,6 +104,8 @@ export function realtimeFailureText(
     case "provider_error":
     case "invalid_provider_response":
       return t("realtime.startFailure.serviceUnreachable");
+    case "invalid_request":
+      return t("realtime.startFailure.refusedInThisChat");
     case "realtime_active":
       return t("realtime.startFailure.alreadyActive");
     case "control_not_active":

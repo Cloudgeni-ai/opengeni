@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import type { Observability } from "@opengeni/observability";
 import { z } from "zod";
 import { CodexRealtimeBrokerError } from "./codex-realtime";
-import type { GptLiveEndpointProfile } from "./gpt-live";
+import { gptLiveRefusal, type GptLiveEndpointProfile } from "./gpt-live";
 
 /**
  * OpenAI Instant Connect for GPT-Live (guides/voice-webrtc#use-instant-connect).
@@ -243,12 +243,7 @@ export async function prepareGptLiveConnection(input: {
     );
   }
   if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new CodexRealtimeBrokerError(
-      response.status === 429 ? "rate_limited" : "provider_error",
-      "Hosted voice connection could not be prepared",
-      response.status,
-    );
+    throw await gptLiveRefusal(response, "Hosted voice connection could not be prepared");
   }
   const body = (await response.json().catch(() => null)) as {
     id?: unknown;
