@@ -158,9 +158,20 @@ export const OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS = 16_384;
 const INSTRUCTIONS_TOKEN_MARGIN = 128;
 
 /**
+ * `<|name|>` as `<| name |>`. OpenAI refuses a whole session whose text holds
+ * one of its models' own marks, such as `<|endoftext|>`, however it got there;
+ * with the spaces it is ordinary text (measured 2026-12-29). Which names it
+ * refuses isn't documented, so this covers any.
+ */
+function withoutModelMarks(text: string): string {
+  return text.replaceAll(/<\|(\w+)\|>/g, "<| $1 |>");
+}
+
+/**
  * `instructions` with the prior conversation, within the provider's
- * `maxTokens`. When the whole is too long the oldest of the conversation goes,
- * as little as needed; `instructions` always stay whole.
+ * `maxTokens` and without its models' own marks. When the whole is too long the
+ * oldest of the conversation goes, as little as needed; `instructions` always
+ * stay whole.
  */
 export async function realtimeInstructionsWithinLimit(
   instructions: string,
@@ -169,7 +180,9 @@ export async function realtimeInstructionsWithinLimit(
 ): Promise<string> {
   const limit = maxTokens - INSTRUCTIONS_TOKEN_MARGIN;
   let items = context.initialItems;
-  let text = realtimeInstructionsWithPriorConversation(instructions, items);
+  const whole = () =>
+    withoutModelMarks(realtimeInstructionsWithPriorConversation(instructions, items));
+  let text = whole();
   // A token is at least one byte.
   if (items.length === 0 || utf8ByteLength(text) <= limit) return text;
   // Loaded for the first call only: its vocabulary takes tens of megabytes.
@@ -179,13 +192,13 @@ export async function realtimeInstructionsWithinLimit(
   if (count(text) <= limit) return text;
   // Bytes per token differ between languages and between messages, so the
   // largest budget that fits is searched for, not estimated.
-  let best = instructions;
+  let best = withoutModelMarks(instructions);
   let low = 0;
   let high = items.reduce((total, item) => total + estimatedTokens(item.text), 0) - 1;
   while (low <= high) {
     const middle = (low + high) >> 1;
     items = context.shorterInitialItems(middle);
-    text = realtimeInstructionsWithPriorConversation(instructions, items);
+    text = whole();
     if (count(text) <= limit) {
       best = text;
       low = middle + 1;
