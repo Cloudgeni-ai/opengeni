@@ -419,12 +419,24 @@ export function compactGeneratedImageHistory(
     ) {
       return item;
     }
+    // `output` stays the closed receipt: a worker without the notice accepts
+    // nothing else there, and ignores the field beside it.
+    const { notice, ...closed } = receipt;
     return {
       ...item,
-      output: receipt,
+      output: closed,
+      ...(notice === undefined ? {} : { notice }),
       ...(item.providerData ? { providerData: withoutNativeImageResult(item.providerData) } : {}),
     };
   });
+}
+
+/** A native image item's receipt, with the notice stored beside it. */
+function generatedImageReceiptFromHistoryItem(
+  item: Record<string, unknown>,
+): GeneratedImageReceipt | null {
+  const receipt = generatedImageReceiptFromUnknown(item.output);
+  return receipt && typeof item.notice === "string" ? { ...receipt, notice: item.notice } : receipt;
 }
 
 export function compactGeneratedImageSdkEvent(
@@ -464,7 +476,7 @@ export function collectGeneratedImageReceipts(
   for (const item of history) {
     if (item.type !== "hosted_tool_call" || item.name !== "image_generation_call") continue;
     if (typeof item.id !== "string") continue;
-    const receipt = generatedImageReceiptFromUnknown(item.output);
+    const receipt = generatedImageReceiptFromHistoryItem(item);
     if (receipt) target.set(item.id, receipt);
   }
   return target;
@@ -485,7 +497,7 @@ export function projectGeneratedImageHistoryForModel(
       projected.push(item);
       continue;
     }
-    const receipt = generatedImageReceiptFromUnknown(item.output);
+    const receipt = generatedImageReceiptFromHistoryItem(item);
     if (!receipt) {
       projected.push(item);
       continue;

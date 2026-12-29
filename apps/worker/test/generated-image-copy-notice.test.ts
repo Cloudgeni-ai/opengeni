@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { GeneratedImageReceiptSchema } from "@opengeni/contracts";
 import * as db from "@opengeni/db";
 import * as runtime from "@opengeni/runtime";
 import { parseGeneratedImageReceipt } from "@opengeni/sdk";
@@ -7,6 +8,7 @@ import { createTurnMediaArtifacts } from "../src/activities/agent-turn/media-art
 import type { StreamEventRecord } from "../src/activities/agent-turn/stream-attempt/events";
 import { recordToolResult } from "../src/activities/agent-turn/stream-attempt/tool-results";
 import {
+  collectGeneratedImageReceipts,
   compactGeneratedImageHistory,
   compactGeneratedImageSdkEvent,
   GENERATED_IMAGE_COPY_FAILED_NOTICE,
@@ -45,6 +47,16 @@ const nativeCall = (output: unknown) => ({
   status: "completed",
   output,
 });
+/** The item as history stores it, read back from the database. */
+const storedCall = (retained: GeneratedImageReceipt) =>
+  JSON.parse(
+    JSON.stringify(
+      compactGeneratedImageHistory(
+        [nativeCall("bytes")],
+        new Map([["provider-item", retained]]),
+      )[0],
+    ),
+  ) as ReturnType<typeof nativeCall>;
 
 const spies: Array<{ mockRestore: () => void }> = [];
 afterEach(() => {
@@ -110,8 +122,24 @@ describe("what the agent reads about copying a generated image", () => {
         "Dimensions: 1x1",
       ].join("\n"),
     );
-    const [failed] = projectGeneratedImageHistoryForModel([nativeCall(noticed)]);
-    expect(failed!.content).toBe(`${earlier!.content}\n${GENERATED_IMAGE_COPY_FAILED_NOTICE}`);
+    const [failed] = projectGeneratedImageHistoryForModel([storedCall(noticed)]);
+    expect(failed).toEqual({
+      type: "message",
+      role: "assistant",
+      content: `${earlier!.content}\n${GENERATED_IMAGE_COPY_FAILED_NOTICE}`,
+    });
+  });
+
+  test("the provider's own image tool stores the notice beside today's closed receipt", () => {
+    const stored = storedCall(noticed);
+    // A worker without the notice validates `output` with this schema alone,
+    // and stops the turn when it doesn't match.
+    expect(GeneratedImageReceiptSchema.safeParse(stored.output).success).toBe(true);
+    expect(GeneratedImageReceiptSchema.safeParse(noticed).success).toBe(false);
+    expect(stored).toEqual({ ...nativeCall(receipt), notice: GENERATED_IMAGE_COPY_FAILED_NOTICE });
+    expect(storedCall(receipt)).toEqual(nativeCall(receipt));
+    // A later turn still knows the copy failed.
+    expect(collectGeneratedImageReceipts([stored]).get("provider-item")).toEqual(noticed);
   });
 
   test("a stored result never changes, whatever a later copy of the image did", () => {
@@ -119,7 +147,7 @@ describe("what the agent reads about copying a generated image", () => {
       [receipt, noticed],
       [noticed, receipt],
     ] as const) {
-      const history = [nativeCall(stored)];
+      const history = [storedCall(stored)];
       const rewritten = compactGeneratedImageHistory(history, new Map([["provider-item", later]]));
       expect(rewritten[0]).toBe(history[0]!);
     }
