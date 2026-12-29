@@ -65,7 +65,7 @@ mock.module("@opengeni/db", () => ({
     updatedAt: null,
   }),
   getActiveSessionHistoryItems: async () => [],
-  getSessionRealtimeContinuityEntries: async () => [],
+  getSessionRealtimeContinuity: async () => ({ thisCall: [], earlierCall: [] }),
   getSessionRealtimeAgentText: async () => null,
   isSessionStoppedSinceLastTurn: async () => false,
   readSessionAgentPrompt: async () => null,
