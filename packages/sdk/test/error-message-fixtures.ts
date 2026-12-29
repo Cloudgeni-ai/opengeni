@@ -51,6 +51,12 @@ export function errorMessageFixtures(m: ErrorClasses): Array<[name: string, erro
     ["list cursor", new m.OpenGeniSessionListCursorError(410, "")],
     ["unauthenticated", api(401, "", { correlationId: "req_401" })],
     ["subscription api", api(403, body("forbidden", { code: "subscription_api_unavailable" }))],
+    ["personal workspaces off", api(403, body("forbidden", { code: "personal_workspaces_off" }))],
+    [
+      "approval account owner",
+      api(403, body("forbidden", { code: "APPROVAL_REQUIRES_ACCOUNT_OWNER" })),
+    ],
+    ["organization denied", api(403, body("forbidden", { code: "account_denied" }))],
     ["forbidden", api(403)],
     ["not found", api(404)],
     ["api credits", api(402, body("payment_required", { code: "api_credits_required" }))],

@@ -88,6 +88,18 @@ const EXPECTED: Record<string, [string, string]> = {
     "Connected subscriptions are only available in the Opengeni apps. Choose a credit-billed model for API use.",
     "Connected subscriptions are only available in the Opengeni apps. Choose a credit-billed model for API use.",
   ],
+  "personal workspaces off": [
+    "Personal workspaces are turned off in this organization. Start new chats and schedules in a shared workspace.",
+    "Personal workspaces are turned off in this organization. Start new chats and schedules in a shared workspace.",
+  ],
+  "approval account owner": [
+    "Only the person whose own account runs this action can approve it. Ask them to approve it, or decline it.",
+    "Only the person whose own account runs this action can approve it. Ask them to approve it, or decline it.",
+  ],
+  "organization denied": [
+    "This organization can't run agents after a review. Request a review if you think this is a mistake.",
+    "This organization can't run agents after a review. Request a review if you think this is a mistake.",
+  ],
   forbidden: ["You don’t have permission to do that.", "You don’t have permission to do that."],
   "not found": ["The requested item is unavailable.", "The requested item is unavailable."],
   "api credits": [

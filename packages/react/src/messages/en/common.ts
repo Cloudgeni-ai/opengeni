@@ -64,6 +64,12 @@ export const commonMessages = {
   "errorMessage.signIn": "Sign in to continue.",
   "errorMessage.subscriptionsAppsOnly":
     "Connected subscriptions are only available in the Opengeni apps. Choose a credit-billed model for API use.",
+  "errorMessage.personalWorkspacesOff":
+    "Personal workspaces are turned off in this organization. Start new chats and schedules in a shared workspace.",
+  "errorMessage.approvalNeedsAccountOwner":
+    "Only the person whose own account runs this action can approve it. Ask them to approve it, or decline it.",
+  "errorMessage.organizationCannotRunAgents":
+    "This organization can't run agents after a review. Request a review if you think this is a mistake.",
   "errorMessage.noPermission": "You don’t have permission to do that.",
   "errorMessage.itemUnavailable": "The requested item is unavailable.",
   "errorMessage.apiCreditsRequired":

@@ -701,6 +701,25 @@ describe("composerSubmissionErrorMessage", () => {
     expect(
       newConversationErrorMessage(englishText, host(403, "Opengeni denied sessions:create")),
     ).toBe("You don’t have permission to do that.");
+    // A known rule is not a missing permission: the server's sentence stays.
+    expect(
+      newConversationErrorMessage(
+        englishText,
+        new OpenGeniApiError(
+          403,
+          JSON.stringify({
+            error: {
+              code: "forbidden",
+              message: "Personal workspaces are off",
+              details: { code: "personal_workspaces_off" },
+            },
+          }),
+          { outcomeUnknown: false },
+        ),
+      ),
+    ).toBe(
+      "Personal workspaces are turned off in this organization. Start new chats and schedules in a shared workspace.",
+    );
     expect(newConversationErrorMessage(englishText, host(404, "Opengeni route missing"))).toBe(
       "The requested item is unavailable.",
     );
