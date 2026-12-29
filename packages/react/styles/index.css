@@ -942,17 +942,9 @@
 }
 
 /* Beside the model's name there is no room for all of a call's buttons and what
-   it says: only the microphone's mute stays, and "End call" is its icon. The
-   long words about a camera need that a little further up. */
-@media (max-width: 47.999rem) {
-  .og-realtime-control[data-live-notice]
-    :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
-    display: none;
-  }
-}
-
+   it says: only the microphone's mute stays, and "End call" is its icon. */
 @media (max-width: 55.999rem) {
-  .og-realtime-control[data-live-notice="camera"]
+  .og-realtime-control[data-live-notice]
     :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
     display: none;
   }

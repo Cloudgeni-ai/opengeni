@@ -15332,13 +15332,8 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
     display: none;
   }
 }
-@media (max-width: 47.999rem) {
-  :where(.og-root).og-realtime-control[data-live-notice] :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)),:where(.og-root) .og-realtime-control[data-live-notice] :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
-    display: none;
-  }
-}
 @media (max-width: 55.999rem) {
-  :where(.og-root).og-realtime-control[data-live-notice="camera"] :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)),:where(.og-root) .og-realtime-control[data-live-notice="camera"] :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
+  :where(.og-root).og-realtime-control[data-live-notice] :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)),:where(.og-root) .og-realtime-control[data-live-notice] :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
     display: none;
   }
 }
@@ -15848,7 +15843,7 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
     flex-grow: 0;
     margin-left: auto;
   }
-  :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-mutes > div > :not(:first-child),:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-mutes > div > :not(:first-child),:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"]) .og-realtime-end-label,:where(.og-root)  [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"]) .og-realtime-end-label {
+  :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-long-end-label] .og-realtime-end-label,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-long-end-label] .og-realtime-end-label {
     display: none;
   }
   :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer[data-footer-realtime-busy] [data-transcription-status]:not( [data-transcription-capturing], [data-transcription-attention] ),:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer[data-footer-realtime-busy] [data-transcription-status]:not( [data-transcription-capturing], [data-transcription-attention] ) {
@@ -15890,7 +15885,7 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   }
 }
 @container og-composer (max-width: 55.999rem) {
-  :where(.og-root)[data-og-responsive-basis="container"] .og-realtime-control[data-live-notice="camera"] :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)),:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-control[data-live-notice="camera"] :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
+  :where(.og-root)[data-og-responsive-basis="container"] .og-realtime-control[data-live-notice] :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)),:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-control[data-live-notice] :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
     display: none;
   }
 }

@@ -252,17 +252,10 @@
     margin-left: auto;
   }
 
-  /* As on a small screen: a live call that says what is wrong keeps only the
-     microphone's mute, and a long "End call" keeps only its icon in any call. */
+  /* As on a small screen: a long "End call" keeps only its icon in any call. */
   [data-og-responsive-basis="container"]
     .og-composer-footer
-    .og-realtime-control[data-live-notice]
-    .og-realtime-mutes
-    > div
-    > :not(:first-child),
-  [data-og-responsive-basis="container"]
-    .og-composer-footer
-    .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"])
+    .og-realtime-control[data-long-end-label]
     .og-realtime-end-label {
     display: none;
   }
@@ -340,10 +333,11 @@
   }
 }
 
-/* The long words about a camera also need the room beside the model's name. */
+/* As on a small screen: beside the model's name, a call that says what is wrong
+   keeps only the microphone's mute, and "End call" is its icon. */
 @container og-composer (max-width: 55.999rem) {
   [data-og-responsive-basis="container"]
-    .og-realtime-control[data-live-notice="camera"]
+    .og-realtime-control[data-live-notice]
     :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
     display: none;
   }
