@@ -60,17 +60,38 @@ pub enum Admission {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
-    ExpiredOrUnknown,
+    ExpiredOrUnknown(Refusal),
     ConflictingPayload,
     InvalidWindow,
     ClockUnavailable,
+}
+
+/// Why a delivery was not admitted, for this machine's log only. The caller
+/// gets one answer for all of them: none proves whether an earlier attempt ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The delivery's timing could not be read.
+    Malformed,
+    /// Never issued here, or already collected.
+    UnknownToken,
+    TokenExpired {
+        ago_ms: u128,
+    },
+    /// The call's own time had run out before it arrived.
+    TooLate {
+        by_ms: u128,
+    },
+    /// The caller's age for the token lies ahead of this machine's clock.
+    AheadOfClock {
+        by_ms: u128,
+    },
 }
 
 impl Rejection {
     pub fn response(self, request_id: String) -> opengeni_agent_proto::v1::ControlResponse {
         use opengeni_agent_proto::v1;
         let (code, message) = match self {
-            Self::ExpiredOrUnknown => (
+            Self::ExpiredOrUnknown(_) => (
                 "control_delivery_expired",
                 "The machine's control delivery receipt expired or is unavailable. Earlier execution may have occurred; inspect the outcome before retrying.",
             ),
@@ -210,23 +231,26 @@ impl Registry {
     }
 
     fn admit_at(&mut self, delivery: &str, payload: &[u8], now: Duration) -> Admission {
+        let refuse = |refusal| Admission::Rejected(Rejection::ExpiredOrUnknown(refusal));
         let mut parts = delivery.split('.');
         let token = parts.next().unwrap_or_default();
         let timing = match (parts.next(), parts.next(), parts.next()) {
             (None, None, None) => None,
             (Some(age), Some(lifetime), None) => {
                 let (Ok(age), Ok(lifetime)) = (age.parse::<u64>(), lifetime.parse::<u64>()) else {
-                    return Admission::Rejected(Rejection::ExpiredOrUnknown);
+                    return refuse(Refusal::Malformed);
                 };
                 Some((Duration::from_millis(age), Duration::from_millis(lifetime)))
             }
-            _ => return Admission::Rejected(Rejection::ExpiredOrUnknown),
+            _ => return refuse(Refusal::Malformed),
         };
         let Some(lease) = self.entries.get_mut(token) else {
-            return Admission::Rejected(Rejection::ExpiredOrUnknown);
+            return refuse(Refusal::UnknownToken);
         };
         if lease.expires_at <= now {
-            return Admission::Rejected(Rejection::ExpiredOrUnknown);
+            return refuse(Refusal::TokenExpired {
+                ago_ms: now.saturating_sub(lease.expires_at).as_millis(),
+            });
         }
         let digest = blake3::hash(payload);
         if let Some(entry) = &lease.receipt {
@@ -241,13 +265,20 @@ impl Registry {
         // latency. Neither retries nor time spent buffered can reset a budget.
         let (issued_at, expires_at) = if let Some((age, lifetime)) = timing {
             let Some(start) = lease.issued_at.checked_add(age) else {
-                return Admission::Rejected(Rejection::ExpiredOrUnknown);
+                return refuse(Refusal::Malformed);
             };
             let Some(end) = start.checked_add(lifetime) else {
-                return Admission::Rejected(Rejection::ExpiredOrUnknown);
+                return refuse(Refusal::Malformed);
             };
-            if start > now || lifetime.is_zero() || end <= now {
-                return Admission::Rejected(Rejection::ExpiredOrUnknown);
+            if start > now {
+                return refuse(Refusal::AheadOfClock {
+                    by_ms: start.saturating_sub(now).as_millis(),
+                });
+            }
+            if lifetime.is_zero() || end <= now {
+                return refuse(Refusal::TooLate {
+                    by_ms: now.saturating_sub(end).as_millis(),
+                });
             }
             (start, end.min(lease.expires_at))
         } else {
@@ -346,7 +377,7 @@ mod tests {
         registry.collect_at(expiry);
         assert!(matches!(
             registry.admit(&subject, b"mutation"),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
         assert_eq!(drain.reserve_update("update"), UpdateReservation::Started);
         assert!(!drain.seal_update("update"));
@@ -373,7 +404,7 @@ mod tests {
         ));
         assert!(matches!(
             registry.admit(&format!("9999999999999.{subject}"), b"mutation"),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
         assert!(matches!(
             registry.admit_at(
@@ -385,13 +416,13 @@ mod tests {
         ));
         assert!(matches!(
             registry.admit_at(&subject, b"mutation", expiry),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
         registry.collect_at(expiry);
         assert!(registry.entries.is_empty());
         assert!(matches!(
             registry.admit(&subject, b"mutation"),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
     }
 
@@ -403,16 +434,16 @@ mod tests {
         let mut successor = Registry::default();
         assert!(matches!(
             successor.admit(&token, b"mutation"),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
         assert!(matches!(
             registry.admit_at(&token, b"mutation", start + Duration::from_secs(2)),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
         registry.collect_at(start + Duration::from_secs(2));
         assert!(matches!(
             registry.admit_at(&token, b"mutation", start),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
         let fresh = registry
             .issue_at(Duration::from_secs(2), start + Duration::from_secs(3))
@@ -465,7 +496,7 @@ mod tests {
         // keeps answering what it admitted.
         assert!(matches!(
             predecessor.admit_at(&unused, b"read", now),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
         assert!(matches!(
             predecessor.admit_at(&used, b"read", now),
@@ -488,11 +519,11 @@ mod tests {
         // A delivery the predecessor admitted may have run there.
         assert!(matches!(
             successor.admit_at(&used, b"read", now),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
         assert!(matches!(
             successor.admit_at(&lapsed, b"read", now),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
     }
 
@@ -553,12 +584,12 @@ mod tests {
         let expiry = start + Duration::from_secs(180);
         assert!(matches!(
             registry.admit_at(&delivery, b"exec", expiry),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
         registry.collect_at(expiry);
         assert!(matches!(
             registry.admit_at(&format!("{token}.180000.120000"), b"exec", expiry),
-            Admission::Rejected(Rejection::ExpiredOrUnknown)
+            Admission::Rejected(Rejection::ExpiredOrUnknown(_))
         ));
     }
 
@@ -567,14 +598,22 @@ mod tests {
         let mut registry = Registry::default();
         let start = Duration::from_secs(100);
         let token = registry.issue_at(Duration::from_secs(240), start).unwrap();
-        for delivery in [
-            format!("{token}.10000.1000"),
-            format!("{token}.30000.1000"),
-            format!("{token}.10.0"),
+        for (delivery, why) in [
+            (
+                format!("{token}.10000.1000"),
+                Refusal::TooLate { by_ms: 9_000 },
+            ),
+            (
+                format!("{token}.30000.1000"),
+                Refusal::AheadOfClock { by_ms: 10_000 },
+            ),
+            (format!("{token}.10.0"), Refusal::TooLate { by_ms: 19_990 }),
+            (format!("{token}.soon.1000"), Refusal::Malformed),
+            ("never-issued.0.1000".to_owned(), Refusal::UnknownToken),
         ] {
             assert!(matches!(
                 registry.admit_at(&delivery, b"exec", start + Duration::from_secs(20)),
-                Admission::Rejected(Rejection::ExpiredOrUnknown)
+                Admission::Rejected(Rejection::ExpiredOrUnknown(reason)) if reason == why
             ));
         }
         assert!(registry.entries.get(&token).unwrap().receipt.is_none());
