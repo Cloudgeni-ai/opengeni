@@ -14,7 +14,7 @@ use compute_host::observe::{Alarm, ObserveConfig, Observer, ShrinkOutcome};
 use compute_host::protocol::{Id, LevelName, PriorityName, Reply, Request, SandboxConfig};
 use tokio::time::{Instant, sleep};
 
-use super::{Delays, Lab, NEVER, id};
+use super::{Delays, Lab, NEVER, id, vm_name};
 
 const MIB: u64 = 1 << 20;
 
@@ -184,6 +184,35 @@ async fn a_guest_that_cannot_shrink_has_its_vm_ended_loudly() {
     assert!(metrics.shrinks(ShrinkOutcome::Failed) > 0, "asked first");
 
     // Room again: held, it runs again.
+    *lab.world.memory_room.lock().unwrap() = None;
+    lab.wait_level(sandbox, LevelName::Running).await;
+    lab.assert_clean();
+}
+
+/// A VM ended for host memory frees it only once its process is gone, so
+/// that waits for nothing else, such as a disk too busy to read the VM's
+/// logs from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vm_ended_for_memory_is_not_kept_for_its_logs() {
+    let (lab, observer) = lab().await;
+    let sandbox = id(82);
+    in_use(&lab, sandbox).await;
+    lab.world.unreadable_logs.store(true, Ordering::SeqCst);
+    *lab.world.memory_room.lock().unwrap() = Some(0);
+
+    let metrics = observer.metrics();
+    let until = Instant::now() + Duration::from_secs(20);
+    while metrics.alarms(Alarm::EndedForMemory) == 0 {
+        assert!(Instant::now() < until, "timed out waiting for the end");
+        sleep(Duration::from_millis(10)).await;
+    }
+    // Its logs would be waited for twice as long.
+    let until = Instant::now() + Duration::from_secs(1);
+    while lab.world.live.lock().unwrap().contains(&vm_name(sandbox)) {
+        assert!(Instant::now() < until, "its VM still runs");
+        sleep(Duration::from_millis(10)).await;
+    }
+
     *lab.world.memory_room.lock().unwrap() = None;
     lab.wait_level(sandbox, LevelName::Running).await;
     lab.assert_clean();
