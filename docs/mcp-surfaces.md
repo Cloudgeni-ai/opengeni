@@ -385,8 +385,9 @@ exactly their access, and each change waits for them to confirm it in the chat.
   message may do (`session_turn_app_action_grants`): who sent it, whether they
   can confirm changes from where they sent it, and the most it may do, which
   is the request's own workspace and organization grant at that moment. Every
-  call is capped by that and by the chat's workspace, and each route still
-  checks the person's live access. A turn without one runs nothing.
+  call is capped by that, calls about a workspace's own content also by the
+  chat's workspace, and each route still checks the person's live access. A
+  turn without one runs nothing.
 - Only someone signed in to the app itself (the managed sign-in session, or
   the local single-user session) can confirm changes. Every other accepted
   person sign-in is delegated: an embed's host-issued token, an external user,
@@ -400,6 +401,25 @@ exactly their access, and each change waits for them to confirm it in the chat.
   show only what the person already sees in the app. That includes things the
   person can open there anyway, such as exports and the events of other chats
   shared with them, now in this chat's transcript and sent to its model.
+- An owner's or admin's chat can also read organization administration at
+  once, without full access and without asking: members, invitations, the
+  workspace list, API keys and service accounts (never their secret), organization
+  settings and policies, connectors, webhooks, model providers, usage, and
+  Console. Console covers every workspace, not only the chat's: its summary,
+  workspaces, audit log, API keys, member roles and settings, and the chats of
+  managed workspaces with their events, as far as the organization's review
+  level allows. That includes the private chats of an embedding product's end
+  users, but never the "Only me" chats of Opengeni accounts. Workspace routes
+  themselves (`/v1/workspaces/:workspaceId/…`) read only the chat's workspace.
+  - In a chat without full access, a message sent with a personal key or
+    connected agent limited to selected workspaces can't read Console,
+    webhooks, the credential provider, the organization's list of chats,
+    organization agents or Microsoft single sign-on, and reads API keys and
+    service accounts only when the person is an owner. It can still read most
+    of the rest, including members, invitations, connectors, usage and the
+    privacy settings.
+  - A member's Console role counts only in the app itself, never in a chat.
+  - An owner or admin turns all of this off with "Actions in chat" (below).
 - A change shows the person the ordinary in-chat approval card with a plain
   question that names the target ("Invite anna@example.com to your
   organization as an admin?"), one line of the key values, Allow and Cancel,
@@ -417,8 +437,7 @@ exactly their access, and each change waits for them to confirm it in the chat.
   webhook hosts such as Slack, Discord and Zapier, also inside free text;
   connection-string passwords; bearer credentials; bare tokens of a
   well-known shape such as API keys, GitHub, Slack and AWS tokens and JWTs).
-  Without full access the action
-  is capped to the chat's workspace, so steps that widen an agent's access
+  Without full access, steps that widen an agent's access
   (agent sign-ins, connected agents, full access, personal keys) stay refused.
 - Calls that create, show, copy or rotate a key, password, token or other
   secret (API and personal keys, webhook and event-source secrets, enrollment
@@ -643,7 +662,10 @@ The public OAuth authorization server is deliberately narrow: public dynamic
 client registration, authorization-code grant with mandatory PKCE S256, exact
 RFC 8707 resource binding to one workspace MCP/Docs/Files resource, scope
 `mcp:access`, opaque 15-minute access tokens, and rotating 30-day refresh
-tokens. Consent requires the existing managed or local current-human session. OAuth
+tokens. A person approves or declines it, signed in to the app or as an
+external user of a product that embeds Opengeni (its organization key names
+them); an API key on its own, a personal key, an agent or a host-issued
+delegated token can't. OAuth
 tokens are accepted only by MCP routes and never become REST credentials.
 OAuth consent grants MCP access; it does not silently satisfy a tool's separate
 one-shot human-approval classification. HTTP/SDK approval capabilities bind a

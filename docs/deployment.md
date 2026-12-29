@@ -2880,6 +2880,8 @@ creation fails for another reason, such as a database error, gets the same
 answer and no email, where it used to get an error.
 A reserved `.invalid` address, which reaches no one, is still refused in the
 request.
+Signing in with an unconfirmed email asks the person to confirm it, which can
+hint that an address has an account; that is an accepted, low risk.
 
 ### Durable invited-user email delivery (0351)
 

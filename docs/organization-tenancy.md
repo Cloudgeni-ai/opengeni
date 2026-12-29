@@ -1813,15 +1813,16 @@ only to them, as members. `ensureWorkspace` returns an existing workspace only
 when it is one of them; a workspace the credential creates isn't added to them.
 Console, tool servers, moving running chats,
 organization membership, trusted sign-in issuers, rotating the organization's
-identity key, and saving organization Skills and documents cover every
+identity key, and saving organization Skills, documents and Knowledge cover every
 workspace, so they need a credential for every workspace. A person signed in,
 and a change they confirm in their own chat, are not limited this way. A chat
-message sent with a limited credential passes on neither app-action changes nor
-organization administration.
+message sent with a limited credential, in a chat without full access, passes on
+neither app-action changes nor reads such as Console, webhooks and the
+organization's list of chats; members, usage and most settings stay readable.
 
 Organization settings that aren't about which workspaces something reaches
 (name, retention, privacy, residency, single sign-on, model providers) follow
-organization administration alone, as does saving organization Knowledge entries.
+organization administration alone.
 
 A chat agent's token carries the chat's permissions to organization routes
 too, so organization powers in a chat's agent permissions (`account:read`,
