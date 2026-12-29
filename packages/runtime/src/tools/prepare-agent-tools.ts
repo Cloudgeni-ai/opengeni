@@ -50,6 +50,7 @@ import {
   type BuiltInMcpBridgeContext,
 } from "../mcp/connector-bridges";
 import { PrefixedMcpServer } from "../mcp/prefixed-mcp-server";
+import { McpSentCredentials } from "../mcp/sent-credentials";
 import {
   firstPartyAuthFetch,
   firstPartyMcpServerUrlForRun,
@@ -344,6 +345,8 @@ export async function prepareAgentTools(
         // The SDK drops the status from errors of a server whose URL holds a
         // credential, so the last request's refusal is kept here.
         const accessRefusal: { status?: number } = {};
+        // What this server was sent, to take out of what it answers.
+        const sentCredentials = new McpSentCredentials(firstParty);
         // Protocol negotiation can replace the original fetch error. Keep the
         // bounded reason beside this physical server, like list size refusals.
         const destinationPolicyFailure: McpDestinationPolicyFailure = {};
@@ -404,9 +407,10 @@ export async function prepareAgentTools(
                   : options.requestSignal,
               }
             : initial;
+          sentCredentials.record(input, requestInit);
           let response: Response;
           try {
-            response = await guardedTransport(input, requestInit);
+            response = sentCredentials.redactChallenge(await guardedTransport(input, requestInit));
             if (carriesRequest && (response.status === 401 || response.status === 403))
               accessRefusal.status = response.status;
             delete destinationPolicyFailure.reason;
@@ -537,6 +541,7 @@ export async function prepareAgentTools(
                   setupAuthNeededReasons.set(config.id, credential.reason);
                 else setupAuthNeededReasons.delete(config.id);
               }
+              if (credential.status === "ok") sentCredentials.recordHeaders(credential.headers);
               return credential;
             },
             ...(options.recordNangoUsage ? { recordNangoUsage: options.recordNangoUsage } : {}),
@@ -602,6 +607,7 @@ export async function prepareAgentTools(
           url,
           Boolean(config.connectionRef) && !bridge && !isCodexAppsMcpServer(config),
         );
+        server.sentCredentials = sentCredentials;
         if (!bridge) {
           server.listSizeRefusal = listSizeRefusal;
           server.accessRefusal = accessRefusal;

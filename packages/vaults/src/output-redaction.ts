@@ -85,6 +85,12 @@ export type SecretRedactionEntry = {
   edges?: number;
 };
 
+/** What redaction needs of a value: its text and what the marker names. */
+export type RedactableSecretValue = Pick<
+  ResolvedSecretValue,
+  "itemName" | "fieldName" | "fieldKind" | "material"
+>;
+
 export type SecretRedactionSpan = { start: number; end: number; label: string };
 
 /**
@@ -453,7 +459,7 @@ export function secretRedactionLabel(value: Pick<ResolvedSecretValue, "itemName"
 }
 
 /** Whether a resolved value is redacted: text of a concealed field (or of unknown kind). */
-export function isRedactedSecretValue(value: ResolvedSecretValue): boolean {
+export function isRedactedSecretValue(value: RedactableSecretValue): boolean {
   if (value.material.type !== "text") return false;
   if (value.fieldKind && value.fieldKind !== "concealed") return false;
   return value.material.value.trim().length >= SECRET_OUTPUT_REDACTION_MIN_CHARS;
@@ -465,7 +471,7 @@ export function isRedactedSecretValue(value: ResolvedSecretValue): boolean {
  */
 export function secretRedactionEntriesFor(
   key: SecretRedactionKey,
-  values: Iterable<ResolvedSecretValue>,
+  values: Iterable<RedactableSecretValue>,
 ): SecretRedactionEntry[] {
   const entries: SecretRedactionEntry[] = [];
   const seen = new Set<string>();
