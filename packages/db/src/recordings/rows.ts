@@ -23,7 +23,12 @@ export type VersionRow = typeof schema.recordingTranscriptVersions.$inferSelect;
 export type RecordingChunk = ChunkRow;
 
 /** Who is acting: every call runs under row-level security as this subject. */
-export type RecordingActor = { workspaceId: string; subjectId: string };
+export type RecordingActor = {
+  workspaceId: string;
+  subjectId: string;
+  /** Acting with a credential limited to selected workspaces: what they change is marked so. */
+  limitedCredential?: boolean | undefined;
+};
 
 export const toVisibility = (value: RecordingVisibility): RecordingRow["visibility"] =>
   value === "workspace" ? "workspace_shared" : "user_private";
@@ -163,21 +168,46 @@ export function transcriptSearchQuery(text: string): string | null {
   return words.map((word) => `'${word}':*`).join(" & ");
 }
 
+/**
+ * Mark a recording this transaction locked as made or changed with a
+ * credential limited to selected workspaces, when the caller has one. Its
+ * later events carry the mark, also those a worker writes, so the work they
+ * start keeps that limit. A mark is never cleared.
+ */
+export async function keepRecordingLimit(
+  tx: Database,
+  actor: RecordingActor,
+  row: RecordingRow,
+): Promise<RecordingRow> {
+  if (!actor.limitedCredential || row.limitedCredential) return row;
+  await tx
+    .update(schema.recordings)
+    .set({ limitedCredential: true })
+    .where(
+      and(eq(schema.recordings.workspaceId, row.workspaceId), eq(schema.recordings.id, row.id)),
+    );
+  return { ...row, limitedCredential: true };
+}
+
+/** Lock a recording to change it. */
 export async function lockRecording(
   tx: Database,
-  workspaceId: string,
+  actor: RecordingActor,
   recordingId: string,
 ): Promise<RecordingRow> {
   const [row] = await tx
     .select()
     .from(schema.recordings)
     .where(
-      and(eq(schema.recordings.workspaceId, workspaceId), eq(schema.recordings.id, recordingId)),
+      and(
+        eq(schema.recordings.workspaceId, actor.workspaceId),
+        eq(schema.recordings.id, recordingId),
+      ),
     )
     .for("update");
   // A recording being deleted is gone for every caller but its deletion.
   if (!row || row.state === "deleting") throw new RecordingNotFoundError();
-  return row;
+  return await keepRecordingLimit(tx, actor, row);
 }
 
 export async function loadViews(
@@ -254,6 +284,7 @@ export async function insertEvent(
     recordingId: recording.id,
     ownerSubjectId: recording.ownerSubjectId,
     visibility: recording.visibility,
+    limitedCredential: recording.limitedCredential,
     type,
     // Webhooks deliver `data` as is: ids and states, never titles or text.
     data: {

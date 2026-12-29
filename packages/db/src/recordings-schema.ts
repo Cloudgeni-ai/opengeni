@@ -108,6 +108,8 @@ export const recordings = pgTable(
     // Migration 0945. Why a browser recording's video could not be made.
     errorCode: text("error_code"),
     errorMessage: text("error_message"),
+    // Migration 2316: made or changed with a credential limited to selected workspaces.
+    limitedCredential: boolean("limited_credential"),
     state: text("state", { enum: recordingStateValues }).notNull().default("capturing"),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     captureEndedAt: timestamp("capture_ended_at", { withTimezone: true }),
@@ -520,6 +522,8 @@ export const recordingEvents = pgTable(
     writerXactId: bigint("writer_xact_id", { mode: "bigint" }).default(
       sql`(pg_current_xact_id()::text)::bigint`,
     ),
+    // Migration 2316: its recording was marked when it happened.
+    limitedCredential: boolean("limited_credential"),
   },
   (table) => [
     index("recording_events_workspace_idx").on(table.workspaceId, table.occurredAt),

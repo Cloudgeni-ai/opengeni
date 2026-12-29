@@ -16,6 +16,7 @@ import {
   type RecordingVisibility,
 } from "@opengeni/contracts";
 import {
+  callerHasLimitedCredential,
   type ApiRouteDeps,
   recordWorkspaceUsage,
   requireAccessGrant,
@@ -802,6 +803,9 @@ export function registerBrowserRecordingRoutes(
             startedAt: recording.startedAt,
             durationMilliseconds: recording.durationMs,
             bundle: { byteLength: bundle.sizeBytes, sha256: bundle.sha256 },
+            ...((await callerHasLimitedCredential(deps.db, grant))
+              ? { limitedCredential: true }
+              : {}),
           });
         };
         if (!existing) {

@@ -67,7 +67,7 @@ export async function reserveRecordingImage(
   input: RecordingActor & { recordingId: string; image: CreateRecordingImageRequest },
 ): Promise<RecordingImageRecord> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
     if (recording.purpose !== "meeting") {
       throw new RecordingConflictError("Only meetings can hold images", "not_a_meeting");
@@ -194,7 +194,7 @@ export async function markRecordingImageUploaded(
   input: RecordingActor & { recordingId: string; imageId: string },
 ): Promise<RecordingImageRecord> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
     const [updated] = await tx
       .update(schema.recordingImages)
@@ -275,7 +275,7 @@ export async function deleteRecordingImage(
   input: RecordingActor & { recordingId: string; imageId: string },
 ): Promise<boolean> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
     const [deleted] = await tx
       .delete(schema.recordingImages)
