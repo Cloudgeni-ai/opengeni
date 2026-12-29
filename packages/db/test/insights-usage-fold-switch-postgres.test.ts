@@ -86,13 +86,13 @@ afterEach(async () => {
 });
 
 test("the migrations end with the switch active, guarded and owner-only", async () => {
-  // A later migration that replaces the fold must install the guard again.
-  expect(await install()).toBe("already installed");
   const [control] = await shared.admin`
     select active, unsettled_since from opengeni_private.insights_usage_fold_control`;
   // An app that connects as the owner could fold before 2318 granted anything,
   // so the first change still has to wait for older transactions.
   expect(control).toEqual({ active: true, unsettled_since: expect.any(Date) });
+  // A later migration that replaces the fold must install the guard again.
+  expect(await install()).toBe("already installed");
   expect(await set("active")).toBe("was already active");
   const [settled] = await shared.admin`
     select unsettled_since from opengeni_private.insights_usage_fold_control`;
@@ -213,6 +213,39 @@ test("the first pause after a repair waits for transactions that may hold the ol
     await older.end();
   }
   expect(await definition()).toBe(guarded);
+  expect((await status()).state).toBe("paused");
+}, 120_000);
+
+test("the first pause after copying a guarded fold waits for calls of the old one", async () => {
+  const grant = await workspace();
+  await usage(grant, await chat(grant), 2);
+  const guarded = await definition();
+  expect(await set("active")).toBe("was already active");
+  await owner.unsafe(withoutGuard(guarded));
+
+  const older = postgres(shared.appUrl, { max: 1, connection: { search_path: shared.schema } });
+  try {
+    let paused: Promise<string> | undefined;
+    let settled = false;
+    await older.begin(async (tx) => {
+      await tx`select 1`;
+      // The manual repair: the copy brings its own guard.
+      await owner.begin(async (repair) => {
+        await repair.unsafe(guarded);
+        expect(await install(repair as unknown as postgres.Sql)).toBe("already installed");
+      });
+      paused = set("paused").finally(() => (settled = true));
+      paused.catch(() => {});
+      await until(async () => (await status()).state.startsWith("paused"));
+      await Bun.sleep(300);
+      expect((await status()).state).toBe("paused, NOT CONFIRMED: run the pause again");
+      expect(settled).toBe(false);
+    });
+    expect(await paused).toBe("paused");
+  } finally {
+    await older.end();
+    await owner.unsafe(guarded);
+  }
   expect((await status()).state).toBe("paused");
 }, 120_000);
 

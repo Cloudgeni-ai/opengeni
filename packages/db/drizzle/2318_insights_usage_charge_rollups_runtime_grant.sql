@@ -270,6 +270,9 @@ DECLARE
       -- spend-fold-pause-guard end$guard$;
 BEGIN
   IF opengeni_insights_internal.spend_fold_pause_guard_installed() THEN
+    -- A copied definition brings its guard along, but an open transaction may
+    -- still run the body it replaced.
+    UPDATE opengeni_private.insights_usage_fold_control SET unsettled_since = pg_catalog.clock_timestamp();
     RETURN 'already installed';
   END IF;
   -- 1: up to the body's BEGIN. 2: whatever stands before its first original
@@ -280,7 +283,7 @@ BEGIN
     OR pg_catalog.strpos(parts[1] || parts[3], 'insights_usage_fold_control') > 0
     OR pg_catalog.strpos(parts[1] || parts[3], 'spend-fold-pause-guard') > 0 THEN
     RAISE EXCEPTION 'NOT INSTALLED: unexpected Spend fold body'
-      USING HINT = 'In one transaction, copy the function with pg_get_functiondef from another database on this same release, then run this function again.';
+      USING HINT = 'In one transaction, copy the function with pg_get_functiondef from another database on this same release and with the same data schema, then run this function again.';
   END IF;
   -- Replace only the guard's own lines, each at most once, ignoring comments.
   SELECT pg_catalog.btrim(pg_catalog.regexp_replace(l.line, '--.*$', '')) AS code INTO foreign_code
@@ -292,7 +295,7 @@ BEGIN
   LIMIT 1;
   IF FOUND THEN
     RAISE EXCEPTION 'NOT INSTALLED: code that is not part of the guard stands before the first original statement: %', foreign_code
-      USING HINT = 'Nothing changed. Find out who added it. To drop it, use the manual repair: in one transaction, copy the function with pg_get_functiondef from another database on this same release, then run this function again.';
+      USING HINT = 'Nothing changed. Find out who added it. To drop it, use the manual repair: in one transaction, copy the function with pg_get_functiondef from another database on this same release and with the same data schema, then run this function again.';
   END IF;
   EXECUTE parts[1] || guard || parts[3];
   IF NOT opengeni_insights_internal.spend_fold_pause_guard_installed() THEN

@@ -506,7 +506,8 @@ CALL opengeni_insights_internal.set_spend_fold('active', 'why');
   the status before you repeat the CALL.
 - The first CALL after 2318, or after a repaired guard, also waits up to 90
   seconds for transactions that were already open, because they may still run
-  the older fold. Run the `active` CALL once after the upgrade so that a real
+  the older fold. After the upgrade, check the status and repeat the state it
+  shows once (`active`, or `paused` if someone paused it), so that a real
   emergency does not have to wait for them.
 - `needs_attention` in the status says when to act: paused for more than an
   hour, a missing or changed guard, or more than 45,000 queued calls in one
@@ -531,8 +532,10 @@ CALL opengeni_insights_internal.set_spend_fold('active', 'why');
   `SELECT opengeni_insights_internal.install_spend_fold_pause_guard()`. It
   repairs the guard and leaves the switch as it is. If it reports code it does
   not recognize, find out who added it. If the fold itself was damaged, copy
-  it with `pg_get_functiondef` from another database on the same release: an
-  older release's fold also accepts the guard but folds long queues slower.
+  it with `pg_get_functiondef` from another database on the same release and
+  with the same data schema, then run the same function again. The fold names
+  its schema, so a copy made for another one fails on every call. An older
+  release's fold also accepts the guard but folds long queues slower.
   A later migration that replaces the fold must call this function before it
   ends.
 - The status cannot see a worker that is not allowed to fold. If it stays at
