@@ -79,6 +79,9 @@ struct Rig {
     dir: tempfile::TempDir,
     request: v1::FileFetch,
     transfer: Arc<Transfer>,
+    /// Long enough that a busy machine doesn't look like silent storage, which
+    /// would add a request. Tests of silence shorten it.
+    silence: Duration,
 }
 
 impl Rig {
@@ -93,6 +96,7 @@ impl Rig {
                 ..Default::default()
             },
             transfer: Arc::default(),
+            silence: Duration::from_secs(5),
         }
     }
 
@@ -112,7 +116,7 @@ impl Rig {
         fetch.patience = Patience {
             attempts: 3,
             first_wait: Duration::from_millis(5),
-            silence: Duration::from_millis(300),
+            silence: self.silence,
         };
         Ok(fetch)
     }
@@ -274,7 +278,8 @@ fn storage_that_goes_silent_or_away_is_given_up_after_several_attempts() {
             drop(stream);
         });
     })]);
-    let rig = Rig::new(&silent.url, b"abcde");
+    let mut rig = Rig::new(&silent.url, b"abcde");
+    rig.silence = Duration::from_millis(300);
     rig.fails(transfer::STORAGE_UNREACHABLE);
     assert!(!rig.path().exists());
 

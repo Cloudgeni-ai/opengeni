@@ -156,6 +156,9 @@ struct Rig {
     dir: tempfile::TempDir,
     path: PathBuf,
     transfer: Arc<Transfer>,
+    /// Long enough that a busy machine doesn't look like silent storage, which
+    /// would add a request. Tests of silence shorten it.
+    silence: Duration,
 }
 
 impl Rig {
@@ -167,6 +170,7 @@ impl Rig {
             dir,
             path,
             transfer: Arc::default(),
+            silence: Duration::from_secs(5),
         }
     }
 
@@ -189,7 +193,7 @@ impl Rig {
         send.patience = Patience {
             attempts: 3,
             first_wait: Duration::from_millis(5),
-            silence: Duration::from_millis(200),
+            silence: self.silence,
         };
         send.run()
     }
@@ -444,7 +448,8 @@ fn storage_that_fails_or_stalls_is_given_up_after_several_attempts() {
         &[Answer::DropAfterBody],
         &[Answer::StallAfter(CHUNK)],
     ] {
-        let rig = Rig::new(&content);
+        let mut rig = Rig::new(&content);
+        rig.silence = Duration::from_millis(200);
         let storage = Storage::new(answers);
         let result = rig.upload(&storage, &content, usize::MAX);
         assert_eq!(code(result), transfer::STORAGE_UNREACHABLE);
