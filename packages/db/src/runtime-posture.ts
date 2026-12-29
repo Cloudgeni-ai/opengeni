@@ -30,6 +30,7 @@ export { pinsCatalogSearchPath } from "./runtime-posture/routine-privileges";
 export {
   RUNTIME_DEFINER_ROUTINES,
   DEFERRED_RUNTIME_PRIVATE_ROUTINES,
+  RUNTIME_PRIVATE_ROUTINES_NOT_YET_CREATED,
 } from "./runtime-posture/runtime-routines";
 export {
   SUBSCRIPTION_SNAPSHOT_VALIDATOR_ROUTINES,

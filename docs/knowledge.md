@@ -468,6 +468,17 @@ retrieval path ships:
 - A different model list or dimension means a new `_v2` function and index,
   built beside this one; never change this function in place.
 
+### Search windows (in preparation)
+
+Multi-page retrieval search will keep the entries its first page chose in an
+owner-only private table for 24 hours, so later pages admit nothing else. This
+release only prepares the cleanup: runtime posture knows the owner-only
+`opengeni_private.prune_knowledge_search_windows_v1(integer)` and withholds its
+grant, and the control worker's `knowledge-search-window-sweep` cadence (every
+10 minutes, again at once while a call deletes a full batch of up to 10,000)
+checks that grant on every tick. Until a later migration creates the table and
+grants the routine, the sweep reports itself unavailable and deletes nothing.
+
 ### Measuring search
 
 Search and reads publish content-free metrics from the API process, through the
