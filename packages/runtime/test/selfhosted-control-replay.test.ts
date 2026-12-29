@@ -161,26 +161,29 @@ describe("control reply recovery", () => {
       callerNow += 100_000;
       const reply = await recovery.request(connection, subject, payload, 100);
       expect(ControlResponse.decode(reply.data).error).toBeUndefined();
-      // Understated by 1% and one clock tick, so the machine charges more elapsed
-      // time, never less.
-      expect(offsets.at(-1)).toBe(98_984);
+      // Understated by 1% and the clock allowance, so the machine charges more
+      // elapsed time, never less.
+      expect(offsets.at(-1)).toBe(98_900);
     } finally {
       clock.mockRestore();
     }
   });
 
   test("a token used soon after it was issued passes on a machine whose clock moves in ticks", async () => {
-    // Windows' elapsed clock (GetTickCount64) moves every 15.625 ms. Model no
-    // network latency, and a token issued at every point within a tick.
+    // Windows' elapsed clock (GetTickCount64) moves every 15.625 ms, and a busy
+    // machine takes some steps late. Model no network latency, and a token
+    // issued at every point within a tick, used one step and a late one later.
     const TICK_MS = 15.625;
     let callerNow = 0;
-    const machineNow = () => Math.floor(Math.floor(callerNow / TICK_MS) * TICK_MS);
+    let stepsLate = 0;
+    const machineNow = () => Math.floor((Math.floor(callerNow / TICK_MS) - stepsLate) * TICK_MS);
     const clock = spyOn(performance, "now").mockImplementation(() => callerNow);
     try {
       const refused: string[] = [];
       for (let issuedInTick = 0; issuedInTick < 16; issuedInTick += 1) {
         for (const wait of [1, 5, 10, 15, 16, 40, 200, 1_000, 5_000]) {
           callerNow = 1_000_000 * TICK_MS + issuedInTick;
+          stepsLate = 0;
           let issuedAt = 0;
           const connection = {
             supportsHeaders: true,
@@ -191,7 +194,9 @@ describe("control reply recovery", () => {
               }
               const age = Number(target.split(".replay.")[1]!.split(".")[1]);
               expect(age).toBeGreaterThanOrEqual(0);
-              if (issuedAt + age > machineNow()) refused.push(`${issuedInTick}+${wait}`);
+              // A late step delays the clock; it never turns it back.
+              if (issuedAt + age > Math.max(issuedAt, machineNow()))
+                refused.push(`${issuedInTick}+${wait}`);
               return { data: result };
             },
           };
@@ -199,6 +204,7 @@ describe("control reply recovery", () => {
           const payload = ControlRequest.encode(mutation).finish();
           await recovery.request(connection, subject, payload, 100);
           callerNow += wait;
+          stepsLate = 1;
           await recovery.request(connection, subject, payload, 100);
         }
       }

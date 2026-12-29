@@ -111,8 +111,9 @@ return-path latency in the call budget, but not idle prefetch age. Future offset
 are refused. Because the two hosts' elapsed clocks tick at slightly different
 rates, the caller understates the offset by 1%: a caller clock running a little
 faster than the receiver's would otherwise produce future offsets for older
-tokens. It takes off another 16 ms, because the elapsed clock of Windows moves in
-steps of up to that much, which would produce them for tokens issued a moment ago.
+tokens. It takes off another 100 ms, because the elapsed clock of Windows moves in
+steps of 10 to 16 ms, some of them late on a busy machine, which would produce them
+for tokens issued a moment ago.
 The understatement only makes the receiver charge more elapsed time, so
 deadlines come sooner, never later; the caller stops retrying the delivery by the
 same amount sooner. Receipt expiry is the earlier of the batch deadline and the fixed

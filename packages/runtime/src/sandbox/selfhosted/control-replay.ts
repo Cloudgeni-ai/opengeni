@@ -30,10 +30,12 @@ export type ConnectionCurrent = (options?: { waiting?: boolean }) => Promise<boo
  * deadlines can only come sooner. */
 const ELAPSED_RATE_ALLOWANCE = 0.01;
 /** How far one reading of a machine's elapsed clock may lag behind real time.
- * Windows' (GetTickCount64) moves only every 10 to 16 ms, so a call sent soon
+ * Windows' (GetTickCount64) moves only every 10 to 16 ms, and a busy machine
+ * takes some of those steps late (32 ms was measured), so a call sent soon
  * after its token arrived could be placed after the agent's own present, and
- * the agent refused it as expired. */
-const ELAPSED_TICK_ALLOWANCE_MS = 16;
+ * the agent refused it as expired. The allowance is several steps, because its
+ * only cost is a deadline that much sooner. */
+const ELAPSED_TICK_ALLOWANCE_MS = 100;
 
 /** The header of the empty reply a compute agent gateway publishes to a
  * request it forwarded into a session that then ended before the agent
