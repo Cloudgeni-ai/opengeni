@@ -36,6 +36,8 @@ export const AccountDeletionPreview = /* @__PURE__ */ defineSchema(() =>
     ),
     blockers: z.array(AccountDeletionBlocker),
     request: AccountDeletionRequest.nullable(),
+    /** Deleting from this session is refused until the person signs in again. */
+    signInAgainRequired: z.boolean().optional(),
   }),
 );
 export type AccountDeletionPreview = z.infer<typeof AccountDeletionPreview>;

@@ -53,6 +53,7 @@ export {
 export {
   managedHumanClientForAccessContext,
   managedBrowserSessionForAccessContext,
+  nativeAppPlatformOfSession,
 } from "./managed-human";
 export {
   type AccountAdminAuthorizationStamp,

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash, randomBytes } from "node:crypto";
 import postgres from "postgres";
 import { ADMIN_PASSKEY_STEP_UP_REQUIRED_CODE } from "@opengeni/contracts/managed-sign-in-methods";
 import { createDb, type DbClient } from "@opengeni/db";
@@ -500,6 +501,43 @@ describe("admin passkey step-up", () => {
     expect(await none.json()).toMatchObject({ code: "PASSKEY_NONE_REGISTERED" });
     expect((await call(rt, "POST", "/v1/auth/passkey/step-up/handoff", "")).status).toBe(403);
   }, 120_000);
+
+  test("approving an app from a passkey session doesn't confirm the app", async () => {
+    const rt = runtime();
+    const owner = await passkeyPerson(rt, "App Owner");
+    const organization = await createOrganization(rt, owner.cookie);
+    // The browser itself is confirmed: the person signed in with the passkey.
+    expect((await invite(rt, owner.cookie, organization)).status).toBeLessThan(300);
+    const redirectUri = "opengeni://auth/callback";
+    const codeVerifier = randomBytes(32).toString("base64url");
+    const approved = await call(rt, "POST", "/v1/native-app/authorize", owner.cookie, {
+      redirectUri,
+      codeChallenge: createHash("sha256").update(codeVerifier).digest("base64url"),
+      codeChallengeMethod: "S256",
+      platform: "macos",
+    });
+    expect(approved.status).toBe(200);
+    const { redirectUrl } = (await approved.json()) as { redirectUrl: string };
+    const exchanged = await call(rt, "POST", "/v1/native-app/token", "", {
+      code: new URL(redirectUrl).searchParams.get("code"),
+      codeVerifier,
+      redirectUri,
+    });
+    expect(exchanged.status).toBe(200);
+    const { accessToken } = (await exchanged.json()) as { accessToken: string };
+    const [stored] = await admin<{ confirmedAt: Date | null }[]>`
+      select mfa_verified_at as "confirmedAt" from auth_sessions
+      where token = ${accessToken.replace("ogapp_", "")}`;
+    expect(stored).toEqual({ confirmedAt: null });
+    const window = await rt.app.request("/v1/native-app/web-session", {
+      method: "POST",
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    expect(window.status).toBe(200);
+    expect(await stepUpCode(await invite(rt, sessionCookie(window), organization))).toBe(
+      ADMIN_PASSKEY_STEP_UP_REQUIRED_CODE,
+    );
+  }, 60_000);
 
   test("an admin without a passkey is told to add one", async () => {
     const rt = runtime();

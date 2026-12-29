@@ -5,8 +5,8 @@ import { forgetSignedOutMemory } from "./sign-out-memory";
 /**
  * Session-storage entries that hold nobody's content and must outlive a
  * sign-out: reload-loop guards, the desktop restore guard, the short-lived
- * "signed in as" notice, and the invitation a person is switching accounts to
- * accept.
+ * "signed in as" notice, the invitation a person is switching accounts to
+ * accept, and the way back to account deletion after signing in again.
  */
 const KEPT_ACROSS_SIGN_OUT = [
   "opengeni.reloadForApiContract:",
@@ -15,6 +15,7 @@ const KEPT_ACROSS_SIGN_OUT = [
   "opengeni:vite-preload-recovery-build",
   "opengeni:sign-in-change-feedback",
   "opengeni:organization-invitation-continuation:v1",
+  "opengeni:account-deletion-return",
 ];
 
 function opengeniKey(key: string): boolean {
