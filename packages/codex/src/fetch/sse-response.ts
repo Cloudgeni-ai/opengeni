@@ -1,4 +1,5 @@
 import { hasMeaningfulCodexOutput } from "../meaningful-output";
+import type { CodexModerationBlock, CodexTerminalDiagnostics } from "../request-context";
 import {
   type RequestAudit,
   type SemanticTerminalState,
@@ -10,6 +11,11 @@ import {
 } from "./request-audit";
 import { type CodexSseEvent, classifyCodexSseTerminal } from "./semantic-terminal";
 import { codexSseFailureProjection } from "./sse-failure";
+import {
+  codexEventResponseId,
+  codexModerationBlocks,
+  codexTerminalDiagnostics,
+} from "./terminal-diagnostics";
 
 /**
  * Collapse a Responses SSE stream into the single JSON Response object a
@@ -25,6 +31,8 @@ export async function sseToJsonResponse(
   const text = await res.text();
   let final: Record<string, unknown> | null = null;
   let terminalError: Response | null = null;
+  let moderationBlocks: CodexModerationBlock[] | undefined;
+  let provider: CodexTerminalDiagnostics | undefined;
   const items: unknown[] = []; // assembled from output_item.done (the codex backend
   // leaves response.completed.response.output empty and emits the items separately).
   for (const data of sseDataPayloads(text)) {
@@ -36,8 +44,10 @@ export async function sseToJsonResponse(
       if (ev.type === "response.output_item.done" && ev.item !== undefined) {
         items.push(ev.item);
       } else {
+        moderationBlocks = codexModerationBlocks(ev) ?? moderationBlocks;
         const terminal = classifyCodexSseTerminal(ev);
         if (terminal?.phase === "failed") {
+          provider = codexTerminalDiagnostics(ev, terminal.rawError, moderationBlocks);
           terminalError = codexSseFailureResponse(
             res,
             terminal.rawError,
@@ -45,7 +55,7 @@ export async function sseToJsonResponse(
             terminal.fallbackMessage,
             {
               eventType: ev.type,
-              responseId: ev.response?.id,
+              responseId: codexEventResponseId(ev),
               responseStatus: ev.response?.status,
             },
           );
@@ -69,6 +79,10 @@ export async function sseToJsonResponse(
     }
     await emitRequestEvent(audit, {
       phase: "failed",
+      failureCause: {
+        ...requestFailureCause("transport_error"),
+        ...(provider ? { provider } : {}),
+      },
       responseObserved: true,
       status: res.status,
       ...(upstreamRequestId ? { providerRequestId: upstreamRequestId } : {}),

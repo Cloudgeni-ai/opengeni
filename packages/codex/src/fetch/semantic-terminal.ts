@@ -6,6 +6,8 @@ export type CodexSseEvent = {
   message?: unknown;
   param?: unknown;
   item?: unknown;
+  response_id?: unknown;
+  metadata?: unknown;
 };
 
 type CodexSseTerminalClassification =

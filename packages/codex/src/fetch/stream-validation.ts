@@ -1,6 +1,13 @@
 import { hasMeaningfulCodexOutput } from "../meaningful-output";
+import type { CodexModerationBlock } from "../request-context";
 import { type CodexSseEvent, classifyCodexSseTerminal } from "./semantic-terminal";
 import { codexSseFailureError } from "./sse-failure";
+import {
+  CODEX_MODERATION_METADATA_KEY,
+  codexEventResponseId,
+  codexModerationBlocks,
+  codexTerminalDiagnostics,
+} from "./terminal-diagnostics";
 
 /**
  * Preserve a live Responses SSE stream byte-for-byte while translating only
@@ -43,6 +50,7 @@ export function validateCodexStream(
   let buffer = "";
   let successfulTerminalSeen = false;
   let meaningfulOutput = false;
+  const moderation: ModerationState = {};
   const observeOutput = (output: unknown) => {
     meaningfulOutput ||= hasMeaningfulCodexOutput(output);
   };
@@ -65,7 +73,13 @@ export function validateCodexStream(
       const block = buffer.slice(0, boundary.start);
       const separator = buffer.slice(boundary.start, boundary.end);
       buffer = buffer.slice(boundary.end);
-      successfulTerminalSeen ||= inspectCodexSseBlock(block, res, observeTerminal, observeOutput);
+      successfulTerminalSeen ||= inspectCodexSseBlock(
+        block,
+        res,
+        moderation,
+        observeTerminal,
+        observeOutput,
+      );
       controller.enqueue(encoder.encode(`${block}${separator}`));
       boundary = findSseBlockBoundary(buffer, final);
     }
@@ -93,6 +107,7 @@ export function validateCodexStream(
           successfulTerminalSeen ||= inspectCodexSseBlock(
             buffer,
             res,
+            moderation,
             observeTerminal,
             observeOutput,
           );
@@ -160,6 +175,9 @@ function sseLineEndingEnd(value: string, index: number, final: boolean): number 
   return final ? index + 1 : null;
 }
 
+/** The filters that blocked, from the latest event that reported any results. */
+type ModerationState = { blocks?: CodexModerationBlock[] };
+
 const CODEX_TERMINAL_TYPE_HINTS = [
   '"response.completed"',
   '"response.done"',
@@ -177,6 +195,7 @@ const CODEX_TERMINAL_TYPE_HINTS = [
 function inspectCodexSseBlock(
   block: string,
   source: Response,
+  moderation: ModerationState,
   onSemanticTerminal?: (phase: "completed" | "failed", providerTerminal?: boolean) => void,
   onOutput?: (output: unknown) => void,
 ): boolean {
@@ -190,6 +209,7 @@ function inspectCodexSseBlock(
   }
   if (
     !dataStr.includes('"response.output_item.done"') &&
+    !dataStr.includes(CODEX_MODERATION_METADATA_KEY) &&
     !CODEX_TERMINAL_TYPE_HINTS.some((terminalType) => dataStr.includes(terminalType))
   ) {
     return false;
@@ -200,6 +220,8 @@ function inspectCodexSseBlock(
   } catch {
     return false;
   }
+  const blocks = codexModerationBlocks(ev);
+  if (blocks) moderation.blocks = blocks;
   const terminal = classifyCodexSseTerminal(ev);
   if (ev.type === "response.output_item.done") onOutput?.([ev.item]);
   if (terminal?.phase === "failed") {
@@ -211,10 +233,14 @@ function inspectCodexSseBlock(
       terminal.fallbackMessage,
       {
         eventType: ev.type,
-        responseId: ev.response?.id,
+        responseId: codexEventResponseId(ev),
         responseStatus: ev.response?.status,
       },
     );
+    Object.defineProperty(error, "providerDiagnostics", {
+      value: codexTerminalDiagnostics(ev, terminal.rawError, moderation.blocks),
+      enumerable: false,
+    });
     const usage = ev.response?.usage;
     if (usage && typeof usage === "object") {
       // The provider bills these tokens, and this event never reaches the
