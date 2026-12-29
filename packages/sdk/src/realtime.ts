@@ -165,6 +165,7 @@ export type {
 export {
   CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS,
   codexRealtimeFailureCode,
+  codexRealtimeRefusal,
   projectSessionRealtimeLifecycle,
 } from "./codex-realtime-controller";
 export type { CodexRealtimeFailureCode } from "./codex-realtime-controller";

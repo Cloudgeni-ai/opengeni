@@ -1,6 +1,7 @@
 import { type AccessGrant, turnCompletedReply } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
+  withStoredToolCalls,
   acceptSessionUserMessage,
   createSessionForRequest,
   hasPermission,
@@ -454,11 +455,17 @@ async function drainRoute(
           : null;
       };
       const page = await scope(() =>
-        listSessionEventPage(deps.db, routeSessionWorkspace(r), r.session_id, {
-          after: Number(r.delivered_sequence),
-          limit: 100,
-          maxBytes: 256 * 1024,
-        }),
+        withStoredToolCalls(
+          deps,
+          "teams",
+          { workspaceId: routeSessionWorkspace(r), sessionId: r.session_id },
+          () =>
+            listSessionEventPage(deps.db, routeSessionWorkspace(r), r.session_id, {
+              after: Number(r.delivered_sequence),
+              limit: 100,
+              maxBytes: 256 * 1024,
+            }),
+        ),
       );
       for (const event of page.events) {
         const payload = event.payload as Record<string, unknown>;

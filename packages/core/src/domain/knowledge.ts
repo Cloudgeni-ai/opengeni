@@ -21,6 +21,7 @@ import {
   MissingPermissionRefusal,
   type AccessGrantAuthorization,
 } from "../access";
+import { authorizationWorkspaceLimit } from "../access/workspace-limit";
 import { requireLiveAgentAttempt, type LiveAgentAttempt } from "../session-authorization";
 import type { ApiRouteDeps } from "../dependencies";
 import { HTTPException } from "hono/http-exception";
@@ -108,6 +109,9 @@ export async function knowledgeContextForAccess(
       throw new HTTPException(403, { message: "Knowledge attempt unavailable" });
     return (await agentKnowledgeContext(deps.db, grant, sessionId)).context;
   }
+  // Agents in every workspace read organization Knowledge, so a credential
+  // limited to selected workspaces doesn't write it.
+  const reachesEveryWorkspace = authorizationWorkspaceLimit(access).kind === "all";
   if (
     grant.principalKind === "service" ||
     grant.principalKind === "api_key" ||
@@ -119,7 +123,11 @@ export async function knowledgeContextForAccess(
     )
       ? ["workspace"]
       : [];
-    if (writeScopes.length && access.accountGrant?.permissions.includes("account:admin"))
+    if (
+      writeScopes.length &&
+      reachesEveryWorkspace &&
+      access.accountGrant?.permissions.includes("account:admin")
+    )
       writeScopes.push("organization");
     return {
       accountId: grant.accountId,
@@ -151,7 +159,7 @@ export async function knowledgeContextForAccess(
   const writeScopes: KnowledgeEntryScope[] = canWrite ? ["workspace", "personal"] : [];
   // Organization authority does not follow from the workspace-admin wildcard:
   // the organization's owner or admins write organization Knowledge.
-  if (canWrite && authorizationHoldsOrganizationAdministration(access))
+  if (canWrite && reachesEveryWorkspace && authorizationHoldsOrganizationAdministration(access))
     writeScopes.push("organization");
   return {
     accountId: grant.accountId,

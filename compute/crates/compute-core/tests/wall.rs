@@ -5,8 +5,9 @@
 //!
 //! The model gives back memory the way hosts were measured to: a VM that is
 //! ended gives nothing for 0.16 s and then 18 GiB a second, and what a guest
-//! frees comes two seconds after its answer. It does not slow anyone past
-//! the VMs' `memory.high`, as the kernel does, so a host has more time.
+//! frees comes two seconds after its answer, or for some not at all in the
+//! time there is. It does not slow anyone past the VMs' `memory.high`, as
+//! the kernel does, so a host has more time.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -69,6 +70,8 @@ struct Case {
     rate: u64,
     /// Milliseconds a guest takes to answer.
     answers: u64,
+    /// Milliseconds after its answer until the host has what it freed.
+    given_back: u64,
     /// Whether the kernel has found that their memory does not compress.
     known: bool,
 }
@@ -169,7 +172,11 @@ impl Model {
     /// Guests whose time it is answer, and what they freed before reaches
     /// the host.
     fn guests(&mut self, ms: u64) -> Vec<Input> {
-        let program = self.case.program;
+        let Case {
+            program,
+            given_back,
+            ..
+        } = self.case;
         let mut answers = Vec::new();
         for vm in &mut self.vms {
             let going: u64 = vm.returning.iter().map(|(bytes, _)| bytes).sum();
@@ -178,7 +185,7 @@ impl Model {
                 // request.
                 let has = (vm.held - going - GIB) / program;
                 let ends = free.div_ceil(program).min(has);
-                vm.returning.push((ends * program, ms + 2000));
+                vm.returning.push((ends * program, ms + given_back));
                 answers.push(Input::Shrunk {
                     sandbox: SandboxId(vm.id),
                     request,
@@ -346,19 +353,26 @@ fn cases() -> impl Iterator<Item = Case> {
         })
         .flat_map(|given| [NARROW, SMALL].map(|room| (given, room)))
         .flat_map(|((borrowers, each, rate), room)| {
-            [(300, true), (700, true), (300, false), (4000, true)]
-                .into_iter()
-                .flat_map(move |(answers, known)| {
-                    [256 * MIB, GIB, each * GIB].map(|program| Case {
-                        room,
-                        borrowers,
-                        each: each * GIB,
-                        program,
-                        rate,
-                        answers,
-                        known,
-                    })
+            [
+                (300, 2000, true),
+                (700, 2000, true),
+                (300, 2000, false),
+                (4000, 2000, true),
+                (300, 60_000, true),
+            ]
+            .into_iter()
+            .flat_map(move |(answers, given_back, known)| {
+                [256 * MIB, GIB, each * GIB].map(|program| Case {
+                    room,
+                    borrowers,
+                    each: each * GIB,
+                    program,
+                    rate,
+                    answers,
+                    given_back,
+                    known,
                 })
+            })
         })
 }
 
@@ -382,12 +396,13 @@ fn guests_that_answer_within_a_second_keep_their_vms_at_200_mib_a_second() {
     // guest frees is back before that, and the next is asked in time. Not
     // where there is less room, nor with so many borrowers that none is a
     // step above its bound before hardly any room is left: then a guest is
-    // asked too late for what it frees to be back.
+    // no longer asked: its VM is ended.
     let given = |case: &Case| {
         case.room.low == NARROW.low
             && case.borrowers <= 6
             && case.known
             && case.answers < 1000
+            && case.given_back <= 2000
             && case.rate <= 200
     };
     assert!(cases().any(|case| given(&case)));

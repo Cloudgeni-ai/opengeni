@@ -123,6 +123,11 @@ export function RealtimeVoiceControl(props: {
   onSetInputMuted: (muted: boolean) => void;
   onSetOutputMuted: (muted: boolean) => void;
   /**
+   * Hear the voice again after the person asked it to be quiet
+   * (`snapshot.voiceQuiet`). Needed where the deployment has the spoken stop.
+   */
+  onHearVoiceAgain?: (() => void) | undefined;
+  /**
    * Live video on the call; the camera and screen buttons show while it is
    * available, and what is shared (`track`) shows live in a floating tile.
    */
@@ -214,8 +219,15 @@ export function RealtimeVoiceControl(props: {
   // and another try is in the menu. Only a microphone the person has to allow
   // or plug in waits for them: then trying again is the main action.
   const retryIsMain = retryConnection && MICROPHONE_WAITS_FOR_PERSON.has(props.snapshot.microphone);
+  // Silence that isn't explained looks like a broken call, so this comes before
+  // everything else the row could say about a call that is connected.
+  const voiceQuiet =
+    modeOwned && !busy && props.snapshot.status === "active" && props.snapshot.voiceQuiet === true;
   const audioBlocked =
-    !busy && props.snapshot.audibleOutput === "blocked" && !props.snapshot.outputMuted;
+    !busy &&
+    !voiceQuiet &&
+    props.snapshot.audibleOutput === "blocked" &&
+    !props.snapshot.outputMuted;
   // A call that ended in a failure keeps its reason on screen, not only in a
   // tooltip or the model menu, until the user starts again or changes model.
   const startFailed = props.snapshot.status === "error" && !modeOwned;
@@ -262,9 +274,11 @@ export function RealtimeVoiceControl(props: {
   // `context`: no caret. Right-click (or Shift+F10) and a long press on the
   // button open the same voice menu, so the bar keeps one round button.
   const contextModelMenu = modelMenu === "context";
+  const [pickerOpen, setPickerOpen] = useState(false);
   // While the call waits for a busy service the menu has nothing to offer, and
-  // the reason needs its room.
-  const showAttachedModelMenu = modelMenu !== "none" && !contextModelMenu && !busy;
+  // the reason needs its room. So do the words about a muted voice.
+  const showAttachedModelMenu =
+    modelMenu !== "none" && !contextModelMenu && !busy && (!voiceQuiet || pickerOpen);
   const desktopOnlyModelMenu = modelMenu === "split-desktop";
   const menuLabel = t(
     settingsOnly
@@ -281,7 +295,6 @@ export function RealtimeVoiceControl(props: {
     if (longPressRef.current.timer !== null) window.clearTimeout(longPressRef.current.timer);
     longPressRef.current.timer = null;
   };
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerProvider, setPickerProvider] = useState<RealtimeModelProvider | null>(
     selectedModel.provider,
   );
@@ -292,7 +305,7 @@ export function RealtimeVoiceControl(props: {
   }, [startFailed]);
   // Planned replacements are over within a moment; a call that is really
   // reconnecting says so in words, not only by its spinner.
-  const reconnecting = modeOwned && !audioBlocked && status.phase === "reconnecting";
+  const reconnecting = modeOwned && !audioBlocked && !voiceQuiet && status.phase === "reconnecting";
   const [reconnectingShown, setReconnectingShown] = useState(false);
   useEffect(() => {
     if (!reconnecting) return;
@@ -306,15 +319,20 @@ export function RealtimeVoiceControl(props: {
   // Connected but silent on one side (no microphone sound, or a reply that
   // never played).
   const audioFlowIssue =
-    !audioBlocked && props.snapshot.status === "active" && status.phase === "blocked";
-  const showCameraDenied = cameraDenied && modeOwned;
+    !audioBlocked &&
+    !voiceQuiet &&
+    props.snapshot.status === "active" &&
+    status.phase === "blocked";
+  const showCameraDenied = cameraDenied && modeOwned && !voiceQuiet;
   // A call that goes on while it says that something is wrong. On a phone the
   // words need the row, but the person can still be heard: muting stays.
   const liveNotice = showCameraDenied
     ? "camera"
-    : modeOwned && (audioBlocked || audioFlowIssue)
-      ? "sound"
-      : undefined;
+    : voiceQuiet
+      ? "quiet"
+      : modeOwned && (audioBlocked || audioFlowIssue)
+        ? "sound"
+        : undefined;
   const callHasWords = busy || showReconnecting || liveNotice !== undefined;
   useComposerFooterSignal("realtime-attention", callHasWords || (startFailed && !failureDismissed));
   useComposerFooterSignal("realtime-busy", callHasWords);
@@ -364,7 +382,10 @@ export function RealtimeVoiceControl(props: {
       data-reconnecting={showReconnecting ? "" : undefined}
       data-live-notice={liveNotice}
       data-voice-menu-open={pickerOpen ? "" : undefined}
-      data-long-end-label={endsCall && shownLabel.length > LONG_END_LABEL ? "" : undefined}
+      // The words about a muted voice need the room as a long label does.
+      data-long-end-label={
+        endsCall && (voiceQuiet || shownLabel.length > LONG_END_LABEL) ? "" : undefined
+      }
       className={cn(
         "og-realtime-control inline-flex shrink-0 items-center",
         // The call's own controls (mutes and End call) sit together in one
@@ -443,13 +464,16 @@ export function RealtimeVoiceControl(props: {
                 enterDelay={reduceMotion ? 0 : 0.34}
                 onToggle={() => props.onSetInputMuted(!props.snapshot.inputMuted)}
               />
-              <RealtimeMuteButton
-                muted={props.snapshot.outputMuted}
-                kind="output"
-                reduceMotion={reduceMotion === true}
-                enterDelay={reduceMotion ? 0 : 0.4}
-                onToggle={() => props.onSetOutputMuted(!props.snapshot.outputMuted)}
-              />
+              {/* "Turn on" stands in for it while the call has muted the voice. */}
+              {voiceQuiet ? null : (
+                <RealtimeMuteButton
+                  muted={props.snapshot.outputMuted}
+                  kind="output"
+                  reduceMotion={reduceMotion === true}
+                  enterDelay={reduceMotion ? 0 : 0.4}
+                  onToggle={() => props.onSetOutputMuted(!props.snapshot.outputMuted)}
+                />
+              )}
               {showVideo && cameraShareSupported() ? (
                 <RealtimeVideoButton
                   kind="camera"
@@ -555,6 +579,24 @@ export function RealtimeVoiceControl(props: {
         >
           <span className="og-realtime-notice-text line-clamp-2 max-w-40 text-right">
             {t("realtime.realtimeControl.tapToHearReplies")}
+          </span>
+        </button>
+      ) : null}
+      {voiceQuiet ? (
+        // The status region below reads it out.
+        <button
+          type="button"
+          data-realtime-attention=""
+          data-testid="realtime-voice-quiet"
+          onClick={() => props.onHearVoiceAgain?.()}
+          className="og-realtime-voice-quiet mr-1.5 inline-flex min-w-0 flex-wrap items-center gap-x-1.5 rounded-og-sm px-1 pointer-coarse:min-h-11 text-left text-og-xs font-medium leading-tight text-og-fg-muted outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/45"
+        >
+          <span className="min-w-0 break-words sm:max-w-36">
+            {t("realtime.realtimeControl.voiceQuiet")}
+          </span>{" "}
+          {/* Never cut: it takes a line of its own when the words fill the row. */}
+          <span className="shrink-0 whitespace-nowrap text-og-fg underline underline-offset-2">
+            {t("realtime.realtimeControl.voiceQuietTurnOn")}
           </span>
         </button>
       ) : null}

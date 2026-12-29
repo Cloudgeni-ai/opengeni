@@ -45,7 +45,10 @@ import {
   computeEnvironmentTemplateName,
   resolveComputeProviderBinding,
 } from "../src/sandbox";
-import { COMPUTE_ORPHAN_SWEEP_LIMIT } from "../src/sandbox/compute/orphans";
+import {
+  COMPUTE_ORPHAN_SWEEP_BATCH,
+  COMPUTE_ORPHAN_SWEEP_LIMIT,
+} from "../src/sandbox/compute/orphans";
 import {
   COMPUTE_BINDING_FAILURE_CACHE_MS,
   computeProvider,
@@ -1272,16 +1275,24 @@ describe("compute sandbox client", () => {
       signal: budget.signal,
     });
     const started = Date.now();
+    const answered: string[] = [];
     const sweeping = sweepComputeOrphans({
-      control: controlClient,
+      control: {
+        list: async (filter) => await controlClient.list(filter),
+        delete: async (sandboxId) => {
+          await controlClient.delete(sandboxId);
+          answered.push(sandboxId);
+        },
+      },
       gateway: GATEWAY,
       named: async () => false,
       revokeEnrollment: async () => {},
       concurrency: 2,
       signal: budget.signal,
     });
-    // The healthy siblings are deleted while the stuck delete hangs.
-    for (let i = 0; i < 100 && control.boxes.size > 1; i += 1) await Bun.sleep(10);
+    // The healthy siblings are deleted while the stuck delete hangs. Wait for
+    // the answers: a box is gone before the sweep has heard that it is.
+    for (let i = 0; i < 400 && answered.length < 3; i += 1) await Bun.sleep(10);
     expect([...control.boxes.keys()]).toEqual(["sbx-stuck"]);
     budget.abort();
     const result = await sweeping;
@@ -1378,6 +1389,129 @@ describe("compute sandbox client", () => {
     expect(reached).toEqual(["sbx-a", "sbx-b", "sbx-c", "sbx-a"]);
     await sweep();
     expect(reached.slice(4)).toEqual(["sbx-b", "sbx-c", "sbx-a"]);
+  });
+
+  test("one batch read per workspace passes over the sandboxes in use; the rest get the exact checks", async () => {
+    const { control } = setup();
+    const kept = Array.from(
+      { length: COMPUTE_ORPHAN_SWEEP_BATCH + 5 },
+      (_, i) => `sbx-${String(i).padStart(3, "0")}`,
+    );
+    for (const id of kept) control.addOrphan(id);
+    control.addOrphan("sbx-orphan");
+    control.addOrphan("sbx-archived");
+    // Not vouched for, yet live again by the time it is checked.
+    control.addOrphan("sbx-revived");
+    const progress = createComputeOrphanSweepProgress();
+    progress.failures.set("sbx-000", { count: 1, retryAtMs: 0 });
+    const reads: number[] = [];
+    const checked: string[] = [];
+    const result = await sweepComputeOrphans({
+      control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
+      gateway: GATEWAY,
+      inUse: async (workspaceId, boxes) => {
+        expect(boxes.every((box) => box.workspaceId === workspaceId)).toBe(true);
+        reads.push(boxes.length);
+        return boxes.map((box) => box.sandboxId).filter((id) => kept.includes(id));
+      },
+      named: async (box) => {
+        checked.push(box.sandboxId);
+        return box.sandboxId !== "sbx-orphan";
+      },
+      endIfUnused: async (box) => box.sandboxId === "sbx-archived",
+      revokeEnrollment: async () => {},
+      progress,
+    });
+    expect(reads.sort((a, b) => a - b)).toEqual([8, COMPUTE_ORPHAN_SWEEP_BATCH]);
+    expect(checked.sort()).toEqual(["sbx-archived", "sbx-orphan", "sbx-revived"]);
+    expect(result.deleted.map((d) => d.sandboxId)).toEqual(["sbx-orphan"]);
+    expect(result.ended.map((d) => d.sandboxId)).toEqual(["sbx-archived"]);
+    expect(result.failed).toBe(0);
+    expect(progress.failures.size).toBe(0);
+  });
+
+  test("a failed batch read is no evidence: each of its sandboxes gets the exact checks", async () => {
+    const { control } = setup();
+    for (const id of ["sbx-a", "sbx-b", "sbx-orphan"]) control.addOrphan(id);
+    let reads = 0;
+    const checked: string[] = [];
+    const sweep = (named: (id: string) => boolean) =>
+      sweepComputeOrphans({
+        control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
+        gateway: GATEWAY,
+        inUse: async () => {
+          reads += 1;
+          throw new Error("database unavailable");
+        },
+        named: async (box) => {
+          checked.push(box.sandboxId);
+          return named(box.sandboxId);
+        },
+        revokeEnrollment: async () => {},
+      });
+    // The exact check failing too leaves every sandbox alone.
+    const down = await sweep(() => {
+      throw new Error("database unavailable");
+    });
+    expect(down).toMatchObject({ deleted: [], ended: [], failed: 3 });
+    expect(control.boxes.size).toBe(3);
+    const up = await sweep((id) => id !== "sbx-orphan");
+    expect(up.deleted.map((d) => d.sandboxId)).toEqual(["sbx-orphan"]);
+    expect(up.failed).toBe(0);
+    // Read once a pass, never once per sandbox.
+    expect(reads).toBe(2);
+    expect(checked).toHaveLength(6);
+  });
+
+  test("a stopped sweep abandons a batch read that waits and leaves its sandboxes to the next pass", async () => {
+    const { control } = setup();
+    for (const id of ["sbx-a", "sbx-b", "sbx-c"]) control.addOrphan(id);
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 50);
+    const checked: string[] = [];
+    const result = await sweepComputeOrphans({
+      control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
+      gateway: GATEWAY,
+      inUse: () => new Promise<string[]>(() => {}),
+      named: async (box) => {
+        checked.push(box.sandboxId);
+        return false;
+      },
+      revokeEnrollment: async () => {},
+      signal: stop.signal,
+    });
+    expect(result).toEqual({ examined: 3, deleted: [], ended: [], failed: 0 });
+    expect(checked).toEqual([]);
+    expect(control.boxes.size).toBe(3);
+  });
+
+  test("a sweep stopped as its batch read answers starts no check", async () => {
+    // The stop may land in any step between the answer and the check it leads to.
+    for (let steps = 0; steps <= 8; steps += 1) {
+      const { control } = setup();
+      for (const id of ["sbx-a", "sbx-b", "sbx-c"]) control.addOrphan(id);
+      const stop = new AbortController();
+      let startedAfterStop = 0;
+      await sweepComputeOrphans({
+        control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
+        gateway: GATEWAY,
+        inUse: () => {
+          const answer = Promise.resolve<string[]>([]);
+          void answer.then(async () => {
+            for (let step = 0; step < steps; step += 1) await null;
+            stop.abort();
+          });
+          return answer;
+        },
+        named: async () => {
+          if (stop.signal.aborted) startedAfterStop += 1;
+          return true;
+        },
+        revokeEnrollment: async () => {},
+        signal: stop.signal,
+      });
+      expect(startedAfterStop).toBe(0);
+    }
   });
 
   test("a stopped sweep abandons a database check that waits", async () => {

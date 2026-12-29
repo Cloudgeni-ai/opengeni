@@ -4586,6 +4586,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "session_event_storage",
     "session_history_files",
     "session_history_storage",
+    "session_tool_call_files",
+    "session_tool_call_storage",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
@@ -4718,6 +4720,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_codemode_answer_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "list_session_event_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "list_session_history_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
+      "list_session_tool_call_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "prune_event_intake_v1(integer, integer, integer)",
       "list_stalled_recording_work_v1(integer)",
       "list_due_mcp_event_subscriptions_v1(integer)",
@@ -4820,6 +4823,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_codemode_answer_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "list_session_event_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "list_session_history_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
+      "list_session_tool_call_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "delete_published_file_v1(uuid, uuid, uuid)",
       "prune_knowledge_search_windows_v1(integer)",
     ]);

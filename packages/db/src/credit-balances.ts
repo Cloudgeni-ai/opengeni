@@ -584,7 +584,8 @@ async function receiptMetadata(
   });
 }
 
-/** A won dispute returns as paid credit what its hold took from paid credit. */
+/** A won dispute or failed refund returns as paid credit what its hold or
+ * refund took from paid credit. */
 async function releasedPaidMicros(
   tx: Database,
   input: {
@@ -597,7 +598,7 @@ async function releasedPaidMicros(
   const [hold] = await rawRows<{ paid: string | null }>(
     tx,
     sql`select metadata->>'paidCreditMicros' as paid from ${schema.creditLedgerEntries}
-      where account_id = ${input.accountId} and type = 'credit_dispute_hold'
+      where account_id = ${input.accountId} and type in ('credit_dispute_hold', 'credit_refund')
         and source_type is not distinct from ${input.sourceType ?? null}
         and source_id is not distinct from ${input.sourceId ?? null}
       order by created_at, id limit 1`,

@@ -311,6 +311,20 @@ const strip = (
   });
 
 describe("the standard approval card on React Native", () => {
+  test("an email shows its whole sender; one that couldn't be read stands out", async () => {
+    const sender = `Kari <${"k".repeat(100)}@example.com>`;
+    const samples = [
+      { id: "m1", title: "Roof offer", subtitle: sender, provenance: "provider_metadata" },
+      { id: "m2", title: "x", provenance: "provider_metadata", unread: "message" },
+    ] as ToolActionReview["samples"];
+    mounted = await renderComponent(
+      strip([item("a")], { overrides: { samples, selectionCount: undefined } }),
+    );
+    await flush();
+    expect(text()).toContain(`Roof offer${sender}`);
+    expect(text()).toContain("Couldn't read this emailIts ID is in Details.");
+  });
+
   for (const detailsAvailable of [false, true]) {
     test(`only limit fields when Details is reachable (detailsAvailable: ${detailsAvailable})`, async () => {
       const sent: string[] = [];

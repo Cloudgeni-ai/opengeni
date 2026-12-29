@@ -141,7 +141,8 @@ export type ScheduledTaskAdmissionRefusalReason =
   | "monthly_model_cost_limit"
   | "monthly_agent_run_limit"
   | "session_usage_limit"
-  | "owner_only_event";
+  | "owner_only_event"
+  | "scheduled_target_chat_unavailable";
 
 export const SCHEDULED_TASK_DISPATCH_EXHAUSTED = "scheduled_dispatch_exhausted";
 
@@ -151,6 +152,12 @@ type ScheduledTaskRefusalIdentity = {
   taskId: string;
   producerKey: string;
   scheduledAt?: Date | null;
+  /** Same-transaction settlement for a new receipt, never a replay. */
+  onRecorded?: (
+    tx: Database,
+    run: ScheduledTaskRun,
+    ownerSubjectId: string | null,
+  ) => Promise<void>;
 };
 
 type ScheduledTaskAdmissionRefusalInput = ScheduledTaskRefusalIdentity & {
@@ -165,12 +172,6 @@ type ScheduledTaskExhaustedDispatchInput = ScheduledTaskRefusalIdentity & {
   triggerType: "scheduled" | "event";
   reason: typeof SCHEDULED_TASK_DISPATCH_EXHAUSTED;
   retryable: true;
-  /** Same-transaction settlement for a new receipt, never a replay. */
-  onRecorded?: (
-    tx: Database,
-    run: ScheduledTaskRun,
-    ownerSubjectId: string | null,
-  ) => Promise<void>;
 };
 
 /**
@@ -274,7 +275,7 @@ export async function recordScheduledTaskAdmissionRefusal(
     const result = inserted ?? (await readPrior());
     if (!result) throw new Error("scheduled refusal receipt missing");
     const run = mapScheduledTaskRun(result);
-    if (dispatchExhausted && inserted) await input.onRecorded?.(tx, run, task.ownerSubjectId);
+    if (inserted) await input.onRecorded?.(tx, run, task.ownerSubjectId);
     return run;
   });
 }

@@ -5,6 +5,9 @@ import type {
   BeginSessionRealtimeRequest,
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
+  CheckSessionRealtimeSpokenStopRequest,
+  CheckSessionRealtimeSpokenStopResponse,
+  ReportSessionRealtimeSpokenStopRequest,
   EndSessionRealtimeRequest,
   GatewayRealtimeConnectRequest,
   GatewayRealtimeConnectResponse,
@@ -211,6 +214,41 @@ export class RealtimeApi extends PreferenceRegistryApi {
       request,
       {},
       { signal: options.signal },
+    );
+  }
+
+  /**
+   * Ask whether words the caller spoke over the voice only ask it to be quiet.
+   * Only for a call whose WebRTC answer had `spokenStop`. The words are judged
+   * and forgotten.
+   */
+  async checkSessionRealtimeSpokenStop(
+    workspaceId: string,
+    sessionId: string,
+    realtimeId: string,
+    request: CheckSessionRealtimeSpokenStopRequest,
+    options: { signal?: AbortSignal | undefined } = {},
+  ): Promise<CheckSessionRealtimeSpokenStopResponse> {
+    return await this.requestJson<CheckSessionRealtimeSpokenStopResponse>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/realtime/${realtimeId}/spoken-stop`,
+      request,
+      {},
+      { signal: options.signal },
+    );
+  }
+
+  /** Count one finished mute after a spoken stop: how long, and what ended it. */
+  async reportSessionRealtimeSpokenStop(
+    workspaceId: string,
+    sessionId: string,
+    realtimeId: string,
+    request: ReportSessionRealtimeSpokenStopRequest,
+  ): Promise<void> {
+    await this.requestVoid(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/realtime/${realtimeId}/spoken-stop/ended`,
+      request,
     );
   }
 

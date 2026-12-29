@@ -65,6 +65,10 @@ export class Live {
   attachFails = false;
   /** Nothing is played from it. */
   muted = true;
+  /** Its sound, as the browser hands it over, and how loud that is now (0..1). */
+  readonly track = { kind: "audio", enabled: true };
+  readonly stream = { live: this };
+  level = 0;
   private streaming = true;
   private packets = 0;
   private countedAt = Date.now();
@@ -111,7 +115,13 @@ export class Live {
       setLocalDescription: async (description: unknown) => {
         (this.target as unknown as { localDescription: unknown }).localDescription = description;
       },
-      setRemoteDescription: async () => undefined,
+      setRemoteDescription: async () => {
+        const event = Object.assign(new Event("track"), {
+          track: this.track,
+          streams: [this.stream],
+        });
+        this.target.dispatchEvent(event);
+      },
       close: () => (this.closed = true),
       getStats: async () => {
         this.streams = this.streaming;
@@ -210,6 +220,18 @@ export function call(...answers: Answer[]) {
     heedsAbort: boolean;
     after: { ms: number; happens(live: Live): void } | null;
   } = { drains: true, heedsAbort: true, after: null };
+  /** The spoken stop: whether the server offers it, what it answers, what it was asked. */
+  const spokenStop = {
+    offered: false,
+    /** The host shows a voice that is muted this way. */
+    shown: true,
+    judge: (_said: string): boolean | Promise<boolean> => false,
+    checks: [] as Array<{ said: string; saying: string }>,
+    ended: [] as Array<{ durationMs: number; endedBy: string }>,
+  };
+  /** What replies are played through: one element for the whole call. */
+  const speaker = { muted: true, srcObject: null as unknown, sinkId: "", volume: 1 };
+  Object.assign(speaker, { play: async () => undefined, pause: () => undefined });
   const network: { api: "up" | "down" | "silent" } = { api: "up" };
   const reach = async (): Promise<void> => {
     if (network.api === "down") throw new TypeError("Failed to fetch");
@@ -225,6 +247,9 @@ export function call(...answers: Answer[]) {
     workspaceId: WORKSPACE_ID,
     sessionId: SESSION_ID,
     model: MODEL,
+    get canShowVoiceQuiet() {
+      return spokenStop.shown;
+    },
     storage: {
       getItem: (key) => owners.get(key) ?? null,
       setItem: (key, value) => void owners.set(key, value),
@@ -247,10 +272,7 @@ export function call(...answers: Answer[]) {
       if (after) setTimeout(() => after.happens(live), after.ms);
       const session = await createAzureLiveTransportStarter({
         createPeerConnection: () => live.peer,
-        remoteAudio: {
-          play: async () => undefined,
-          pause: () => undefined,
-        } as unknown as HTMLAudioElement,
+        remoteAudio: speaker as unknown as HTMLAudioElement,
       })(voice.heedsAbort ? input : { ...input, signal: new AbortController().signal });
       const mute = session.setOutputMuted;
       if (!voice.drains) delete session.drain;
@@ -305,7 +327,15 @@ export function call(...answers: Answer[]) {
           startupFenceSequence: 0,
           modeVersion: mode.version,
           replay: false,
+          ...(spokenStop.offered ? { spokenStop: true } : {}),
         };
+      },
+      checkSessionRealtimeSpokenStop: async (_w, _s, _r, words) => {
+        spokenStop.checks.push(words);
+        return { stop: await spokenStop.judge(words.said) };
+      },
+      reportSessionRealtimeSpokenStop: async (_w, _s, _r, mute) => {
+        spokenStop.ended.push(mute);
       },
       activateCodexRealtimeConnection: async (_w, _s, _r, _c, request) => {
         await reach();
@@ -373,6 +403,11 @@ export function call(...answers: Answer[]) {
     rows,
     hooks,
     network,
+    spokenStop,
+    speaker,
+    /** Whether the person hears this session. */
+    hears: (index: number) =>
+      !speaker.muted && speaker.srcObject === lives[index]!.stream && lives[index]!.track.enabled,
     /**
      * Whether the voice is asked to close and confirms it, as only GPT-Live is,
      * whether it closes when its connection is aborted, as ours do, and what

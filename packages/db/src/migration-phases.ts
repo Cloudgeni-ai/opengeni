@@ -43,6 +43,64 @@ export function migrationDeploymentMode(sqlText: string): MigrationDeploymentMod
 
 export const RELEASE_DIRECTIVE = /^-- opengeni:(pre-release|post-release)$/;
 
+const EXTENSION_REQUIREMENT_PREFIX = /^-- opengeni:requires-extension\b/;
+const EXTENSION_REQUIREMENT =
+  /^-- opengeni:requires-extension ([a-z_][a-z0-9_]*)>=(\d+(?:\.\d+)*)$/;
+
+/** A leading-comment line that the requirement parser owns, valid or not. */
+export function isExtensionRequirementLine(line: string): boolean {
+  return EXTENSION_REQUIREMENT_PREFIX.test(line.trim());
+}
+
+export interface MigrationExtensionRequirement {
+  extension: string;
+  minimumVersion: string;
+}
+
+/**
+ * `-- opengeni:requires-extension <name>>=<version>` in the leading comment
+ * block (on line 2 of an ordinary file, below the execution directive of a
+ * concurrent-index or batched-backfill file). Until the database has that
+ * extension at that version or later, the runner leaves the file unapplied and
+ * moves on; the first run after an upgrade applies it. Only rolling files may
+ * carry it, because such a file can run in any later release.
+ */
+export function migrationExtensionRequirement(
+  file: string,
+  sqlText: string,
+): MigrationExtensionRequirement | null {
+  let requirement: MigrationExtensionRequirement | null = null;
+  for (const [index, raw] of sqlText.replaceAll("\r\n", "\n").split("\n").entries()) {
+    const line = raw.trim();
+    if (line && !line.startsWith("--")) break;
+    if (index === 0 || !isExtensionRequirementLine(line)) continue;
+    const match = EXTENSION_REQUIREMENT.exec(line);
+    if (!match) {
+      throw new Error(
+        `${file}: malformed requirement; write -- opengeni:requires-extension <name>>=<version>`,
+      );
+    }
+    if (requirement) throw new Error(`${file}: only one opengeni:requires-extension is allowed`);
+    requirement = { extension: match[1]!, minimumVersion: match[2]! };
+  }
+  if (requirement && migrationDeploymentMode(sqlText) !== "rolling") {
+    throw new Error(`${file}: opengeni:requires-extension needs -- deployment-mode: rolling`);
+  }
+  return requirement;
+}
+
+/** Numeric dotted comparison; a non-numeric tail in a part (0.8.0-dev) is ignored. */
+export function compareExtensionVersions(left: string, right: string): number {
+  const parts = (version: string) => version.split(".").map((part) => parseInt(part, 10) || 0);
+  const a = parts(left);
+  const b = parts(right);
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const difference = (a[index] ?? 0) - (b[index] ?? 0);
+    if (difference !== 0) return Math.sign(difference);
+  }
+  return 0;
+}
+
 /** Only real directive lines in the leading comment block, never SQL strings. */
 export function migrationReleaseDirectives(sqlText: string): Set<string> {
   const markers = new Set<string>();

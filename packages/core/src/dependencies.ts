@@ -453,6 +453,8 @@ export type AppDependencies = {
   /** Stateless single model calls (chat completions); built from settings when omitted. */
   modelCalls?: ModelCallService | null;
   decisions?: DecisionCallService | null;
+  /** Judges spoken stops with their own model; built from settings when omitted. */
+  spokenStopDecisions?: DecisionCallService | null;
   // The API process's OWN agent-loop-free sandbox client (constructed from
   // settings via @opengeni/runtime/sandbox). Undefined when sandboxBackend=none.
   // This is the foundation of the API-direct control plane: the API resumes

@@ -5,6 +5,24 @@ import { z } from "zod";
 
 /** Gmail's batch modify limit: one review never selects more messages than this. */
 export const TOOL_REVIEW_SELECTION_LABELS_MAX = 1000;
+/**
+ * An exact moment the review's own words name. `text` is how it stands there
+ * ("Mon 28 Dec 2026, 10:00–11:00 (Europe/Oslo)"), for a surface that can't
+ * know the reader's time zone; a card writes it in the device's own instead.
+ * An all-day event has none: its date is the same everywhere.
+ */
+export const ToolReviewTime = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      text: z.string().min(1).max(256),
+      start: z.string().max(40),
+      end: z.string().max(40).optional(),
+      /** The IANA zone the event itself is kept in, when it has one. */
+      zone: z.string().max(64).optional(),
+    })
+    .strict(),
+);
+export type ToolReviewTime = z.infer<typeof ToolReviewTime>;
 /** One selected item described by trusted provider metadata, never by agent arguments. */
 const ToolReviewSelectionLabel = /* @__PURE__ */ defineSchema(() =>
   z
@@ -12,6 +30,8 @@ const ToolReviewSelectionLabel = /* @__PURE__ */ defineSchema(() =>
       id: z.string().max(256),
       title: z.string().max(256),
       subtitle: z.string().max(256).optional(),
+      /** When it arrived. Only the details page reads it; a sample's subtitle says it. */
+      at: z.string().max(40).optional(),
       provenance: z.literal("provider_metadata"),
     })
     .strict(),
@@ -29,6 +49,8 @@ const ToolReviewSample = /* @__PURE__ */ defineSchema(() =>
       title: z.string().max(256),
       subtitle: z.string().max(256).optional(),
       provenance: z.enum(["provider_metadata", "host"]),
+      /** What couldn't be read, so `title` says that instead of naming it. */
+      unread: z.enum(["message", "conversation"]).optional(),
     })
     .strict(),
 );
@@ -122,6 +144,10 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
       /** The mailbox's own names for the label ids the call uses. */
       labelNames: z.record(primitives.string, z.string().max(256)).optional(),
       samples: z.array(ToolReviewSelectionLabel).max(3).optional(),
+      /** The samples that couldn't be read: their titles say so. */
+      unreadSamples: z.array(z.string().max(256)).max(3).optional(),
+      /** The exact moments the texts above and below name. */
+      times: z.array(ToolReviewTime).max(16).optional(),
       /**
        * What an app action changes, as facts the server read from its own
        * records when the approval was prepared ("Connection: Gmail",
@@ -233,14 +259,15 @@ export function toolReviewContextForViewer(
   seesAccountValues: boolean,
 ): ToolReviewContext | undefined {
   if (!context?.affected || seesAccountValues) return context;
+  const facts = context.affected.facts.flatMap(({ label, shared }) =>
+    shared === undefined ? [] : [{ label, value: shared }],
+  );
+  const { detailsOnly, ...shown } = context;
   return {
-    ...context,
-    affected: {
-      ...context.affected,
-      facts: context.affected.facts.flatMap(({ label, shared }) =>
-        shared === undefined ? [] : [{ label, value: shared }],
-      ),
-    },
+    ...shown,
+    // An identifier stays on the card of whoever isn't told what it names.
+    ...(detailsOnly && facts.length === context.affected.facts.length ? { detailsOnly } : {}),
+    affected: { ...context.affected, facts },
   };
 }
 
@@ -488,6 +515,11 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
        */
       samples: z.array(ToolReviewSample).max(3).optional(),
       fields: z.array(ToolReviewField),
+      /**
+       * The exact moments that rows, samples and changes name, each with its
+       * text there, so a card can write them in the reader's own time zone.
+       */
+      times: z.array(ToolReviewTime).max(16).optional(),
       moreFields: primitives.nonnegativeInteger,
       reason: primitives.string,
       reasonCode: ToolReviewReasonCode.optional(),
@@ -581,6 +613,8 @@ export const ToolReviewDetailsPage = /* @__PURE__ */ defineSchema(() =>
           })
           .strict(),
       ),
+      /** The exact moments the items' `detail` lines name, as in `ToolActionReview.times`. */
+      times: z.array(ToolReviewTime).max(50).optional(),
       total: primitives.nonnegativeInteger,
       nextOffset: z.number().int().nonnegative().nullable(),
     })
@@ -605,12 +639,14 @@ export {
   decodeReviewArguments,
   safeReviewValue,
   toolReviewAction,
+  toolReviewArgumentTimes,
   toolReviewDetails,
   toolReviewFieldLabel,
   toolReviewFields,
   toolReviewIdempotencyKeys,
 } from "./tool-review-presentation";
 export * from "./tool-review-text";
+export * from "./tool-review-times";
 export * from "./tool-review-edits";
 export {
   editableEmailToolSends,

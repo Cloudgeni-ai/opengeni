@@ -62,6 +62,7 @@ This map defines who each doc tier serves and where volatile facts belong.
 | Stateless typed decisions | `docs/model-inference.md` | Shared deployment model configuration, SDK methods, usage receipts and residency. |
 | Stateless embeddings (OpenAI-compatible) on organization embedding models | `docs/embeddings.md` | Request caps, error mapping, embedding custom models, funding and usage. |
 | Workbench embedding & production acceptance | `docs/embedding-workbench.md`, `docs/workbench-acceptance.md` | Host-app guides should link instead of weakening or restating the live evidence contract. |
+| Agent evals: suites, arms, trials, grading and comparison of agent versions | `docs/evals.md` | `scripts/evals/README.md` owns running it and adding a suite; each suite's README owns its cases and grader. |
 | Agent behavior eval (real model, manual/nightly) | `scripts/agent-behavior-eval/README.md` | Scenario scoring, variants, and the prompt/agent-configuration release gate; not a CI lane. |
 | Credential taxonomy | `docs/credentials.md` | `docs/embedding.md`, `docs/capabilities.md`, route comments should link instead of re-listing token types. |
 | External vaults and password-manager connections | `docs/external-vaults.md` | Provider capabilities, remote host isolation, pending setup, freshness and the boundary with renewable run credentials; `docs/secrets.md` remains the native model and reference grammar. |

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   chatFiles,
-  codemodeAnswerChatIsLive,
   nestedPostgresSqlState,
   StoredFileMismatchError,
   type Database,
@@ -155,7 +154,7 @@ export function createChatRowsPass<Row>(
           if (move) await moveCompared(db, storage, chat, { before, deadline }, result);
         } catch (error) {
           // Deleted or being archived meanwhile, so nothing is wrong with its rows.
-          if (!(await codemodeAnswerChatIsLive(db, chat).catch(() => true))) continue;
+          if (!(await kind.files.chatIsLive(db, chat).catch(() => true))) continue;
           if (error instanceof StoredFileMismatchError) {
             result.differentRows += error.rows;
           }
@@ -262,7 +261,7 @@ export function createChatRowsPass<Row>(
         result.movedRows += moved;
       } catch (error) {
         if (!(error instanceof StoredFileMismatchError)) throw error;
-        if (!(await codemodeAnswerChatIsLive(db, chat))) return;
+        if (!(await kind.files.chatIsLive(db, chat))) return;
         // The rows are right and still there: write them again.
         result.differentRows += error.rows;
         await kind.files.storeAgain(db, chat, file.id);

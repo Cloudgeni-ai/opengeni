@@ -1,4 +1,11 @@
-import type { ToolReviewContext } from "@opengeni/contracts";
+import {
+  reviewAllDay,
+  reviewInstant,
+  reviewTime,
+  reviewTimeZone,
+  type ToolReviewContext,
+  type ToolReviewTime,
+} from "@opengeni/contracts";
 import { isRecord } from "@opengeni/contracts/values";
 
 import {
@@ -6,9 +13,11 @@ import {
   UNREAD_RECIPIENTS,
   reviewAddress,
   reviewCount,
+  reviewEmailSamples,
   reviewEventFacts,
   reviewLine,
   reviewText,
+  type ReviewEmailSample,
   type ToolReviewFact,
 } from "./review-facts";
 import { canonicalJson, sha256Hex } from "./revision";
@@ -17,7 +26,8 @@ import { canonicalJson, sha256Hex } from "./revision";
  * Who and what a Microsoft Graph call reaches when it names only an id: the
  * recipients of a draft or reply, the guests of an event, the members of a
  * chat. Read with the call's own account and existing access before a person
- * approves it, and once more right before it runs.
+ * approves it, and once more right before it runs. A call that works on one
+ * email or folder says which: its id fixes that, so it isn't read again.
  */
 
 /** A call as it will be sent: the concrete path below the Graph base URL. */
@@ -25,6 +35,8 @@ export type MicrosoftReviewCall = {
   definitionId: string;
   method: string;
   path: string;
+  /** The names of the path's own parameters ("message-id"). */
+  pathParameters?: readonly string[];
   body?: unknown;
 };
 
@@ -35,8 +47,8 @@ export type MicrosoftReviewGet = (
 ) => Promise<Record<string, unknown>>;
 
 export type MicrosoftReviewReader = {
-  /** What the card says could not be loaded when the read fails. */
-  unread: string;
+  /** What the card says when the read fails or takes too long. */
+  unread: () => Partial<ToolReviewContext>;
   read: (get: MicrosoftReviewGet) => Promise<Partial<ToolReviewContext>>;
 };
 
@@ -50,6 +62,11 @@ const EXPANDED_MEMBERS_LIMIT = 25;
 
 const MAIL_ACTION =
   /^(\/me\/(?:.+\/)?messages\/[^/]+)\/(?:microsoft\.graph\.)?(send|reply|replyall)$/iu;
+/** Any other call that works on one message, or on what it holds. */
+const MAIL_MESSAGE =
+  /^(\/me\/(?:.+\/)?messages\/([^/]+))(?:\/(?:microsoft\.graph\.)?([^/]+)(?:\/.*)?)?$/iu;
+const MAIL_FOLDER =
+  /^(\/me\/mailfolders\/[^/]+(?:\/childfolders\/[^/]+)*)(?:\/(?:microsoft\.graph\.)?(move|copy|permanentdelete|childfolders|messages))?$/iu;
 const CALENDAR_EVENT =
   /^(\/me\/(?:.+\/)?(?:events|instances|calendarview|exceptionoccurrences)\/[^/]+)(?:\/(?:microsoft\.graph\.)?(accept|tentativelyaccept|decline|cancel|forward|permanentdelete))?$/iu;
 const CALENDAR =
@@ -60,13 +77,14 @@ const CHAT_MESSAGE = /^(\/chats\/[^/]+)\/messages$/iu;
 /** The reader for a call, or null when its own arguments already say what it reaches. */
 export function microsoftReviewReader(call: MicrosoftReviewCall): MicrosoftReviewReader | null {
   const method = call.method.toLowerCase();
-  if (call.definitionId === "microsoft-outlook-mail" && method === "post") {
-    const match = MAIL_ACTION.exec(call.path);
-    if (!match) return null;
+  const unread = (label: string) => () => ({ affected: { facts: [], unread: [label] } });
+  if (call.definitionId === "microsoft-outlook-mail") {
+    const match = method === "post" ? MAIL_ACTION.exec(call.path) : null;
+    if (!match) return method === "get" ? null : mailChangeReader(call, method);
     const message = match[1]!;
     const action = match[2]!.toLowerCase();
     return {
-      unread: UNREAD_RECIPIENTS,
+      unread: unread(UNREAD_RECIPIENTS),
       read: async (get) =>
         action === "send"
           ? await readDraft(get, message)
@@ -76,27 +94,143 @@ export function microsoftReviewReader(call: MicrosoftReviewCall): MicrosoftRevie
   if (call.definitionId === "microsoft-outlook-calendar") {
     const calendar = CALENDAR.exec(call.path);
     if (calendar && method === (calendar[2] ? "post" : "delete"))
-      return { unread: "Calendar", read: async (get) => await readCalendar(get, calendar[1]!) };
+      return {
+        unread: unread("Calendar"),
+        read: async (get) => await readCalendar(get, calendar[1]!),
+      };
     const match = CALENDAR_EVENT.exec(call.path);
     const action = match?.[2]?.toLowerCase();
     const reaches = action ? method === "post" : method === "patch" || method === "delete";
     if (!match || !reaches) return null;
+    const ids = pathIds(call, "event-id");
+    const named = ids.length > 0 ? { detailsOnly: ids } : {};
     return {
-      unread: "Event",
-      read: async (get) => await readEvent(get, match[1]!, action ?? method),
+      unread: () => ({ ...unread("Event")(), ...named }),
+      read: async (get) => ({ ...(await readEvent(get, match[1]!, action ?? method)), ...named }),
     };
   }
   if (call.definitionId === "microsoft-teams" && method === "post") {
     const channel = CHANNEL_MESSAGE.exec(call.path);
     if (channel)
       return {
-        unread: "Channel",
+        unread: unread("Channel"),
         read: async (get) => await readChannel(get, channel[1]!, channel[2]!),
       };
     const chat = CHAT_MESSAGE.exec(call.path);
-    if (chat) return { unread: "Chat members", read: async (get) => await readChat(get, chat[1]!) };
+    if (chat)
+      return {
+        unread: unread("Chat members"),
+        read: async (get) => await readChat(get, chat[1]!),
+      };
   }
   return null;
+}
+
+type Sender = ReviewEmailSample["from"];
+
+/** Where the call's own path holds these ids; the card names them in words instead. */
+const pathIds = (call: MicrosoftReviewCall, ...names: string[]) =>
+  (call.pathParameters ?? [])
+    .filter((name) => names.some((id) => id.toLowerCase() === name.toLowerCase()))
+    .map((name) => `/path/${name}`);
+
+/** An id Graph takes in a path as it is; anything else isn't read. */
+const FOLDER_ID = /^[A-Za-z0-9_=+-]{1,1024}$/;
+
+/**
+ * Which email or folder a call works on, and where it moves or copies it.
+ * Each is read on its own, so one that can't be read doesn't hide the other.
+ */
+function mailChangeReader(call: MicrosoftReviewCall, method: string): MicrosoftReviewReader | null {
+  const message = MAIL_MESSAGE.exec(call.path);
+  const folder = message ? null : MAIL_FOLDER.exec(call.path);
+  if (!message && !folder) return null;
+  const action = (message?.[3] ?? folder?.[2])?.toLowerCase();
+  // A folder itself takes no POST, and what it holds is only added to by one.
+  if (folder && (action ? method !== "post" : method !== "patch" && method !== "delete"))
+    return null;
+  const moves = method === "post" && (action === "move" || action === "copy");
+  const [target] = moves
+    ? Object.entries(isRecord(call.body) ? call.body : {}).filter(
+        ([key]) => key.toLowerCase() === "destinationid",
+      )
+    : [];
+  const ids = [
+    ...pathIds(call, "message-id", "mailFolder-id"),
+    ...(target ? [`/body/${target[0]}`] : []),
+  ];
+  const namedInWords = ids.length > 0 ? { detailsOnly: ids } : {};
+  const id = message ? decodeURIComponent(message[2]!) : "";
+  let email: ReviewEmailSample | undefined;
+  let name: string | undefined;
+  let destination: string | undefined;
+  const context = (): Partial<ToolReviewContext> => {
+    const facts: ToolReviewFact[] = [];
+    const unread: string[] = [];
+    // Everyone who may approve it must see what it is, as they see the email.
+    const say = (label: string, value: string | undefined) => {
+      if (value === undefined) unread.push(label);
+      else facts.push({ label, value, shared: value });
+    };
+    if (folder) say("Folder", name);
+    if (target) say("To folder", destination);
+    return {
+      ...(message ? reviewEmailSamples([email ?? { id, unread: "message" }]) : {}),
+      ...(facts.length + unread.length > 0
+        ? { affected: { facts, ...(unread.length > 0 ? { unread } : {}) } }
+        : {}),
+      ...namedInWords,
+    };
+  };
+  return {
+    unread: context,
+    read: async (get) => {
+      await Promise.allSettled([
+        message &&
+          // Never its text: the card only says which email it is.
+          get(message[1]!, { $select: "subject,from,receivedDateTime" }).then((found) => {
+            email = {
+              id,
+              subject: found.subject,
+              from: isRecord(found.from) ? (found.from.emailAddress as Sender) : null,
+              at: reviewInstant(found.receivedDateTime, "UTC"),
+            };
+          }),
+        folder &&
+          readFolder(get, folder[1]!, method === "delete" || action === "permanentdelete").then(
+            (found) => {
+              name = found;
+            },
+          ),
+        typeof target?.[1] === "string" &&
+          FOLDER_ID.test(target[1]) &&
+          readFolder(get, `/me/mailFolders/${encodeURIComponent(target[1])}`, false).then(
+            (found) => {
+              destination = found;
+            },
+          ),
+      ]);
+      return context();
+    },
+  };
+}
+
+/** A folder by name; one that goes also says what goes with it. */
+async function readFolder(get: MicrosoftReviewGet, path: string, goes: boolean): Promise<string> {
+  const folder = await get(path, {
+    $select: goes ? "displayName,totalItemCount,childFolderCount" : "displayName",
+  });
+  const name = reviewLine(folder.displayName, 120) || "(No name)";
+  if (!goes) return name;
+  const count = (value: unknown, one: string, many: string) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value > 0
+      ? [reviewCount(value, one, many)]
+      : [];
+  const holds = [
+    ...count(folder.totalItemCount, "email", "emails"),
+    ...count(folder.childFolderCount, "subfolder", "subfolders"),
+  ];
+  return holds.length > 0 ? `${name} (${holds.join(", ")})` : name;
 }
 
 type Address = { name: string; address: string };
@@ -355,8 +489,10 @@ async function readEvent(
   action: string,
 ): Promise<Partial<ToolReviewContext>> {
   const event = await get(path, {
-    $select: "subject,start,end,isAllDay,attendees,organizer,isOrganizer,type",
+    $select:
+      "subject,start,end,isAllDay,originalStartTimeZone,attendees,organizer,isOrganizer,type",
   });
+  const when = eventWhen(event);
   const organizer = graphAddress(event.organizer);
   // A response tells only the organizer; a forward names its people itself.
   const reachesGuests = ["patch", "delete", "permanentdelete", "cancel"].includes(action);
@@ -367,11 +503,12 @@ async function readEvent(
   const time = (value: unknown) =>
     isRecord(value) ? { dateTime: value.dateTime, timeZone: value.timeZone } : null;
   return {
+    ...(when.time ? { times: [when.time] } : {}),
     affected: {
       facts: reviewEventFacts(
         {
           title: event.subject,
-          when: eventWhen(event),
+          when: when.text,
           recurring,
           ...(event.isOrganizer !== true && organizer ? { organizer } : {}),
           ...(reachesGuests ? { guests } : {}),
@@ -393,32 +530,34 @@ async function readEvent(
   };
 }
 
-/** Graph gives event times in UTC unless a request asks otherwise. */
-function eventWhen(event: Record<string, unknown>): string {
-  const read = (value: unknown) => {
-    const match =
-      isRecord(value) && typeof value.dateTime === "string"
-        ? /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/u.exec(value.dateTime)
-        : null;
-    return match ? { day: match[1]!, time: match[2]! } : null;
-  };
-  const start = read(event.start);
-  const end = read(event.end);
-  if (!start) return "";
-  const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][
-    new Date(`${start.day}T00:00:00Z`).getUTCDay()
-  ];
-  const lead = weekday ? `${weekday} ${start.day}` : start.day;
+/**
+ * When an event is, in its own zone. Graph gives its times in UTC unless a
+ * request asks otherwise, and names the zone it was made in beside them. One
+ * made in a zone nobody else knows reads in UTC, and says so.
+ */
+function eventWhen(event: Record<string, unknown>): { text: string; time?: ToolReviewTime } {
+  const written = (value: unknown) => (isRecord(value) ? value.dateTime : undefined);
   if (event.isAllDay === true) {
+    const day = (value: unknown) =>
+      /^\d{4}-\d{2}-\d{2}(?=T)/u.exec(reviewText(written(value)))?.[0] ?? "";
     // An all-day event ends at midnight after its last day.
-    const last = end
-      ? new Date(Date.parse(`${end.day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10)
-      : start.day;
-    return last > start.day ? `${lead} to ${last} (all day)` : `${lead} (all day)`;
+    const end = Date.parse(`${day(event.end)}T00:00:00Z`) - 86_400_000;
+    return {
+      text: reviewAllDay(
+        day(event.start),
+        Number.isFinite(end) ? new Date(end).toISOString().slice(0, 10) : undefined,
+      ),
+    };
   }
-  const zone = reviewLine((event.start as Record<string, unknown>).timeZone, 64) || "UTC";
-  if (!end) return `${lead} ${start.time} (${zone})`;
-  return `${lead} ${start.time} to ${end.day === start.day ? "" : `${end.day} `}${end.time} (${zone})`;
+  const at = (value: unknown) =>
+    reviewInstant(
+      written(value),
+      reviewTimeZone(isRecord(value) ? value.timeZone : undefined) ?? "UTC",
+    );
+  const start = at(event.start);
+  if (start === undefined) return { text: "" };
+  const time = reviewTime(start, at(event.end), reviewTimeZone(event.originalStartTimeZone));
+  return time ? { text: time.text, time } : { text: "" };
 }
 
 async function readChannel(

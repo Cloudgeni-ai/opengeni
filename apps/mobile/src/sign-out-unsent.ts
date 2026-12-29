@@ -6,6 +6,7 @@
 import {
   DECISION_CARDS_DRAFTS_PREFIX,
   DECISION_CARDS_UNSENT_PREFIX,
+  forgetDecisionCardDrafts,
 } from "@opengeni/react/decision-cards-model";
 
 /** The storage this needs: the app's AsyncStorage. */
@@ -28,12 +29,14 @@ export function unsentCardsWarning(count: number): string {
   return `\n\nWhat you answered or wrote on ${count === 1 ? "1 card" : `${count} cards`} hasn't been sent and will be deleted.`;
 }
 
-/** Delete the account's unsent messages from the device. Never throws. */
+/** Delete what the account wrote and never sent from the device. Never throws. */
 export async function forgetAccountUnsentMessages(
   storage: UnsentStorage,
-  accountId: string,
+  account: { id: string; subjectId: string },
 ): Promise<void> {
-  const namespace = `opengeni:native:${accountId}:`;
+  // Their own versions of the texts on cards are only in memory.
+  forgetDecisionCardDrafts(account.subjectId);
+  const namespace = `opengeni:native:${account.id}:`;
   try {
     const keys = (await storage.getAllKeys()).filter(
       (key) =>

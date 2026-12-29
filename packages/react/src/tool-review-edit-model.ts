@@ -1,7 +1,8 @@
-// A person's own version of an email that waits for approval, while they write
-// it: kept per review outside the card, so paging to another card, a remount or
-// a decision that failed to send never loses a word. Renderer-neutral, shared
-// by the web and React Native cards; no DOM here.
+// A person's own version of an email that waits for approval, or of the draft on a
+// decision card (decision-card-draft-model.ts), while they write it: kept per review
+// outside the card, so paging to another card, a remount or a decision that failed to
+// send never loses a word. Renderer-neutral, shared by the web and React Native cards;
+// no DOM here.
 import type {
   ToolActionReview,
   ToolReviewEditable,
@@ -10,20 +11,27 @@ import type {
 } from "@opengeni/sdk";
 import {
   changedToolReviewText,
+  checkDecisionCardDraft,
   checkToolReviewEdits,
   editableEmailToolSends,
   hasToolReviewEdits,
   splitEmailRecipients,
   toolReviewPartsText,
-  type ToolReviewEditProblem,
+  type DecisionCardDraftProblem,
+  type DecisionCardDraftText,
+  type ToolReviewEditProblem as EmailEditProblem,
   type ToolReviewEmailField,
 } from "@opengeni/contracts/tool-review-text";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { OpenGeniText } from "./messages/runtime";
+import { forgetOnSignOut } from "./sign-out-memory";
 import { toolActionFieldLabel } from "./tool-action-wording";
 import { dismissUnsentToolReview, type ToolReviewUnsentField } from "./tool-review-unsent-model";
 
 type TextParts = ToolReviewEditable["subject"];
+
+/** Why a version can't be sent as it is. */
+export type ToolReviewEditProblem = EmailEditProblem | DecisionCardDraftProblem;
 
 /** What the fields hold now: recipients as typed, text with the agent's references marked. */
 export type ToolReviewDraft = {
@@ -40,6 +48,11 @@ type Entry = {
   toolName: string;
   accountLabel: string | undefined;
   original: ToolReviewEditable;
+  /**
+   * A decision card's draft: plain text with the parts it has, to whoever the
+   * agent named in its own words. Null for an email.
+   */
+  plain: DecisionCardDraftText | null;
   draft: ToolReviewDraft;
   editing: boolean;
   problem: ToolReviewEditProblem | null;
@@ -92,9 +105,23 @@ function draftFields(draft: ToolReviewDraft): ToolReviewEditedFields {
   };
 }
 
+const PLAIN_FIELDS = ["to", "subject", "body"] as const satisfies ToolReviewEmailField[];
+/** The parts a card's draft has, in order. */
+const plainFields = (plain: DecisionCardDraftText) =>
+  PLAIN_FIELDS.filter((field) => field === "body" || plain[field] !== undefined);
+const plainText = (draft: ToolReviewDraft) => ({
+  to: draft.to,
+  subject: toolReviewPartsText(draft.subject),
+  body: toolReviewPartsText(draft.body),
+});
+
 /** The fields that differ from what the agent wrote, also ones that can't be sent yet. */
 function changedFields(entry: Entry): ToolReviewEmailField[] {
   const original = draftOf(entry.original);
+  if (entry.plain) {
+    const [then, now] = [original, entry.draft].map(plainText);
+    return plainFields(entry.plain).filter((field) => then![field].trim() !== now![field].trim());
+  }
   const changed: ToolReviewEmailField[] = [];
   for (const field of ["to", "cc", "bcc"] as const) {
     if (
@@ -109,6 +136,77 @@ function changedFields(entry: Entry): ToolReviewEmailField[] {
   return changed;
 }
 
+/** What the card's answer takes along: its draft in the person's version, checked. */
+function plainVersion(entry: Entry): ReturnType<typeof checkDecisionCardDraft> {
+  const { to, subject, body } = plainText(entry.draft);
+  return checkDecisionCardDraft(entry.plain!, { to, subject, text: body });
+}
+
+/**
+ * The person's version of the draft on this card, as they read it: null when they
+ * changed nothing.
+ */
+export function plainDraftVersion(review: ReviewKey): ReturnType<typeof checkDecisionCardDraft> {
+  const entry = drafts.get(keyOf(review));
+  return entry?.plain ? plainVersion(entry) : { ok: true, draft: null };
+}
+
+/** The drafts of decision cards the person has changed: the card's id, and what they wrote. */
+export function changedPlainDrafts(): { reviewId: string; mine: ToolReviewUnsentField[] }[] {
+  return [...drafts.values()].flatMap((entry) =>
+    entry.plain && changedFields(entry).length > 0
+      ? [{ reviewId: entry.reviewId, mine: plainWords(entry) }]
+      : [],
+  );
+}
+
+const plainWords = (entry: Entry): ToolReviewUnsentField[] => {
+  const text = plainText(entry.draft);
+  return changedFields(entry).map((field) => ({
+    field,
+    text: text[field as (typeof PLAIN_FIELDS)[number]],
+  }));
+};
+
+/** Whether this action is open for editing now. */
+export function useToolReviewEditing(review: ReviewKey | null): boolean {
+  const all = useSyncExternalStore(subscribe, snapshot, snapshot);
+  return review !== null && all.get(keyOf(review))?.editing === true;
+}
+
+/** Back to reading; stays open when something can't be sent. */
+const finished = (entry: Entry): Partial<Entry> => {
+  const resolved = entryEdits(entry);
+  return resolved.ok
+    ? { editing: false, problem: null }
+    : { editing: true, problem: resolved.problem };
+};
+
+/** The same as its Done button. */
+export function finishToolReviewEditing(review: ReviewKey): void {
+  update((next) => {
+    const entry = next.get(keyOf(review));
+    if (entry?.editing) next.set(keyOf(review), { ...entry, ...finished(entry) });
+  });
+}
+
+/** The answer is on its way: its card is to be read, not written on. */
+export function closeToolReviewEditing(reviewId: string): void {
+  if (![...drafts.values()].some((entry) => entry.reviewId === reviewId && entry.editing)) return;
+  update((next) => {
+    for (const [key, entry] of next)
+      if (entry.reviewId === reviewId) next.set(key, { ...entry, editing: false });
+  });
+}
+
+/** A card's version went out, or has nowhere to go: the same card can wait again as the agent wrote it. */
+export function dropToolReviewDraft(reviewId: string): void {
+  if (![...drafts.values()].some((entry) => entry.reviewId === reviewId)) return;
+  update((next) => {
+    for (const [key, entry] of next) if (entry.reviewId === reviewId) next.delete(key);
+  });
+}
+
 export type ToolReviewDraftEdits =
   | { ok: true; edits: ToolReviewEdits | null }
   | { ok: false; problem: ToolReviewEditProblem };
@@ -116,6 +214,10 @@ export type ToolReviewDraftEdits =
 function entryEdits(entry: Entry): ToolReviewDraftEdits {
   // Nothing changed: the agent's version is approved as it is.
   if (changedFields(entry).length === 0) return { ok: true, edits: null };
+  if (entry.plain) {
+    const checked = plainVersion(entry);
+    return checked.ok ? { ok: true, edits: null } : checked;
+  }
   const checked = checkToolReviewEdits(entry.original, draftFields(entry.draft), {
     sends: editableEmailToolSends(entry.toolName),
   });
@@ -196,10 +298,11 @@ export function showToolReviewProblem(reviewId: string, problem: ToolReviewEditP
   });
 }
 
-/** For tests: forget everything. */
+/** Forget everything, as when the person signs out on the web. */
 export function clearToolReviewDrafts(): void {
   update((next) => next.clear());
 }
+forgetOnSignOut(clearToolReviewDrafts);
 
 const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -208,24 +311,35 @@ function earlierVersion(
   all: ReadonlyMap<string, Entry>,
   review: ToolActionReview,
   waiting: readonly string[],
+  plain: boolean,
 ): Entry | undefined {
   const editable = review.editable;
   if (!editable) return undefined;
+  if (plain) {
+    return [...all.values()]
+      .reverse()
+      .find(
+        (entry) =>
+          entry.reviewId === review.id &&
+          entry.actionDigest !== review.actionDigest &&
+          changedFields(entry).length > 0,
+      );
+  }
   const subject = toolReviewPartsText(editable.subject);
-  return [...all.values()]
-    .reverse()
-    .find(
-      (entry) =>
-        !entry.settled &&
-        (entry.reviewId === review.id
-          ? entry.actionDigest !== review.actionDigest
-          : !waiting.includes(entry.reviewId)) &&
-        entry.accountLabel === review.accountLabel &&
-        (sameText(line(entry.original.to), line(editable.to)) ||
-          (subject.trim() !== "" &&
-            sameText(toolReviewPartsText(entry.original.subject), subject))) &&
-        changedFields(entry).length > 0,
-    );
+  return [...all.values()].reverse().find(
+    (entry) =>
+      !entry.settled &&
+      // A card's draft is only ever an earlier version of the same card's.
+      entry.plain === null &&
+      (entry.reviewId === review.id
+        ? entry.actionDigest !== review.actionDigest
+        : !waiting.includes(entry.reviewId)) &&
+      entry.accountLabel === review.accountLabel &&
+      (sameText(line(entry.original.to), line(editable.to)) ||
+        (subject.trim() !== "" &&
+          sameText(toolReviewPartsText(entry.original.subject), subject))) &&
+      changedFields(entry).length > 0,
+  );
 }
 
 /** The person's changes on top of a newer version; a reference it no longer has is plain text. */
@@ -250,6 +364,10 @@ function carriedOver(from: Entry, to: ToolReviewEditable): ToolReviewDraft {
 
 /** One person's version of a waiting email, and what its card can do with it. */
 export type ToolReviewEdit = {
+  /** The draft of a decision card: plain text, to whoever the agent named in its own words. */
+  plain: boolean;
+  /** What can be changed, in order. */
+  fields: readonly ToolReviewEmailField[];
   editing: boolean;
   draft: ToolReviewDraft;
   changed: readonly ToolReviewEmailField[];
@@ -279,7 +397,16 @@ export type ToolReviewEdit = {
  */
 export function useToolReviewEdit(
   review: ToolActionReview,
-  { enabled, waiting = [] }: { enabled: boolean; waiting?: readonly string[] | undefined },
+  {
+    enabled,
+    waiting = [],
+    plain = null,
+  }: {
+    enabled: boolean;
+    waiting?: readonly string[] | undefined;
+    /** For a decision card's draft, which `review` stands for. */
+    plain?: DecisionCardDraftText | null | undefined;
+  },
 ): ToolReviewEdit | null {
   const all = useSyncExternalStore(subscribe, snapshot, snapshot);
   const editable = review.editable;
@@ -299,13 +426,14 @@ export function useToolReviewEdit(
             toolName: review.toolName ?? "",
             accountLabel: review.accountLabel,
             original: editable!,
+            plain,
             draft: draftOf(editable!),
             editing: false,
             problem: null,
             settled: false,
           })
         : null,
-    [offered, stored, review, editable],
+    [offered, stored, review, editable, plain],
   );
   const change = useCallback(
     (next: (entry: Entry) => Partial<Entry>) => {
@@ -324,25 +452,25 @@ export function useToolReviewEdit(
   if (!entry || !editable) return null;
   const changed = changedFields(entry);
   const text = [...entry.draft.subject, ...entry.draft.body];
-  const earlier = changed.length === 0 ? earlierVersion(all, review, waiting) : undefined;
+  const earlier =
+    changed.length === 0 ? earlierVersion(all, review, waiting, entry.plain !== null) : undefined;
   const drop = (map: Map<string, Entry>) =>
     void map.delete(keyOf({ id: earlier!.reviewId, actionDigest: earlier!.actionDigest }));
   return {
+    plain: entry.plain !== null,
+    fields: entry.plain ? plainFields(entry.plain) : ["to", "cc", "bcc", "subject", "body"],
     editing: entry.editing,
     draft: entry.draft,
     changed,
     problem: entry.problem,
     losesFormatting: editable.bodyLosesFormatting === true && changed.includes("body"),
-    plainReference: text.some((part) => "text" in part && /\{\{\s*secret:/u.test(part.text)),
+    // A card's draft is only ever text.
+    plainReference:
+      entry.plain === null &&
+      text.some((part) => "text" in part && /\{\{\s*secret:/u.test(part.text)),
     references: text.flatMap((part) => ("reference" in part ? [part.reference] : [])),
     start: () => change(() => ({ editing: true })),
-    finish: () =>
-      change((current) => {
-        const resolved = entryEdits(current);
-        return resolved.ok
-          ? { editing: false, problem: null }
-          : { editing: true, problem: resolved.problem };
-      }),
+    finish: () => change(finished),
     undo: () => change((current) => ({ draft: draftOf(current.original), problem: null })),
     set: (field, value) =>
       change((current) => ({
@@ -395,6 +523,26 @@ export function toolReviewProblemText(t: OpenGeniText, problem: ToolReviewEditPr
       );
     case "reference_unknown":
       return t("toolActionReview.edit.referenceUnknown");
+    case "draft_empty":
+      return t(
+        problem.field === "to" ? "decisionCards.draftNoRecipient" : "decisionCards.draftNoMessage",
+      );
+    case "draft_too_long":
+      return t(
+        problem.field === "to"
+          ? "decisionCards.draftRecipientTooLong"
+          : problem.field === "subject"
+            ? "toolActionReview.edit.subjectTooLong"
+            : "toolActionReview.edit.messageTooLong",
+      );
+    case "draft_invalid_character":
+      return t(
+        problem.field === "to"
+          ? "decisionCards.draftRecipientInvalidCharacter"
+          : problem.field === "subject"
+            ? "toolActionReview.edit.subjectInvalidCharacter"
+            : "toolActionReview.edit.messageInvalidCharacter",
+      );
   }
 }
 
@@ -509,4 +657,4 @@ export function editedToolReview(
 }
 
 export { toolReviewPartsText };
-export type { ToolReviewEditProblem, ToolReviewEmailField };
+export type { ToolReviewEmailField };

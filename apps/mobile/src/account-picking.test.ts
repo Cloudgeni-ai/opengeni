@@ -89,6 +89,17 @@ mock.module("@/account-store", () => ({
   sameIdentity: (a: StoredAccount, b: { baseUrl: string; subjectId: string }) =>
     a.baseUrl === b.baseUrl && a.subjectId === b.subjectId,
 }));
+// The keychain entries that aren't an account's (account-store is replaced above).
+const keychain = new Map<string, string>();
+let keychainFails = false;
+mock.module("expo-secure-store", () => ({
+  getItemAsync: async (key: string) => keychain.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => {
+    if (keychainFails) throw new Error("no secure storage");
+    keychain.set(key, value);
+  },
+  deleteItemAsync: async (key: string) => void keychain.delete(key),
+}));
 mock.module("expo-router", () => ({
   router: {
     push: (target: unknown) => {
@@ -114,9 +125,15 @@ mock.module("@react-native-async-storage/async-storage", () => ({
     },
   },
 }));
+const appStateListeners = new Set<(state: string) => void>();
 mock.module("react-native", () => ({
   Platform: { OS: "ios" },
-  AppState: { addEventListener: () => ({ remove: () => undefined }) },
+  AppState: {
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      appStateListeners.add(listener);
+      return { remove: () => void appStateListeners.delete(listener) };
+    },
+  },
 }));
 mock.module("@opengeni/react/messages", () => ({ useOpenGeniText: () => (key: string) => key }));
 mock.module("@opengeni/react/organization-model", () => ({
@@ -125,18 +142,31 @@ mock.module("@opengeni/react/organization-model", () => ({
 }));
 // Preserve the list and title helpers used by the account's chat directory.
 const sdk = await import("@opengeni/sdk");
+class ApiError extends Error {
+  constructor(readonly status: number) {
+    super(`HTTP ${status}`);
+  }
+}
+// How the server answers a sign-out, and the ones it was asked for.
+let answerSignOut: () => Promise<void> = async () => undefined;
+const signOutsAsked: string[] = [];
 mock.module("@opengeni/sdk", () => ({
   ...sdk,
-  OpenGeniApiError: class extends Error {},
+  OpenGeniApiError: ApiError,
   OpenGeniClient: class {
     apiKey?: string;
-    constructor(options: { apiKey?: string }) {
+    baseUrl: string;
+    constructor(options: { baseUrl: string; apiKey?: string }) {
       this.apiKey = options.apiKey;
+      this.baseUrl = options.baseUrl;
     }
     getAccessContext = async () => ({ subjectId: signedInSubject, defaultAccountId: null });
     listWorkspaces = async () => [{ id: "workspace", accountId: "org", name: "Work" }];
     getClientConfig = async () => null;
-    signOutNativeApp = async () => undefined;
+    signOutNativeApp = async () => {
+      signOutsAsked.push(`${this.baseUrl} ${this.apiKey}`);
+      await answerSignOut();
+    };
     withSessionResponse = () => this;
   },
 }));
@@ -158,7 +188,15 @@ mock.module("@opengeni/react-native/expo", () => ({
   createExpoOpenGeniAdapters: (adapters: object) => ({ ...adapters }),
   expoStreamingFetch: fetch,
 }));
-mock.module("@/network", () => ({ expoNetworkAdapter: { subscribe: () => () => undefined } }));
+const networkListeners = new Set<(online: boolean) => void>();
+mock.module("@/network", () => ({
+  expoNetworkAdapter: {
+    subscribe: (listener: (online: boolean) => void) => {
+      networkListeners.add(listener);
+      return () => void networkListeners.delete(listener);
+    },
+  },
+}));
 mock.module("@/app-link-registry", () => ({ openLinkFromApp: () => undefined }));
 mock.module("@/feedback/recent-errors", () => ({ recordingRequests: (each: unknown) => each }));
 mock.module("@/voice-commands", () => ({ forgetVoiceCommands: async () => undefined }));
@@ -210,6 +248,9 @@ async function mount(
   invalidateFails = false;
   artifactPreviewsForgotten = 0;
   deviceKeys.clear();
+  answerSignOut = async () => undefined;
+  signOutsAsked.length = 0;
+  keychainFails = false;
   const probe = {} as Probe;
   function Read() {
     probe.state = useAccount();
@@ -855,6 +896,150 @@ test("the other signed-in accounts can be reached without switching to them", as
     });
     expect(others[0]?.signedIn()).toBe(false);
     expect(probe.state.account?.id).toBe("work");
+  } finally {
+    await view.unmount();
+  }
+});
+
+const offline = async () => {
+  throw new Error("offline");
+};
+const signOutOf = (probe: Probe, id: string) =>
+  act(async () => {
+    await probe.state.signOut(id);
+    await flush();
+  });
+
+test("a sign-out made offline reaches the server when the connection is back", async () => {
+  keychain.clear();
+  const { probe, view } = await mount(
+    { accounts: [work, personal], activeId: "work" },
+    { work: "ogapp_work", personal: "ogapp_personal" },
+  );
+  try {
+    answerSignOut = offline;
+    await signOutOf(probe, "work");
+    // Signed out here at once, as before.
+    expect(probe.state.accounts.map((each) => each.id)).toEqual(["personal"]);
+    expect(tokenWrites).toContain("forget:work");
+    expect(keychain.size).toBe(1);
+    // Signing in again meanwhile is a session of its own.
+    webSignIn = { kind: "signedIn", accessToken: "ogapp_work_again" };
+    await act(async () => {
+      await probe.state.addAccount(work.baseUrl);
+      await flush();
+    });
+    answerSignOut = async () => undefined;
+    signOutsAsked.length = 0;
+    await act(async () => {
+      for (const listener of networkListeners) listener(false);
+      await flush();
+    });
+    expect(signOutsAsked).toEqual([]);
+    await act(async () => {
+      for (const listener of networkListeners) listener(true);
+      await flush();
+    });
+    expect(signOutsAsked).toEqual([`${work.baseUrl} ogapp_work`]);
+    expect(keychain.size).toBe(0);
+    expect(probe.state.status).toBe("ready");
+    expect(probe.state.accounts).toHaveLength(2);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test.each(["start", "foreground"] as const)(
+  "a sign-out made offline is finished at the next %s",
+  async (moment) => {
+    keychain.clear();
+    const first = await mount({ accounts: [work], activeId: "work" }, { work: "ogapp_work" });
+    answerSignOut = offline;
+    await signOutOf(first.probe, "work");
+    if (moment === "foreground") {
+      signOutsAsked.length = 0;
+      answerSignOut = async () => undefined;
+      await act(async () => {
+        for (const listener of appStateListeners) listener("active");
+        await flush();
+      });
+    }
+    await first.view.unmount();
+    const next = moment === "start" ? await mount({ accounts: [], activeId: null }, {}) : undefined;
+    expect(signOutsAsked).toEqual([`${work.baseUrl} ogapp_work`]);
+    expect(keychain.size).toBe(0);
+    await next?.view.unmount();
+  },
+);
+
+test("signing in again while a sign-out waits for the server keeps the new sign-in", async () => {
+  keychain.clear();
+  const { probe, view } = await mount(
+    { accounts: [work], activeId: "work" },
+    { work: "ogapp_work" },
+  );
+  try {
+    let fail: () => void = () => undefined;
+    answerSignOut = () => new Promise((_, reject) => (fail = () => reject(new Error("offline"))));
+    let signingOut: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      signingOut = probe.state.signOut("work");
+      await flush();
+    });
+    expect(signOutsAsked).toEqual([`${work.baseUrl} ogapp_work`]);
+    webSignIn = { kind: "signedIn", accessToken: "ogapp_work_again" };
+    await act(async () => {
+      await probe.state.addAccount(work.baseUrl);
+      await flush();
+    });
+    answerSignOut = async () => undefined;
+    await act(async () => {
+      fail();
+      await signingOut;
+      await flush();
+    });
+    expect(clientKey(probe)).toBe("ogapp_work_again");
+    expect(probe.state.accounts.map((each) => each.id)).toEqual(["work"]);
+    expect(tokenWrites).not.toContain("forget:work");
+    // Only the earlier session was ended.
+    expect(new Set(signOutsAsked)).toEqual(new Set([`${work.baseUrl} ogapp_work`]));
+    expect(keychain.size).toBe(0);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a sign-out the server confirmed, or whose session it no longer knows, keeps nothing", async () => {
+  for (const answer of [async () => undefined, () => Promise.reject(new ApiError(401))]) {
+    keychain.clear();
+    const { probe, view } = await mount(
+      { accounts: [work], activeId: "work" },
+      { work: "ogapp_work" },
+    );
+    try {
+      answerSignOut = answer;
+      await signOutOf(probe, "work");
+      expect(probe.state.accounts).toEqual([]);
+      expect(keychain.size).toBe(0);
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+test("signing out offline works without secure storage", async () => {
+  keychain.clear();
+  const { probe, view } = await mount(
+    { accounts: [work], activeId: "work" },
+    { work: "ogapp_work" },
+  );
+  try {
+    answerSignOut = offline;
+    keychainFails = true;
+    await signOutOf(probe, "work");
+    expect(probe.state.accounts).toEqual([]);
+    expect(tokenWrites).toContain("forget:work");
+    expect(keychain.size).toBe(0);
   } finally {
     await view.unmount();
   }

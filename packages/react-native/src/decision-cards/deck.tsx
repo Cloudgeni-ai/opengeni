@@ -25,7 +25,9 @@ import {
   decisionCardWay,
   decisionCardYes,
   decisionCardsInChatDone,
+  finishDecisionCardDraft,
   toldWithDecisionCards,
+  useDecisionCardDraftEditing,
   type DecisionCardMove,
   type DecisionCardWay,
   type DecisionStackStore,
@@ -85,7 +87,12 @@ import {
   type CardMode,
   type SwipeSide,
 } from "./card";
-import { DecisionCardFooter, type DecisionCardPanel, type DecisionCardVoice } from "./footer";
+import {
+  DecisionCardFooter,
+  useAndroidBack,
+  type DecisionCardPanel,
+  type DecisionCardVoice,
+} from "./footer";
 import { AlsoLine, DecisionCardList } from "./list";
 import {
   LineSlot,
@@ -498,7 +505,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     () => waiting.flatMap(({ request }) => (request ? [request.sourceKey] : [])),
     [waiting],
   );
-  const emails = useUnsentToolReviews({ waiting: asking });
+  const emails = useUnsentToolReviews({ waiting: asking, cardsOf: subjectId });
   const email =
     roomy && !lost ? emails.find((each) => toldWithDecisionCards(stack, each.scope)) : undefined;
   const above = lost?.id ?? email?.id;
@@ -638,10 +645,11 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const under = waiting.length - 1;
   // What hasn't gone out matters more than how to swipe.
   const unsent = decisionCardsUnsentWords(stack, t);
+  const editing = useDecisionCardDraftEditing(current, subjectId);
   const hint =
     unsent ??
     // A card doesn't swipe while you write, speak or pick a date.
-    (current && !swiped && !isRequestCard(current) && panel === "none"
+    (current && !swiped && !isRequestCard(current) && panel === "none" && !editing
       ? decisionCardSwipeHint(
           current,
           decisionCardChoice(current, stack),
@@ -665,6 +673,9 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
   const titleShown = useAnimatedStyle(() => ({ opacity: titled.value }));
   const { chat } = props;
   const front = props.focused ?? true;
+  useAndroidBack(editing && front && panel === "none", () => {
+    if (current) finishDecisionCardDraft(current, subjectId);
+  });
   // The last card is gone from the screen too, and nobody looks at the others in the list.
   const over =
     chat !== undefined &&

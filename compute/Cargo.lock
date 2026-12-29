@@ -540,6 +540,7 @@ name = "compute-engine"
 version = "0.0.0"
 dependencies = [
  "crc32c",
+ "libc",
  "rustix",
  "serde_json",
  "tempfile",

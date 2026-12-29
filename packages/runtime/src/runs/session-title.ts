@@ -5,7 +5,11 @@ import { type ReasoningEffort, normalizeAutomaticSessionTitle } from "@opengeni/
 import { inferenceResidencyRequirement } from "../inference-residency";
 import { MultiProviderModelProvider } from "../model-provider";
 import type { ModelResponseUsage } from "../run-events";
-import { type SingleModelCallTarget, runSingleModelCall } from "../single-model-call";
+import {
+  SingleModelCallFailedAnswerError,
+  type SingleModelCallTarget,
+  runSingleModelCall,
+} from "../single-model-call";
 
 export type GeneratedSessionTitle = {
   title: string | null;
@@ -94,7 +98,14 @@ export async function generateSessionTitle(
     verbosity: "low",
     ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
+  }).catch((error: unknown) => {
+    // No title, but the usage the provider reported is still recorded.
+    if (error instanceof SingleModelCallFailedAnswerError) return error;
+    throw error;
   });
+  if (result instanceof SingleModelCallFailedAnswerError) {
+    return { title: null, usage: result.usage };
+  }
   return {
     title: normalizeGeneratedSessionTitle(result.text, result.finishReason === "length"),
     usage: result.usage,

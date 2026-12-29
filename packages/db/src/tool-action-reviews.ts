@@ -16,8 +16,10 @@ import {
   ToolReviewAgentRule,
   toolReviewAction,
   toolReviewDetails,
+  toolReviewArgumentTimes,
   toolReviewFields,
   type ToolReviewStatus,
+  type ToolReviewTime,
   decodeReviewArguments,
   toolReviewChanges,
   toolReviewChangedSinceRequested,
@@ -577,6 +579,42 @@ export async function getToolActionReview(
     () => decisionCardsOn(db, scope),
   );
   const reviewFields = toolReviewFields(args, viewerContext, request.toolName);
+  // The card's saved lines say only "Changed" for a short value; this
+  // viewer may see what it changes from and to.
+  const shownFields =
+    changes.length > 0
+      ? withChangeValues(
+          reviewFields,
+          changes,
+          // An event's card already has its own rows for guests who leave.
+          context?.event
+            ? []
+            : changes.filter(
+                (change) => change.after === null && !Object.hasOwn(Object(body), change.key),
+              ),
+        )
+      : reviewFields;
+  const unreadSamples = new Set(context?.unreadSamples);
+  const samples = context?.samples
+    // An API call's samples come from its own path; Gmail's from its arguments.
+    ?.filter(({ id }) => context.kind === "api" || (parsed && selectsMessage(parsed, id)))
+    .map((sample) => ({
+      ...sample,
+      ...(unreadSamples.has(sample.id)
+        ? { unread: parsed?.threadId === sample.id ? "conversation" : "message" }
+        : {}),
+    }));
+  const times = shownTimes(
+    [
+      ...(viewerContext?.times ?? []),
+      ...(context?.kind === "api" ? toolReviewArgumentTimes(parsed) : []),
+    ],
+    [
+      ...shownFields.fields.map((field) => field.preview),
+      ...(samples ?? []).map((sample) => sample.subtitle),
+      ...changes.flatMap((change) => [change.before, change.after]),
+    ],
+  );
   // Opengeni's own server ID is reserved; any other may be chosen by a person,
   // so there the address counts.
   const knownHarmless =
@@ -590,23 +628,25 @@ export async function getToolActionReview(
   // Read from the whole call: the inbox and a notification see only its rows.
   const approveOnCard =
     waiting &&
-    (appAction
-      ? !knownHarmless
-      : approvalNeedsCard({
-          toolName: request.toolName,
-          args: parsed,
-          shown: reviewFields.fields,
-          all:
-            reviewFields.moreFields > 0
-              ? toolReviewFields(args, viewerContext, request.toolName, Infinity).fields
-              : reviewFields.fields,
-          email: context?.email !== undefined,
-          event: context?.event !== undefined,
-          gmail: context?.kind === "gmail",
-          ...(readsAsConnection && before
-            ? { changes: computed, current: Object.keys(before.values) }
-            : {}),
-        }));
+    // Nobody approves an email they can't tell from a list.
+    (unreadSamples.size > 0 ||
+      (appAction
+        ? !knownHarmless
+        : approvalNeedsCard({
+            toolName: request.toolName,
+            args: parsed,
+            shown: reviewFields.fields,
+            all:
+              reviewFields.moreFields > 0
+                ? toolReviewFields(args, viewerContext, request.toolName, Infinity).fields
+                : reviewFields.fields,
+            email: context?.email !== undefined,
+            event: context?.event !== undefined,
+            gmail: context?.kind === "gmail",
+            ...(readsAsConnection && before
+              ? { changes: computed, current: Object.keys(before.values) }
+              : {}),
+          })));
   // Only a viewer who could approve is asked for the provider's access. Access
   // allowed since the action was saved is not asked for again while it waits.
   // It stays after the decision, and always without a viewer, so a surface
@@ -639,33 +679,9 @@ export async function getToolActionReview(
     ...toolReviewAction(request.toolName, args, context),
     toolName: request.toolName.slice(0, 256),
     ...(context?.accountLabel ? { accountLabel: context.accountLabel } : {}),
-    ...(context?.samples
-      ? {
-          samples: context.samples.filter((sample) => {
-            return (
-              parsed &&
-              (parsed.messageId === sample.id ||
-                parsed.threadId === sample.id ||
-                (Array.isArray(parsed.messageIds) && parsed.messageIds.includes(sample.id)))
-            );
-          }),
-        }
-      : {}),
-    ...reviewFields,
-    // The card's saved lines say only "Changed" for a short value; this
-    // viewer may see what it changes from and to.
-    ...(changes.length > 0
-      ? withChangeValues(
-          reviewFields,
-          changes,
-          // An event's card already has its own rows for guests who leave.
-          context?.event
-            ? []
-            : changes.filter(
-                (change) => change.after === null && !Object.hasOwn(Object(body), change.key),
-              ),
-        )
-      : {}),
+    ...(samples ? { samples } : {}),
+    ...shownFields,
+    ...(times.length > 0 ? { times } : {}),
     ...toolReviewReason(status, request.policySource, request.agentRule),
     createdAt: request.createdAt.toISOString(),
     updatedAt: (operation?.updatedAt ?? request.updatedAt).toISOString(),
@@ -721,6 +737,28 @@ async function accessAllowedSince(
     missingRequestedScopes(needed.scopes, connection.grantedScopes, connection.providerDomain)
       .length === 0
   );
+}
+
+/** Whether a Gmail call names this message or conversation. */
+function selectsMessage(args: Record<string, unknown>, id: string): boolean {
+  return (
+    args.messageId === id ||
+    args.threadId === id ||
+    (Array.isArray(args.messageIds) && args.messageIds.includes(id))
+  );
+}
+
+/** The moments this viewer's card names; one it leaves out isn't told on the side. */
+function shownTimes(
+  times: readonly ToolReviewTime[],
+  texts: readonly (string | null | undefined)[],
+): ToolReviewTime[] {
+  return times
+    .filter(({ text }, index) => {
+      const first = times.findIndex((time) => time.text === text) === index;
+      return first && texts.some((shown) => shown?.includes(text));
+    })
+    .slice(0, 16);
 }
 
 /** At most this many rows, as `toolReviewFields` returns. */

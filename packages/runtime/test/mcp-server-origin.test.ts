@@ -5,6 +5,7 @@ import {
   PrefixedMcpServer,
   configureRuntimeMetricsHooks,
   connectMcpServersInBatches,
+  isCustomerMcpAccessRefusal,
   isCustomerMcpServerFailure,
   mcpServerOriginLabel,
   prepareAgentTools,
@@ -156,6 +157,43 @@ describe("MCP server origin", () => {
     expect(lifecycle.map(({ policy, outcome, origin }) => ({ policy, outcome, origin }))).toEqual([
       { policy: "strict", outcome: "failed", origin: "customer" },
     ]);
+  });
+
+  test("only a customer's server answering 401 or 403 counts as refusing access", async () => {
+    const setupFailure = async (origin: "platform" | "customer", failure: Error) =>
+      await prefixed(
+        stubServer({
+          async listTools() {
+            throw failure;
+          },
+        }),
+        origin,
+      )
+        .listTools()
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+    const failure = (fields: object) => Object.assign(new Error("tools/list failed"), fields);
+    for (const fields of [{ code: 401 }, { code: 403 }, { status: 403 }])
+      expect(isCustomerMcpAccessRefusal(await setupFailure("customer", failure(fields)))).toBe(
+        true,
+      );
+    for (const fields of [
+      {},
+      { code: 404 },
+      { code: 502 },
+      { code: "ECONNREFUSED" },
+      { code: 401, cause: failure({ status: 502 }) },
+    ])
+      expect(isCustomerMcpAccessRefusal(await setupFailure("customer", failure(fields)))).toBe(
+        false,
+      );
+    // Ours, or a model provider's 401, is never blamed on a tool server.
+    expect(isCustomerMcpAccessRefusal(await setupFailure("platform", failure({ code: 401 })))).toBe(
+      false,
+    );
+    expect(isCustomerMcpAccessRefusal(failure({ status: 401 }))).toBe(false);
   });
 
   test("an untagged required server failing stays ours", async () => {

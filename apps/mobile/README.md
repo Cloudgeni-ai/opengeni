@@ -25,7 +25,9 @@ workspaces, settings and notifications.
   (`Authorization: Bearer ogapp_…`). No key is built into the app.
 - **Several accounts**, on one or more deployments, are kept in the platform
   keychain. Each keeps its own last workspace, drafts and session cache.
-  Sign-out revokes that account's credential on the server.
+  Sign-out revokes that account's credential on the server. When the server
+  can't be reached, the phone forgets the account anyway and keeps the
+  credential apart, in the keychain, only to revoke it once it can.
 - **Switching** to a signed-in account is immediate. Picking one that is
   signed out opens its sign-in over the account in use, so Cancel returns to
   it. When the account in use is signed out, the sign-in screen lists the
