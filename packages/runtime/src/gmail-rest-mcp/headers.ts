@@ -26,15 +26,21 @@ export function splitHeader(value: string | undefined): string[] {
 
 /**
  * Who a From header names. An encoded name is decoded only once its address
- * is told apart, so a name can't write one; a header without an address is
- * shown as it is.
+ * is told apart, so a name can't write one; several senders are all named,
+ * and a header without an address is shown as it is.
  */
-export function senderOf(value: string | undefined): { name: string; address: string } | null {
+export function senderOf(
+  value: string | undefined,
+): { name: string; address: string; others?: string[] } | null {
   if (!value?.trim()) return null;
-  const sender = addressParser(value, { flatten: true }).find((entry) => entry.address);
-  return sender?.address
-    ? { name: decodeWords(sender.name ?? ""), address: sender.address }
-    : { name: decodeWords(value), address: "" };
+  const senders = addressParser(value, { flatten: true }).filter((entry) => entry.address);
+  const [first, ...others] = new Set(senders.map((entry) => entry.address!));
+  if (!first) return { name: decodeWords(value), address: "" };
+  return {
+    name: decodeWords(senders[0]!.name ?? ""),
+    address: first,
+    ...(others.length > 0 ? { others } : {}),
+  };
 }
 
 export function normalizedMessageDate(value: string | undefined): string | null {

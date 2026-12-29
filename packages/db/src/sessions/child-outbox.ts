@@ -44,6 +44,7 @@ import {
 import {
   type ChildRequiresActionRoute,
   childRequiresActionRouteTx,
+  childTurnLimitTx,
   parentOutboxAuthorityTx,
   recordedChildNoticeTargetTx,
 } from "../child-outbox-authority";
@@ -790,6 +791,7 @@ async function enqueueChildLifecycleNoticeOutboxTx(
             : {}),
         }
       : {};
+  const limit = await childTurnLimitTx(tx, workspaceId, session, input.lineage?.turnId);
   // Freeze complete content at notice creation, never at parent claim time.
   // Oversized evidence is omitted, not truncated and then called consumed.
   // Bound index candidates before payload filters, and prefer the newest complete
@@ -836,6 +838,7 @@ async function enqueueChildLifecycleNoticeOutboxTx(
               ...(input.duplicateOfIdleEpisode
                 ? { duplicateOfIdleEpisode: input.duplicateOfIdleEpisode }
                 : {}),
+              ...limit,
             },
             ...(input.duplicateOfIdleEpisode || input.toldWithGroup
               ? { status: "delivered", deliveredAt: new Date() }

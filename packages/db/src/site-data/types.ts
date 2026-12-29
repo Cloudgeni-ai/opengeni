@@ -62,6 +62,8 @@ export type SiteDataCaller = SiteDataScope & {
   /** The automation and run that caused this write, recorded on App change events. */
   automationId?: string | null;
   automationRunId?: string | null;
+  /** A credential limited to selected workspaces made or caused this write; App change events carry it. */
+  limitedCredential?: boolean;
 };
 
 /** What kind of change a Site Data transaction made. */

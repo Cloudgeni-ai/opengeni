@@ -50,6 +50,7 @@ import {
 import { CODEX_APPS_MCP_URL } from "@opengeni/codex";
 import {
   DEFAULT_OPENROUTER_MODEL_ID,
+  OPENGENI_OPENROUTER_MODELS,
   configuredAllowedModels,
   type Settings,
 } from "@opengeni/config";
@@ -2815,7 +2816,10 @@ describe("GET /v1/config/client", () => {
   });
 
   test("projects managed OpenRouter as a secret-free external rail with explicit cost", async () => {
-    const settings = testSettings({ openrouterApiKey: "openrouter-client-config-secret" });
+    const settings = testSettings({
+      openrouterApiKey: "openrouter-client-config-secret",
+      resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
+    });
     const config = await fetchClientConfig(settings);
     expect(config.models.find((model) => model.id === DEFAULT_OPENROUTER_MODEL_ID)).toMatchObject({
       id: DEFAULT_OPENROUTER_MODEL_ID,

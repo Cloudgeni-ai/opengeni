@@ -225,6 +225,7 @@ export async function createAppWebhook(
       secretHash: secret.secretHash,
       secretEncrypted: secret.secretEncrypted,
       createdBySubjectId: creatorOf(access),
+      limitedCredential: access.caller.limitedCredential === true,
     },
   );
   if (row === "limit")
@@ -272,6 +273,10 @@ export async function updateAppWebhook(
   if (next.collection !== current.collection)
     await requireSharedCollection(access, next.collection);
   const secret = request.rotateSecret === true ? newSecret(deps) : null;
+  // Pausing changes nothing it writes, so it adds no limit.
+  const pauseOnly =
+    request.status === "paused" &&
+    Object.entries(request).every(([key, value]) => key === "status" || value === undefined);
   const row = await writeAppWebhook(
     deps.db,
     { accountId: grant.accountId, workspaceId: grant.workspaceId },
@@ -279,6 +284,7 @@ export async function updateAppWebhook(
     {
       ...next,
       createdBySubjectId: creator,
+      limitedCredential: !pauseOnly && access.caller.limitedCredential === true,
       ...(secret ? { secretHash: secret.secretHash, secretEncrypted: secret.secretEncrypted } : {}),
     },
   );
@@ -489,6 +495,7 @@ async function deliveryAccess(deps: SiteDataDeps, row: AppWebhookRow): Promise<S
     actor: principal,
     framed: false,
     chainDepth: APP_WEBHOOK_CHAIN_DEPTH,
+    ...(row.limitedCredential ? { limitedCredential: true } : {}),
   };
   const limits = siteDataLimits(deps.settings);
   return asAppAutomation({

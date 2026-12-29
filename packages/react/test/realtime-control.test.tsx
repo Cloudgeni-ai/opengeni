@@ -1479,7 +1479,9 @@ describe("ordinary session Codex realtime control", () => {
     await wait(1_700);
     expect(text()).toBe("Reconnecting…");
     // What the stylesheet needs to make room for it in a narrow composer.
-    expect(container.querySelector("[data-reconnecting] .og-realtime-mutes")).not.toBeNull();
+    expect(
+      container.querySelector('[data-live-notice="reconnecting"] .og-realtime-mutes'),
+    ).not.toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Reconnecting…");
     await render({ ...live, status: "active" });
     expect(text()).toBeUndefined();
@@ -2798,6 +2800,42 @@ describe("ordinary session Codex realtime control", () => {
     });
     expect(container.textContent).toContain("You've reached the usage limit for voice calls.");
     expect(container.textContent).not.toContain("Server says");
+  });
+
+  test("a refusal with a code nobody knows reads in the host's general words", async () => {
+    const render = async (messages?: Record<string, string>) =>
+      await act(async () => {
+        root.render(
+          <OpenGeniMessagesProvider messages={messages}>
+            <RealtimeVoiceControl
+              snapshot={{
+                ...idle,
+                status: "error",
+                error: "Server says something new.",
+                refusal: { code: "new_code", message: "Server says something new." },
+                failureCode: null,
+              }}
+              canStart={true}
+              modelAvailable={true}
+              audioRef={createRef<HTMLAudioElement>()}
+              onStart={async () => undefined}
+              onStop={async () => undefined}
+              onRetry={async () => undefined}
+              onRetryAudibleOutput={async () => undefined}
+              onSetInputMuted={() => undefined}
+              onSetOutputMuted={() => undefined}
+            />
+          </OpenGeniMessagesProvider>,
+        );
+      });
+    const reason = () => container.querySelector('[data-testid="realtime-failure-reason"]');
+    await render();
+    expect(reason()?.textContent).toBe("Server says something new.");
+    // The row grows with the words, however long they are.
+    expect(reason()?.innerHTML).not.toMatch(/line-clamp|truncate/);
+    await render({ "realtime.startFailure.generic": "Samtalen kunne ikke starte." });
+    expect(reason()?.textContent).toBe("Samtalen kunne ikke starte.");
+    expect(container.innerHTML).not.toContain("Server says");
   });
 
   test("starting dictation in the same composer retires a stale start failure", async () => {

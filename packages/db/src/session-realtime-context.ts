@@ -279,6 +279,8 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
      * when that request has none, which nothing earlier replaces.
      */
     appActionGrant?: TurnAppActionGrant | null | undefined;
+    /** That request came from a credential limited to selected workspaces. */
+    limitedCredential?: boolean | undefined;
     /**
      * Without a request (the call ran out), use what the owner's last accepted
      * delegation in this same call was accepted with.
@@ -413,6 +415,7 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
           subjectId: input.ownerSubjectId,
         })
       : (input.appActionGrant ?? null);
+  const limitedCredential = mode.limitedCredential === true || input.limitedCredential === true;
   const admitted = await submitHumanPromptInTransaction(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -422,6 +425,7 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     actor: {
       type: "human",
       subjectId: input.ownerSubjectId,
+      ...(limitedCredential ? { limitedCredential: true as const } : {}),
     },
     operationKey: deterministicUuid(`opengeni:session-realtime-tail-flush:${mode.id}`),
     // Hanging up only ends the call. The rest of what was said steers work

@@ -489,8 +489,15 @@ export { isCodexBilledModel } from "@opengeni/codex";
 export {
   frozenInitiatorForCommandActor,
   sameTurnSender,
+  scheduledRunHasLimitedCredential,
+  sentWithLimitedCredentialContext,
+  turnHasLimitedCredential,
   type FrozenTurnInitiator,
 } from "./turn-initiator";
+export {
+  markScheduledTaskLimited,
+  readScheduledTaskLimited,
+} from "./scheduled-tasks/limited-credential";
 export {
   isStoredVerbatimAsLosslessJsonString,
   LOSSLESS_TEXT_PREFIX,
@@ -951,6 +958,7 @@ export * from "./session-final-reply";
 export * from "./session-turn-final-answer";
 export * from "./knowledge-entries";
 export * from "./knowledge-indexing";
+export * from "./knowledge-search-windows";
 export * from "./knowledge-document-preparation";
 export { apiIntegrationToolEffect } from "./api-integration-approvals";
 export {

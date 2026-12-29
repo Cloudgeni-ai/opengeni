@@ -1165,7 +1165,7 @@ in `packages/config/src/models/organization-providers.ts`,
 | ---------------------------- | --------------------------------------------- | ---------------- | ----------------------------------------------------------------- |
 | Opengeni-managed AI Gateway  | `OPENGENI_VERCEL_AI_GATEWAY_API_KEY`          | Responses        | Curated DeepSeek / Kimi, Opengeni credits                         |
 | Workspace AI Gateway         | member connects a Gateway key in Settings     | Responses        | Same curated models plus optional workspace slugs, workspace-paid |
-| Deployment OpenRouter        | `OPENGENI_OPENROUTER_API_KEY`                 | Chat Completions | Curated `openrouter/…` (v1 ships one `:free` starter)             |
+| Deployment OpenRouter        | `OPENGENI_OPENROUTER_API_KEY`                 | Chat Completions | `openrouter/…` models the operator lists (none by default)         |
 | Workspace OpenRouter         | member connects an OpenRouter key in Settings | Chat Completions | `workspace-openrouter/…`, workspace-paid                          |
 | Deployment Opper             | `OPENGENI_OPPER_API_KEY`                      | Chat Completions | Curated EU `opper/…` routes (Claude Opus 5.5 EU), Opengeni credits |
 | Workspace Opper              | member connects an Opper key in Settings      | Chat Completions | `workspace-opper/…` (curated + custom ids), workspace-paid        |
@@ -1299,9 +1299,9 @@ managed-provider slice of a catalog document:
   per-response cost; the reviewed code price table, then
   `OPENGENI_MODEL_PRICING_JSON`, supply the fallback and the boot validation
   that every credits-billed product has a price.
-- Cost policy still applies. The default `OPENGENI_MODEL_COST_POLICY_JSON` names
-  the OpenRouter starter, so a replaced `openrouterModels` list must also set its
-  own policy (OpenRouter `:free` routes are normally `"free"`).
+- Cost policy still applies. Set `OPENGENI_MODEL_COST_POLICY_JSON` for each
+  model in `openrouterModels` (OpenRouter `:free` routes are normally
+  `"free"`); a model without an entry costs credits.
 - `database` mode ignores this variable (boot logs a warning) so it can never
   bypass the singleton document. Move the same arrays into the document when
   switching sources.
@@ -2072,37 +2072,79 @@ provider counts exactly, and every earlier message and tool prefix was unchanged
 Sources: [OpenRouter prompt caching](https://openrouter.ai/docs/guides/best-practices/prompt-caching)
 and [usage accounting](https://openrouter.ai/docs/cookbook/administration/usage-accounting).
 
-The reviewed code catalog currently ships one v1 starter:
+The deployment's OpenRouter key offers no models by default. Until December
+2026 it offered one free model, `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`
+(Nemotron 3 Ultra), which Opengeni no longer includes and did not replace.
 
-```text
-openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+- **A deployment with only `OPENGENI_OPENROUTER_API_KEY`** still starts, and the
+  API and workers log that the key offers no models. Add a provider, for example
+  `OPENGENI_OPENAI_API_KEY`, or list your own OpenRouter models (example below).
+- **A chat or scheduled task that names the removed model** is refused and asks
+  for another model. It is never switched silently, and the id is never sent to
+  OpenAI or Azure.
+- **`OPENGENI_OPENAI_MODEL` set to the removed model** logs a warning at start.
+  Set it to a model you offer.
+- **A scheduled task that names no model** skips its runs while no provider is
+  ready, for example without any key or while the only subscription needs a new
+  sign-in. It stays active, its owner is told, and runs start again once a
+  provider is ready.
+- **Older cost policies, notes, credit promotions and
+  `OPENGENI_CREDITS_DEFAULT_MODEL`** that name the model still load.
+- **A workspace's own OpenRouter connection** is unchanged.
+
+To offer OpenRouter models with the deployment's key, list them as
+`openrouterModels` in `OPENGENI_MANAGED_MODELS_JSON` (`code` mode) or in the
+deployment catalog (`database` mode). Production never mirrors `GET /models`,
+and the v1 schema accepts `:free` slugs only. Without a cost policy entry a
+listed model costs credits, so a free one needs both settings:
+
+```bash
+OPENGENI_MANAGED_MODELS_JSON='{
+  "openrouterModels": [
+    {
+      "upstreamModelId": "vendor/model:free",
+      "label": "My model",
+      "shortLabel": "My model",
+      "aliases": [],
+      "capabilities": {
+        "reasoning": { "upstream": "unknown", "runnable": false, "efforts": [], "defaultEffort": null, "required": false },
+        "functionCalling": { "upstream": "supported", "runnable": true },
+        "structuredOutput": { "upstream": "unknown", "runnable": false },
+        "hostedTools": {
+          "webSearch": { "upstream": "unknown", "runnable": false },
+          "xSearch": { "upstream": "unknown", "runnable": false },
+          "codeExecution": { "upstream": "unknown", "runnable": false },
+          "imageGeneration": { "upstream": "unknown", "runnable": false }
+        },
+        "inputModalities": ["text"],
+        "inputFileMediaTypes": [],
+        "outputModalities": ["text"],
+        "transports": {
+          "sse": { "upstream": "supported", "runnable": true },
+          "responsesWebSocket": { "upstream": "unknown", "runnable": false },
+          "realtimeAudio": { "upstream": "unsupported", "runnable": false }
+        },
+        "latencyModes": [{ "id": "standard", "upstream": "unknown", "runnable": true }]
+      },
+      "contextWindowTokens": 131072,
+      "effectiveContextWindowTokens": 117964,
+      "autoCompactTokenLimit": 100000
+    }
+  ]
+}'
+OPENGENI_MODEL_COST_POLICY_JSON='{"openrouter/vendor/model:free":"free"}'
+OPENGENI_OPENAI_MODEL=openrouter/vendor/model:free
 ```
 
-On August 27, 2026, OpenRouter advertised that slug with a 262,144-token context
-window, a 235,929-token completion ceiling, text input/output, function tools,
-tool choice, structured outputs, and reasoning controls. A live forced-function
-probe completed with `finish_reason=tool_calls`. Opengeni therefore marks
-function calling and structured output runnable. On September 8, 2026, OpenRouter
-`GET /api/v1/models` explicitly advertised reasoning efforts `low` and `medium`,
-with `medium` as default. Both are runnable; the Chat Completions adapter sends
-the selected value as `reasoning_effort`. Higher levels are not exposed.
+Replace `vendor/model:free`, the labels and the token limits with those of a
+model on OpenRouter, and mark a capability `runnable` only if that model
+supports it.
 
-On December 8, 2026, OpenRouter retired the free Nemotron 3 Super 120B
-(`nvidia/nemotron-3-super-120b-a12b:free` answers 404, pointing to the paid
-slug). The starter moved to its free successor,
-`nvidia/nemotron-3-ultra-550b-a55b:free`: live probes completed a forced
-function call, a strict JSON-schema response and `low` and `medium` reasoning.
-The old id stays an alias, so chats and settings that name it keep working.
-The context figures above are kept as the starter's limits.
-
-OpenRouter membership is curated and production never mirrors `GET /models`.
-The v1 database schema accepts reviewed `:free` slugs only; a key does not make
-every upstream model visible, and workspace policy may hide the starter. The
-provider settles through the deployment's OpenRouter account and appears in the
-Opengeni picker group, while `OPENGENI_MODEL_COST_POLICY_JSON` independently
-decides whether the workspace sees `free` or `credits`. The shipped default is
-`free`. If an operator changes it to `credits`, managed billing also requires a
-separate `OPENGENI_MODEL_PRICING_JSON` entry.
+The provider settles through the deployment's OpenRouter account and appears in
+the Opengeni picker group, while `OPENGENI_MODEL_COST_POLICY_JSON`
+independently decides whether the workspace sees `free` or `credits`. With
+`credits`, managed billing also requires a separate
+`OPENGENI_MODEL_PRICING_JSON` entry.
 
 The generic dispatch path can carry future reviewed deployment OpenRouter chat
 models, but paid deployment-managed OpenRouter membership is intentionally not
@@ -2350,7 +2392,7 @@ decision as the human picker. Its result is one text string in catalog order:
 
 ```text
 Current: gpt-6.3-astra
-- openrouter/nvidia/nemotron-3-ultra-550b-a55b:free | Nemotron 3 Ultra | free | Good for bounded tool-driven work.
+- gpt-6-luna | GPT-6 Luna | free | Good for bounded tool-driven work.
 - gpt-6-sol | GPT-6 Sol | credits
 ```
 
@@ -2959,7 +3001,7 @@ current funding, independently of provider availability.
 
 ## Default model for new work
 
-The deployment default (for example the free OpenRouter model) stays in the
+The deployment default (for example `gpt-6-sol`) stays in the
 catalog, but it is only the last resort for new work that names no model. The
 server resolves the default in `packages/core/src/default-session-model.ts`,
 first match wins:
@@ -3381,11 +3423,12 @@ Production and staging use `OPENGENI_CREDIT_MARGIN_BPS_OVERRIDE=0` as verified
 November 3, 2026. Historical tables and debit examples above retain their
 then-configured margins; they are not a promise of a current 5% charge.
 
-GPT-5.6 Sol uses OpenAI's current promotional list price ($4 input, $0.40
-cached input, $5 cache write, and $20 output per million tokens), guaranteed
-through at least 2026-11-21. Its >272K-input tier applies OpenAI's 2x input and
-1.5x output multipliers to the whole request. Re-run the price audit and review
-the official rate before that date.
+GPT-5.6 Sol uses OpenAI's list price, reviewed December 28, 2026: $5 input,
+$0.50 cached input, $6.25 cache write and $30 output per million tokens. Its
+>272K-input tier applies OpenAI's 2x input and 1.5x output multipliers to the
+whole request. OpenAI's earlier promotional price ($4, $0.40, $5 and $20) has
+ended, but Azure still lists it, so GPT-5.6 Sol on Azure keeps that rate.
+To charge a different rate, set `OPENGENI_MODEL_PRICING_JSON`.
 
 `OPENGENI_MODEL_PRICING_JSON` accepts either a flat price or a complete
 `{ default, inputTokenTiers }` schedule. Use the complete schedule when an Azure

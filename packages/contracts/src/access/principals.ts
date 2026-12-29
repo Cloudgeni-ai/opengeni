@@ -49,11 +49,19 @@ export const TurnInitiatorContext = /* @__PURE__ */ defineSchema(() =>
 
 export type TurnInitiatorContext = z.infer<typeof TurnInitiatorContext>;
 
+/**
+ * Set (to `true`) on the initiator context of work a person sent with a
+ * credential limited to selected workspaces, and carried by everything that
+ * work starts. It only restricts: such work never uses a chat's full access.
+ */
+export const LIMITED_CREDENTIAL_CONTEXT_KEY = "opengeniLimitedCredential";
+
 /** Initiator context keys only Opengeni writes; they carry provenance and authority. */
 export const reservedServiceTurnInitiatorContextKeys: ReadonlySet<string> = new Set([
   "backfill",
   "credentialRestriction",
   "label",
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
   "provenanceError",
   "opengeniSiteAuthConnectionId",
   "opengeniSiteAuthMaintenanceOperationId",

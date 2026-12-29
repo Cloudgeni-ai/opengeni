@@ -8,6 +8,7 @@ import {
   type ToolRef,
 } from "@opengeni/contracts";
 import {
+  OpenGeniSlackBotUnavailableError,
   agentRunAdmissionDenial,
   fundedBillingOrigin,
   openGeniSlackBotMetadata,
@@ -207,13 +208,26 @@ export async function admitOccurrenceAuthority({
   // but connection status and tenant/role binding are mutable. Revalidate
   // before any session/model cost and never fall back to a personal Slack
   // OAuth grant when the selected bot has been revoked or changed.
-  const slackBotConnection = task.agentConfig.slackBotConnectionId
-    ? await requireOpenGeniSlackBotConnection(
+  let slackBotConnection: Awaited<ReturnType<typeof requireOpenGeniSlackBotConnection>> | null =
+    null;
+  if (task.agentConfig.slackBotConnectionId) {
+    try {
+      slackBotConnection = await requireOpenGeniSlackBotConnection(
         db,
         task.workspaceId,
         task.agentConfig.slackBotConnectionId,
-      )
-    : null;
+      );
+    } catch (error) {
+      if (!(error instanceof OpenGeniSlackBotUnavailableError)) throw error;
+      return {
+        exit: await refuseAdmission(
+          "scheduled_slack_authority_unavailable",
+          false,
+          "scheduled Slack bot is not connected",
+        ),
+      };
+    }
+  }
   const slackBotMetadata = slackBotConnection
     ? openGeniSlackBotMetadata(slackBotConnection.metadata)
     : null;

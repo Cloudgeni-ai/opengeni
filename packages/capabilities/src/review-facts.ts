@@ -79,7 +79,15 @@ const UNREAD_SAMPLE_NOTE = "Its ID is in Details.";
 export type ReviewEmailSample = {
   id: string;
   subject: unknown;
-  from?: { name?: unknown; address?: unknown } | null | undefined;
+  from?:
+    | {
+        name?: unknown;
+        address?: unknown;
+        /** The other addresses, when the email names several senders. */
+        others?: readonly unknown[] | undefined;
+      }
+    | null
+    | undefined;
   /** When it arrived, in milliseconds since 1970. */
   at?: number | undefined;
 };
@@ -123,13 +131,20 @@ export const reviewSubject = (subject: unknown): string =>
   reviewLine(subject, 200) || "(No subject)";
 
 const SENDER_LIMIT = 200;
-/** `Name <address>` with the whole address, or both its ends when it is absurdly long. */
+
+/** A whole address, or both its ends when it is absurdly long. */
+function senderAddress(value: unknown): string {
+  const address = reviewLine(value, 2_000);
+  return address.length <= 120
+    ? address
+    : `${address.slice(0, 40)}…${address.slice(-79)}`.replace(/\p{Surrogate}/gu, "");
+}
+
+/** `Name <address>`; several senders by their addresses alone, so that none hides another. */
 export function reviewSender(from: ReviewEmailSample["from"]): string {
-  const address = reviewLine(from?.address, 2_000);
-  const shown =
-    address.length <= 120
-      ? address
-      : `${address.slice(0, 40)}…${address.slice(-79)}`.replace(/\p{Surrogate}/gu, "");
+  const shown = senderAddress(from?.address);
+  const others = (from?.others ?? []).map(senderAddress).filter(Boolean);
+  if (others.length > 0) return boundedReviewList([shown, ...others], SENDER_LIMIT);
   const named = reviewAddress(reviewLine(from?.name, 60), shown);
   return named.length <= SENDER_LIMIT ? named : shown;
 }

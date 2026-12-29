@@ -2228,4 +2228,7 @@ STEPS="engine save_wake" STORE=gs://bucket/gate bash ci/gate.sh
 
 It ends with `GATE_PASSED` or `GATE_FAILED` and the failed steps. KVM
 steps set `COMPUTE_TEST_REQUIRE`, so a test that would skip for want of
-the lab, the store or the guest fails instead.
+the lab, the store or the guest fails instead. The steps from `engine` on
+build the agent and the control service as they are released, static with
+musl, so a call that musl lacks or answers differently fails here and not
+in the release.

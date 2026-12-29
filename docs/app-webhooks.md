@@ -86,6 +86,12 @@ app); otherwise it is refused with 403 and the reason is kept on the
 webhook's last delivery, so managers see it. A person (or their agent) must
 save a webhook; a manager who saves or rotates it takes it over.
 
+A webhook made or changed with a credential limited to selected workspaces (a
+personal key or a connected agent) keeps that limit: automations started by
+what it writes don't use a chat's full access. A later change without such a
+credential doesn't lift it; make a new webhook instead. Only pausing it doesn't
+count.
+
 A record a webhook writes is the webhook's from then on: a data sync with
 `removeMissing` never removes it, even when the sync wrote the same key
 before ([app-sync.md](app-sync.md#removing-records-the-tool-no-longer-returns)).

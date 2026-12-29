@@ -50,6 +50,11 @@ import {
   goalReportRequirements,
 } from "../session-goal-reports";
 import { readSubscriptionCoreWaiterInTransaction } from "../subscriptions/capacity-waits";
+import {
+  goalMetadataForCaller,
+  scheduledRunHasLimitedCredential,
+  turnHasLimitedCredential,
+} from "../turn-initiator";
 import { enqueueChildProgressOutboxTx, lockChildLifecycleOutboxWriteRowsTx } from "./child-outbox";
 import { mapEvent } from "./event-rows";
 import {
@@ -77,6 +82,8 @@ export type CreateSessionGoalInput = {
   sourceProposalId?: string;
   rollbackOfRevisionId?: string;
   createdBy: SessionGoalCreatedBy;
+  /** Whether the caller's credential is limited to selected workspaces; undefined keeps the goal's. */
+  limitedCredential?: boolean | undefined;
 };
 
 export async function createSessionGoal(
@@ -97,7 +104,10 @@ export async function createSessionGoal(
           text: input.text,
           successCriteria: input.successCriteria ?? null,
           rootConstraints,
-          metadata: appendGoalReportRequirements({}, input.reportRequirements),
+          metadata: goalMetadataForCaller(
+            appendGoalReportRequirements({}, input.reportRequirements),
+            input.limitedCredential,
+          ),
           maxAutoContinuations: input.maxAutoContinuations ?? null,
           mutationPolicy: input.mutationPolicy ?? "preserve_intent",
           createdBy: input.createdBy,
@@ -568,7 +578,10 @@ export async function upsertSessionGoal(
             text: input.text,
             successCriteria: input.successCriteria ?? null,
             rootConstraints: suppliedRootConstraints ?? [],
-            metadata: appendGoalReportRequirements({}, input.reportRequirements),
+            metadata: goalMetadataForCaller(
+              appendGoalReportRequirements({}, input.reportRequirements),
+              input.limitedCredential,
+            ),
             maxAutoContinuations: input.maxAutoContinuations ?? null,
             mutationPolicy: input.mutationPolicy ?? "preserve_intent",
             createdBy: input.createdBy,
@@ -710,15 +723,18 @@ export async function upsertSessionGoal(
           text: input.text,
           successCriteria: input.successCriteria ?? null,
           rootConstraints,
-          metadata: appendGoalReportRequirements(
-            existing.status === "completed"
-              ? {
-                  ...withoutAgentTasksMark(existing.metadata),
-                  [GOAL_REPORT_REQUIREMENTS_KEY]: [],
-                  reportDeliveriesV1: [],
-                }
-              : withoutAgentTasksMark(existing.metadata),
-            input.reportRequirements,
+          metadata: goalMetadataForCaller(
+            appendGoalReportRequirements(
+              existing.status === "completed"
+                ? {
+                    ...withoutAgentTasksMark(existing.metadata),
+                    [GOAL_REPORT_REQUIREMENTS_KEY]: [],
+                    reportDeliveriesV1: [],
+                  }
+                : withoutAgentTasksMark(existing.metadata),
+              input.reportRequirements,
+            ),
+            input.limitedCredential,
           ),
           maxAutoContinuations: input.maxAutoContinuations ?? null,
           mutationPolicy: input.mutationPolicy ?? existing.mutationPolicy,
@@ -852,6 +868,7 @@ export async function upsertScheduledSessionGoalForRun(
             ? { reportRequirements: acceptedGoal.reportRequirements }
             : {}),
           createdBy: "scheduled_task",
+          limitedCredential: scheduledRunHasLimitedCredential(accepted),
         });
         const now = new Date();
         const [event] = await tx
@@ -977,7 +994,18 @@ export async function upsertSessionGoalWithEvent(
             );
           }
         }
-        const result = await upsertSessionGoal(tx, input);
+        const result = await upsertSessionGoal(tx, {
+          ...input,
+          ...(input.commandActor
+            ? {
+                limitedCredential: await turnHasLimitedCredential(
+                  tx,
+                  input.workspaceId,
+                  input.commandActor.turnId,
+                ),
+              }
+            : {}),
+        });
         const now = new Date();
         const [event] = await tx
           .insert(schema.sessionEvents)
@@ -1376,6 +1404,9 @@ export async function updateSessionGoalWithEvent(
           sql`select set_config('opengeni.goal_change_attempt_id', ${input.command.actor.attemptId}, true)`,
         );
       }
+      const limitedCaller =
+        input.command !== undefined &&
+        (await turnHasLimitedCredential(tx, workspaceId, input.command.actor.turnId));
       const [updated] = await tx
         .update(schema.sessionGoals)
         .set({
@@ -1384,7 +1415,10 @@ export async function updateSessionGoalWithEvent(
             ? { successCriteria: input.successCriteria }
             : {}),
           ...(input.mutationPolicy !== undefined ? { mutationPolicy: input.mutationPolicy } : {}),
-          metadata: withoutAgentTasksMark(existing.metadata),
+          metadata: goalMetadataForCaller(
+            withoutAgentTasksMark(existing.metadata),
+            limitedCaller || undefined,
+          ),
           version: existing.version + 1,
           objectiveRevision: existing.objectiveRevision + 1,
           ...SESSION_GOAL_SUPPRESSION_CLEARED,

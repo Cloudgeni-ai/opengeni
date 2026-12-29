@@ -8,7 +8,7 @@ import { automationRunErrorText } from "@opengeni/react/automations";
  */
 export function scheduledRunErrorText(
   error: string,
-  options: { chatDeleted?: boolean | undefined } = {},
+  options: { chatDeleted?: boolean | undefined; retryable?: boolean | undefined } = {},
 ): string {
   return automationRunErrorText(t, error, options);
 }

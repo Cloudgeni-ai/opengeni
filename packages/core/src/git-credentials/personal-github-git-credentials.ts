@@ -2,6 +2,7 @@ import type { Settings } from "@opengeni/config";
 import {
   type ConnectionCredentialsPort,
   type GitCredentialRepositoryRef,
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
   type McpPersonalConnectionDelegation,
 } from "@opengeni/contracts";
 import type { ConnectionUseDenialReason } from "@opengeni/contracts/connection-authority";
@@ -112,7 +113,10 @@ export function buildPersonalGitHubGitCredentials(
       turn.id !== request.turnId ||
       turn.executionGeneration !== request.executionGeneration ||
       !isDeepStrictEqual(turn.initiator, request.initiator) ||
-      !isDeepStrictEqual(turn.initiatorContext, request.initiatorContext) ||
+      !isDeepStrictEqual(
+        contextWithoutLimit(turn.initiatorContext),
+        contextWithoutLimit(request.initiatorContext),
+      ) ||
       session.rootSessionId !== request.rootSessionId
     ) {
       throw new Error("personal GitHub Git credential authority is no longer current");
@@ -341,6 +345,17 @@ export function personalGitBrokerOrigin(settings: Settings): string | null {
   }
   url.pathname = "/";
   return url.origin;
+}
+
+/**
+ * A limited credential answering a running turn adds its limit to the turn's
+ * context. Which accounts the turn may use doesn't change with it.
+ */
+function contextWithoutLimit(
+  context: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  const { [LIMITED_CREDENTIAL_CONTEXT_KEY]: _limited, ...own } = context ?? {};
+  return own;
 }
 
 function exactPersonalGitHubDelegation(

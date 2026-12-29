@@ -100,6 +100,8 @@ export type SessionWorkflowClient = {
     initiator: TurnInitiator;
     /** Server-frozen caller ceiling for this run, independent of task ownership. */
     credentialRestriction?: "developer_setup";
+    /** Set when the caller's credential is limited to selected workspaces; restricts this run only. */
+    limitedCredential?: true;
     triggerType?: Extract<
       ScheduledTaskTriggerType,
       "manual" | "initial" | "provider_event" | "retry" | "repair"

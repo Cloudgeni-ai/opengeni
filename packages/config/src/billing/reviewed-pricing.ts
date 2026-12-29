@@ -165,13 +165,15 @@ export const defaultModelPricing: Record<string, ModelPricingScheduleV1> = {
       },
     ],
   },
+  // OpenAI Standard with 30-minute cache writes, reviewed 2026-12-28 against
+  // https://developers.openai.com/api/docs/pricing after the promotional rate
+  // ended. Azure keeps its own rate: see azureGlobalStandardPricing.
   "gpt-5.6-sol": {
     default: {
-      // Promotional OpenAI pricing, guaranteed through at least 2026-11-21.
-      inputMicrosPerMillionTokens: 4_000_000,
-      cachedInputMicrosPerMillionTokens: 400_000,
-      cacheWriteMicrosPerMillionTokens: 5_000_000,
-      outputMicrosPerMillionTokens: 20_000_000,
+      inputMicrosPerMillionTokens: 5_000_000,
+      cachedInputMicrosPerMillionTokens: 500_000,
+      cacheWriteMicrosPerMillionTokens: 6_250_000,
+      outputMicrosPerMillionTokens: 30_000_000,
       marginBps: 500,
     },
     inputTokenTiers: [
@@ -179,10 +181,10 @@ export const defaultModelPricing: Record<string, ModelPricingScheduleV1> = {
         // OpenAI: prompts with >272K input tokens use the long-context rate.
         minimumInputTokens: 272_001,
         pricing: {
-          inputMicrosPerMillionTokens: 8_000_000,
-          cachedInputMicrosPerMillionTokens: 800_000,
-          cacheWriteMicrosPerMillionTokens: 10_000_000,
-          outputMicrosPerMillionTokens: 30_000_000,
+          inputMicrosPerMillionTokens: 10_000_000,
+          cachedInputMicrosPerMillionTokens: 1_000_000,
+          cacheWriteMicrosPerMillionTokens: 12_500_000,
+          outputMicrosPerMillionTokens: 45_000_000,
           marginBps: 500,
         },
       },

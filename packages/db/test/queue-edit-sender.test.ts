@@ -7,6 +7,7 @@ import {
   editQueuedTurnInTransaction,
   getSessionTurn,
   sameTurnSender,
+  sentWithLimitedCredentialContext,
   saveComposerDraftInTransaction,
   submitHumanPromptInTransaction,
   withWorkspaceSubjectSessionActivityRls,
@@ -97,13 +98,18 @@ async function workspaceWithTwoPeople() {
     text: string,
     personalConnectionDelegations: ReturnType<typeof delegation>[],
     expectedDraftRevision?: number,
+    limitedCredential?: true,
   ) =>
     withWorkspaceSubjectSessionActivityRls(client.db, scope.workspaceId, subject, (tx) =>
       submitHumanPromptInTransaction(tx, {
         ...scope,
         sessionId: session.id,
         subjectId: subject,
-        actor: { type: "human", subjectId: subject },
+        actor: {
+          type: "human",
+          subjectId: subject,
+          ...(limitedCredential ? { limitedCredential } : {}),
+        },
         operationKey: crypto.randomUUID(),
         delivery: "send",
         text,
@@ -132,13 +138,8 @@ async function workspaceWithTwoPeople() {
   return { sql, scope, alice, bob, delegation, session, send, claim };
 }
 
-test("someone else's queue edit runs as the editor, never with the sender's own accounts", async () => {
-  if (!shared) return;
-  const { sql, scope, alice, bob, delegation, session, send, claim } =
-    await workspaceWithTwoPeople();
-  await send(alice, "first", []);
-  await claim();
-  const edit = async (editor: string, turnId: string, text: string) => {
+function editing({ scope, session }: Awaited<ReturnType<typeof workspaceWithTwoPeople>>) {
+  return async (editor: string, turnId: string, text: string) => {
     const source = (await getSessionTurn(client.db, scope.workspaceId, turnId))!;
     const checkedOut = await withWorkspaceSubjectSessionActivityRls(
       client.db,
@@ -176,6 +177,15 @@ test("someone else's queue edit runs as the editor, never with the sender's own 
     );
     return saved.revision;
   };
+}
+
+test("someone else's queue edit runs as the editor, never with the sender's own accounts", async () => {
+  if (!shared) return;
+  const fixture = await workspaceWithTwoPeople();
+  const { sql, alice, bob, delegation, send, claim } = fixture;
+  await send(alice, "first", []);
+  await claim();
+  const edit = editing(fixture);
   const stored = async (turnId: string) => {
     const [row] =
       await sql`select initiator_kind, initiator_subject_id, initiating_human_subject_id, personal_connection_delegations, lineage from session_turns where id = ${turnId}`;
@@ -209,4 +219,28 @@ test("someone else's queue edit runs as the editor, never with the sender's own 
     personal_connection_delegations: [delegation(alice)],
     lineage: { editedFromTurnId: again.turnId },
   });
+}, 180_000);
+
+test("the sender's own edit follows the credential it is resubmitted with", async () => {
+  if (!shared) return;
+  const seen: boolean[] = [];
+  for (const [before, after] of [
+    [undefined, true],
+    [true, undefined],
+    [true, true],
+  ] as const) {
+    const fixture = await workspaceWithTwoPeople();
+    const { sql, alice, send, claim } = fixture;
+    const limited = async (turnId: string) => {
+      const [row] = await sql`select initiator_context from session_turns where id = ${turnId}`;
+      return sentWithLimitedCredentialContext(row!.initiator_context);
+    };
+    await send(alice, "first", []);
+    await claim();
+    const queued = await send(alice, "Invite Ola", [], undefined, before);
+    const revision = await editing(fixture)(alice, queued.turnId, "Invite Ola and Kari");
+    const edited = await send(alice, "Invite Ola and Kari", [], revision, after);
+    seen.push(await limited(queued.turnId), await limited(edited.turnId));
+  }
+  expect(seen).toEqual([false, true, true, false, true, true]);
 }, 180_000);

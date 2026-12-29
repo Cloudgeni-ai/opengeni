@@ -142,7 +142,8 @@ export type ScheduledTaskAdmissionRefusalReason =
   | "monthly_agent_run_limit"
   | "session_usage_limit"
   | "owner_only_event"
-  | "scheduled_target_chat_unavailable";
+  | "scheduled_target_chat_unavailable"
+  | "scheduled_slack_authority_unavailable";
 
 export const SCHEDULED_TASK_DISPATCH_EXHAUSTED = "scheduled_dispatch_exhausted";
 

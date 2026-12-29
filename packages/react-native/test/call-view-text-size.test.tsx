@@ -10,9 +10,8 @@ import { registerDom, renderComponent } from "../../react/test/render-hook";
  *
  * Bun cannot lay out native views, so host components are DOM stand-ins that
  * record what layout depends on: a text's size, its size cap and line limit,
- * which texts sit inside a pressable row, and whether the screen scrolls.
- * Widths come from the view's own styles: 24 pt screen padding, 72 pt round
- * buttons, a 16 pt gap beside a row's button, and 88 pt columns under them.
+ * and what scrolls. Widths come from the view's own styles: 24 pt screen
+ * padding and 88 pt columns, which share the whole width at large text.
  */
 let fontScale = 1;
 const openedSettings: string[] = [];
@@ -123,7 +122,6 @@ const { OpenGeniNativeCallView } = await import("../src/realtime/call-view");
 const AX5 = 3.571;
 const SCREEN = 375;
 const CONTENT = SCREEN - 2 * 24;
-const ROW_LABEL = CONTENT - 72 - 16;
 const COLUMN_LABEL = 88;
 /**
  * An average advance per glyph, in ems: the system font's lowercase Latin
@@ -212,23 +210,31 @@ function wordsFit(span: HTMLElement, width: number): boolean {
 const buttons = (root: HTMLElement) =>
   [...root.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
 
+const precedes = (first: Element, second: Element) =>
+  (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
 describe("call screen at accessibility text sizes", () => {
   afterEach(() => {
     fontScale = 1;
     openedSettings.length = 0;
   });
 
-  test("at AX5 on an iPhone SE the screen scrolls as one column and every word stays whole", async () => {
+  test("at AX5 on an iPhone SE the texts scroll, the controls stay in view and every word stays whole", async () => {
     const { root, unmount } = await render(AX5, call({ error: permissionError }));
-    // One scrolling column: the title, status, error and controls stack
-    // instead of overflowing onto each other.
+    // The title, status and error stack and scroll instead of overflowing.
     const scroll = root.querySelector('[data-testid="opengeni-call-scroll"]')!;
     expect(scroll).not.toBeNull();
-    for (const id of ["opengeni-call-status", "opengeni-call-error", "opengeni-call-controls"]) {
+    for (const id of ["opengeni-call-status", "opengeni-call-error"]) {
       expect(scroll.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
     }
-    // The orb gives the text room.
-    expect(root.querySelector("i[data-orb]")?.getAttribute("data-size")).toBe("96");
+    // Hanging up never needs a scroll.
+    expect(scroll.querySelector('[data-testid="opengeni-call-controls"]')).toBeNull();
+    for (const label of [labels.mute, labels.speaker, labels.end]) {
+      expect(scroll.querySelector(`button[aria-label="${label}"]`)).toBeNull();
+    }
+    // What went wrong comes first, in the orb's room, so it is read without a scroll.
+    expect(root.querySelector("i[data-orb]")).toBeNull();
+    expect(precedes(textOf(root, permissionError), textOf(root, "Ny samtale"))).toBe(true);
 
     // The title wraps, grown like a heading, and its words fit the screen.
     const title = textOf(root, "Ny samtale");
@@ -236,13 +242,11 @@ describe("call screen at accessibility text sizes", () => {
     expect(title.getAttribute("data-max-scale")).toBe("2");
     expect(wordsFit(title, CONTENT)).toBe(true);
 
-    // Each control is a row whose label sits beside the button with the
-    // width to wrap between words: no "mikr ofo nen".
+    // A control's label wraps between words: no "mikr ofo nen".
     for (const label of [labels.mute, labels.speaker, labels.end]) {
       const span = textOf(root, label);
-      expect(span.closest("button")?.getAttribute("aria-label")).toBe(label);
       expect(span.getAttribute("data-lines")).toBe("none");
-      expect(wordsFit(span, ROW_LABEL)).toBe(true);
+      expect(wordsFit(span, CONTENT / 3)).toBe(true);
     }
     // Status and error stay body text: they grow fully and wrap.
     expect(textOf(root, labels.connecting).getAttribute("data-max-scale")).toBe("none");
@@ -250,13 +254,19 @@ describe("call screen at accessibility text sizes", () => {
     await unmount();
   });
 
-  test("a label under a fixed-width button would break inside a word at AX5", async () => {
-    // Why the controls become rows: the default column is 88 pt wide.
-    const { root, unmount } = await render(1, call());
-    const span = textOf(root, labels.mute);
-    fontScale = AX5;
-    span.setAttribute("data-max-scale", "none");
-    expect(wordsFit(span, COLUMN_LABEL)).toBe(false);
+  test("at AX5 the line about a muted voice comes first, in the orb's room", async () => {
+    const { root, unmount } = await render(AX5, call({ phase: "active", voiceQuiet: true }));
+    const line = root.querySelector('[data-testid="opengeni-call-voice-quiet"]')!;
+    expect(precedes(line, textOf(root, "Ny samtale"))).toBe(true);
+    expect(root.querySelector("i[data-orb]")).toBeNull();
+    await unmount();
+  });
+
+  test("at AX5 a call with nothing to say keeps a smaller orb over its title", async () => {
+    const { root, unmount } = await render(AX5, call({ phase: "active" }));
+    const orb = root.querySelector("i[data-orb]")!;
+    expect(orb.getAttribute("data-size")).toBe("96");
+    expect(precedes(orb, textOf(root, "Ny samtale"))).toBe(true);
     await unmount();
   });
 
@@ -339,7 +349,9 @@ describe("a failed call", () => {
       expect(root.textContent).toContain(labels.failed);
       expect(root.textContent).not.toContain(labels.connecting);
       expect(textOf(root, permissionError).getAttribute("role")).toBe("alert");
-      expect(root.querySelector("i[data-orb]")?.getAttribute("data-orb")).toBe("breathing");
+      // At accessibility sizes the reason has the orb's room.
+      const orb = root.querySelector("i[data-orb]");
+      expect(orb?.getAttribute("data-orb") ?? null).toBe(scale === 1 ? "breathing" : null);
       // The call controls give way to Open Settings and Close.
       expect(buttons(root)).toEqual([labels.minimize, labels.openSettings, labels.close]);
       await act(async () =>
@@ -422,7 +434,7 @@ describe("the camera on a call", () => {
       );
       expect(presses).toEqual([true, false]);
       // The label keeps whole words under its button, like the others.
-      expect(wordsFit(textOf(on.root, labels.camera), scale === 1 ? COLUMN_LABEL : ROW_LABEL)).toBe(
+      expect(wordsFit(textOf(on.root, labels.camera), Math.min(COLUMN_LABEL, CONTENT / 4))).toBe(
         true,
       );
       await on.unmount();

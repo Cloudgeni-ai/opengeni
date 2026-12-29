@@ -2,6 +2,7 @@ import {
   CODEX_CREDENTIAL_POLICY_SNAPSHOT_METADATA_KEY,
   ClaudeProviderAccountAuthoritySnapshotV1,
   type GoalAdmissionPausedReason,
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
   type LatencyMode,
   type ReasoningEffort,
   type SandboxBackend,
@@ -39,6 +40,7 @@ import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
 import { readSubscriptionCoreWaiterInTransaction } from "../subscriptions/capacity-waits";
 import { transactionNow } from "../transaction-clock";
+import { sentWithLimitedCredentialContext } from "../turn-initiator";
 import { keepResultReportedTx } from "./child-outbox";
 import { mapEvent } from "./event-rows";
 import { mapSessionGoal } from "./goals";
@@ -984,6 +986,9 @@ export async function materializeGoalContinuation(
                   lineage: {
                     goalId: decision.goal.id,
                     goalWakeRevision,
+                    ...(sentWithLimitedCredentialContext(decision.goal.metadata)
+                      ? { [LIMITED_CREDENTIAL_CONTEXT_KEY]: true }
+                      : {}),
                     ...(causalTurn ? { causalTurnId: causalTurn.id } : {}),
                     ...(causalTurn?.initiatingHumanSubjectId &&
                     personalConnectionDelegations.length > 0

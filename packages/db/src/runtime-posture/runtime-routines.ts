@@ -94,6 +94,8 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
+ * The control worker's sweep of expired Knowledge search windows is named
+ * here before a migration creates it, so no older provisioner can grant it.
  */
 export const RUNTIME_DEFINER_ROUTINES = [
   "list_due_event_trigger_tasks_v1(integer)",
@@ -176,6 +178,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "list_verifying_rig_changes_v1(uuid, integer)",
   "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
   "delete_published_file_v1(uuid, uuid, uuid)",
+  "prune_knowledge_search_windows_v1(integer)",
 ] as const;
 
 /**
@@ -270,6 +273,10 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * answer; until it is granted, only the agent itself closes one that way.
  * 2288 withholds the list of workspaces where a search for task news may start;
  * until it is granted, no chat hears of a task by itself.
+ * The Knowledge search window sweep is withheld before it exists: a later
+ * migration creates it with opengeni_private.knowledge_search_windows, and
+ * until a later one grants it, the control worker's sweep reports itself
+ * unavailable and deletes nothing.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -302,7 +309,19 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_session_history_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
   "list_session_tool_call_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
   "delete_published_file_v1(uuid, uuid, uuid)",
+  "prune_knowledge_search_windows_v1(integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
+
+/**
+ * Withheld routines that no shipped migration creates yet. A release names
+ * one here, and may ship its dormant caller, one release before the migration
+ * that creates it. The change that adds that migration removes the name: the
+ * check that every private function the source calls exists allows exactly
+ * these to be absent, and fails once one of them exists.
+ */
+export const RUNTIME_PRIVATE_ROUTINES_NOT_YET_CREATED = [
+  "prune_knowledge_search_windows_v1(integer)",
+] as const satisfies readonly (typeof DEFERRED_RUNTIME_PRIVATE_ROUTINES)[number][];
 
 /**
  * The tables each runtime definer reads or writes as its owner. Once they all
@@ -677,4 +696,5 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "sandbox_archive_retirement_summary_v1(bigint, integer)": [
     "opengeni_private.sandbox_archive_retirements",
   ],
+  "prune_knowledge_search_windows_v1(integer)": ["opengeni_private.knowledge_search_windows"],
 };

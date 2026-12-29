@@ -43,7 +43,12 @@ import {
   subscriptionAuthorityV2ForChildSession,
   subscriptionAuthorityV2OrEmpty,
 } from "../subscription-core-acceptance-authority";
-import { type FrozenTurnInitiator, initiatorFromStorage } from "../turn-initiator";
+import {
+  type FrozenTurnInitiator,
+  goalMetadataForCaller,
+  initiatorFromStorage,
+  sentWithLimitedCredentialContext,
+} from "../turn-initiator";
 import { acceptTurnPersonalResourceAttachmentInTransaction } from "../user-resource-authority";
 import { onlyMeMeetingSummaryOwner } from "./creation";
 import { mapEvent } from "./event-rows";
@@ -104,6 +109,8 @@ export type InitializeSessionStartInput = {
     maxAutoContinuations?: number | null;
     mutationPolicy?: SessionGoalMutationPolicy;
     createdBy?: SessionGoalCreatedBy;
+    /** The goal comes from work started with a limited credential. */
+    limitedCredential?: boolean;
   } | null;
   consumeNewSessionDraft?: {
     subjectId: string;
@@ -273,7 +280,11 @@ export async function initializeSessionStartAtomically(
               text: input.goal.text,
               successCriteria: input.goal.successCriteria ?? null,
               rootConstraints,
-              metadata: appendGoalReportRequirements({}, input.goal.reportRequirements),
+              metadata: goalMetadataForCaller(
+                appendGoalReportRequirements({}, input.goal.reportRequirements),
+                input.goal.limitedCredential === true ||
+                  sentWithLimitedCredentialContext(creatorContext),
+              ),
               maxAutoContinuations: input.goal.maxAutoContinuations ?? null,
               mutationPolicy: input.goal.mutationPolicy ?? "preserve_intent",
               createdBy: input.goal.createdBy ?? "api",

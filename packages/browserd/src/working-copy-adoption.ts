@@ -19,6 +19,11 @@ import {
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { BROWSER_CACHE_DIRECTORY } from "./browser-cache";
+import {
+  directoryIdentityOf,
+  isDirectoryIdentity,
+  type DirectoryIdentity,
+} from "./directory-identity";
 import type {
   BrowserWorkingCopyAdoption,
   BrowserWorkingRuntimeAuthority,
@@ -65,7 +70,7 @@ import type {
  * reported by status and removed only by a separately authorized cleanup.
  */
 
-export type DirectoryIdentity = { device: number; inode: number };
+export type { DirectoryIdentity };
 
 export type WorkingCopyManifest = {
   digest: string;
@@ -253,11 +258,11 @@ function sameIdentity(
 }
 
 export async function directoryIdentity(path: string): Promise<DirectoryIdentity> {
-  const metadata = await lstat(path);
+  const metadata = await lstat(path, { bigint: true });
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
     throw new WorkingCopyAdoptionError("unsupported_entry", "working copy path is not a directory");
   }
-  return { device: metadata.dev, inode: metadata.ino };
+  return directoryIdentityOf(metadata);
 }
 
 type Visit =
@@ -1342,14 +1347,8 @@ const PHASES: readonly WorkingCopyAdoptionPhase[] = [
 ];
 
 function parseIdentity(value: unknown): DirectoryIdentity {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !Number.isSafeInteger((value as DirectoryIdentity).device) ||
-    !Number.isSafeInteger((value as DirectoryIdentity).inode)
-  )
-    throw new Error("working copy adoption record is invalid");
-  return { device: (value as DirectoryIdentity).device, inode: (value as DirectoryIdentity).inode };
+  if (!isDirectoryIdentity(value)) throw new Error("working copy adoption record is invalid");
+  return { device: value.device, inode: value.inode };
 }
 
 function parsePair(value: unknown) {

@@ -240,7 +240,10 @@ export const ScheduledTaskRunAcceptedExecution = /* @__PURE__ */ /* @__PURE__ */
        * occurrence resolves this intent again instead of copying its accounts.
        */
       connectionAccountIntent: ConnectionAccountIntent.nullable().optional(),
-      triggerInitiator: TurnInitiator,
+      /** Kept inside this field so releases that don't know it still accept the snapshot. */
+      triggerInitiator: TurnInitiator.extend({
+        limitedCredential: z.literal(true).optional(),
+      }),
       agentRunUsageIdempotencyKey: z.string().min(1).max(512).nullable(),
       incidentPreflightRequired: primitives.boolean,
       alertOccurrenceLabels: z.record(primitives.string, primitives.string).nullable(),
@@ -328,8 +331,10 @@ export type KnowledgeSourceSyncRunSummary = z.infer<typeof KnowledgeSourceSyncRu
  * `machine_target_unavailable`, `machine_enrollment_inactive`,
  * `rig_version_unavailable`, `scheduled_model_unavailable`,
  * `scheduled_target_chat_unavailable` (the chat it runs in, or that chat's
- * sandbox environment, isn't available to the automation's owner)
- * (terminal) and
+ * sandbox environment, isn't available to the automation's owner),
+ * `scheduled_slack_authority_unavailable` (its Slack bot isn't connected)
+ * (terminal; `scheduled_model_unavailable` is transient when the task names no
+ * model and no model provider is ready) and
  * `insufficient_credits`, `allowance_exhausted`, `monthly_model_cost_limit`, `monthly_agent_run_limit`,
  * `session_usage_limit` (an existing-session task reached its per-task usage
  * limit; admitted again once a person raises or clears it)

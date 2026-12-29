@@ -21,6 +21,7 @@
 import { sql } from "drizzle-orm";
 import type { Settings } from "@opengeni/config";
 import type { InboundEvent, ScheduledTask, ScheduledTaskRun } from "@opengeni/contracts";
+import { withScheduledTaskAudience } from "@opengeni/core";
 import {
   eventOccurrenceIdFromProducerKey,
   getEventOccurrenceForRun,
@@ -137,14 +138,14 @@ const CAUSE_TEXT: Record<string, string> = {
   scheduled_slack_authority_changed:
     "the Slack access its owner saved it with has changed, so its owner needs to open it in Opengeni and save it again",
   scheduled_slack_authority_unavailable:
-    "the Slack access its owner saved it with has changed, so its owner needs to open it in Opengeni and save it again",
+    "the Slack bot it uses isn't connected, so its owner needs to reconnect that bot or choose another one in Opengeni",
   scheduled_agent_unavailable: "its agent was deleted or is no longer shared",
   scheduled_target_session_unavailable:
     "the chat it runs in, or that chat's sandbox environment, is no longer available",
   scheduled_generated_session_binding_missing: "the chat it runs in is no longer available",
   scheduled_generated_session_changed: "the chat it runs in is no longer available",
   scheduled_machine_unavailable: "the machine it runs on is no longer available",
-  scheduled_model_unavailable: "its model is no longer available",
+  scheduled_model_unavailable: "its model isn't available",
   scheduled_session_spawn_denied: "the workspace doesn't allow it to start chats right now",
   scheduled_workspace_paused: "agent activity in the workspace is paused",
   connection_account_unavailable: "a connected account it needs can no longer be used",
@@ -181,9 +182,10 @@ export function refusedRunCause(
 }
 
 /**
- * The automation's name when the pull request may show it. An Only me
- * automation's stays out, and so does one whose chat is out of reach: that
- * chat may have become Only me, which hides the automation too.
+ * The automation's name when the pull request may show it. `task` carries the
+ * visibility people have of it now (`withScheduledTaskAudience`), so an Only me
+ * chat keeps its automation's name out too, and so does a chat out of its
+ * owner's reach.
  */
 export function refusedRunAutomationName(
   run: Pick<ScheduledTaskRun, "admissionRefusal">,
@@ -329,11 +331,8 @@ async function commentOnRefusedPullRequestsUnsafe(
   if (!occurrence || occurrence.taskId !== input.taskId) return 0;
   const pullRequests = refusedRunPullRequests(occurrence.events);
   if (pullRequests.length === 0) return 0;
-  const task: ScheduledTask | null = await getScheduledTask(
-    deps.db,
-    input.workspaceId,
-    input.taskId,
-  );
+  const stored = await getScheduledTask(deps.db, input.workspaceId, input.taskId);
+  const [task = null] = stored ? await withScheduledTaskAudience(deps.db, [stored]) : [];
   const automation = refusedRunAutomationName(run, task);
 
   const installationFor = new Map<number, number>();

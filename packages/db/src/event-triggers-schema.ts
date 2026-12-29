@@ -50,6 +50,9 @@ export const eventSources = pgTable(
     // deliveries are then API use. Never turned back; null means only the
     // app has held it.
     secretBillingOrigin: text("secret_billing_origin"),
+    // Migration 2311: a credential limited to selected workspaces set or
+    // received the secret (or the format or URL); null means none did.
+    secretLimitedCredential: boolean("secret_limited_credential"),
     externalKey: text("external_key"),
     mcpServerId: text("mcp_server_id"),
     // Migration 1103: a workspace MCP source listens to this URL, signed in
@@ -116,6 +119,8 @@ export const eventDeliveries = pgTable(
     replayOfDeliveryId: uuid("replay_of_delivery_id"),
     // Migration 0932: the MCP subscription stream a delivery arrived on.
     streamKey: text("stream_key").notNull().default(""),
+    // Migration 2311: sent, replayed or signed with a limited credential.
+    limitedCredential: boolean("limited_credential"),
   },
   (table) => ({
     dedupe: uniqueIndex("event_deliveries_dedupe_uq")
@@ -157,6 +162,8 @@ export const inboundEvents = pgTable(
     gapBefore: boolean("gap_before").notNull().default(false),
     // Migration 1105: 0, or the chain depth of the automation run that caused it.
     chainDepth: smallint("chain_depth").notNull().default(0),
+    // Migration 2313: a credential limited to selected workspaces caused it.
+    limitedCredential: boolean("limited_credential"),
   },
   (table) => ({
     external: uniqueIndex("inbound_events_external_uq")
@@ -244,6 +251,8 @@ export const workspaceActivityEvents = pgTable(
     writerXactId: bigint("writer_xact_id", { mode: "bigint" }).default(
       sql`(pg_current_xact_id()::text)::bigint`,
     ),
+    // Migration 2313: a credential limited to selected workspaces caused it.
+    limitedCredential: boolean("limited_credential"),
   },
   (table) => ({
     feed: index("workspace_activity_events_feed_idx").on(

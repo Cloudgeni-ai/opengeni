@@ -14,10 +14,6 @@ function audioContextConstructor(): AudioContextConstructor | undefined {
   return (globalThis as { AudioContext?: AudioContextConstructor }).AudioContext;
 }
 
-export function realtimeOutputLevelSupported(): boolean {
-  return audioContextConstructor() !== undefined;
-}
-
 /** About 85 ms of sound at 48 kHz: nearly all that passes between two reads. */
 const WINDOW_SAMPLES = 4096;
 
