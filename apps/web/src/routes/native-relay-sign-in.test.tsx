@@ -42,7 +42,7 @@ test("a relayed sign-in is allowed only with the code shown in Excel", async () 
         approve={async (input) => {
           approvals.push(input);
         }}
-        signOut={async () => {}}
+        switchAccount={() => {}}
       />,
     ),
   );

@@ -120,6 +120,15 @@ function sameActor(
   );
 }
 
+/** An empty dual-mode set can still take over the browser's legacy session. */
+function isAdoptable(projection: ManagedAuthSessionSetProjection | null): boolean {
+  return (
+    projection?.mode === "dual" &&
+    projection.selectedSlotId === null &&
+    projection.slots.length === 0
+  );
+}
+
 function sameSelectedActor(
   left: ManagedAuthSessionSetProjection | null,
   right: ManagedAuthSessionSetProjection | null,
@@ -203,8 +212,13 @@ export function BrowserAccountsProvider({
   const transitionAbortRef = useRef<AbortController | null>(null);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const crossTabActorHoldsRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  // Read when a set turns out to be empty, never a reason to read it again: a
+  // host derives this from the sign-in its own actor transition resets.
+  const bootstrapLegacySessionRef = useRef(bootstrapLegacySession);
+  const bootstrapSkippedRef = useRef(false);
   projectionRef.current = projection;
   transactionRef.current = transaction;
+  bootstrapLegacySessionRef.current = bootstrapLegacySession;
 
   const inspectBlockers = useCallback((): BrowserAccountTransitionBlocker[] => {
     const current = [...blockerInspectorsRef.current.entries()]
@@ -246,6 +260,12 @@ export function BrowserAccountsProvider({
     });
   }, []);
 
+  // A caller that awaited the read may change accounts before the next render.
+  const acceptProjection = useCallback((next: ManagedAuthSessionSetProjection | null) => {
+    projectionRef.current = next;
+    setProjection(next);
+  }, []);
+
   const clearLoginTransactionState = useCallback(() => {
     transactionRef.current = null;
     beginOperationRef.current = null;
@@ -275,7 +295,7 @@ export function BrowserAccountsProvider({
         }
       }
       if (!initiatingSurfaceFenced && sameSelectedActor(source, target)) {
-        setProjection(target);
+        acceptProjection(target);
         setPhase("ready");
         setError(null);
         return target;
@@ -288,6 +308,8 @@ export function BrowserAccountsProvider({
         // before this tab waits for its own auth/access reload, so they can hide
         // and abort old-actor work throughout that entire window.
         if (publish) publishActorHint(target);
+        // Before the host runs: it may show a legacy session while it settles.
+        bootstrapSkippedRef.current = isAdoptable(target);
         setPhase("loading");
         await onActorTransition({
           kind,
@@ -306,7 +328,7 @@ export function BrowserAccountsProvider({
         const confirmed = await client.reconcileSessionSetAuthority();
         if (controller.signal.aborted || sequenceRef.current !== sequence) return null;
         if (sameActor(target, confirmed) || sameSelectedActor(target, confirmed)) {
-          setProjection(confirmed);
+          acceptProjection(confirmed);
           setPhase("ready");
           setError(null);
           return confirmed;
@@ -319,7 +341,7 @@ export function BrowserAccountsProvider({
         target = confirmed;
       }
     },
-    [client, onActorTransition, publishActorHint],
+    [acceptProjection, client, onActorTransition, publishActorHint],
   );
 
   const reconcile = useCallback(
@@ -329,12 +351,9 @@ export function BrowserAccountsProvider({
       setPhase("loading");
       let first = await client.reconcileSessionSetAuthority();
       if (sequenceRef.current !== sequence) return null;
-      if (
-        bootstrapLegacySession &&
-        first.mode === "dual" &&
-        first.selectedSlotId === null &&
-        first.slots.length === 0
-      ) {
+      const adoptable = isAdoptable(first);
+      bootstrapSkippedRef.current = adoptable && !bootstrapLegacySessionRef.current;
+      if (adoptable && bootstrapLegacySessionRef.current) {
         const bootstrapOperation =
           bootstrapOperationRef.current?.generation === first.generation
             ? bootstrapOperationRef.current.operationId
@@ -349,6 +368,8 @@ export function BrowserAccountsProvider({
             expectedGeneration: first.generation,
           });
           bootstrapOperationRef.current = null;
+          // A newer read owns the page now; going on would abort it.
+          if (sequenceRef.current !== sequence) return null;
         } catch (caught) {
           if (!needsReconciliation(caught)) throw caught;
           const reconciled = await client.getSessionSet();
@@ -359,7 +380,7 @@ export function BrowserAccountsProvider({
         }
       }
       if (sameActor(before, first) || sameSelectedActor(before, first)) {
-        setProjection(first);
+        acceptProjection(first);
         setPhase("ready");
         setError(null);
         return first;
@@ -367,7 +388,7 @@ export function BrowserAccountsProvider({
       if (kind === "cross_tab") clearLoginTransactionState();
       return await settleActorTransition(kind, before, first, sequence, publish, true);
     },
-    [bootstrapLegacySession, clearLoginTransactionState, client, settleActorTransition],
+    [acceptProjection, clearLoginTransactionState, client, settleActorTransition],
   );
 
   const fail = useCallback(
@@ -895,6 +916,14 @@ export function BrowserAccountsProvider({
       transitionAbort.current?.abort();
     };
   }, [client, refresh]);
+
+  // A legacy session that appears after an empty set was accepted without one.
+  useEffect(() => {
+    if (!bootstrapLegacySession || !bootstrapSkippedRef.current) return;
+    bootstrapSkippedRef.current = false;
+    // refresh() has already shown the failure and offers a retry.
+    void refresh().catch(() => undefined);
+  }, [bootstrapLegacySession, refresh]);
 
   useEffect(() => {
     if (!broadcastChannelName || typeof BroadcastChannel === "undefined") return;

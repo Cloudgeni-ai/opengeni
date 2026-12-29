@@ -90,7 +90,7 @@ export function ConsoleSignInRoute({ search }: { search: ConsoleSignInSearch }) 
               <Button type="button" onClick={() => void handOff()}>
                 Try again
               </Button>
-              <Button type="button" variant="ghost" onClick={() => void context.signOutHere()}>
+              <Button type="button" variant="ghost" onClick={context.switchAccount}>
                 Use another account
               </Button>
             </div>

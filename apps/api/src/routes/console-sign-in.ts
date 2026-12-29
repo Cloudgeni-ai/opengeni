@@ -231,7 +231,7 @@ export function registerConsoleSignInRoutes(app: Hono, deps: ApiRouteDeps): void
       deps,
       sql`
       insert into auth_rate_limits(id,key,count,last_request)
-      values(${`console-sign-in:${actor.authUserId}`},${`console-sign-in:${actor.authUserId}`},1,(extract(epoch from clock_timestamp())*1000)::bigint)
+      values(gen_random_uuid()::text,${`console-sign-in:${actor.authUserId}`},1,(extract(epoch from clock_timestamp())*1000)::bigint)
       on conflict(key) do update set
         count=case when auth_rate_limits.last_request < (extract(epoch from clock_timestamp())*1000)::bigint-60000 then 1 else least(auth_rate_limits.count+1,${CONSOLE_SIGN_IN_CODES_PER_MINUTE + 1}) end,
         last_request=case when auth_rate_limits.last_request < (extract(epoch from clock_timestamp())*1000)::bigint-60000 then (extract(epoch from clock_timestamp())*1000)::bigint else auth_rate_limits.last_request end

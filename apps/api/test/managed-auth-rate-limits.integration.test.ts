@@ -105,6 +105,32 @@ function uniqueEmail(label: string): string {
 }
 
 describe("managed auth rate limits with Better Auth and PostgreSQL", () => {
+  test("the first attempts for one address, made at once, are all counted", async () => {
+    const limit = { max: 100, windowSeconds: 60 };
+    for (let round = 0; round < 20; round += 1) {
+      const key = `${MANAGED_AUTH_EMAIL_THROTTLE_KEY_PREFIX}${crypto.randomUUID()}`;
+      await Promise.all(
+        Array.from({ length: 8 }, () =>
+          consumeManagedAuthEmailThrottle(client.db, { key, ...limit }),
+        ),
+      );
+      const [row] = await shared.admin<{ count: number }[]>`
+        select count::int from auth_rate_limits where key=${key}`;
+      expect(row?.count).toBe(8);
+    }
+  });
+
+  test("a row from a server that used the key as the id keeps counting", async () => {
+    const limit = { max: 100, windowSeconds: 60 };
+    const key = `${MANAGED_AUTH_EMAIL_THROTTLE_KEY_PREFIX}${crypto.randomUUID()}`;
+    await shared.admin`insert into auth_rate_limits(id,key,count,last_request)
+      values(${key},${key},3,(extract(epoch from clock_timestamp())*1000)::bigint+60000)`;
+    await consumeManagedAuthEmailThrottle(client.db, { key, ...limit });
+    expect(
+      await shared.admin`select id, count::int from auth_rate_limits where key=${key}`,
+    ).toEqual([{ id: key, count: 4 }] as never);
+  });
+
   test("keys client-address limits on the trusted client, not the proxy peer", async () => {
     const app = managedApp();
     const limited = "203.0.113.10";

@@ -117,7 +117,8 @@ export function registerAccountDeletionRoutes(app: Hono, deps: ApiRouteDeps): vo
       ...(lease ? { actorMutationRequestId: lease.requestId } : {}),
     }).catch((error: unknown) => {
       const state = nestedPostgresSqlState(error);
-      if (state === "42501") throw new HTTPException(401);
+      // P0002: the session ended just before the deletion read it.
+      if (state === "42501" || state === "P0002") throw new HTTPException(401);
       if (state === "55P03" || state === "40001") {
         throw new ApiHttpError(409, {
           code: "conflict",

@@ -60,9 +60,9 @@ function appName(search: NativeSignInSearch): string {
   return search.platform === "office" ? "add-in" : "app";
 }
 
-function UseAnotherAccount({ signOut }: { signOut: () => Promise<void> }) {
+function UseAnotherAccount({ switchAccount }: { switchAccount: () => void }) {
   return (
-    <Button type="button" variant="ghost" onClick={() => void signOut()}>
+    <Button type="button" variant="ghost" onClick={switchAccount}>
       Use another account
     </Button>
   );
@@ -81,13 +81,13 @@ export function NativeRelaySignIn({
   relayId,
   email,
   approve,
-  signOut,
+  switchAccount,
 }: {
   search: NativeSignInSearch;
   relayId: string;
   email: string;
   approve: (input: { relayId: string; confirmationCode: string }) => Promise<void>;
-  signOut: () => Promise<void>;
+  switchAccount: () => void;
 }) {
   const [code, setCode] = useState("");
   const [outcome, setOutcome] = useState<"approved" | "cancelled" | null>(null);
@@ -119,7 +119,7 @@ export function NativeRelaySignIn({
         pendingLabel="Signing in…"
         submitDisabled={code.trim().length === 0}
         onCancel={() => setOutcome("cancelled")}
-        footerStart={<UseAnotherAccount signOut={signOut} />}
+        footerStart={<UseAnotherAccount switchAccount={switchAccount} />}
         onSubmit={async () => {
           try {
             await approve({ relayId, confirmationCode: code });
@@ -162,7 +162,7 @@ export function NativeSignInRoute({ search }: { search: NativeSignInSearch }) {
   // Changing account opens the page anew.
   const [actorEpoch] = useState(currentManagedActorEpoch);
   if (!context) return null;
-  const { client, email, signOutHere } = context;
+  const { client, email, switchAccount } = context;
   const approvalClient = async () =>
     actorEpoch === null
       ? client
@@ -175,7 +175,7 @@ export function NativeSignInRoute({ search }: { search: NativeSignInSearch }) {
         relayId={search.relay}
         email={email}
         approve={async (input) => (await approvalClient()).approveNativeAppRelay(input)}
-        signOut={signOutHere}
+        switchAccount={switchAccount}
       />
     );
   }
@@ -219,7 +219,7 @@ export function NativeSignInRoute({ search }: { search: NativeSignInSearch }) {
         pendingLabel="Signing in…"
         pending={leaving}
         onCancel={cancel}
-        footerStart={<UseAnotherAccount signOut={signOutHere} />}
+        footerStart={<UseAnotherAccount switchAccount={switchAccount} />}
         onSubmit={async () => {
           try {
             const approving = await approvalClient();

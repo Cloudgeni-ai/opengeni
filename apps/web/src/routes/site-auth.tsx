@@ -54,7 +54,7 @@ export function SiteAuthorizeRoute({ search }: { search: SiteAuthSearch }) {
         client={signedIn.client}
         email={signedIn.email}
         search={search}
-        onUseAnotherAccount={() => void signedIn.signOutHere()}
+        onUseAnotherAccount={signedIn.switchAccount}
       />
     );
   return <SiteAuthorizeWithAppContext search={search} />;

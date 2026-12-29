@@ -18,6 +18,7 @@ import {
 import { createApp } from "../src/app";
 import { createBetterAuthSessionAdapter } from "../src/auth/managed-auth-session-adapter";
 import type { ManagedEmailMessage, ManagedEmailTransport } from "@opengeni/core";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { deliverManagedSignInNotification } from "../src/auth/managed-sign-in-notifications";
 import { SesManagedEmailTransport } from "../src/auth/managed-email";
 import { assertRuntimeDatabasePosture } from "@opengeni/db";
@@ -1231,4 +1232,72 @@ describe("managed sign-in methods restricted PostgreSQL and Better Auth", () => 
       await releaseManagedAuthActorMutationLease(client.db, { authorityHash, requestId });
     }
   });
+  test("a reset link is used up only together with the password change", async () => {
+    const rt = runtime("broker");
+    const user = await fixture();
+    const authority = crypto.randomUUID() + crypto.randomUUID(),
+      authorityHash = managedAuthSha256(authority);
+    const projection = await bootstrapManagedAuthSessionSet(client.db, {
+      authorityHash,
+      csrfHash: managedAuthCsrfHash(authority),
+      authSessionId: user.sessionId,
+      mode: "broker",
+      operationId: crypto.randomUUID(),
+      requestDigest: managedAuthSha256(crypto.randomUUID()),
+      expectedGeneration: "1",
+      expectedActorEpoch: "1",
+    });
+    const headers = {
+      // The link may be opened in the browser the person is signed in to.
+      cookie: `${MANAGED_AUTH_SESSION_SET_COOKIE}=${authority}`,
+      origin: "http://opengeni.test",
+      "sec-fetch-site": "same-origin",
+      "content-type": "application/json",
+    };
+    await rt.app.request("/v1/auth/request-password-reset", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ email: user.email }),
+    });
+    await settleDeferredManagedAuthEmails();
+    const token = rt.messages
+      .find((message) => message.kind === "password_reset")!
+      .text.match(/reset-password\/([^?\s]+)/u)![1]!;
+    const reset = async () =>
+      await rt.app.request("/v1/auth/reset-password", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ token, newPassword: "fixture-password-456" }),
+      });
+    const stored = async () =>
+      (
+        await admin<{ password: string; sessions: number }[]>`
+          select password, (select count(*)::int from auth_sessions where user_id=${user.userId}) as sessions
+          from auth_identities where user_id=${user.userId} and provider_id='credential'`
+      )[0]!;
+    const before = await stored();
+
+    // Another request is still using the person's session.
+    const requestId = crypto.randomUUID();
+    await acquireManagedAuthActorMutationLease(client.db, {
+      authorityHash,
+      actorEpoch: projection.actorEpoch,
+      requestId,
+      leaseSeconds: 30,
+    });
+    try {
+      const refused = await reset();
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ code: "PASSWORD_RESET_BUSY" });
+      expect(await stored()).toEqual(before);
+    } finally {
+      await releaseManagedAuthActorMutationLease(client.db, { authorityHash, requestId });
+    }
+
+    expect((await reset()).status).toBe(200);
+    const after = await stored();
+    expect(after.password).not.toBe(before.password);
+    expect(after.sessions).toBe(0);
+    expect((await reset()).status).toBe(400);
+  }, 60_000);
 });

@@ -29,6 +29,12 @@ const MIN_PASSWORD_LENGTH = 8;
 // server.
 function friendlyResetError(error: unknown): string {
   if (error instanceof AuthApiError) {
+    if (error.code === "PASSWORD_RESET_BUSY") {
+      return "Your account is busy. Wait a moment and try again with this link.";
+    }
+    if (error.code === "PASSWORD_RESET_SESSIONS_REMAIN") {
+      return "Your password was changed, but a device may still be signed in. Request a new link from the sign-in screen to sign out every device.";
+    }
     if (/token|expire|invalid/i.test(`${error.code ?? ""} ${error.message}`)) {
       return "This reset link is invalid or has expired. Request a new one from the sign-in screen.";
     }

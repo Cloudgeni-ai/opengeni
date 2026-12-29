@@ -25,6 +25,7 @@ import { OrganizationOnboardingPanel } from "@/components/organization-onboardin
 import { useBrowserAccountPopup } from "@/components/use-browser-account-popup";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { managedAuthModeFromSearch } from "@/lib/managed-auth-url";
+import { NativeSignInProvider, type NativeSignInContextValue } from "@/lib/native-sign-in-context";
 import { recordingOwnerForSignOut } from "@/lib/sign-out-recordings";
 import { prepareRecordingsForSignOut } from "@opengeni/react/meetings-recorder";
 import {
@@ -129,6 +130,11 @@ export function BrowserAccountsSignedOutPanel(props: {
   invitation?: OrganizationInvitationContinuation | null;
   /** The page query string; `?mode=signup` opens account creation when it is offered. */
   search?: string;
+  /** Changing from the account in use on a page that stays open: only the others are listed. */
+  change?: {
+    authenticate: (kind: "add" | "reauth", slotId?: string) => void;
+    onBack: () => void;
+  };
 }) {
   const Heading = props.presentation === "embedded" ? "h2" : "h1";
   const accounts = useBrowserAccounts();
@@ -138,7 +144,10 @@ export function BrowserAccountsSignedOutPanel(props: {
   );
   const [invitationDismissed, setInvitationDismissed] = useState(false);
   const busy = accounts.phase === "committing" || accounts.phase === "loading";
-  const slots = accounts.projection?.slots ?? [];
+  const selectedSlotId = accounts.projection?.selectedSlotId;
+  const slots = (accounts.projection?.slots ?? []).filter(
+    (slot) => !props.change || slot.id !== selectedSlotId,
+  );
   const invitation = invitationDismissed ? null : (props.invitation ?? null);
   const invitedSlot = invitation
     ? (slots.find(
@@ -149,6 +158,10 @@ export function BrowserAccountsSignedOutPanel(props: {
   const visibleSlots = invitation ? (invitedSlot ? [invitedSlot] : []) : slots;
 
   function authenticate(kind: "add" | "reauth", slotId?: string) {
+    if (props.change) {
+      props.change.authenticate(kind, slotId);
+      return;
+    }
     popup.open(() => (kind === "add" ? accounts.beginAdd() : accounts.beginReauth(slotId!)), {
       onError: (error) =>
         toast.error("Couldn't start account authentication", {
@@ -195,13 +208,15 @@ export function BrowserAccountsSignedOutPanel(props: {
                   ? "Choose an account"
                   : "Sign in to Opengeni"}
             </Heading>
-            <p className="mt-1 text-sm text-fg-subtle">
-              {invitation
-                ? `Use the account for ${invitation.targetEmail} to continue joining ${invitation.organizationName}.`
-                : slots.length > 0
-                  ? "No browser account is active. Choose one explicitly before Opengeni loads account data."
-                  : "Authentication opens in an isolated window so an existing account is never replaced implicitly."}
-            </p>
+            {props.change ? null : (
+              <p className="mt-1 text-sm text-fg-subtle">
+                {invitation
+                  ? `Use the account for ${invitation.targetEmail} to continue joining ${invitation.organizationName}.`
+                  : slots.length > 0
+                    ? "No browser account is active. Choose one explicitly before Opengeni loads account data."
+                    : "Authentication opens in an isolated window so an existing account is never replaced implicitly."}
+              </p>
+            )}
           </div>
         </div>
         {accounts.phase === "recoverable_error" ? (
@@ -209,7 +224,7 @@ export function BrowserAccountsSignedOutPanel(props: {
             The account request did not finish. Try again.
           </p>
         ) : null}
-        <div className="grid gap-2">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-2">
           {visibleSlots.map((slot) =>
             slot.state === "active" ? (
               <Button
@@ -276,6 +291,17 @@ export function BrowserAccountsSignedOutPanel(props: {
               Continue without this invitation
             </Button>
           ) : null}
+          {props.change ? (
+            <Button
+              type="button"
+              variant="ghost"
+              className="w-full"
+              disabled={busy}
+              onClick={props.change.onBack}
+            >
+              Back
+            </Button>
+          ) : null}
           {!invitation && slots.length === 0 && props.emptySetRegistrationPanel ? (
             <div className="mt-2 border-t border-border pt-4">
               {registrationOpen ? (
@@ -307,6 +333,62 @@ export function BrowserAccountsSignedOutPanel(props: {
         </div>
       </div>
     </section>
+  );
+}
+
+/**
+ * The approval pages where the browser can hold several accounts: change to another one instead of
+ * signing out. Adding an account doesn't select it, so the page does once the window is done.
+ */
+export function BrowserAccountsNativeSignInProvider({
+  value,
+  children,
+}: {
+  value: Omit<NativeSignInContextValue, "switchAccount">;
+  children: ReactNode;
+}) {
+  const accounts = useBrowserAccounts();
+  const { projection, refresh, selectSlot } = accounts;
+  const popup = useBrowserAccountPopup();
+  // The account in use when the list was opened; choosing another one closes the list.
+  const [choosingFrom, setChoosingFrom] = useState<string | null>(null);
+
+  function authenticate(kind: "add" | "reauth", slotId?: string) {
+    const usableBefore = new Set(
+      projection?.slots.filter((slot) => slot.state === "active").map((slot) => slot.id),
+    );
+    popup.open(() => (kind === "add" ? accounts.beginAdd() : accounts.beginReauth(slotId!)), {
+      onSettled: () =>
+        void switchToAdded(usableBefore).catch((error) =>
+          toast.error("Couldn't switch accounts", { description: userErrorText(error) }),
+        ),
+    });
+  }
+
+  // Reading the accounts hides this page for a moment, so nothing here may rely on its state.
+  async function switchToAdded(usableBefore: ReadonlySet<string>) {
+    const latest = await refresh();
+    const added = latest?.slots.find(
+      (slot) => slot.state === "active" && !usableBefore.has(slot.id),
+    );
+    if (added && added.id !== latest?.selectedSlotId) await selectSlot(added.id);
+  }
+
+  function switchAccount() {
+    const selected = projection?.selectedSlotId ?? null;
+    if (projection?.slots.some((slot) => slot.id !== selected)) setChoosingFrom(selected);
+    else authenticate("add");
+  }
+
+  if (choosingFrom && choosingFrom === projection?.selectedSlotId) {
+    return (
+      <BrowserAccountsSignedOutPanel
+        change={{ authenticate, onBack: () => setChoosingFrom(null) }}
+      />
+    );
+  }
+  return (
+    <NativeSignInProvider value={{ ...value, switchAccount }}>{children}</NativeSignInProvider>
   );
 }
 

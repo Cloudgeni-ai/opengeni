@@ -182,6 +182,12 @@ const BrowserAccountsOrganizationOnboardingPanel = lazy(() =>
   })),
 );
 
+const BrowserAccountsNativeSignInProvider = lazy(() =>
+  import("@/components/browser-accounts-runtime").then((module) => ({
+    default: module.BrowserAccountsNativeSignInProvider,
+  })),
+);
+
 function captureProductAnalyticsEvent(
   name: AnalyticsEventName,
   properties: AnalyticsProperties = {},
@@ -520,12 +526,18 @@ export function RootRouteComponent() {
     // organization), so approval renders before the access and onboarding gates.
     browserAccountsConfigured && !browserAccountsEnabled ? (
       <LoadingPanel />
+    ) : browserAccountsEnabled ? (
+      <Suspense fallback={<LoadingPanel />}>
+        <BrowserAccountsNativeSignInProvider value={{ client, email: authSession.user.email }}>
+          <Outlet />
+        </BrowserAccountsNativeSignInProvider>
+      </Suspense>
     ) : (
       <NativeSignInProvider
         value={{
           client,
           email: authSession.user.email,
-          signOutHere: () => handleManagedSignOut({ stayOnPage: true }),
+          switchAccount: () => void handleManagedSignOut({ stayOnPage: true }),
         }}
       >
         <Outlet />

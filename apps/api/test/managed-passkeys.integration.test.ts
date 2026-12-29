@@ -756,6 +756,64 @@ describe("signing in to the apps from a passkey session", () => {
     expect(await appSessions(person.userId)).toHaveLength(0);
   }, 60_000);
 
+  test("a password reset also ends an app session made while it was ending the others", async () => {
+    const rt = runtime();
+    const person = await passwordFixture();
+    const app = await appSession(rt, await legacyCookie(rt, person.token));
+    const pending = await approveApp(rt, app.window);
+    let exchanged = 0;
+    // The delete waits here for the sessions it can see, while the app's own
+    // session signs in another app.
+    let ending: Promise<unknown> | undefined;
+    await admin.begin(async (transaction) => {
+      await transaction`select 1 from auth_sessions where user_id=${person.userId} for key share`;
+      ending = rt.auth.options.emailAndPassword!.onPasswordReset!({
+        user: { id: person.userId },
+      } as never);
+      await waitingForLock("%delete from%auth_sessions%", ending);
+      exchanged = (await pending.exchange!()).status;
+    });
+    await ending;
+    expect(exchanged).toBe(200);
+    expect(await appSessions(person.userId)).toHaveLength(0);
+  }, 60_000);
+
+  test("a password reset adds a password to an account without one", async () => {
+    const rt = runtime();
+    const person = await passwordFixture();
+    await admin`delete from auth_identities where user_id=${person.userId}`;
+    const reset = await post(rt, "/v1/auth/reset-password", {
+      token: await passwordResetToken(rt, person.email),
+      newPassword: "fixture-password-456",
+    });
+    expect(reset.status).toBe(200);
+    const signedIn = await post(rt, "/v1/auth/sign-in/email", {
+      email: person.email,
+      password: "fixture-password-456",
+    });
+    expect(signedIn.status).toBe(200);
+  }, 60_000);
+
+  test("deleting an account from a session that has just ended asks to sign in", async () => {
+    const rt = runtime();
+    const person = await passwordFixture();
+    const cookie = await legacyCookie(rt, person.token);
+    let deletion: Promise<Response> | undefined;
+    await admin.begin(async (transaction) => {
+      // The deletion has checked its session when it plans from this table.
+      await transaction`lock table organization_user_retention_policies in access exclusive mode`;
+      deletion = post(
+        rt,
+        "/v1/me/account-deletion",
+        { confirm: "DELETE", operationId: crypto.randomUUID() },
+        { cookie },
+      );
+      await waitingForLock("%account_deletion%", deletion);
+      await admin`delete from auth_sessions where user_id=${person.userId}`;
+    });
+    expect((await deletion!).status).toBe(401);
+  }, 60_000);
+
   test("signing in, resetting and deleting an account at once never deadlock or leave an app session", async () => {
     const rt = runtime();
     const deadlocks = async () =>
@@ -778,8 +836,6 @@ describe("signing in to the apps from a passkey session", () => {
           email: person.email,
           password: "fixture-password-123",
         });
-      // Two first sign-ins for one address can collide on its new rate limit row.
-      expect((await old()).status).toBe(200);
       const [reset, deleted, exchanged, ...signIns] = await Promise.all([
         post(rt, "/v1/auth/reset-password", { token, newPassword: "fixture-password-456" }),
         round % 2 === 0
@@ -795,11 +851,10 @@ describe("signing in to the apps from a passkey session", () => {
         old(),
       ]);
       expect(reset.status).toBeLessThan(500);
-      // A deletion whose session the reset has just ended can answer 500, and an
-      // account deleted meanwhile refuses the sign-ins in its own way.
-      if (deleted) expect([202, 401, 409, 500]).toContain(deleted.status);
+      // An account deleted meanwhile refuses the sign-ins in its own way.
+      if (deleted) expect([202, 401, 409]).toContain(deleted.status);
       else for (const { status } of [exchanged, ...signIns]) expect(status).toBeLessThan(500);
-      failed ||= [deleted, exchanged, ...signIns].some((answer) => answer?.status === 500);
+      failed ||= [deleted, exchanged, ...signIns].some((answer) => (answer?.status ?? 0) >= 500);
       if (reset.status === 200) expect(await appSessions(person.userId)).toHaveLength(0);
     }
     // An idle connection reports a deadlock up to ten seconds later.

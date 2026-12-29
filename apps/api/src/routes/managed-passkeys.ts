@@ -109,7 +109,7 @@ export async function admitManagedPasskeyAttempt(
     deps,
     sql`
       insert into auth_rate_limits(id,key,count,last_request)
-      values(${key},${key},1,(extract(epoch from clock_timestamp())*1000)::bigint)
+      values(gen_random_uuid()::text,${key},1,(extract(epoch from clock_timestamp())*1000)::bigint)
       on conflict(key) do update set
         count=case when auth_rate_limits.last_request < (extract(epoch from clock_timestamp())*1000)::bigint-60000 then 1 else least(auth_rate_limits.count+1,${perMinute + 1}) end,
         last_request=case when auth_rate_limits.last_request < (extract(epoch from clock_timestamp())*1000)::bigint-60000 then (extract(epoch from clock_timestamp())*1000)::bigint else auth_rate_limits.last_request end

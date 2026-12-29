@@ -190,6 +190,51 @@ describe("signing out", () => {
   });
 });
 
+describe("a browser with no account selected", () => {
+  test("keeps an app's approval address for after sign-in, and leaves every other address", async () => {
+    const approval = "/native-sign-in?redirect_uri=opengeni%3A%2F%2Fauth%2Fcallback&state=state-1";
+    const before = window.location.href;
+    const open = (url: string) =>
+      (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
+    for (const [address, stays] of [
+      [approval, true],
+      [`/workspaces/${WORKSPACE_ID}/sessions`, false],
+      ["/native-sign-in/other", false],
+      ["/console-sign-in", false],
+      ["/settings/security", false],
+    ] as const) {
+      navigate.mockClear();
+      const rendered = await signedInApp(host([signedIn]));
+      try {
+        open(`https://app.example.test${address}`);
+        await actRun(() =>
+          rendered.result.current.handleBrowserActorTransition({
+            kind: "cross_tab",
+            from: null,
+            to: {
+              mode: "broker",
+              generation: "1",
+              actorEpoch: "1",
+              csrfToken: "c".repeat(43),
+              selectedSlotId: null,
+              state: "actor_change_required",
+              slots: [],
+            },
+            signal: new AbortController().signal,
+          }),
+        );
+        expect(rendered.result.current.authSession).toBeNull();
+        expect(rendered.result.current.appContext).toBeNull();
+        expect(navigate.mock.calls).toEqual(stays ? [] : [[{ to: "/", replace: true }]]);
+        expect(`${window.location.pathname}${window.location.search}`).toBe(address);
+      } finally {
+        await rendered.unmount();
+        open(before);
+      }
+    }
+  });
+});
+
 describe("another account signed in from another tab", () => {
   test("a refused (403) request finds the new person and loads their own workspace afresh, with a notice", async () => {
     const fixture = host([signedIn, otherPerson]);

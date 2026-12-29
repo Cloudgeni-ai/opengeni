@@ -215,6 +215,10 @@ function normalizedEmail(email: string): string {
  * than 60 s in the past, so storing the deadline keeps an active window alive
  * and lets pruning reclaim it 60 s after it expires. Database time is the only
  * clock, so replicas with skewed clocks agree.
+ *
+ * The id is random: a second unique value built from the key could collide
+ * first when two attempts add the row at once, which `on conflict (key)`
+ * doesn't handle.
  */
 export async function consumeManagedAuthEmailThrottle(
   db: Pick<Database, "execute">,
@@ -224,7 +228,7 @@ export async function consumeManagedAuthEmailThrottle(
   const result = await db.execute(sql`
     insert into auth_rate_limits as bucket (id, key, count, last_request)
     values (
-      ${input.key},
+      gen_random_uuid()::text,
       ${input.key},
       1,
       floor(extract(epoch from clock_timestamp()) * 1000)::bigint + ${windowMs}::bigint
