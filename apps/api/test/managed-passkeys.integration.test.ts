@@ -730,6 +730,22 @@ describe("signing in to the apps from a passkey session", () => {
     expect(await appSessions(person.userId)).toHaveLength(0);
   }, 60_000);
 
+  test("an approving session that ends just before the app session exists refuses the code", async () => {
+    const rt = runtime();
+    const person = await passkeyFixture(rt);
+    const pending = await approveApp(rt, person.cookie);
+    const { internalAdapter } = await rt.auth.$context;
+    const createSession = internalAdapter.createSession;
+    let ended = 0;
+    internalAdapter.createSession = async (...args) => {
+      ended = (await admin`delete from auth_sessions where user_id=${person.userId}`).count;
+      return await createSession(...args);
+    };
+    expect((await pending.exchange!()).status).toBe(403);
+    expect(ended).toBe(1);
+    expect(await appSessions(person.userId)).toHaveLength(0);
+  }, 60_000);
+
   test("the app session is as recent a sign-in as one approved with a password, and no more", async () => {
     const rt = runtime();
     const passwordOnly = await passwordFixture();
