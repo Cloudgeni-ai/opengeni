@@ -6,7 +6,7 @@ import { acquireBlankTestDatabase, type BlankTestDatabase } from "@opengeni/test
 import postgres from "postgres";
 import { migrate } from "../src/migrate";
 
-// Migration 2307: the Knowledge HNSW index, built concurrently through the real
+// Migration 2311: the Knowledge HNSW index, built concurrently through the real
 // runner. Its statement names pgvector's halfvec and halfvec_cosine_ops
 // unqualified, so the runner appends the extension's schema to the path for a
 // concurrent-index statement when it is off the path, and restores the path for
@@ -17,7 +17,7 @@ const shipped = join(import.meta.dir, "../drizzle");
 // when main takes its number first.
 const isProjection = (file: string) => file.endsWith("_knowledge_ann_projection.sql");
 const PROJECTION = readdirSync(shipped).find(isProjection)!;
-const INDEX = "2307_knowledge_entry_vectors_ann.sql";
+const INDEX = "2311_knowledge_entry_vectors_ann.sql";
 // The runner sorts by file name; these must run after the index, whatever
 // number it gets.
 const NEXT = "9990_next.sql";

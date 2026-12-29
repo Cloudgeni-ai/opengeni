@@ -465,7 +465,7 @@ retrieval path ships:
 - It needs pgvector 0.8.0 (`-- opengeni:requires-extension vector>=0.8.0`, see
   [migrations](migrations-expand-contract.md)). On an older pgvector the
   migration waits unapplied and runs after the upgrade; search stays exact.
-- Migration 2307 builds `knowledge_entry_vectors_ann`, an HNSW index
+- Migration 2311 builds `knowledge_entry_vectors_ann`, an HNSW index
   (`halfvec_cosine_ops`, `m` 16, `ef_construction` 64) on
   `knowledge_ann_v1(model, dimensions, embedding)::halfvec(1024)`. It builds
   concurrently after the release (post phase), carries the same pgvector 0.8.0
