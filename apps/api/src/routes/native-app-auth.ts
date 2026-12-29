@@ -131,7 +131,8 @@ const PushDeviceBody = z.object({
 const StoredGrant = z.object({
   userId: z.string().min(1),
   providerId: z.enum(MANAGED_PROVIDERS),
-  /** The approving session's; absent from a code an older server issued. */
+  /** The approving session; absent from a code an older server issued. */
+  sourceSessionId: z.string().min(1).optional(),
   authRevision: z.number().int().optional(),
   redirectUri: z.string(),
   codeChallenge: z.string().regex(PKCE_CHALLENGE),
@@ -272,7 +273,12 @@ export function registerNativeAppAuthRoutes(
     if (!approving || !providerId) {
       throw new HTTPException(409, { message: "Sign-in method unavailable" });
     }
-    return { userId: actor.authUserId, providerId, authRevision: approving.authRevision };
+    return {
+      userId: actor.authUserId,
+      providerId,
+      sourceSessionId: actor.authSessionId,
+      authRevision: approving.authRevision,
+    };
   };
 
   const checkRedirect = (redirectUri: string) => {
@@ -428,8 +434,19 @@ export function registerNativeAppAuthRoutes(
     ) {
       return context.json({ error: "invalid_grant" }, 400);
     }
-    // A change that ended every session since the approval (a new password, a
-    // removed passkey) ends the code too.
+    // The browser session that approved must still be live: signing out, or a
+    // password reset, in the meantime ends the code too.
+    if (grant.sourceSessionId !== undefined) {
+      const [source] = await rows<{ live: boolean }>(
+        deps,
+        sql`select true as live from auth_sessions
+            where id = ${grant.sourceSessionId} and user_id = ${grant.userId}
+              and expires_at > clock_timestamp()`,
+      );
+      if (!source) return context.json({ error: "access_denied" }, 403);
+    }
+    // So does a change that ended every other session (a new password, a removed
+    // passkey).
     if (grant.authRevision !== undefined) {
       const current = await getCanonicalHumanIdentityProjection(deps.db, grant.userId).catch(
         (error: unknown) => {

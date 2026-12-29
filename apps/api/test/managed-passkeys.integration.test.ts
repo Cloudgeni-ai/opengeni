@@ -17,6 +17,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import type { ManagedEmailMessage, ManagedEmailTransport } from "@opengeni/core";
 import { isPasskeyOnlyAccountEmail } from "@opengeni/contracts/managed-sign-in-methods";
 import { createManagedAuth, hashManagedAuthPassword } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { createApp } from "../src/app";
 import { createBetterAuthSessionAdapter } from "../src/auth/managed-auth-session-adapter";
 import {
@@ -670,6 +671,41 @@ describe("signing in to the apps from a passkey session", () => {
     for (const { userId } of [disallowed, removed, changed, revoked, expired]) {
       expect(await appSessions(userId)).toHaveLength(0);
     }
+  }, 60_000);
+
+  test("a code ends with the browser session that approved it", async () => {
+    const rt = runtime();
+    const reset = await passwordFixture();
+    const resetPending = await approveApp(rt, await legacyCookie(rt, reset.token));
+    await post(rt, "/v1/auth/request-password-reset", { email: reset.email });
+    // The reset email is sent after the answer.
+    await settleDeferredManagedAuthEmails();
+    const link = rt.messages
+      .find((message) => message.kind === "password_reset" && message.to === reset.email)!
+      .text.match(/reset-password\/([^?\s]+)/u)!;
+    const done = await post(rt, "/v1/auth/reset-password", {
+      token: link[1],
+      newPassword: "fixture-password-456",
+    });
+    expect(done.status).toBe(200);
+    expect((await resetPending.exchange!()).status).toBe(403);
+
+    const signedOut = await passkeyFixture(rt);
+    const signedOutPending = await approveApp(rt, signedOut.cookie);
+    expect((await post(rt, "/v1/auth/sign-out", {}, { cookie: signedOut.cookie })).status).toBe(
+      200,
+    );
+    expect((await signedOutPending.exchange!()).status).toBe(403);
+
+    for (const { userId } of [reset, signedOut]) expect(await appSessions(userId)).toHaveLength(0);
+
+    // A server from before this check names neither the session nor its revision.
+    const older = await passwordFixture();
+    const olderCode = await approveApp(rt, await legacyCookie(rt, older.token));
+    await admin`update auth_verifications
+      set value=((value::jsonb) - 'sourceSessionId' - 'authRevision')::text
+      where value like ${`%${older.userId}%`}`;
+    expect((await olderCode.exchange!()).status).toBe(200);
   }, 60_000);
 
   test("the app session is as recent a sign-in as one approved with a password, and no more", async () => {

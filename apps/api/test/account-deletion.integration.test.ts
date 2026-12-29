@@ -40,7 +40,7 @@ import {
 import { z } from "zod";
 import { sql } from "drizzle-orm";
 import { createApp } from "../src/app";
-import { createManagedAuth } from "../src/auth/managed-auth";
+import { createManagedAuth, hashManagedAuthPassword } from "../src/auth/managed-auth";
 import { createBetterAuthSessionAdapter } from "../src/auth/managed-auth-session-adapter";
 import { dropSiteSqlDatabases } from "../src/site-sql/manage";
 import { getOrCreateStripeCustomer } from "../src/routes/billing-stripe";
@@ -1249,6 +1249,29 @@ test("a session that names no app counts as the web, whatever the request claims
       expect(refused.status).toBe(403);
       expect(await refused.json()).toMatchObject(signInAgain);
     }
+  }
+});
+
+test("a browser that calls itself an app still signs in as the web", async () => {
+  const rt = runtime();
+  const person = await human(rt);
+  await shared.admin`update auth_identities
+    set password=${await hashManagedAuthPassword("fixture-password-123")}
+    where user_id=${person.userId} and provider_id='credential'`;
+  for (const userAgent of ["Opengeni app (iOS)", "OpenGeni app (Android; Pixel)"]) {
+    const signedIn = await rt.app.request("/v1/auth/sign-in/email", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", "user-agent": userAgent },
+      body: JSON.stringify({ email: person.email, password: "fixture-password-123" }),
+    });
+    expect(signedIn.status).toBe(200);
+    const cookie = signedIn.headers
+      .getSetCookie()
+      .map((value) => value.split(";", 1)[0])
+      .join("; ");
+    await ageSessions(person.userId);
+    expect(await signInAgainRequired(rt, { cookie })).toBe(true);
+    expect((await request(rt, { cookie }, crypto.randomUUID())).status).toBe(403);
   }
 });
 
