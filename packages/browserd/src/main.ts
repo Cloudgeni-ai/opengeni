@@ -543,7 +543,11 @@ async function waitForShutdownSignal(stdinLifeline: boolean): Promise<void> {
   });
 }
 
-if (import.meta.main) {
+if (import.meta.main && process.argv[2] === "--version") {
+  // The agent runs this once after an install or update on Windows, which
+  // checks a new executable the first time it starts.
+  process.stdout.write(`${INTERACTION_RUNTIME_BUILD_ID}\n`);
+} else if (import.meta.main) {
   void runBrowserd().catch((error: unknown) => {
     const message = error instanceof Error ? `${error.name}: ${error.message}` : "unknown error";
     process.stderr.write(`opengeni-browserd failed: ${boundedDiagnostic(message, 4_096)}\n`);

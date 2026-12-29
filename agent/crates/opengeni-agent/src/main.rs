@@ -267,6 +267,9 @@ async fn dispatch_command(cli: Cli) -> anyhow_lite::Result {
         Command::Uninstall(args) => uninstall::run(&args, explicit_api_url.as_deref())
             .await
             .map_err(string_err),
+        Command::BrowserFirstRun { controller } => {
+            browser_sidecar::run_controller_once(&controller).map_err(to_boxed)
+        }
         Command::BrowserNativeHost(_) => tokio::task::spawn_blocking(|| {
             browser_bridge::run_native_host(browser_bridge::native_host_config_dir())
         })
@@ -948,6 +951,7 @@ fn attach_browser_controller(
             let manager = Arc::new(manager.with_update_drain(update_drain));
             manager.spawn_empty_controller_reaper();
             manager.spawn_detached_browser_sweep();
+            manager.spawn_first_run_preparation();
             (
                 platform.with_browser_control(manager.clone()),
                 Some(manager),

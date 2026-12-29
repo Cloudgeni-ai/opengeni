@@ -8,7 +8,9 @@
 //! The helpers are written out, or checked, when the first browser controller
 //! starts, not when the agent starts: a release embeds some 230 MB of them,
 //! and reading that back on every start delayed every agent by a second or
-//! more on a cold disk. Their names and digests come from `build.rs`, so the
+//! more on a cold disk. Windows alone gets a new version's helpers ready in the
+//! background, once (`BrowserSidecarManager::spawn_first_run_preparation`).
+//! Their names and digests come from `build.rs`, so the
 //! agent reads its own embedded copy only to write a helper out.
 
 use std::path::{Path, PathBuf};
@@ -81,6 +83,23 @@ fn generation_directory(config_dir: &Path) -> Option<PathBuf> {
                 .join(digests::GENERATION),
         )
     }
+}
+
+/// Beside this build's helpers once its browserd has run on this computer.
+const HAS_RUN_FILE: &str = "browserd-has-run";
+
+/// Whether this build's browserd has run on this computer
+/// ([`record_run`]), as far as `config_dir` tells.
+pub fn has_run(config_dir: &Path) -> bool {
+    generation_directory(config_dir).is_some_and(|directory| directory.join(HAS_RUN_FILE).exists())
+}
+
+/// Remembers that this build's browserd has run. The record goes with the
+/// build's helpers when a later version removes them.
+pub fn record_run(config_dir: &Path) -> std::io::Result<()> {
+    generation_directory(config_dir).map_or(Ok(()), |directory| {
+        std::fs::write(directory.join(HAS_RUN_FILE), b"")
+    })
 }
 
 /// Materializes the release-contained runtime and returns its browserd path.

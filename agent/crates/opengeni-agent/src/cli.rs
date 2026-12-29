@@ -91,6 +91,13 @@ pub enum Command {
     /// not an operator command.
     #[command(hide = true)]
     BrowserNativeHost(BrowserNativeHostArgs),
+    /// Runs a newly installed browser controller once. Started by the agent
+    /// itself; not an operator command.
+    #[command(hide = true)]
+    BrowserFirstRun {
+        /// The controller's executable.
+        controller: std::path::PathBuf,
+    },
 }
 
 impl Default for Command {

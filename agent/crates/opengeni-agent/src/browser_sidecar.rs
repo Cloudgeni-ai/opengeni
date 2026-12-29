@@ -53,6 +53,8 @@ pub(crate) const PASTA_FILE: &str = "pasta";
 const LEGACY_BROWSERD_FILE: &str = "opengeni-browserd";
 const LEGACY_COMPUTER_NATIVE_FILE: &str = "opengeni-computer-native";
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
+/// Far above the longest check of a new executable seen (33 seconds).
+const FIRST_RUN_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 const MAX_READY_LINE_BYTES: usize = 4_096;
 const MAX_STARTUP_DIAGNOSTIC_BYTES: usize = 4_096;
 const MAX_SCOPES: usize = 1_000;
@@ -153,6 +155,8 @@ impl Sidecar {
 pub struct BrowserSidecarManager {
     config_dir: PathBuf,
     binary: BrowserdBinary,
+    /// Whether the embedded controller's first run succeeded, once it was tried.
+    first_run: tokio::sync::OnceCell<bool>,
     sidecars: Mutex<HashMap<String, Sidecar>>,
     update_drain: Arc<crate::uploads::update_drain::UpdateDrain>,
     /// Process groups of controllers that ended without a clean cooperative
@@ -239,6 +243,7 @@ impl BrowserSidecarManager {
         Ok(Self {
             config_dir,
             binary,
+            first_run: tokio::sync::OnceCell::new(),
             sidecars: Mutex::new(HashMap::new()),
             update_drain: Arc::default(),
             unclean_exits: std::sync::Mutex::default(),
@@ -434,6 +439,79 @@ impl BrowserSidecarManager {
         });
     }
 
+    /// Windows only: gets a newly installed or updated agent's controller ready
+    /// in the background. Windows checks a new executable when it first runs,
+    /// which has held up the first browser for 7 to 33 seconds, after the
+    /// second or more it takes to write the helpers out. Once this version's
+    /// controller has run, a start does nothing here, so it never reads the
+    /// helpers back.
+    pub fn spawn_first_run_preparation(self: &Arc<Self>) {
+        if !cfg!(windows) || !self.awaits_first_run() {
+            return;
+        }
+        let manager = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let Some(manager) = manager.upgrade() else {
+                return;
+            };
+            if let Ok(binary) = manager.browserd().await {
+                manager.finish_first_run(&binary).await;
+            }
+        });
+    }
+
+    /// Whether the controller is embedded and has not yet run on this computer.
+    fn awaits_first_run(&self) -> bool {
+        matches!(self.binary, BrowserdBinary::Embedded(_))
+            && !crate::embedded_runtime::has_run(&self.config_dir)
+    }
+
+    /// Windows only: waits until a new controller has run once, starting that
+    /// run if nothing did.
+    async fn finish_first_run(&self, binary: &Path) {
+        if cfg!(windows) && self.awaits_first_run() {
+            self.first_run_with(|| first_run_helper(binary)).await;
+        }
+    }
+
+    /// Runs the helper once in this agent's lifetime, however many callers
+    /// wait for it. A run that fails is tried again by the next agent start;
+    /// until then the controller starts as if there had been none.
+    async fn first_run_with(
+        &self,
+        helper: impl FnOnce() -> std::io::Result<Command> + Send,
+    ) -> bool {
+        *self
+            .first_run
+            .get_or_init(|| async {
+                let started = Instant::now();
+                let ran = match helper() {
+                    Ok(command) => run_first_run_helper(command).await,
+                    Err(error) => Err(error.to_string()),
+                };
+                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                if let Err(reason) = ran {
+                    tracing::warn!(
+                        service = "opengeni-browserd",
+                        reason,
+                        elapsed_ms,
+                        "browser controller's first run failed"
+                    );
+                    return false;
+                }
+                if let Err(error) = crate::embedded_runtime::record_run(&self.config_dir) {
+                    tracing::warn!(%error, "could not record the browser controller's first run");
+                }
+                tracing::info!(
+                    service = "opengeni-browserd",
+                    elapsed_ms,
+                    "browser controller is ready for its first browser"
+                );
+                true
+            })
+            .await
+    }
+
     async fn resume_scopes_with_detached_browsers(&self) -> usize {
         let scopes = self.config_dir.join("browserd").join("scopes");
         let Ok(entries) = std::fs::read_dir(&scopes) else {
@@ -450,6 +528,10 @@ impl BrowserSidecarManager {
             };
             if entry.file_name().to_str() != Some(scope_storage_key(&record.scope_id).as_str()) {
                 continue;
+            }
+            // Before the lock, which stopping this agent needs too.
+            if let Ok(binary) = self.browserd().await {
+                self.finish_first_run(&binary).await;
             }
             if self.update_drain.is_draining() {
                 break;
@@ -544,6 +626,9 @@ impl BrowserSidecarManager {
         write_scope_record(&authority_dir, scope_id, scope_generation, allowed_origins)?;
 
         let binary = self.browserd().await?;
+        // Started before Windows has checked it, the controller would keep
+        // every other command waiting (see `first_run_helper`).
+        self.finish_first_run(&binary).await;
         let bridge_holder = BridgeHolder {
             id: uuid::Uuid::new_v4().to_string(),
             inventory: self.attached.get().cloned(),
@@ -643,6 +728,57 @@ impl BrowserSidecarManager {
             process_group,
             _bridge_holder: bridge_holder,
         })
+    }
+}
+
+/// This agent's own executable, told to run the controller once and end.
+///
+/// Windows checks a new executable inside the call that starts it, and Rust
+/// starts one process at a time, under a lock for the whole process. Started
+/// from this process, the controller would therefore hold up every command
+/// the agent is asked to run until the check is over.
+fn first_run_helper(binary: &Path) -> std::io::Result<Command> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg("browser-first-run").arg(binary);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    Ok(command)
+}
+
+/// Waits for the helper without holding a thread. It ends with this agent.
+async fn run_first_run_helper(mut command: Command) -> Result<(), String> {
+    let status = command
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match tokio::time::timeout(FIRST_RUN_TIMEOUT, status).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(status)) => Err(status.to_string()),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err("it did not end in time".to_string()),
+    }
+}
+
+/// The helper's side of [`first_run_helper`]: runs the controller, only to
+/// report its version.
+pub fn run_controller_once(binary: &Path) -> std::io::Result<()> {
+    let status = std::process::Command::new(binary)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "browser controller's first run: {status}"
+        )))
     }
 }
 
@@ -774,7 +910,7 @@ impl BrowserControlBackend for BrowserSidecarManager {
         req: &v1::BrowserControlEnsureRequest,
     ) -> PlatformResult<BrowserControlEndpoint> {
         // First, as an agent without a controller answers.
-        self.browserd().await?;
+        let binary = self.browserd().await?;
         let scope_id =
             bounded_identifier(&req.scope_id, MAX_SCOPE_BYTES, "browser authority scope")?;
         let scope_generation = bounded_identifier(
@@ -786,6 +922,8 @@ impl BrowserControlBackend for BrowserSidecarManager {
         let allowed_origins = canonical_origins(&req.allowed_origins)?;
         let token_digest = blake3::hash(admin_token.as_bytes());
 
+        // Before the lock, which stopping this agent needs too.
+        self.finish_first_run(&binary).await;
         let mut sidecars = self.sidecars.lock().await;
         if let Some(existing) = sidecars.get_mut(scope_id) {
             let live = existing
