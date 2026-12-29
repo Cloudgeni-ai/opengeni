@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
-import { registerDom, renderComponent, flush } from "./render-hook";
+import { actRun, registerDom, renderComponent, flush } from "./render-hook";
 import { MessageTimeline } from "../src/components/message-timeline";
 import { buildTimeline } from "../src/timeline/projection";
+import { TurnSummary } from "../src/timeline/turn-summary";
 import { groupTimeline } from "../src/timeline/projection/grouping";
 import type { TimelineGroup, TimelineItem } from "../src/timeline/types";
 import { createOpenGeniText } from "../src/messages/runtime";
@@ -457,5 +458,77 @@ describe("the rendered timeline (web and the desktop app)", () => {
     expect(occurrences(text, ERROR)).toBe(1);
     expect(text).not.toMatch(/failed · \d/);
     await rendered.unmount();
+  });
+});
+
+// Real layout is measured in `stopped-reason.browser.e2e.ts`; here its width is given.
+describe("the whole reason below a line that cuts it", () => {
+  const REASON = "This chat can't continue. Start a new chat.";
+  const restore: Array<() => void> = [];
+  afterEach(() => {
+    for (const undo of restore.splice(0)) undo();
+  });
+  const row = (expandable: boolean) => (
+    <TurnSummary items={[]} outcome="failed" failureText={REASON} expandable={expandable}>
+      steps
+    </TurnSummary>
+  );
+
+  test("follows the width of the new line when the row gains something to open", async () => {
+    const width = (px: () => number) => () => ({ width: px(), height: 20 }) as DOMRect;
+    let words = 100;
+    const text = spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(
+      width(() => words),
+    );
+    const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      width(() => 200),
+    );
+    const watching = new Map<Element, () => void>();
+    const Original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      private readonly mine = new Set<Element>();
+      constructor(private readonly changed: () => void) {}
+      observe(element: Element) {
+        this.mine.add(element);
+        watching.set(element, this.changed);
+      }
+      unobserve(element: Element) {
+        this.mine.delete(element);
+        watching.delete(element);
+      }
+      disconnect() {
+        for (const element of this.mine) this.unobserve(element);
+      }
+    } as unknown as typeof ResizeObserver;
+    restore.push(
+      () => text.mockRestore(),
+      () => box.mockRestore(),
+      () => (globalThis.ResizeObserver = Original),
+    );
+
+    const view = await renderComponent(row(false));
+    const below = () => view.container.querySelector("[data-og-failure-text]")?.textContent;
+    const line = () => view.container.querySelector('[data-og-work-header="outer"] .truncate')!;
+    const first = line();
+    expect(below()).toBe("");
+    await view.rerender(row(true));
+    expect(line()).not.toBe(first);
+    words = 300;
+    await actRun(() => watching.get(line())?.());
+    expect(below()).toBe(REASON);
+    words = 100;
+    await actRun(() => watching.get(line())?.());
+    expect(below()).toBe("");
+    await view.unmount();
+    expect(watching.size).toBe(0);
+  });
+
+  test("a DOM that can't measure text, such as jsdom, still shows the reason on the line", async () => {
+    const measure = Range.prototype.getBoundingClientRect;
+    Reflect.set(Range.prototype, "getBoundingClientRect", undefined);
+    restore.push(() => void Reflect.set(Range.prototype, "getBoundingClientRect", measure));
+    const view = await renderComponent(row(true));
+    expect(view.container.textContent?.split(REASON)).toHaveLength(2);
+    await view.unmount();
   });
 });

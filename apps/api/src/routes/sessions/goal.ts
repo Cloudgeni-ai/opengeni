@@ -42,6 +42,7 @@ import {
   assertSessionExists,
   requireSessionSequence,
 } from "../../http/common";
+import { goalLimitedByCaller } from "../../goal-caller";
 import { parseRequestBody, parseRequestJson, parseRequestQuery } from "../../http/request-body";
 import { requireAiProcessingConsent } from "../ai-processing-consent";
 import type { SessionRouteDeps } from "./route-context";
@@ -144,6 +145,7 @@ export function registerSessionGoalRoutes(app: Hono, deps: SessionRouteDeps): vo
           changeRationale: payload.rationale ?? `Applied goal proposal ${revision.id}`,
           sourceProposalId: revision.id,
           createdBy: "api",
+          limitedCredential: await goalLimitedByCaller(db, grant),
           actor: "api",
         });
         await publishDurableSessionEvents(bus, workspaceId, sessionId, events);
@@ -233,6 +235,7 @@ export function registerSessionGoalRoutes(app: Hono, deps: SessionRouteDeps): vo
           changeRationale: payload.rationale,
           rollbackOfRevisionId: revision.id,
           createdBy: "api",
+          limitedCredential: await goalLimitedByCaller(db, grant),
           actor: "api",
         });
         await publishDurableSessionEvents(bus, workspaceId, sessionId, events);
@@ -289,6 +292,7 @@ export function registerSessionGoalRoutes(app: Hono, deps: SessionRouteDeps): vo
           changeKind: "replacement",
           changeRationale: payload.rationale,
           createdBy: "api",
+          limitedCredential: await goalLimitedByCaller(db, grant),
           actor: "api",
         });
         if (events.length > 0) {
@@ -364,6 +368,7 @@ export function registerSessionGoalRoutes(app: Hono, deps: SessionRouteDeps): vo
               throw error;
             },
           ),
+        limitedCredential: await goalLimitedByCaller(db, grant),
         event: { type: "goal.resumed", actor: "api" },
       },
     ).catch((error: unknown) => {

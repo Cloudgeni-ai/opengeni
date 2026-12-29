@@ -1,7 +1,9 @@
 import {
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
   SCHEDULED_TASK_OCCURRENCE_PAYLOAD_MAX_BYTES,
   type ScheduledTask,
   type ScheduledTaskRun,
+  type ScheduledTaskRunAcceptedExecution,
   type SessionSystemUpdatePayload,
   type ToolRef,
   TurnExecutionPolicyV1,
@@ -20,6 +22,7 @@ import {
   claimScheduledTaskFire,
   enqueueScheduledTaskScheduleReconciliation,
   getEventOccurrenceForScheduledTaskRun,
+  scheduledRunHasLimitedCredential,
 } from "@opengeni/db";
 import { Context } from "@temporalio/activity";
 import { scheduledUserMessagePayload } from "../common";
@@ -91,6 +94,15 @@ export function scheduledTaskRunExecutionPolicy(
     (isManualScheduledTaskTrigger(input) && input.credentialRestriction === "developer_setup")
     ? { ...policy, credentialRestriction: "developer_setup" }
     : policy;
+}
+
+/** Marks the chat update of a run whose schedule or caller used a limited credential. */
+export function scheduledRunLimitLineage(
+  acceptedExecution: ScheduledTaskRunAcceptedExecution,
+): Record<string, true> {
+  return scheduledRunHasLimitedCredential(acceptedExecution)
+    ? { [LIMITED_CREDENTIAL_CONTEXT_KEY]: true }
+    : {};
 }
 
 /** Only a creator ceiling is standing; a manual caller ceiling is per-run. */

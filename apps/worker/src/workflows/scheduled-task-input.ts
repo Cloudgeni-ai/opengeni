@@ -24,6 +24,7 @@ export type ScheduledTaskFireWorkflowInput = ScheduledTaskFireWorkflowBase &
         agentRunUsageIdempotencyKey?: never;
         initiator?: never;
         credentialRestriction?: never;
+        limitedCredential?: never;
       }
     | {
         /**
@@ -34,12 +35,15 @@ export type ScheduledTaskFireWorkflowInput = ScheduledTaskFireWorkflowBase &
         agentRunUsageIdempotencyKey?: never;
         initiator?: never;
         credentialRestriction?: never;
+        limitedCredential?: never;
       }
     | {
         triggerType: "manual" | "initial" | "provider_event" | "retry" | "repair";
         agentRunUsageIdempotencyKey: string;
         initiator: TurnInitiator;
         credentialRestriction?: "developer_setup";
+        /** The caller used a credential limited to selected workspaces; limits this run only. */
+        limitedCredential?: true;
       }
   );
 
@@ -66,5 +70,6 @@ export function scheduledTaskDispatchInput(
     ...(input.credentialRestriction === "developer_setup"
       ? { credentialRestriction: input.credentialRestriction }
       : {}),
+    ...(input.limitedCredential ? { limitedCredential: true as const } : {}),
   };
 }

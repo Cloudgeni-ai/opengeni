@@ -55,6 +55,7 @@ import {
   enqueueAppSyncRun,
   enqueueSessionWorkflowWakeIfRunnable,
   eventProducerOwnerOnly,
+  eventProducerLimited,
   getScheduledTargetSessionExecution,
   getScheduledTask,
   getScheduledTaskCreatorPolicy,
@@ -67,11 +68,13 @@ import {
   markScheduledTaskRunFailedIfQueued,
   markScheduledTaskRunSkippedIfQueued,
   materializeScheduledTaskReusableSessionFromRun,
+  readScheduledTaskLimited,
   recordScheduledTaskAdmissionRefusal,
   recordUsageEvent,
   requireScheduledTaskIncidentAuthorityInTransaction,
   requireSession,
   requireWorkspace,
+  scheduledRunHasLimitedCredential,
   scheduledTaskPreviousRunOverlap,
   settleScheduledTaskRunInTransaction,
   upsertScheduledSessionGoalForRun,
@@ -130,6 +133,7 @@ import {
   claimClockFire,
   isManualScheduledTaskTrigger,
   scheduledOccurrencePayloadForRun,
+  scheduledRunLimitLineage,
   scheduledSessionExecutionPolicyMetadata,
   scheduledTaskRunExecutionPolicy,
   scheduledTaskRunProducerKey,
@@ -796,6 +800,14 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
               codexCompactionMode: generatedSessionDepthPolicy!.codexCompactionMode,
             }
           : null;
+        const taskLimited = await readScheduledTaskLimited(dispatchDb, {
+          accountId: task.accountId,
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+        });
+        const eventLimited =
+          input.triggerType === "event" &&
+          (await eventProducerLimited(dispatchDb, task.workspaceId, stableProducerKey));
         const acceptedExecution: ScheduledTaskRunAcceptedExecution = {
           version: 1,
           task,
@@ -842,7 +854,12 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           connectionAuthoritySubjectId: taskConnectionAuthoritySubjectId,
           ...(degradedAccounts.length > 0 ? { degradedAccounts } : {}),
           connectionAccountIntent: taskConnectionAccountIntent,
-          triggerInitiator: input.initiator ?? { kind: "service", subjectId: "scheduler" },
+          triggerInitiator: {
+            ...(input.initiator ?? { kind: "service", subjectId: "scheduler" }),
+            ...(input.limitedCredential || taskLimited || eventLimited
+              ? { limitedCredential: true }
+              : {}),
+          },
           agentRunUsageIdempotencyKey: input.agentRunUsageIdempotencyKey ?? null,
           incidentPreflightRequired,
           alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
@@ -1302,6 +1319,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                         ? { mutationPolicy: goalSpec.mutationPolicy }
                         : {}),
                       createdBy: "scheduled_task",
+                      limitedCredential: scheduledRunHasLimitedCredential(acceptedExecution),
                     }
                   : null,
                 deferInitialTurn: true,
@@ -1359,6 +1377,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                         ? { mutationPolicy: goalSpec.mutationPolicy }
                         : {}),
                       createdBy: "scheduled_task",
+                      limitedCredential: scheduledRunHasLimitedCredential(acceptedExecution),
                     }
                   : null,
                 deferInitialTurn: true,
@@ -1428,6 +1447,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 lineage: {
                   scheduledTaskId: task.id,
                   scheduledTaskRunId: run.id,
+                  ...scheduledRunLimitLineage(acceptedExecution),
                   ...(causalHumanSubjectId ? { causalHumanSubjectId } : {}),
                   ...(taskConnectionAuthoritySubjectId
                     ? { connectionAuthoritySubjectId: taskConnectionAuthoritySubjectId }
@@ -1599,6 +1619,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                   lineage: {
                     scheduledTaskId: task.id,
                     scheduledTaskRunId: run.id,
+                    ...scheduledRunLimitLineage(acceptedExecution),
                     ...(causalHumanSubjectId ? { causalHumanSubjectId } : {}),
                     ...(taskConnectionAuthoritySubjectId
                       ? { connectionAuthoritySubjectId: taskConnectionAuthoritySubjectId }

@@ -35,6 +35,7 @@ import {
   metadataWithAgentConfigCreateIdentity,
   recordUsageEvent,
   requireSession,
+  scheduledRunHasLimitedCredential,
   scheduledTaskPreviousRunOverlap,
   scheduledTaskRunOwnerOnly,
   settleScheduledTaskRunInTransaction,
@@ -65,6 +66,7 @@ import {
 import { prepareIncidentTelemetrySource } from "./incident-telemetry";
 import {
   scheduledOccurrencePayloadForRun,
+  scheduledRunLimitLineage,
   scheduledSessionExecutionPolicyMetadata,
 } from "./occurrence";
 import { interruptWaitingChat, settleDeliveredRunInTransaction } from "./interrupt-chat";
@@ -500,6 +502,7 @@ export async function recoverBoundScheduledTaskDispatch(input: {
             maxAutoContinuations: goalSpec.maxAutoContinuations ?? null,
             ...(goalSpec.mutationPolicy ? { mutationPolicy: goalSpec.mutationPolicy } : {}),
             createdBy: "scheduled_task",
+            limitedCredential: scheduledRunHasLimitedCredential(input.acceptedExecution),
           }
         : null,
       deferInitialTurn: true,
@@ -560,6 +563,7 @@ export async function recoverBoundScheduledTaskDispatch(input: {
       lineage: {
         scheduledTaskId: task.id,
         scheduledTaskRunId: input.run.id,
+        ...scheduledRunLimitLineage(input.acceptedExecution),
         ...(input.acceptedExecution.causalHumanSubjectId
           ? { causalHumanSubjectId: input.acceptedExecution.causalHumanSubjectId }
           : {}),

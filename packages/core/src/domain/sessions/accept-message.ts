@@ -40,6 +40,7 @@ import {
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import type { AccessGrantAuthorization } from "../../access";
+import { grantFromLimitedCredential } from "../../access/limited-credential";
 import { resolveTurnAppActionGrant } from "../../app-action-turn-grant";
 import { prepareExternalLinkTurnAdmission } from "../../application/external-link-work-admission";
 import { authorizeTeamsConversationAdmission } from "../../application/teams-private-session";
@@ -230,7 +231,11 @@ async function acceptSessionUserMessageInFileScope(
           : {}),
         context: delegatedServiceInitiator.context,
       }
-    : (promptInitiator.actor ?? { type: "human", subjectId: grant.subjectId });
+    : (promptInitiator.actor ?? {
+        type: "human",
+        subjectId: grant.subjectId,
+        ...(grantFromLimitedCredential(grant) ? { limitedCredential: true as const } : {}),
+      });
   // `steer_or_send` may steer, so it needs Steer authority. `add_or_send`
   // never steers: it needs exactly what a Send needs.
   await requireSessionAuthorization(deps, grant, {
