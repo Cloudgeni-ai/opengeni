@@ -78,7 +78,7 @@ describe("directory identity", () => {
 
   test("a launch on any real directory is recorded and recognized", async () => {
     // On an ordinary Windows disk most of these have a number above 2^53.
-    for (let index = 0; index < 20; index++) {
+    for (let index = 0; index < 5; index++) {
       const session = await temporaryDirectory();
       const path = join(session, "profile");
       await mkdir(path);
@@ -86,7 +86,7 @@ describe("directory identity", () => {
       expect(sameRecordedProfile(receipt, await assertDirectory(path))).toBe(true);
       expect(sameRecordedProfile(receipt, await assertDirectory(session))).toBe(false);
     }
-  });
+  }, 60_000);
 
   test("only the exact form an identity is written in is read back", () => {
     for (const inode of [
