@@ -3,10 +3,9 @@ import { downloadWorkspaceArchiveSpool, type ObjectStorage } from "@opengeni/sto
 import { HTTPException } from "hono/http-exception";
 import { readSessionEventFile } from "./session-event-file";
 
-const unavailable = (cause?: unknown) =>
+const unavailable = (commandId: string, cause?: unknown) =>
   new HTTPException(503, {
-    message:
-      "This command's older output can't be read right now. It isn't lost; try the same read again in a few minutes.",
+    message: `The older output of command ${commandId} can't be read right now. It isn't lost; try the same read again in a few minutes.`,
     cause,
   });
 
@@ -20,12 +19,12 @@ export function storedCommandOutputReader(
   storage: ObjectStorage | null | undefined,
 ): ReadStoredCommandOutput {
   return async (file, commandId) => {
-    if (!storage) throw unavailable();
+    if (!storage) throw unavailable(commandId);
     const spool = await downloadWorkspaceArchiveSpool(storage, file.objectKey, {
       bytes: file.bytes,
       sha256: file.sha256,
     }).catch((cause: unknown) => {
-      throw unavailable(cause);
+      throw unavailable(commandId, cause);
     });
     try {
       const rows: Awaited<ReturnType<ReadStoredCommandOutput>> = [];
@@ -43,7 +42,7 @@ export function storedCommandOutputReader(
           payloadCodecVersion: event.payload_codec_version,
         });
       }
-      if (rows.length !== file.rows) throw unavailable();
+      if (rows.length !== file.rows) throw unavailable(commandId);
       return rows;
     } finally {
       await spool.dispose();

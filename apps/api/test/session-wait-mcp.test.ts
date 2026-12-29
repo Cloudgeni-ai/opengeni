@@ -935,7 +935,7 @@ describe("session_wait and command_wait MCP tools (real PostgreSQL, in-memory ev
         content: [
           {
             type: "text",
-            text: "This command's older output can't be read right now. It isn't lost; try the same read again in a few minutes.",
+            text: `The older output of command ${commandId} can't be read right now. It isn't lost; try the same read again in a few minutes.`,
           },
         ],
       });
