@@ -68,10 +68,6 @@ export const GenerateImageToolInput = /* @__PURE__ */ defineSchema(() =>
 );
 export type GenerateImageToolInput = z.infer<typeof GenerateImageToolInput>;
 
-/** What the agent reads when the image isn't at its receipt's `sandboxPath`. */
-export const GENERATED_IMAGE_COPY_FAILED_NOTICE =
-  "The image could not be copied into the sandbox and is not at its sandboxPath. If you need the file, call files__files_get_download_url with its artifactId as the fileId and download it with the shell.";
-
 /** Closed durable result shared by native and adapter-backed image tools. */
 export const GeneratedImageReceiptSchema = /* @__PURE__ */ defineSchema(() =>
   z
@@ -84,8 +80,6 @@ export const GeneratedImageReceiptSchema = /* @__PURE__ */ defineSchema(() =>
         .regex(
           /^\/workspace\/generated-images\/generated-image-[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(png|jpg|webp)$/,
         ),
-      /** Only when the copy to `sandboxPath` failed. */
-      notice: z.string().min(1).max(512).optional(),
     })
     .strict()
     .superRefine((value, ctx) => {

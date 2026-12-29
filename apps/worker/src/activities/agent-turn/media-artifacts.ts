@@ -11,13 +11,11 @@ import {
   type TurnToolCancellationFence,
 } from "@opengeni/runtime";
 import { retainedImageWorkspaceQuotaBytes, type Settings } from "@opengeni/config";
-import {
-  GENERATED_IMAGE_COPY_FAILED_NOTICE,
-  type RetainedSessionScreenshotKind,
-} from "@opengeni/contracts";
+import type { RetainedSessionScreenshotKind } from "@opengeni/contracts";
 import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
 import type { SharedActivityServices } from "../types";
 import {
+  GENERATED_IMAGE_COPY_FAILED_NOTICE,
   assertGeneratedImageHistoryRetained,
   collectGeneratedImageReceipts,
   generatedImagesFromHistory,

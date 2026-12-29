@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { GENERATED_IMAGE_COPY_FAILED_NOTICE } from "@opengeni/contracts";
 import * as db from "@opengeni/db";
 import * as runtime from "@opengeni/runtime";
+import { parseGeneratedImageReceipt } from "@opengeni/sdk";
+import { completedToolCallFromSdkEvent } from "../src/activities/agent-turn/history";
 import { createTurnMediaArtifacts } from "../src/activities/agent-turn/media-artifacts";
+import type { StreamEventRecord } from "../src/activities/agent-turn/stream-attempt/events";
+import { recordToolResult } from "../src/activities/agent-turn/stream-attempt/tool-results";
 import {
   compactGeneratedImageHistory,
+  compactGeneratedImageSdkEvent,
+  GENERATED_IMAGE_COPY_FAILED_NOTICE,
+  generatedImageReceiptFromUnknown,
   projectGeneratedImageHistoryForModel,
   type GeneratedImageReceipt,
 } from "../src/activities/generated-images";
@@ -116,6 +122,89 @@ describe("what the agent reads about copying a generated image", () => {
       const history = [nativeCall(stored)];
       const rewritten = compactGeneratedImageHistory(history, new Map([["provider-item", later]]));
       expect(rewritten[0]).toBe(history[0]!);
+    }
+  });
+});
+
+describe("what apps get about the same image", () => {
+  /** The tool's result as the timeline event and as the agent's history. */
+  async function settled(output: unknown, appended?: string) {
+    const event = {
+      type: "run_item_stream_event",
+      name: "tool_output",
+      item: {
+        type: "tool_call_output_item",
+        output,
+        rawItem: {
+          type: "function_call_result",
+          name: "generate_image",
+          callId: "call-1",
+          status: "completed",
+          output: {
+            type: "text",
+            text: typeof output === "string" ? output : JSON.stringify(output),
+          },
+        },
+      },
+    };
+    const record = {
+      modelStream: {
+        run: {
+          activeTurnId: "turn",
+          deps: {
+            input: {},
+            attempt: {},
+            eventing: {
+              secretOutputRedaction: null,
+              commandCompletionNotices: appended ? new Set([appended]) : undefined,
+            },
+            media: {
+              retainedScreenshotReceiptsByCallId: new Map(),
+              retainedSessionImageCallIds: new Set(),
+            },
+          },
+        },
+        currentToolBatchCallIds: new Set(),
+      },
+    } as unknown as StreamEventRecord;
+    const completed = completedToolCallFromSdkEvent(event)!;
+    await recordToolResult(record, event, completed);
+    const [timeline] = record.normalizedSdkEvents!;
+    return {
+      event: (timeline!.payload as { output: unknown }).output,
+      history: completed.resultItem.output as { text: string },
+    };
+  }
+
+  test("a failed copy gives them today's receipt, while the agent reads the notice", async () => {
+    const failed = await settled(noticed);
+    expect(failed.event).toEqual(receipt);
+    expect(parseGeneratedImageReceipt(failed.event)).toEqual(receipt);
+    expect(failed.history.text).toBe(JSON.stringify(noticed));
+    // A later turn still finds the image in history.
+    expect(generatedImageReceiptFromUnknown(failed.history)).toEqual(noticed);
+    expect((await settled(receipt)).event).toBe(receipt);
+  });
+
+  test("also when a finished command was reported after the result", async () => {
+    const failed = await settled(
+      `${JSON.stringify(noticed)}\n\nA command ended.`,
+      "A command ended.",
+    );
+    expect(failed.event).toBe(JSON.stringify(receipt));
+    expect(failed.history.text).toContain(GENERATED_IMAGE_COPY_FAILED_NOTICE);
+  });
+
+  test("the provider's own tool gives them today's receipt too", () => {
+    const event = { item: { type: "tool_call_item", rawItem: nativeCall("bytes") } };
+    const compacted = compactGeneratedImageSdkEvent(event, noticed) as typeof event;
+    expect(compacted.item.rawItem.output).toEqual(receipt);
+    expect(parseGeneratedImageReceipt(compacted.item.rawItem.output)).toEqual(receipt);
+  });
+
+  test("other tool results are left alone", async () => {
+    for (const output of ["text", { notice: "x" }, { ...receipt, extra: 1, notice: "x" }]) {
+      expect((await settled(output)).event).toBe(output);
     }
   });
 });

@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import {
-  GENERATED_IMAGE_COPY_FAILED_NOTICE,
   GenerateImageToolInput,
   GeneratedImageReceiptSchema,
   IMAGE_GENERATION_MAX_REFERENCES,
@@ -97,8 +96,6 @@ function receipt() {
 describe("GeneratedImageReceiptSchema", () => {
   test("accepts the one closed canonical receipt", () => {
     expect(GeneratedImageReceiptSchema.parse(receipt())).toEqual(receipt());
-    const noticed = { ...receipt(), notice: GENERATED_IMAGE_COPY_FAILED_NOTICE };
-    expect(GeneratedImageReceiptSchema.parse(noticed)).toEqual(noticed);
   });
 
   test("rejects cross-artifact paths and noncanonical retrieval ranges", () => {

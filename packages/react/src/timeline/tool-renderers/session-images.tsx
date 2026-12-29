@@ -221,8 +221,7 @@ export function GeneratedImageDisclosure({
         <ImageRetrievalError retry={state.retry} />
       )}
       <BodyNote>
-        {dimensions.width}×{dimensions.height}
-        {receipt.notice ? null : ` · ${receipt.sandboxPath}`}
+        {dimensions.width}×{dimensions.height} · {receipt.sandboxPath}
       </BodyNote>
     </ActivityDisclosure>
   );

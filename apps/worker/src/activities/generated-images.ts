@@ -5,7 +5,7 @@ import {
   GeneratedImageReceiptSchema,
   retainedGeneratedImageReferenceFromFile,
   sandboxShellPath,
-  type GeneratedImageReceipt,
+  type GeneratedImageReceipt as ClosedGeneratedImageReceipt,
 } from "@opengeni/contracts";
 import {
   completeFileUpload,
@@ -44,7 +44,16 @@ export type GeneratedImageOutput = {
   declaredMediaType?: string;
 };
 
-export type { GeneratedImageReceipt };
+/** What the agent reads when the image isn't at its receipt's `sandboxPath`. */
+export const GENERATED_IMAGE_COPY_FAILED_NOTICE =
+  "The image could not be copied into the sandbox and is not at its sandboxPath. If you need the file, call files__files_get_download_url with its artifactId as the fileId and download it with the shell.";
+
+/** The receipt as the agent reads it. Apps only know the closed receipt, so
+ * events carry it without the `notice`. */
+export type GeneratedImageReceipt = ClosedGeneratedImageReceipt & {
+  /** Only when the copy to `sandboxPath` failed. */
+  notice?: string;
+};
 
 export type RetainedGeneratedImage = {
   receipt: GeneratedImageReceipt;
@@ -439,7 +448,7 @@ export function compactGeneratedImageSdkEvent(
       ...itemRecord,
       rawItem: {
         ...rawRecord,
-        output: receipt,
+        output: withoutGeneratedImageNotice(receipt),
         ...(rawRecord.providerData
           ? { providerData: withoutNativeImageResult(rawRecord.providerData) }
           : {}),
@@ -507,8 +516,23 @@ export function generatedImageReceiptFromUnknown(value: unknown): GeneratedImage
   ) {
     return generatedImageReceiptFromUnknown(value.text);
   }
-  const parsed = GeneratedImageReceiptSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
+  if (!isRecord(value)) return null;
+  const { notice, ...closed } = value;
+  const parsed = GeneratedImageReceiptSchema.safeParse(closed);
+  if (!parsed.success || !("notice" in value)) return parsed.success ? parsed.data : null;
+  return typeof notice === "string" ? { ...parsed.data, notice } : null;
+}
+
+/** A tool's output for events: a receipt loses its notice, in whichever form
+ * the output has. Any other output is returned as it is. */
+export function withoutGeneratedImageNotice(output: unknown): unknown {
+  const receipt = generatedImageReceiptFromUnknown(output);
+  if (receipt?.notice === undefined) return output;
+  const { notice: _notice, ...closed } = receipt;
+  if (typeof output === "string") return JSON.stringify(closed);
+  return isRecord(output) && output.type === "text"
+    ? { ...output, text: JSON.stringify(closed) }
+    : closed;
 }
 
 function generatedImageModelFact(receipt: GeneratedImageReceipt): string {

@@ -201,20 +201,11 @@ export function parseGeneratedImageReceipt(
       return null;
     }
   }
-  if (
-    !recordWithKeys(value, GENERATED_IMAGE_RECEIPT_KEYS) &&
-    !recordWithKeys(value, GENERATED_IMAGE_RECEIPT_WITH_NOTICE_KEYS)
-  ) {
-    return null;
-  }
+  if (!recordWithKeys(value, GENERATED_IMAGE_RECEIPT_KEYS)) return null;
   if (value.type !== "generated_image") return null;
   const artifact = parseRetainedGeneratedImageReference(value.artifact, expectedWorkspaceId);
   if (!artifact || !generatedImageSandboxPathMatches(artifact, value.sandboxPath)) return null;
-  const receipt = { type: "generated_image" as const, artifact, sandboxPath: value.sandboxPath };
-  if (!("notice" in value)) return receipt;
-  const { notice } = value;
-  if (typeof notice !== "string" || notice.length < 1 || notice.length > 512) return null;
-  return { ...receipt, notice };
+  return { type: "generated_image", artifact, sandboxPath: value.sandboxPath };
 }
 
 /** Zero-dependency validation for a permanent generated-video reference. */
@@ -391,11 +382,6 @@ const DIMENSION_KEYS = new Set(["width", "height"]);
 const RETENTION_KEYS = new Set(["policy", "expiresAt"]);
 const RETRIEVAL_KEYS = new Set(["method", "path", "acceptRanges", "maxRangeBytes"]);
 const GENERATED_IMAGE_RECEIPT_KEYS = new Set(["type", "artifact", "sandboxPath"]);
-/** Receipts whose image could not be copied into the sandbox also say so. */
-const GENERATED_IMAGE_RECEIPT_WITH_NOTICE_KEYS = new Set([
-  ...GENERATED_IMAGE_RECEIPT_KEYS,
-  "notice",
-]);
 const SANDBOX_FILE_RECEIPT_KEYS = new Set(["type", "sandboxPath", "filename", "artifact"]);
 /** Receipts from servers where files have audiences also say who can open them. */
 const SANDBOX_FILE_RECEIPT_WITH_ACCESS_KEYS = new Set([...SANDBOX_FILE_RECEIPT_KEYS, "access"]);
