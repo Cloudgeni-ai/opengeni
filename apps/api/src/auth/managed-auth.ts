@@ -98,6 +98,11 @@ import {
   managedAuthDeferredSignUpEmail,
 } from "./managed-auth-deferred-email";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
+import {
+  endSessionsAfterPasswordReset,
+  managedPasswordResetPlugin,
+  runManagedPasswordReset,
+} from "./managed-password-reset";
 import { managedAuthSecretOptions } from "./managed-auth-secret-rotation";
 import { managedAppleProviderOptions } from "./apple-sign-in";
 import { managedMicrosoftProviderOptions } from "./microsoft-sign-in";
@@ -762,9 +767,11 @@ export function createManagedAuth(
       // The session hook below creates the canonical identity through the
       // application database, a different connection, so it could neither see
       // the uncommitted user nor safely wait on that transaction's locks. Keep
-      // Better Auth's writes non-transactional, as they were before 1.7.
+      // Better Auth's writes non-transactional, as they were before 1.7. Only a
+      // password reset is one transaction (managed-password-reset.ts).
       transaction: false,
     },
+    plugins: [managedPasswordResetPlugin(pool)],
     trustedOrigins: betterAuthTrustedOrigins(settings),
     logger: { log: logBetterAuthMessage },
     hooks: {
@@ -1086,7 +1093,7 @@ export function createManagedAuth(
       // on every sign-in, or a lock per account, which made sign-ins at the same
       // time fail. Another reset ends it.
       onPasswordReset: async ({ user }) => {
-        await pool.query("delete from auth_sessions where user_id = $1", [user.id]);
+        await endSessionsAfterPasswordReset(pool, user.id);
       },
       // A deferred sign-up is answered for the stand-in address; its answer
       // names the address the person signed up with, like every sign-up's.
@@ -1504,7 +1511,9 @@ export function createManagedAuth(
   configureManagedUserDomainAdmission(auth, settings.allowedUserEmailDomains);
   // Every HTTP request reaches Better Auth here, so a signed-out reset or
   // resend can be answered first and replayed in the background.
-  const handleRequest = auth.handler;
+  const betterAuthHandler = auth.handler;
+  const handleRequest = (request: Request) =>
+    runManagedPasswordReset(request, () => betterAuthHandler(request));
   auth.handler = (request) =>
     handleManagedAuthRequest(
       request,
