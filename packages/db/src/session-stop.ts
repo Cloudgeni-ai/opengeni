@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   rawRows,
   setSubjectRlsContext,
+  withRlsContext,
   withSessionActivitySavepoint,
   type Database,
   type SessionActivityDatabase,
@@ -228,6 +229,37 @@ export async function sessionStopReceiptForInterruptionsTx(
       stop?.actorSubjectId ??
       (stop?.actorAttemptId ? `attempt:${stop.actorAttemptId}` : "system:stopped"),
   };
+}
+
+/** Whether a Stop ended this turn attempt, settled yet or not. */
+export async function sessionAttemptWasStopped(
+  db: Database,
+  input: { accountId: string; workspaceId: string; attemptId: string },
+): Promise<boolean> {
+  return await withRlsContext(db, input, async (scopedDb) => {
+    const [stop] = await scopedDb
+      .select({ id: schema.sessionAttemptInterruptions.id })
+      .from(schema.sessionAttemptInterruptions)
+      .innerJoin(
+        schema.sessionCommandReceipts,
+        and(
+          eq(
+            schema.sessionCommandReceipts.workspaceId,
+            schema.sessionAttemptInterruptions.workspaceId,
+          ),
+          eq(schema.sessionCommandReceipts.id, schema.sessionAttemptInterruptions.operationId),
+        ),
+      )
+      .where(
+        and(
+          eq(schema.sessionAttemptInterruptions.workspaceId, input.workspaceId),
+          eq(schema.sessionAttemptInterruptions.attemptId, input.attemptId),
+          eq(schema.sessionCommandReceipts.action, SESSION_STOP_ACTION),
+        ),
+      )
+      .limit(1);
+    return stop !== undefined;
+  });
 }
 
 /**

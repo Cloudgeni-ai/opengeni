@@ -62,6 +62,7 @@ export async function createRecording(
         accountId: input.accountId,
         workspaceId: input.workspaceId,
         ownerSubjectId: input.subjectId,
+        limitedCredential: input.limitedCredential || null,
         purpose: input.purpose ?? "meeting",
         // A dictation is only ever its owner's.
         visibility: toVisibility(

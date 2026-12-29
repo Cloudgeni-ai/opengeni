@@ -7,7 +7,7 @@ import {
   browserRecordingVideoObjectKey,
 } from "./browser-recording";
 import { RecordingForbiddenError, RecordingNotFoundError } from "./errors";
-import { type RecordingActor, type RecordingRow, insertEvent } from "./rows";
+import { type RecordingActor, type RecordingRow, insertEvent, keepRecordingLimit } from "./rows";
 import { recordingSpeakerScanObjectKey } from "./track-audio";
 
 /**
@@ -33,7 +33,7 @@ export async function markRecordingDeleting(
       .for("update");
     if (!row) throw new RecordingNotFoundError();
     if (row.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
-    await markLockedRecordingDeleting(tx, row);
+    await markLockedRecordingDeleting(tx, await keepRecordingLimit(tx, input, row));
     return { ownerSubjectId: row.ownerSubjectId };
   });
 }

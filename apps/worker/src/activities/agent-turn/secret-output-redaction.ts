@@ -15,7 +15,7 @@
  * could be the one seen here.
  * Entries are keyed fingerprints, never values, and nothing here is logged.
  */
-import { trackEventLoopStep } from "@opengeni/observability";
+import { runInEventLoopSlices, trackEventLoopStep } from "@opengeni/observability";
 import { collectReferencesDeep, referenceKey, type SecretResolver } from "@opengeni/contracts";
 import { listSessionSecretRedactions, type Database } from "@opengeni/db";
 import type {
@@ -24,11 +24,14 @@ import type {
   ToolOutputSecretRedactionCall,
 } from "@opengeni/runtime";
 import {
+  SECRET_OUTPUT_REDACTION_MAX_WORK,
   SecretOutputRedactor,
   secretRedactionEntriesFor,
   secretRedactionKeyForWorkspace,
   type SecretRedactionEntry,
 } from "@opengeni/vaults";
+
+const STEP = "tool output redaction";
 
 /** How long a call that never returned keeps later results reading stored entries. */
 const STALE_RUNNING_CALL_MS = 10 * 60_000;
@@ -66,7 +69,11 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
     private readonly readStored: () => Promise<SecretRedactionEntry[]> = async () =>
       await listSessionSecretRedactions(db, scope),
   ) {
-    this.redactor = new SecretOutputRedactor(secretRedactionKeyForWorkspace(scope.workspaceId));
+    this.redactor = new SecretOutputRedactor(
+      secretRedactionKeyForWorkspace(scope.workspaceId),
+      [],
+      SECRET_OUTPUT_REDACTION_MAX_WORK,
+    );
     // Start reading now, so the first tool result rarely waits for it.
     void this.loadStored(false);
   }
@@ -187,12 +194,12 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
 
   async redact<T>(value: T, call: ToolOutputSecretRedactionCall): Promise<T> {
     await this.prepare(call);
-    return trackEventLoopStep("tool output redaction", () => this.redactor.redact(value));
+    return await this.redactDelivered(value);
   }
 
   async redactError(error: unknown, call: ToolOutputSecretRedactionCall): Promise<unknown> {
     await this.prepare(call);
-    return this.redactor.redactError(error);
+    return await runInEventLoopSlices(STEP, this.redactor.redactErrorSteps(error));
   }
 
   notePlaintextCall(callId: string): void {
@@ -217,8 +224,14 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
   }
 
   /** Redacts with what is already known, without reading stored entries. */
+  async redactDelivered<T>(value: T): Promise<T> {
+    // Never null: there is no signal to abort it.
+    return (await runInEventLoopSlices(STEP, this.redactor.redactSteps(value))) as T;
+  }
+
+  /** `redactDelivered` for code that cannot wait. */
   redactKnown<T>(value: T): T {
-    return trackEventLoopStep("tool output redaction", () => this.redactor.redact(value));
+    return trackEventLoopStep(STEP, () => this.redactor.redact(value));
   }
 }
 

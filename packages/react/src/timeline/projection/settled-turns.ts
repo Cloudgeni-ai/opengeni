@@ -1,5 +1,12 @@
 import type { SessionEvent } from "@opengeni/sdk";
-import type { AgentMessageItem, TimelineGroup, TimelineItem, TurnEndItem } from "../types";
+import type { OpenGeniText } from "../../messages/runtime";
+import type {
+  AgentMessageItem,
+  NoticeItem,
+  TimelineGroup,
+  TimelineItem,
+  TurnEndItem,
+} from "../types";
 import {
   belongsToDifferentTurn,
   isActivityItem,
@@ -22,6 +29,31 @@ export function turnEndItem(
     ...(failureDetail ? { failureDetail } : {}),
     occurredAt: event.occurredAt,
   };
+}
+
+/** The box that says how a failed or stopped turn ended, for a turn with no row or header to say it. */
+export function turnEndNotice(t: OpenGeniText, end: TurnEndItem): NoticeItem {
+  const failed = end.outcome === "failed";
+  return {
+    kind: "notice",
+    // Its turn end is named after the same event.
+    id: turnEndEventId(end),
+    tone: failed ? "failed" : "cancelled",
+    text: failed
+      ? (end.failureText ?? t("timeline.projection.theTurnFailed"))
+      : end.stopped
+        ? t("timeline.projection.stopped")
+        : t("timeline.projection.interrupted"),
+    ...(failed && end.failureDetail
+      ? { details: { label: t("timeline.projection.details"), value: end.failureDetail } }
+      : {}),
+    occurredAt: end.occurredAt,
+  };
+}
+
+/** The event that ended the turn; a notice about that end has the same id. */
+export function turnEndEventId(end: TurnEndItem): string {
+  return end.id.replace(/-turn-end$/, "");
 }
 
 /** Whether this turn's latest settlement in the timeline is its own failure. */
@@ -78,6 +110,7 @@ function applyTurnOutcome(
   // broke" when one thing did. The turn-level fold carries the turn outcome;
   // a cluster goes red only if an item inside it actually failed, and reads
   // "cancelled" (interrupted) only when it holds the items cut off mid-flight.
+  // Why the turn failed is told once, by its header or a notice, never here.
   if (turnEnd.outcome === "complete") {
     group.outcome = "complete";
     return;
@@ -88,13 +121,10 @@ function applyTurnOutcome(
   );
   group.outcome = hasFailed ? "failed" : hasInterrupted ? "cancelled" : "complete";
   if (group.outcome === "cancelled" && turnEnd.stopped) group.stopped = true;
-  if (turnEnd.failureText && hasFailed) {
-    group.failureText = turnEnd.failureText;
-    if (turnEnd.failureDetail) group.failureDetail = turnEnd.failureDetail;
-  }
 }
 
-export function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): void {
+/** Folds a settled turn behind one header. False when it left nothing to fold, and so no header. */
+export function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): boolean {
   let startIndex = groups.length;
   let stoppedAtForeignTurn = false;
   while (startIndex > 0) {
@@ -116,7 +146,7 @@ export function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): 
 
   const collected = groups.slice(startIndex);
   if (collected.length === 0) {
-    return;
+    return false;
   }
   const collectedLength = collected.length;
 
@@ -184,7 +214,7 @@ export function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): 
     (group) => !visibleMessages.includes(group as never) && !keptNotices.includes(group),
   );
   if (body.length === 0) {
-    return;
+    return false;
   }
 
   const firstOccurredAt = groupStartedAt(body[0]) ?? turnEnd.occurredAt;
@@ -213,6 +243,7 @@ export function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): 
   }
 
   groups.splice(startIndex, collectedLength, turnGroup, ...keptNotices, ...visibleMessages);
+  return true;
 }
 
 /** Whether the input boundary before a turn includes a person's message. */

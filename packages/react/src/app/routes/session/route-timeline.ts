@@ -11,6 +11,7 @@ import { useBackgroundAttentionTitle } from "../../lib/background-attention-titl
 import { projectSessionTimeline, summarizeSessionFailure } from "../../lib/events";
 import { notifySessionListChanged } from "../../lib/session-list-invalidation";
 import { sessionViewReady, useSessionOpening } from "../../lib/session-opening";
+import { useSessionUiFeature } from "../../lib/session-ui-features";
 import { sessionDisplayTitle } from "../../lib/session-rename";
 import { toast } from "../../lib/toast";
 import type { RouteSession } from "./route-session";
@@ -38,6 +39,8 @@ export function useRouteTimeline({
     pendingCreationHandoff,
     session,
   } = openSession;
+
+  const nameProviderBlocks = useSessionUiFeature("refusalAdvice");
 
   // Background-tab cue: mark the title when this open session settles for the user.
   useBackgroundAttentionTitle(sessionId, session?.status ?? null);
@@ -149,6 +152,7 @@ export function useRouteTimeline({
       pendingCreationHandoff?.clientEventId,
       viewClearedAfter === null ? eventTimeline : undefined,
       showPurchasePrompts,
+      nameProviderBlocks,
     );
     // projectSessionTimeline falls back to the session's initial message when
     // the projection is empty; after a clear-view that fallback would resurrect
@@ -157,6 +161,7 @@ export function useRouteTimeline({
   }, [
     pendingCreationHandoff,
     showPurchasePrompts,
+    nameProviderBlocks,
     session,
     visibleEvents,
     viewClearedAfter,

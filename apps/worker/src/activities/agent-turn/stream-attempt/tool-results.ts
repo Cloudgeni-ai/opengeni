@@ -6,6 +6,7 @@ import {
   registerPendingSessionToolCallInTransaction,
 } from "@opengeni/db";
 import { normalizeSdkEvent, withoutAppendedCommandCompletions } from "@opengeni/runtime";
+import { withoutGeneratedImageNotice } from "../../generated-images";
 import {
   retainSessionScreenshot,
   unavailableRetainedSessionImage,
@@ -212,18 +213,19 @@ export async function recordToolResult(
               toolOutputTransform: (output) =>
                 retainedToolImagesEventOutput(output, retainedToolImages),
             }
-          : eventing.commandCompletionNotices && eventing.commandCompletionNotices.size > 0
-            ? {
-                // The model reads finished commands after this tool's
-                // result; the timeline shows the tool's own output.
-                messagePhases: record.modelStream.messagePhases,
-                toolOutputTransform: (output) =>
+          : {
+              // The model reads finished commands after this tool's result, and
+              // a notice in the receipt of an image that wasn't copied; the
+              // timeline shows the tool's own output.
+              messagePhases: record.modelStream.messagePhases,
+              toolOutputTransform: (output) =>
+                withoutGeneratedImageNotice(
                   withoutAppendedCommandCompletions(
                     output,
                     eventing.commandCompletionNotices ?? new Set(),
                   ),
-              }
-            : { messagePhases: record.modelStream.messagePhases },
+                ),
+            },
     ),
   );
   const normalizedToolOutput = record.normalizedSdkEvents.find(

@@ -166,6 +166,26 @@ describe("activity facts as events", () => {
       recordingEvents: [recording],
     });
   });
+
+  test("a recording's limit survives the stored delivery, and is absent when it has none", () => {
+    const recording: WorkspaceRecordingFact = {
+      id: "8b0c7f0e-4444-4c2b-9a51-000000000004",
+      recordingId: "8b0c7f0e-5555-4c2b-9a51-000000000005",
+      type: "recording.notes.updated",
+      occurredAt: "2026-10-29T12:00:00.000Z",
+      data: { ownerSubjectId: ada, visibility: "private" },
+      title: "Weekly sync",
+      purpose: "meeting",
+    };
+    const body = workspaceDeliveryBody([
+      { ...recording, limitedCredential: true },
+      { ...recording, id: "other", limitedCredential: false },
+    ]);
+    const [limited, unlimited] = workspaceDeliveryEvents(body, ada);
+    expect(limited).toMatchObject({ limitedCredential: true });
+    expect(JSON.stringify(limited!.data)).not.toContain("limitedCredential");
+    expect(unlimited).not.toHaveProperty("limitedCredential");
+  });
 });
 
 describe("App data change facts as events", () => {

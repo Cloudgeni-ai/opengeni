@@ -1148,6 +1148,8 @@ export interface Capabilities {
    * of op_stream. Absent/false runners MUST NOT receive it.
    */
   fileFetch: boolean;
+  /** The runner serves OpStart.file_send, in the same way as file_fetch. */
+  fileSend: boolean;
 }
 
 /** The three macOS Privacy & Security grants desktop capture and input need. */
@@ -2193,6 +2195,59 @@ export interface FileFetch {
 }
 
 /**
+ * Upload one file from this machine to signed addresses. Requires
+ * Capabilities.file_send. Started, followed and cancelled like FileFetch.
+ *
+ * It takes two operations. The first, without `upload`, reads the file and
+ * answers its size (totals["content"]) and SHA-256 (digests["sha256"]), which
+ * signing the addresses needs. The second, with `upload`, hashes the bytes it
+ * sends and fails if they are not the same content. It holds back the last
+ * bytes until that is known, so storage never gets all of a changed file.
+ */
+export interface FileSend {
+  /** The file, resolved like FsReadRequest.path. Symlinks are followed. */
+  path: string;
+  /**
+   * When set, the file must be inside this existing directory once symlinks are
+   * resolved.
+   */
+  within: string;
+  /** Run as this local user (see ExecRequest.run_as). */
+  runAs: string;
+  upload: FileUpload | undefined;
+}
+
+export interface FileUpload {
+  /** What the first operation answered. Required presence, including zero. */
+  size?:
+    | string
+    | undefined;
+  /** Lowercase SHA-256 hex digest. */
+  sha256: string;
+  /**
+   * One PUT per part, in order. Together they cover the file. An empty file has
+   * one empty part.
+   */
+  parts: FileUploadPart[];
+}
+
+export interface FileUploadPart {
+  /**
+   * The signed http(s) address. A secret, like FileFetch.url. A repeated start
+   * may carry a freshly signed one.
+   */
+  url: string;
+  /** Headers the signature requires. */
+  headers: { [key: string]: string };
+  size: string;
+}
+
+export interface FileUploadPart_HeadersEntry {
+  key: string;
+  value: string;
+}
+
+/**
  * Transactional upload begin. Requires transactional_fs_write, not op_stream.
  * The op_id must use the fsw- namespace; bytes arrive as sequential WriteChunk
  * requests. This path emits no OpFrames and supports no OpAttach/OpAck.
@@ -2239,6 +2294,7 @@ export interface OpStart {
     | { $case: "fsRead"; fsRead: FsReadRequest }
     | { $case: "fsWrite"; fsWrite: FsWriteBegin }
     | { $case: "fileFetch"; fileFetch: FileFetch }
+    | { $case: "fileSend"; fileSend: FileSend }
     | undefined;
   /** Initial send credit in bytes (0 => the runner default, ~4 MiB). */
   windowBytes: string;
@@ -3315,6 +3371,7 @@ function createBaseCapabilities(): Capabilities {
     githubGatewayProxy: false,
     appManagedUpdate: undefined,
     fileFetch: false,
+    fileSend: false,
   };
 }
 
@@ -3388,6 +3445,9 @@ export const Capabilities: MessageFns<Capabilities> = {
     }
     if (message.fileFetch !== false) {
       writer.uint32(184).bool(message.fileFetch);
+    }
+    if (message.fileSend !== false) {
+      writer.uint32(192).bool(message.fileSend);
     }
     return writer;
   },
@@ -3583,6 +3643,14 @@ export const Capabilities: MessageFns<Capabilities> = {
           message.fileFetch = reader.bool();
           continue;
         }
+        case 24: {
+          if (tag !== 192) {
+            break;
+          }
+
+          message.fileSend = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -3685,6 +3753,11 @@ export const Capabilities: MessageFns<Capabilities> = {
         : isSet(object.file_fetch)
         ? globalThis.Boolean(object.file_fetch)
         : false,
+      fileSend: isSet(object.fileSend)
+        ? globalThis.Boolean(object.fileSend)
+        : isSet(object.file_send)
+        ? globalThis.Boolean(object.file_send)
+        : false,
     };
   },
 
@@ -3759,6 +3832,9 @@ export const Capabilities: MessageFns<Capabilities> = {
     if (message.fileFetch !== false) {
       obj.fileFetch = message.fileFetch;
     }
+    if (message.fileSend !== false) {
+      obj.fileSend = message.fileSend;
+    }
     return obj;
   },
 
@@ -3794,6 +3870,7 @@ export const Capabilities: MessageFns<Capabilities> = {
     message.githubGatewayProxy = object.githubGatewayProxy ?? false;
     message.appManagedUpdate = object.appManagedUpdate ?? undefined;
     message.fileFetch = object.fileFetch ?? false;
+    message.fileSend = object.fileSend ?? false;
     return message;
   },
 };
@@ -14058,6 +14135,405 @@ export const FileFetch: MessageFns<FileFetch> = {
   },
 };
 
+function createBaseFileSend(): FileSend {
+  return { path: "", within: "", runAs: "", upload: undefined };
+}
+
+export const FileSend: MessageFns<FileSend> = {
+  encode(message: FileSend, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.path !== "") {
+      writer.uint32(10).string(message.path);
+    }
+    if (message.within !== "") {
+      writer.uint32(18).string(message.within);
+    }
+    if (message.runAs !== "") {
+      writer.uint32(26).string(message.runAs);
+    }
+    if (message.upload !== undefined) {
+      FileUpload.encode(message.upload, writer.uint32(34).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): FileSend {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseFileSend();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.path = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.within = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.runAs = reader.string();
+          continue;
+        }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.upload = FileUpload.decode(reader, reader.uint32());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): FileSend {
+    return {
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      within: isSet(object.within) ? globalThis.String(object.within) : "",
+      runAs: isSet(object.runAs)
+        ? globalThis.String(object.runAs)
+        : isSet(object.run_as)
+        ? globalThis.String(object.run_as)
+        : "",
+      upload: isSet(object.upload) ? FileUpload.fromJSON(object.upload) : undefined,
+    };
+  },
+
+  toJSON(message: FileSend): unknown {
+    const obj: any = {};
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    if (message.within !== "") {
+      obj.within = message.within;
+    }
+    if (message.runAs !== "") {
+      obj.runAs = message.runAs;
+    }
+    if (message.upload !== undefined) {
+      obj.upload = FileUpload.toJSON(message.upload);
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<FileSend>): FileSend {
+    return FileSend.fromPartial<DeepPartial<FileSend>>(base ?? ({} as any));
+  },
+  fromPartial(object: DeepPartial<FileSend>): FileSend {
+    const message = createBaseFileSend();
+    message.path = object.path ?? "";
+    message.within = object.within ?? "";
+    message.runAs = object.runAs ?? "";
+    message.upload = (object.upload !== undefined && object.upload !== null)
+      ? FileUpload.fromPartial<DeepPartial<FileUpload>>(object.upload)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseFileUpload(): FileUpload {
+  return { size: undefined, sha256: "", parts: [] };
+}
+
+export const FileUpload: MessageFns<FileUpload> = {
+  encode(message: FileUpload, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.size !== undefined) {
+      writer.uint32(8).uint64(message.size);
+    }
+    if (message.sha256 !== "") {
+      writer.uint32(18).string(message.sha256);
+    }
+    for (const v of message.parts) {
+      FileUploadPart.encode(v!, writer.uint32(26).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): FileUpload {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseFileUpload();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.size = reader.uint64().toString();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.sha256 = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.parts.push(FileUploadPart.decode(reader, reader.uint32()));
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): FileUpload {
+    return {
+      size: isSet(object.size) ? globalThis.String(object.size) : undefined,
+      sha256: isSet(object.sha256) ? globalThis.String(object.sha256) : "",
+      parts: globalThis.Array.isArray(object?.parts) ? object.parts.map((e: any) => FileUploadPart.fromJSON(e)) : [],
+    };
+  },
+
+  toJSON(message: FileUpload): unknown {
+    const obj: any = {};
+    if (message.size !== undefined) {
+      obj.size = message.size;
+    }
+    if (message.sha256 !== "") {
+      obj.sha256 = message.sha256;
+    }
+    if (message.parts?.length) {
+      obj.parts = message.parts.map((e) => FileUploadPart.toJSON(e));
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<FileUpload>): FileUpload {
+    return FileUpload.fromPartial<DeepPartial<FileUpload>>(base ?? ({} as any));
+  },
+  fromPartial(object: DeepPartial<FileUpload>): FileUpload {
+    const message = createBaseFileUpload();
+    message.size = object.size ?? undefined;
+    message.sha256 = object.sha256 ?? "";
+    message.parts = object.parts?.map((e) => FileUploadPart.fromPartial<DeepPartial<FileUploadPart>>(e)) || [];
+    return message;
+  },
+};
+
+function createBaseFileUploadPart(): FileUploadPart {
+  return { url: "", headers: {}, size: "0" };
+}
+
+export const FileUploadPart: MessageFns<FileUploadPart> = {
+  encode(message: FileUploadPart, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.url !== "") {
+      writer.uint32(10).string(message.url);
+    }
+    globalThis.Object.entries(message.headers).forEach(([key, value]: [string, string]) => {
+      FileUploadPart_HeadersEntry.encode({ key: key as any, value }, writer.uint32(18).fork()).join();
+    });
+    if (message.size !== "0") {
+      writer.uint32(24).uint64(message.size);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): FileUploadPart {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseFileUploadPart();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.url = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          const entry2 = FileUploadPart_HeadersEntry.decode(reader, reader.uint32());
+          if (entry2.value !== undefined) {
+            message.headers[entry2.key] = entry2.value;
+          }
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.size = reader.uint64().toString();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): FileUploadPart {
+    return {
+      url: isSet(object.url) ? globalThis.String(object.url) : "",
+      headers: isObject(object.headers)
+        ? (globalThis.Object.entries(object.headers) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            acc[key] = globalThis.String(value);
+            return acc;
+          },
+          {},
+        )
+        : {},
+      size: isSet(object.size) ? globalThis.String(object.size) : "0",
+    };
+  },
+
+  toJSON(message: FileUploadPart): unknown {
+    const obj: any = {};
+    if (message.url !== "") {
+      obj.url = message.url;
+    }
+    if (message.headers) {
+      const entries = globalThis.Object.entries(message.headers) as [string, string][];
+      if (entries.length > 0) {
+        obj.headers = {};
+        entries.forEach(([k, v]) => {
+          obj.headers[k] = v;
+        });
+      }
+    }
+    if (message.size !== "0") {
+      obj.size = message.size;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<FileUploadPart>): FileUploadPart {
+    return FileUploadPart.fromPartial<DeepPartial<FileUploadPart>>(base ?? ({} as any));
+  },
+  fromPartial(object: DeepPartial<FileUploadPart>): FileUploadPart {
+    const message = createBaseFileUploadPart();
+    message.url = object.url ?? "";
+    message.headers = (globalThis.Object.entries(object.headers ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    message.size = object.size ?? "0";
+    return message;
+  },
+};
+
+function createBaseFileUploadPart_HeadersEntry(): FileUploadPart_HeadersEntry {
+  return { key: "", value: "" };
+}
+
+export const FileUploadPart_HeadersEntry: MessageFns<FileUploadPart_HeadersEntry> = {
+  encode(message: FileUploadPart_HeadersEntry, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.key !== "") {
+      writer.uint32(10).string(message.key);
+    }
+    if (message.value !== "") {
+      writer.uint32(18).string(message.value);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): FileUploadPart_HeadersEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseFileUploadPart_HeadersEntry();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.key = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.value = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): FileUploadPart_HeadersEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: FileUploadPart_HeadersEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<FileUploadPart_HeadersEntry>): FileUploadPart_HeadersEntry {
+    return FileUploadPart_HeadersEntry.fromPartial<DeepPartial<FileUploadPart_HeadersEntry>>(base ?? ({} as any));
+  },
+  fromPartial(object: DeepPartial<FileUploadPart_HeadersEntry>): FileUploadPart_HeadersEntry {
+    const message = createBaseFileUploadPart_HeadersEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
 function createBaseFsWriteBegin(): FsWriteBegin {
   return {
     path: "",
@@ -14282,6 +14758,9 @@ export const OpStart: MessageFns<OpStart> = {
       case "fileFetch":
         FileFetch.encode(message.op.fileFetch, writer.uint32(34).fork()).join();
         break;
+      case "fileSend":
+        FileSend.encode(message.op.fileSend, writer.uint32(42).fork()).join();
+        break;
     }
     if (message.windowBytes !== "0") {
       writer.uint32(80).uint64(message.windowBytes);
@@ -14335,6 +14814,14 @@ export const OpStart: MessageFns<OpStart> = {
           }
 
           message.op = { $case: "fileFetch", fileFetch: FileFetch.decode(reader, reader.uint32()) };
+          continue;
+        }
+        case 5: {
+          if (tag !== 42) {
+            break;
+          }
+
+          message.op = { $case: "fileSend", fileSend: FileSend.decode(reader, reader.uint32()) };
           continue;
         }
         case 10: {
@@ -14394,6 +14881,10 @@ export const OpStart: MessageFns<OpStart> = {
         ? { $case: "fileFetch", fileFetch: FileFetch.fromJSON(object.fileFetch) }
         : isSet(object.file_fetch)
         ? { $case: "fileFetch", fileFetch: FileFetch.fromJSON(object.file_fetch) }
+        : isSet(object.fileSend)
+        ? { $case: "fileSend", fileSend: FileSend.fromJSON(object.fileSend) }
+        : isSet(object.file_send)
+        ? { $case: "fileSend", fileSend: FileSend.fromJSON(object.file_send) }
         : undefined,
       windowBytes: isSet(object.windowBytes)
         ? globalThis.String(object.windowBytes)
@@ -14428,6 +14919,8 @@ export const OpStart: MessageFns<OpStart> = {
       obj.fsWrite = FsWriteBegin.toJSON(message.op.fsWrite);
     } else if (message.op?.$case === "fileFetch") {
       obj.fileFetch = FileFetch.toJSON(message.op.fileFetch);
+    } else if (message.op?.$case === "fileSend") {
+      obj.fileSend = FileSend.toJSON(message.op.fileSend);
     }
     if (message.windowBytes !== "0") {
       obj.windowBytes = message.windowBytes;
@@ -14480,6 +14973,12 @@ export const OpStart: MessageFns<OpStart> = {
             $case: "fileFetch",
             fileFetch: FileFetch.fromPartial<DeepPartial<FileFetch>>(object.op.fileFetch),
           };
+        }
+        break;
+      }
+      case "fileSend": {
+        if (object.op?.fileSend !== undefined && object.op?.fileSend !== null) {
+          message.op = { $case: "fileSend", fileSend: FileSend.fromPartial<DeepPartial<FileSend>>(object.op.fileSend) };
         }
         break;
       }

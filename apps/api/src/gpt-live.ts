@@ -4,6 +4,7 @@ import {
   type OpenAiLiveRegion,
   type RealtimeModelCapabilities,
 } from "@opengeni/config";
+import { readProviderErrorFields } from "@opengeni/codex";
 import type { RealtimeTurnEagerness } from "@opengeni/contracts";
 import { CodexRealtimeBrokerError } from "./codex-realtime";
 
@@ -133,6 +134,50 @@ export function providerRetryAfterSeconds(
   return seconds > 0 ? Math.min(seconds, MAX_PROVIDER_RETRY_AFTER_SECONDS) : null;
 }
 
+/** The provider read the request and refused what it says; the same request is refused again. */
+const PERMANENT_REFUSAL_STATUSES: ReadonlySet<number> = new Set([400, 413, 422]);
+
+const PERMANENT_REFUSAL_MESSAGE =
+  "Voice calls don't work in this chat right now. Write here instead, or call from a new chat.";
+
+/**
+ * A provider's refusal in our own words. The provider's text could quote the
+ * chat, so it is only compared with known reasons, never kept.
+ */
+function knownRefusalReason(message: string): string | null {
+  const limit = /^Instructions must not exceed (\d{1,9}) tokens\.?$/.exec(message.trim())?.[1];
+  if (limit) return `Instructions must not exceed ${limit} tokens`;
+  if (/\bdisallowed special token\b/.test(message)) {
+    return "The request contains a special token the provider disallows";
+  }
+  return null;
+}
+
+/**
+ * The error for a refused GPT-Live request. A refusal of what the request says
+ * ends the call (`invalid_request`), since a retry sends the same. Not when it
+ * is about the transport: every try makes a new offer.
+ */
+export async function gptLiveRefusal(
+  response: Response,
+  message: string,
+): Promise<CodexRealtimeBrokerError> {
+  let known: string | null = null;
+  const fields = await readProviderErrorFields(response, (text) => {
+    known = knownRefusalReason(text);
+  });
+  const permanent =
+    PERMANENT_REFUSAL_STATUSES.has(response.status) &&
+    !/^transport\b/.test(fields.providerErrorParam ?? "");
+  return new CodexRealtimeBrokerError(
+    response.status === 429 ? "rate_limited" : permanent ? "invalid_request" : "provider_error",
+    permanent ? PERMANENT_REFUSAL_MESSAGE : message,
+    response.status,
+    { message: known ?? message, diagnostics: { stage: "call", ...fields } },
+    response.status === 429 ? providerRetryAfterSeconds(response.headers.get("retry-after")) : null,
+  );
+}
+
 /**
  * Create a GPT-Live WebRTC session and return the provider's SDP answer.
  * Errors never carry the request, its headers or the provider body.
@@ -179,16 +224,7 @@ export async function createGptLiveWebrtcSession(input: {
       "Hosted voice connection could not be established",
     );
   }
-  if (!response.ok)
-    throw new CodexRealtimeBrokerError(
-      response.status === 429 ? "rate_limited" : "provider_error",
-      "Hosted voice connection was rejected",
-      response.status,
-      undefined,
-      response.status === 429
-        ? providerRetryAfterSeconds(response.headers.get("retry-after"))
-        : null,
-    );
+  if (!response.ok) throw await gptLiveRefusal(response, "Hosted voice connection was rejected");
   const body = await response.json().catch(() => null);
   const sdp = body?.transport?.sdp;
   if (typeof sdp !== "string" || !sdp || sdp.length > 1_048_576)

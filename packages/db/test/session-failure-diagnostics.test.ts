@@ -130,6 +130,29 @@ test("detail failure survives timeline paging and later pre-claim failure replac
     const quotaPayload = (await read())!.failureDiagnostics!.payload as Record<string, unknown>;
     expect(quotaPayload.quotaScope).toBe(expected);
   }
+  expect(projected.payload).not.toHaveProperty("providerCondition");
+  // The provider condition projects only as one of its literal values.
+  for (const [providerCondition, expected] of [
+    ["blocked", "blocked"],
+    ["overloaded", "overloaded"],
+    ["someone_else", undefined],
+    [{ condition: "blocked" }, undefined],
+  ] as const) {
+    await appendSessionEventsAndUpdateSession(
+      client.db,
+      grant.workspaceId!,
+      session.id,
+      [
+        {
+          type: "turn.failed",
+          payload: { error: "stopped", code: "provider_unavailable", providerCondition },
+        },
+      ],
+      { status: "failed" },
+    );
+    const payload = (await read())!.failureDiagnostics!.payload as Record<string, unknown>;
+    expect(payload.providerCondition).toBe(expected);
+  }
   expect(projected.payload).not.toHaveProperty("failureOrigin");
   // The failure origin projects only as one of its literal values.
   for (const [failureOrigin, expected] of [

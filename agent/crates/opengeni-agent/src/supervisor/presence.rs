@@ -154,6 +154,7 @@ impl<P: Platform + 'static> Supervisor<P> {
             // there keeps the machine's login, as with an older agent.
             github_gateway_proxy: opengeni_agent_platform::github_gateway_proxy_supported(),
             file_fetch: link.platform.file_fetch_supported(),
+            file_send: link.platform.file_send_supported(),
             app_managed_update: crate::update::app_manages_update().then_some(true),
         }
     }

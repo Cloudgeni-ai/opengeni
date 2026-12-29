@@ -33,7 +33,6 @@ import {
   createWorkspaceArtifact,
   type DbClient,
   eventOccurrenceProducerKey,
-  eventProducerLimited,
   getSessionGoal,
   markEventOccurrenceStarted,
   markSessionSystemUpdateOutboxDeliveredInTransaction,
@@ -53,6 +52,8 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
+import { createScheduledTaskActivities } from "../../worker/src/activities/scheduled-tasks/activities";
+import type { ControlActivityServices } from "../../worker/src/activities/types";
 import { type AppDependencies, createApp } from "../src/app";
 import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { goalLimitedByCaller } from "../src/goal-caller";
@@ -151,14 +152,7 @@ beforeAll(async () => {
       operationId: crypto.randomUUID(),
     })
   ).organization.id;
-  workspaceId = (await createWorkspace(client.db, { accountId: organizationId, name: "Acme" })).id;
-  await shared.admin`
-    insert into workspace_memberships (
-      account_id, workspace_id, subject_id, subject_label, role, permissions
-    ) values (
-      ${organizationId}, ${workspaceId}, ${owner.subjectId}, 'Maja Berg', 'admin',
-      ${shared.admin.json([...WORKSPACE_ADMIN_ROLE_PERMISSIONS])}
-    ) on conflict (workspace_id, subject_id) do nothing`;
+  workspaceId = await ownersWorkspace("Acme");
   const allowed = await signedIn(
     "PATCH",
     `/v1/organizations/${organizationId}/agent-admin-access`,
@@ -175,6 +169,18 @@ afterAll(async () => {
   await client?.close().catch(() => undefined);
   await shared?.release();
 }, 60_000);
+
+async function ownersWorkspace(name: string): Promise<string> {
+  const { id } = await createWorkspace(client.db, { accountId: organizationId, name });
+  await shared.admin`
+    insert into workspace_memberships (
+      account_id, workspace_id, subject_id, subject_label, role, permissions
+    ) values (
+      ${organizationId}, ${id}, ${owner.subjectId}, 'Maja Berg', 'admin',
+      ${shared.admin.json([...WORKSPACE_ADMIN_ROLE_PERMISSIONS])}
+    ) on conflict (workspace_id, subject_id) do nothing`;
+  return id;
+}
 
 const only = (): OrganizationWorkspaceScope => ({ kind: "selected", workspaceIds: [workspaceId] });
 
@@ -372,16 +378,35 @@ async function useTool(
   turn: Awaited<ReturnType<typeof next>>,
   name: string,
   args: Record<string, unknown>,
+  options: { mayFail?: boolean } = {},
 ) {
   const { type: _type, ...attempt } = agentActor(turn);
-  const server = buildOpenGeniMcpServer(dependencies as unknown as ApiRouteDeps, {
-    accountId: organizationId,
-    workspaceId,
-    subjectId: "worker:first-party-mcp",
-    permissions: ["workspace:read", "sessions:read", "sessions:control", "goals:manage"],
-    principalKind: "agent_attempt",
-    metadata: { delegated: true, firstPartyMcpTools: [name], ...attempt },
-  });
+  const server = buildOpenGeniMcpServer(
+    dependencies as unknown as ApiRouteDeps,
+    {
+      accountId: organizationId,
+      workspaceId,
+      subjectId: "worker:first-party-mcp",
+      permissions: [
+        "workspace:read",
+        "sessions:read",
+        "sessions:create",
+        "sessions:control",
+        "goals:manage",
+      ],
+      principalKind: "agent_attempt",
+      metadata: { delegated: true, firstPartyMcpTools: [name], ...attempt },
+    },
+    {
+      // Offered to every turn here: whether an action runs is decided when it is called.
+      appActions: {
+        access: { origin, dispatch: async (request: Request) => await app.fetch(request) },
+        startedByPerson: true,
+        fullAccess: true,
+        inWorkspaceOnly: false,
+      },
+    },
+  );
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const mcp = new Client({ name: "limited-credential-test", version: "1" });
   await server.connect(serverTransport);
@@ -393,7 +418,7 @@ async function useTool(
   await mcp.close();
   await server.close();
   const text = result.content.map((item) => item.text ?? "").join("\n");
-  expect(result.isError ?? false, text).toBe(false);
+  if (!options.mayFail) expect(result.isError ?? false, text).toBe(false);
   return text;
 }
 
@@ -1206,72 +1231,71 @@ describe("a chat's full access and a credential limited to selected workspaces",
     ]);
   });
 
-  test("an automation started by app data runs with the limit of who wrote it", async () => {
-    const scope = { accountId: organizationId, workspaceId };
+  test("a run started by app data has the limit of whoever wrote the data", async () => {
     const siteId = (await ownersApp()).id;
-    const source = await createWorkspaceEventSource({
-      db: client.db,
-      ...scope,
-      createdBySubjectId: owner.subjectId,
-      ownerSubjectId: owner.subjectId,
-    });
-    const automation = await signedIn("POST", `/v1/workspaces/${workspaceId}/scheduled-tasks`, {
-      name: "Welcome new customers",
-      schedule: { type: "manual" },
-      runMode: "new_session_per_run",
-      agentConfig: { prompt: "Welcome them" },
-    });
-    expect(automation.status, JSON.stringify(automation.body)).toBe(201);
-    const taskId = automation.body.id as string;
-    await setScheduledTaskEvents(client.db, {
-      ...scope,
-      taskId,
-      triggers: [
-        {
-          sourceId: source.id,
-          eventTypes: ["app.record.*"],
-          conditions: [],
-          includeOwnEvents: true,
-        },
-      ],
-    });
     const data = `/v1/workspaces/${workspaceId}/published-artifacts/${siteId}/data`;
     const collection = await signedIn("PUT", `${data}/collections/customers`, {
       accessMode: "shared",
     });
     expect(collection.status, JSON.stringify(collection.body)).toBe(201);
-    // The first read only learns where "now" is.
-    await readWorkspaceEvents(source.id);
+    const started = await automation("app.record.*");
 
     const seen = [];
-    for (const caller of [
-      signedIn,
-      unlimitedKey,
-      agent(only(), { ownChat: true }),
-      limitedKey,
-      agent(only()),
-    ]) {
+    for (const caller of everyCaller()) {
       const written = await caller("POST", `${data}/write`, {
         operations: [
           { op: "put", collection: "customers", key: crypto.randomUUID(), data: { name: "Ada" } },
         ],
       });
       expect(written.status, JSON.stringify(written.body)).toBe(200);
-      await readWorkspaceEvents(source.id);
-      await shared.admin`
-        update scheduled_task_event_settings set dispatch_due_at = now() where task_id = ${taskId}`;
-      const { start } = await claimEventTriggerDispatch(client.db, workspaceId, taskId);
-      expect(start).toHaveLength(1);
-      await markEventOccurrenceStarted(client.db, workspaceId, start[0]!.id);
-      seen.push(
-        await eventProducerLimited(
-          client.db,
-          workspaceId,
-          eventOccurrenceProducerKey(start[0]!.id),
-        ),
-      );
+      seen.push(await started());
     }
-    expect(seen).toEqual([false, false, false, true, true]);
+    expect(seen).toEqual([UNLIMITED, UNLIMITED, UNLIMITED, LIMITED, LIMITED]);
+  });
+
+  test("a run started by a recording has the limit of whoever made it", async () => {
+    const started = await automation("recording.transcript.ready");
+    const seen = [];
+    for (const caller of everyCaller()) {
+      await importMeeting(caller);
+      seen.push(await started());
+    }
+    expect(seen).toEqual([UNLIMITED, UNLIMITED, UNLIMITED, LIMITED, LIMITED]);
+  });
+
+  test("a run started by notes has the limit of whoever changed the recording before", async () => {
+    const started = await automation("recording.notes.updated");
+    const seen = [];
+    for (const by of [[signedIn], [signedIn, limitedKey], [signedIn, limitedKey, signedIn]]) {
+      const recordingId = await importMeeting(signedIn);
+      let last: unknown;
+      for (const caller of by) {
+        await saveNotes(caller, recordingId);
+        last = await started();
+      }
+      seen.push(last);
+    }
+    // A signed-in person's later change doesn't lift what is on the recording.
+    expect(seen).toEqual([UNLIMITED, LIMITED, LIMITED]);
+  });
+
+  test("a run started by notes an agent saved has the limit of that agent's turn", async () => {
+    const started = await automation("recording.notes.updated");
+    const seen = [];
+    for (const caller of [signedIn, limitedKey]) {
+      const recordingId = await importMeeting(signedIn);
+      const sessionId = await chat();
+      await send(caller, sessionId);
+      const turn = await next(sessionId);
+      await useTool(turn, "meeting_notes_save", {
+        meetingId: recordingId,
+        notes: "Welcome Ada.",
+        expectedRevision: 0,
+      });
+      await finish(turn);
+      seen.push(await started());
+    }
+    expect(seen).toEqual([UNLIMITED, LIMITED]);
   });
 
   test("an app webhook made or changed with a limited credential keeps that limit", async () => {
@@ -1423,6 +1447,122 @@ async function ownersApp() {
     discardContent: noop,
   });
   return artifact;
+}
+
+const UNLIMITED = { reach: "full_access", renamedElsewhere: true };
+const LIMITED = { reach: "limited", renamedElsewhere: false };
+
+/** The owner in each way they can act: three without the limit, then two with it. */
+const everyCaller = () => [
+  signedIn,
+  unlimitedKey,
+  agent(only(), { ownChat: true }),
+  limitedKey,
+  agent(only()),
+];
+
+async function importMeeting(caller: Caller): Promise<string> {
+  const made = await caller("POST", `/v1/workspaces/${workspaceId}/recordings/import-transcript`, {
+    title: "Weekly",
+    visibility: "workspace",
+    segments: [{ startMilliseconds: 0, speaker: "Maja", text: "Welcome Ada." }],
+  });
+  expect(made.status, JSON.stringify(made.body)).toBe(201);
+  expect(JSON.stringify(made.body)).not.toMatch(/limited/i);
+  return made.body.id;
+}
+
+async function saveNotes(caller: Caller, recordingId: string) {
+  const path = `/v1/workspaces/${workspaceId}/recordings/${recordingId}/notes`;
+  const { notes } = (await signedIn("GET", path)).body;
+  const saved = await caller("PUT", `${path}/notes`, {
+    body: `Welcome Ada ${crypto.randomUUID()}`,
+    expectedRevision: notes.find((note: { kind: string }) => note.kind === "notes")?.revision ?? 0,
+  });
+  expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+}
+
+/**
+ * The owner's automation in a chat with full access. Each call reads what
+ * happened, starts the run it causes with the worker's own code, and answers
+ * what that run may do: as whom it acts, and whether its change in another
+ * workspace of the organization goes through.
+ */
+async function automation(eventType: string) {
+  const scope = { accountId: organizationId, workspaceId };
+  const sessionId = await chat();
+  const elsewhere = await ownersWorkspace("Other");
+  const source = await createWorkspaceEventSource({
+    db: client.db,
+    ...scope,
+    createdBySubjectId: owner.subjectId,
+    ownerSubjectId: owner.subjectId,
+  });
+  const made = await signedIn("POST", `/v1/workspaces/${workspaceId}/scheduled-tasks`, {
+    name: "Welcome new customers",
+    schedule: { type: "manual" },
+    prompt: "Welcome them",
+    targetSessionId: sessionId,
+  });
+  expect(made.status, JSON.stringify(made.body)).toBe(201);
+  const taskId = made.body.id as string;
+  await setScheduledTaskEvents(client.db, {
+    ...scope,
+    taskId,
+    triggers: [
+      { sourceId: source.id, eventTypes: [eventType], conditions: [], includeOwnEvents: true },
+    ],
+  });
+  // The first read only learns where "now" is.
+  await readWorkspaceEvents(source.id);
+  const { dispatchScheduledTaskRun } = createScheduledTaskActivities(
+    async () =>
+      ({
+        settings: dependencies.settings,
+        db: client.db,
+        bus: dependencies.bus,
+        wakeSessionWorkflow: noop,
+        observability: {
+          warn: () => undefined,
+          info: () => undefined,
+          error: () => undefined,
+          incrementCounter: () => undefined,
+          recordHistogram: () => undefined,
+        },
+      }) as unknown as ControlActivityServices,
+  );
+  return async () => {
+    await readWorkspaceEvents(source.id);
+    await shared.admin`
+      update scheduled_task_event_settings set dispatch_due_at = now() where task_id = ${taskId}`;
+    const { start } = await claimEventTriggerDispatch(client.db, workspaceId, taskId);
+    expect(start).toHaveLength(1);
+    await markEventOccurrenceStarted(client.db, workspaceId, start[0]!.id);
+    await dispatchScheduledTaskRun({
+      workspaceId,
+      taskId,
+      producerKey: eventOccurrenceProducerKey(start[0]!.id),
+      triggerType: "event",
+    });
+    const turn = await next(sessionId);
+    const name = `Renamed ${crypto.randomUUID()}`;
+    await useTool(
+      turn,
+      "admin_action_call",
+      {
+        id: "updateWorkspace",
+        pathParameters: { workspaceId: elsewhere },
+        query: {},
+        body: { name },
+      },
+      { mayFail: true },
+    );
+    const [workspace] = await shared.admin<{ name: string }[]>`
+      select name from workspaces where id = ${elsewhere}`;
+    const seen = { reach: await reach(turn), renamedElsewhere: workspace!.name === name };
+    await finish(turn);
+    return seen;
+  };
 }
 
 /** The dispatcher's next read of what happened in the workspace. */

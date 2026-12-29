@@ -42,7 +42,7 @@ export async function updateRecordingSpeakers(
   input: UpdateRecordingSpeakersInput,
 ): Promise<RecordingSpeaker[]> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    await lockRecording(tx, input.workspaceId, input.recordingId);
+    await lockRecording(tx, input, input.recordingId);
     const version = await resolveVersion(tx, input.workspaceId, input.recordingId, input.versionId);
     if (version.state !== "complete") {
       throw new RecordingConflictError("This transcript is not finished", "transcript_not_ready");
@@ -148,7 +148,7 @@ export async function updateRecordingSpeakers(
       }
     }
     const speakers = await speakersFor(tx, version);
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     await insertEvent(tx, recording, "recording.speakers.updated", {
       versionId: version.id,
       versionNumber: version.versionNumber,
@@ -224,7 +224,7 @@ export async function updateRecordingSegments(
   },
 ): Promise<RecordingTranscriptSegment[]> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    await lockRecording(tx, input.workspaceId, input.recordingId);
+    await lockRecording(tx, input, input.recordingId);
     const version = await resolveVersion(tx, input.workspaceId, input.recordingId, input.versionId);
     if (version.state !== "complete") {
       throw new RecordingConflictError("This transcript is not finished", "transcript_not_ready");
@@ -359,7 +359,7 @@ export async function correctRecordingTranscriptWords(
   },
 ): Promise<TranscriptWordCorrectionOutcome> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    await lockRecording(tx, input.workspaceId, input.recordingId);
+    await lockRecording(tx, input, input.recordingId);
     const version = await resolveVersion(tx, input.workspaceId, input.recordingId, undefined);
     if (version.state !== "complete") {
       throw new RecordingConflictError("This transcript is not finished", "transcript_not_ready");
@@ -530,7 +530,7 @@ export async function setCurrentRecordingTranscriptVersion(
   input: RecordingActor & { recordingId: string; versionId: string },
 ): Promise<RecordingTranscriptVersion> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     const version = await resolveVersion(tx, input.workspaceId, input.recordingId, input.versionId);
     if (version.state !== "complete") {
       throw new RecordingConflictError("This transcript is not finished", "transcript_not_ready");

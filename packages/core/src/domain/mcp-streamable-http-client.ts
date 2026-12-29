@@ -9,6 +9,7 @@ import {
   isSpecType,
 } from "@modelcontextprotocol/client";
 import { McpToolListRepair } from "@opengeni/runtime/mcp-list-repair";
+import { McpSentCredentials } from "@opengeni/runtime/mcp-sent-credentials";
 
 export type McpStreamableHttpClient = Client;
 
@@ -26,7 +27,19 @@ export type McpStreamableHttpConnectInput = {
    * server already known to be 2025-era, without the `server/discover` probe.
    */
   era?: "legacy";
+  /**
+   * What the server was sent, taken out of its errors. Pass one when `fetch`
+   * adds credentials itself, or to say which headers are plain settings.
+   */
+  sentCredentials?: McpSentCredentials;
 };
+
+const sentByClient = new WeakMap<object, McpSentCredentials>();
+
+/** What a client from this module has sent, to take out of an answer that is kept or shown. */
+export function mcpClientSentCredentials(client: object): McpSentCredentials | undefined {
+  return sentByClient.get(client);
+}
 
 /**
  * Connect an MCP client over streamable HTTP with protocol revision 2026-07-28
@@ -101,9 +114,14 @@ export async function openMcpStreamableHttpSession(
       try {
         return await use(used);
       } catch (error) {
-        if (!isModernEraResultMismatch(used, error)) throw error;
+        if (!isModernEraResultMismatch(used, error)) throw await withoutSentValues(used, error);
       }
-      return await use(await toLegacy(used));
+      const replaced = await toLegacy(used);
+      try {
+        return await use(replaced);
+      } catch (error) {
+        throw await withoutSentValues(replaced, error);
+      }
     },
     era() {
       try {
@@ -121,6 +139,11 @@ export async function openMcpStreamableHttpSession(
       await closing.close().catch(() => undefined);
     },
   };
+}
+
+/** The same error, so its class and code still classify it, without what the server was sent. */
+async function withoutSentValues(client: McpStreamableHttpClient, error: unknown) {
+  return (await mcpClientSentCredentials(client)?.redactError(error, "sent")) ?? error;
 }
 
 /** Run `use` against a connected client, then close it. */
@@ -169,14 +192,20 @@ async function connectOnce(
   input: McpStreamableHttpConnectInput,
   mode: "auto" | "legacy",
 ): Promise<McpStreamableHttpClient> {
+  const sent = input.sentCredentials ?? new McpSentCredentials();
+  const send = input.fetch ?? fetch;
   const client = new Client(
     { name: input.clientName, version: input.clientVersion },
     { capabilities: input.capabilities ?? {}, versionNegotiation: { mode } },
   );
   const transport = new ToolListTransport(new URL(input.url), {
     ...(input.requestInit ? { requestInit: input.requestInit } : {}),
-    ...(input.fetch ? { fetch: input.fetch } : {}),
+    fetch: async (url, init) => {
+      sent.record(url, init);
+      return await send(url, init);
+    },
   });
+  sentByClient.set(client, sent);
   try {
     await client.connect(transport, {
       timeout: input.timeoutMs,
@@ -185,7 +214,7 @@ async function connectOnce(
     return client;
   } catch (error) {
     await client.close().catch(() => undefined);
-    throw error;
+    throw await sent.redactError(error, "sent");
   }
 }
 

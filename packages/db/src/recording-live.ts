@@ -6,7 +6,7 @@ import {
   RecordingForbiddenError,
   RecordingNotFoundError,
 } from "./recordings/errors";
-import { type RecordingActor } from "./recordings/rows";
+import { type RecordingActor, keepRecordingLimit } from "./recordings/rows";
 import * as schema from "./schema";
 
 /**
@@ -34,7 +34,7 @@ async function lockOwnRecording(
     .for("update");
   if (!row || row.state === "deleting") throw new RecordingNotFoundError();
   if (row.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
-  return row;
+  return await keepRecordingLimit(tx, input, row);
 }
 
 function trackWhere(input: { workspaceId: string; recordingId: string; trackNumber: number }) {

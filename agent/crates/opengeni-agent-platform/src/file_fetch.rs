@@ -44,9 +44,7 @@ impl FileFetch {
         let size = request
             .size
             .ok_or_else(|| malformed("the size of the content is missing"))?;
-        let mut sha256 = [0; 32];
-        hex::decode_to_slice(&request.sha256, &mut sha256)
-            .map_err(|_| malformed("the SHA-256 of the content is not 64 hex characters"))?;
+        let sha256 = transfer::sha256(&request.sha256)?;
         // `resolve_path` reads an empty path as the workspace folder itself.
         if request.path.is_empty() {
             return Err(malformed("the target path is missing"));
@@ -102,15 +100,15 @@ impl FileFetch {
         let (Some(parent), Some(name)) = (self.target.parent(), self.target.file_name()) else {
             return Err(unusable("does not name a file"));
         };
-        if !valid_name(name) {
+        if !transfer::valid_name(name) {
             return Err(unusable("has a file name this system does not allow"));
         }
 
         let (mut folder, missing) = self.resolve_folder(parent)?;
         folder.extend(&missing);
-        self.check_within(&folder)?;
+        transfer::check_within(&folder, self.within.as_deref(), &self.target)?;
         if !missing.is_empty() {
-            if !missing.iter().all(|name| valid_name(name)) {
+            if !missing.iter().all(|name| transfer::valid_name(name)) {
                 return Err(unusable("has a folder name this system does not allow"));
             }
             std::fs::create_dir_all(&folder)
@@ -118,7 +116,7 @@ impl FileFetch {
             // Someone may have put a symlink there meanwhile.
             folder = std::fs::canonicalize(&folder)
                 .map_err(|error| io_failure(&format!("open {}", parent.display()), &error))?;
-            self.check_within(&folder)?;
+            transfer::check_within(&folder, self.within.as_deref(), &self.target)?;
         }
         Ok((folder, name))
     }
@@ -162,28 +160,6 @@ impl FileFetch {
                 }
             }
         }
-    }
-
-    fn check_within(&self, folder: &Path) -> PlatformResult<()> {
-        let Some(within) = &self.within else {
-            return Ok(());
-        };
-        let within = std::fs::canonicalize(within).map_err(|error| {
-            failure(
-                transfer::NO_FOLDER,
-                format!("open {}: {error}", within.display()),
-            )
-        })?;
-        if folder.starts_with(&within) {
-            return Ok(());
-        }
-        Err(failure(
-            transfer::OUTSIDE,
-            format!(
-                "{} is outside the folder it must stay in",
-                self.target.display()
-            ),
-        ))
     }
 
     /// Whether the target already is the wanted file. Fails if something there
@@ -604,26 +580,6 @@ fn is_not_a_directory(error: &std::io::Error) -> bool {
     #[cfg(not(unix))]
     let raw = 267; // ERROR_DIRECTORY
     error.raw_os_error() == Some(raw)
-}
-
-/// Whether the system takes `name` as it is written. Windows would otherwise
-/// drop a trailing dot, or write to a device or a hidden stream.
-fn valid_name(name: &std::ffi::OsStr) -> bool {
-    !cfg!(windows) || valid_windows_name(&name.to_string_lossy())
-}
-
-fn valid_windows_name(name: &str) -> bool {
-    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
-    let stem = name.split('.').next().unwrap_or_default().trim_end();
-    let stem = stem.to_ascii_uppercase();
-    let numbered_device = ["COM", "LPT"].iter().any(|device| {
-        stem.strip_prefix(device)
-            .is_some_and(|number| matches!(number.as_bytes(), [b'1'..=b'9']))
-    });
-    !name.ends_with(['.', ' '])
-        && !name.contains(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c))
-        && !DEVICES.contains(&stem.as_str())
-        && !numbered_device
 }
 
 fn range_start(response: &reqwest::Response) -> Option<u64> {

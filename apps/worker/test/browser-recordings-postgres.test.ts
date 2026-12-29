@@ -239,4 +239,17 @@ describe("browser recording activities", () => {
       nonRetryable: true,
     });
   });
+
+  test("a recording saved with a limited credential keeps the limit", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const run = activities(storage);
+    for (const limitedCredential of [undefined, true]) {
+      const { input } = await uploaded(storage, Uint8Array.from([1, 2, 3]));
+      await run.createBrowserRecordingFromBundle({ ...input, limitedCredential });
+      const [row] = await shared!.admin<{ limited_credential: boolean | null }[]>`
+        select limited_credential from recordings where id = ${input.recordingId}`;
+      expect(row!.limited_credential).toBe(limitedCredential ?? null);
+    }
+  });
 });

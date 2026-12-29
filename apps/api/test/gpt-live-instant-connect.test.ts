@@ -155,7 +155,7 @@ describe("preparing a connection", () => {
       sdp: "o",
       fetch: failing.fetch,
     }).catch((caught: unknown) => caught);
-    expect(error).toMatchObject({ reason: "provider_error", providerStatus: 400 });
+    expect(error).toMatchObject({ reason: "invalid_request", providerStatus: 400 });
     expect(JSON.stringify(error)).not.toContain("sk-synthetic");
     expect(String((error as Error).message)).not.toContain("sk-synthetic");
   });

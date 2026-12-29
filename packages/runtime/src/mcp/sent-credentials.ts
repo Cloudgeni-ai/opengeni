@@ -1,4 +1,6 @@
+import { runInEventLoopSlices } from "@opengeni/observability";
 import {
+  SECRET_OUTPUT_REDACTION_MAX_WORK,
   SECRET_OUTPUT_REDACTION_MIN_CHARS,
   SecretOutputRedactor,
   SecretRedactionKey,
@@ -20,8 +22,6 @@ type SentValueUse = "sent" | "credential";
 
 const LABEL = "tool server credential";
 const MAX_VALUES = 64;
-/** Candidate checks for one answer: seconds at worst, and far above what ordinary text needs. */
-const MAX_WORK = 10_000_000;
 
 /** Request headers with nothing of the account's in them. */
 const PLAIN_HEADERS = new Set([
@@ -85,6 +85,10 @@ function isCredentialName(fullName: string, value: string): boolean {
   return !ACCOUNT_KEY_NAME.test(name) || isRandom(value);
 }
 
+/** A server decides how much there is to scan, so other work goes on meanwhile. */
+const inSlices = async <T>(steps: Generator<void, T, void>) =>
+  (await runInEventLoopSlices("tool server answer redaction", steps)) as T;
+
 let processKey: SecretRedactionKey | undefined;
 
 function decoded(value: string): string {
@@ -101,15 +105,24 @@ export class McpSentCredentials {
   private readonly redactors = new Map<SentValueUse, SecretOutputRedactor>();
 
   private readonly ownServer: boolean;
+  private readonly secretHeaders: boolean;
   private readonly configuredHeaders: ReadonlySet<string> | undefined;
 
   /**
    * `ownServer`: one of Opengeni's own, whose address holds only ids.
+   * `secretHeaders`: every header is a credential, whatever its name or value.
    * `configuredHeaders`: for a connected account, the headers that come from
    * the server's settings; its sign-in supplies the others, under any name.
    */
-  constructor(options: { ownServer?: boolean; configuredHeaders?: readonly string[] } = {}) {
+  constructor(
+    options: {
+      ownServer?: boolean;
+      secretHeaders?: boolean;
+      configuredHeaders?: readonly string[];
+    } = {},
+  ) {
     this.ownServer = options.ownServer ?? false;
+    this.secretHeaders = options.secretHeaders ?? false;
     this.configuredHeaders =
       options.configuredHeaders &&
       new Set(options.configuredHeaders.map((name) => name.toLowerCase()));
@@ -126,7 +139,7 @@ export class McpSentCredentials {
     for (const [name, value] of new Headers(headers)) {
       if (PLAIN_HEADERS.has(name) || name.startsWith(ARGUMENT_HEADER_PREFIX)) continue;
       if (name === "cookie") {
-        this.add(value, "sent");
+        this.add(value, this.secretHeaders ? "credential" : "sent");
         for (const pair of value.split(";")) this.addCookie(pair);
         continue;
       }
@@ -135,7 +148,8 @@ export class McpSentCredentials {
         this.configuredHeaders?.has(name) === false &&
         !SUPPLIED_PLAIN_NAME.test(name) &&
         OPAQUE_VALUE.test(value);
-      const use: SentValueUse = isCredentialName(name, value) || supplied ? "credential" : "sent";
+      const use: SentValueUse =
+        this.secretHeaders || isCredentialName(name, value) || supplied ? "credential" : "sent";
       const scheme = AUTH_SCHEME.exec(value)?.[0] ?? "";
       const credential = value.slice(scheme.length).trim();
       // `Bearer` and the like stay readable, unless what follows is too short to match alone.
@@ -149,6 +163,13 @@ export class McpSentCredentials {
       this.add(credential, use);
       if (scheme.trim().toLowerCase() === "basic") this.addBasic(credential);
     }
+  }
+
+  /** Records a secret sent inside a request's body, such as a webhook's signing key. */
+  recordSecret(secret: string): void {
+    this.add(secret, "credential");
+    // A standard webhook secret is the key in base64 after this prefix.
+    this.add(secret.replace(/^whsec_/u, ""), "credential");
   }
 
   private recordUrl(address: string): void {
@@ -188,7 +209,8 @@ export class McpSentCredentials {
     const cut = pair.indexOf("=");
     const name = pair.slice(0, Math.max(cut, 0)).trim();
     const value = pair.slice(cut + 1).trim();
-    const credential = isCredentialName(name, value) || SESSION_COOKIE.test(name);
+    const credential =
+      this.secretHeaders || isCredentialName(name, value) || SESSION_COOKIE.test(name);
     this.add(value, credential ? "credential" : "sent");
   }
 
@@ -235,35 +257,51 @@ export class McpSentCredentials {
           fieldKind: "concealed" as const,
           material: { type: "text" as const, value },
         }));
-      redactor = new SecretOutputRedactor(key, secretRedactionEntriesFor(key, values), MAX_WORK);
+      redactor = new SecretOutputRedactor(
+        key,
+        secretRedactionEntriesFor(key, values),
+        SECRET_OUTPUT_REDACTION_MAX_WORK,
+      );
       this.redactors.set(use, redactor);
     }
     return redactor;
   }
 
   /** A tool's result; the same object when it repeats nothing. */
-  redactResult<T>(result: T): T {
-    return this.redactor("credential").redact(result);
+  async redactResult<T>(result: T): Promise<T> {
+    return await inSlices(this.redactor("credential").redactSteps(result));
+  }
+
+  /**
+   * A server's tool list, whose descriptions and schemas the model reads: the
+   * same array when it repeats nothing. Names stay, as calls need them.
+   */
+  async redactTools<T extends { name?: unknown }>(tools: T[]): Promise<T[]> {
+    const redacted = await this.redactResult(tools);
+    if (redacted === tools) return tools;
+    return redacted.map((tool, index) =>
+      tool === tools[index] ? tool : { ...tool, name: tools[index]!.name },
+    );
   }
 
   /** A failed request's stored error texts, which only people read. */
-  redactCopy<T>(copy: T): T {
-    return this.redactor("sent").redact(copy);
+  async redactCopy<T>(copy: T): Promise<T> {
+    return await inSlices(this.redactor("sent").redactSteps(copy));
   }
 
   /** Redacts a thrown error in place, so its class and marks still classify it. */
-  redactError<T>(error: T, use: SentValueUse): T {
-    return this.redactor(use).redactError(error);
+  async redactError<T>(error: T, use: SentValueUse): Promise<T> {
+    return await inSlices(this.redactor(use).redactErrorSteps(error));
   }
 
   /**
    * A refusal's `www-authenticate` names scopes and a resource that sign-in
    * requests show, so it is read only after redaction.
    */
-  redactChallenge(response: Response): Response {
+  async redactChallenge(response: Response): Promise<Response> {
     const challenge = response.ok ? null : response.headers.get("www-authenticate");
     if (!challenge) return response;
-    const redacted = this.redactor("credential").redactText(challenge);
+    const redacted = await this.redactResult(challenge);
     if (redacted === challenge) return response;
     const headers = new Headers(response.headers);
     headers.set("www-authenticate", redacted);

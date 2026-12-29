@@ -493,6 +493,31 @@ impl Platform for NativePlatform {
         }
     }
 
+    fn file_send_supported(&self) -> bool {
+        true
+    }
+
+    fn file_send(
+        &self,
+        req: &v1::FileSend,
+        transfer: &Arc<crate::transfer::Transfer>,
+    ) -> PlatformResult<crate::FileContent> {
+        let identity = crate::run_as::resolve(&req.run_as)?;
+        let resolve = |path: &str| self.resolve_path(path, identity.as_ref());
+        let send = crate::file_send::FileSend::new(
+            req,
+            resolve(&req.path)?,
+            (!req.within.is_empty())
+                .then(|| resolve(&req.within))
+                .transpose()?,
+            transfer.clone(),
+        )?;
+        match identity {
+            None => send.run(),
+            Some(identity) => crate::run_as::on_identity_thread(&identity, move || send.run()),
+        }
+    }
+
     async fn fs_write(&self, req: &v1::FsWriteRequest) -> PlatformResult<v1::FsWriteResponse> {
         let identity = crate::run_as::resolve(&req.run_as)?;
         let path = self.resolve_path(&req.path, identity.as_ref())?;

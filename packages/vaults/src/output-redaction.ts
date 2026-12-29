@@ -10,11 +10,15 @@
  * positions, the tail hash discards almost every false candidate in a few
  * multiplications, and the HMAC of the candidate text confirms an exact
  * match. Repetitive text can make nearly every position a candidate, so once
- * a text has cost more hashing than its own length, a keyed hash of the whole
+ * a text has cost some hashing, a keyed hash of the whole
  * candidate, read in constant time, decides which ones still need an HMAC. A
  * match becomes `[redacted secret: Item/field]`. Nothing else
  * is matched: no patterns, no guessing, and text already sent is never
  * rewritten, so the result is the same bytes every time it is replayed.
+ *
+ * The work runs in small steps. `redactSteps` and `redactErrorSteps` hand them
+ * to the caller, which can let other work in between; the plain methods run
+ * them to the end.
  */
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import type { ResolvedSecretValue } from "@opengeni/contracts";
@@ -33,6 +37,8 @@ export const SECRET_OUTPUT_REDACTION_MIN_ENCODED_CHARS = 12;
 export const SECRET_OUTPUT_REDACTION_MIN_BASE64_CHARS = 8;
 /** Values longer than this are matched by their lines and encodings only. */
 export const SECRET_OUTPUT_REDACTION_MAX_CHARS = 64 * 1024;
+/** No entry's text is longer: an encoded form of the longest value. */
+const MAX_ENTRY_CHARS = SECRET_OUTPUT_REDACTION_MAX_CHARS * 4;
 const ANCHOR_CHARS = 8;
 const ANCHOR_BITS = 16;
 const ANCHOR_SPACE = 1 << ANCHOR_BITS;
@@ -62,10 +68,23 @@ const ROLLING_TAIL_AFTER_HITS = 256;
 /** Largest prime below 2^26: products of two residues stay exact in a double. */
 const WHOLE_PRIME = 67_108_859;
 const WHOLE_SHIFT = 2 ** 26;
+/** Characters hashed in one text after which whole hashes decide what still needs an HMAC. */
+const WHOLE_AFTER_HASHED_CHARS = 4096;
+/** Characters, candidate checks and values between two yields: well under a millisecond. */
+const STEP_WORK = 4096;
+/** Matches replaced between two yields. */
+const STEP_SPANS = 1024;
+/** Texts up to this length are scanned in one go. */
+const SHORT_TEXT_CHARS = 1024;
 /** What confirming one candidate costs of `maxWork`, beside its length. */
 const CONFIRM_WORK = 64;
 /** Characters hashed for one unit of `maxWork`. */
 const HASHED_CHARS_PER_WORK = 8;
+/**
+ * `maxWork` for text someone else decides, such as a tool's answer: a second
+ * or two at worst, and far above what ordinary text needs.
+ */
+export const SECRET_OUTPUT_REDACTION_MAX_WORK = 10_000_000;
 const UNCHECKED_LABEL = "text left unchecked";
 /** Confirmed (or refused) candidate texts remembered while scanning one text. */
 const MAX_CONFIRMED_TEXTS = 1024;
@@ -258,7 +277,7 @@ export class SecretRedactionKey {
 
   /** The keyed hash of a whole text, as `WholeHashes` reads it for a range. */
   whole(text: string): number {
-    return this.wholeHashes(text).range(0, text.length, this.wholePowers(text.length));
+    return this.wholeHashes(text, 0).range(0, text.length, this.wholePowers(text.length));
   }
 
   /** What `WholeHashes` needs to read ranges of `length` characters. */
@@ -266,9 +285,9 @@ export class SecretRedactionKey {
     return [wholePower(this.wholeBases[0], length), wholePower(this.wholeBases[1], length)];
   }
 
-  /** Hashes of any range of `text`, each in constant time. */
-  wholeHashes(text: string): WholeHashes {
-    return new WholeHashes(text, this.wholeBases);
+  /** Hashes of ranges of `text` that start at `from` or later, each in constant time. */
+  wholeHashes(text: string, from: number): WholeHashes {
+    return new WholeHashes(text, from, this.wholeBases);
   }
 
   /** The rolling hash of the 8 characters from `start` (signed 32 bits). */
@@ -287,26 +306,89 @@ function wholeResidue(value: number): number {
   return rest < 0 ? rest + WHOLE_PRIME : rest >= WHOLE_PRIME ? rest - WHOLE_PRIME : rest;
 }
 
-/** Prefix hashes of one text: two residues that together hash any range of it. */
-class WholeHashes {
-  private readonly first: Int32Array;
-  private readonly second: Int32Array;
+/**
+ * Hashes of a text read left to right, computed as far as they are asked for
+ * and kept for the last `mask + 1` positions only: more than any entry is
+ * long, so a scan that goes on for a while holds little memory.
+ */
+abstract class HashesAhead {
+  protected readonly mask: number;
+  /** Everything before this index of the text has been hashed. */
+  protected filled: number;
 
-  constructor(text: string, bases: readonly [number, number]) {
-    const [one, two] = bases;
-    const first = new Int32Array(text.length + 1);
-    const second = new Int32Array(text.length + 1);
-    let a = 0;
-    let b = 0;
-    for (let index = 0; index < text.length; index += 1) {
+  constructor(
+    protected readonly text: string,
+    from: number,
+  ) {
+    let size = 1024;
+    while (size < text.length + 1 && size < 2 * MAX_ENTRY_CHARS) size *= 2;
+    this.mask = size - 1;
+    this.filled = from;
+  }
+}
+
+/** The rolling hash of the 8 characters ending at each index, from 8 past `from`. */
+class TailHashes extends HashesAhead {
+  private readonly hashes = new Int32Array(this.mask + 1);
+  private hash = 0;
+
+  constructor(
+    text: string,
+    private readonly from: number,
+    private readonly key: SecretRedactionKey,
+  ) {
+    super(text, from);
+  }
+
+  /** The hash of the 8 characters before `end`. */
+  before(end: number): number {
+    if (end > this.filled) this.fill(end);
+    return this.hashes[(end - 1) & this.mask]!;
+  }
+
+  private fill(end: number): void {
+    const { text, hashes, mask, from } = this;
+    const { base, dropFactor } = this.key;
+    let hash = this.hash;
+    for (let index = this.filled; index < end; index += 1) {
+      hash = (Math.imul(hash, base) + text.charCodeAt(index)) | 0;
+      if (index >= from + ANCHOR_CHARS) {
+        hash = (hash - Math.imul(text.charCodeAt(index - ANCHOR_CHARS), dropFactor)) | 0;
+      }
+      hashes[index & mask] = hash;
+    }
+    this.hash = hash;
+    this.filled = end;
+  }
+}
+
+/** Prefix hashes of one text: two residues that together hash any range of it. */
+class WholeHashes extends HashesAhead {
+  private readonly first = new Int32Array(this.mask + 1);
+  private readonly second = new Int32Array(this.mask + 1);
+
+  /** Ranges start at `from` or later, and each at or after the one before. */
+  constructor(
+    text: string,
+    from: number,
+    private readonly bases: readonly [number, number],
+  ) {
+    super(text, from);
+  }
+
+  private fill(end: number): void {
+    const { text, first, second, mask } = this;
+    const [one, two] = this.bases;
+    let a = first[this.filled & mask]!;
+    let b = second[this.filled & mask]!;
+    for (let index = this.filled; index < end; index += 1) {
       const code = text.charCodeAt(index) + 1;
       a = wholeResidue(a * one + code);
       b = wholeResidue(b * two + code);
-      first[index + 1] = a;
-      second[index + 1] = b;
+      first[(index + 1) & mask] = a;
+      second[(index + 1) & mask] = b;
     }
-    this.first = first;
-    this.second = second;
+    this.filled = end;
   }
 
   /** `powers`: both bases to the power of the range's length (`wholePowers`). */
@@ -316,12 +398,15 @@ class WholeHashes {
 
   /** The first residue alone, which rules out almost every other text. */
   firstOf(start: number, end: number, powers: readonly [number, number]): number {
-    const rest = this.first[end]! - wholeResidue(this.first[start]! * powers[0]);
+    if (end > this.filled) this.fill(end);
+    const { first, mask } = this;
+    const rest = first[end & mask]! - wholeResidue(first[start & mask]! * powers[0]);
     return rest < 0 ? rest + WHOLE_PRIME : rest;
   }
 
   private secondOf(start: number, end: number, powers: readonly [number, number]): number {
-    const rest = this.second[end]! - wholeResidue(this.second[start]! * powers[1]);
+    const { second, mask } = this;
+    const rest = second[end & mask]! - wholeResidue(second[start & mask]! * powers[1]);
     return rest < 0 ? rest + WHOLE_PRIME : rest;
   }
 }
@@ -519,7 +604,7 @@ function secretRedactionForms(value: string): SecretRedactionForm[] {
         (base64
           ? SECRET_OUTPUT_REDACTION_MIN_BASE64_CHARS
           : SECRET_OUTPUT_REDACTION_MIN_ENCODED_CHARS) &&
-      text.length <= SECRET_OUTPUT_REDACTION_MAX_CHARS * 4 &&
+      text.length <= MAX_ENTRY_CHARS &&
       !texts.has(text)
     ) {
       texts.set(text, base64);
@@ -540,7 +625,7 @@ function secretRedactionForms(value: string): SecretRedactionForm[] {
       if (form.edges === 0) {
         encoded(form.text, true);
         if (form.text.includes("/")) encoded(form.text.replace(/\//gu, "\\/"), true);
-      } else if (form.text.length <= SECRET_OUTPUT_REDACTION_MAX_CHARS * 4) {
+      } else if (form.text.length <= MAX_ENTRY_CHARS) {
         const id = `${form.edges}\0${form.leadValue}\0${form.tailValue}\0${form.text}`;
         if (!edged.has(id)) edged.set(id, { ...form, base64: true });
       }
@@ -605,6 +690,7 @@ export function isValidSecretRedactionEntry(entry: SecretRedactionEntry): boolea
   return (
     Number.isSafeInteger(entry.length) &&
     entry.length >= SECRET_OUTPUT_REDACTION_MIN_CHARS &&
+    entry.length <= MAX_ENTRY_CHARS &&
     Number.isSafeInteger(entry.anchor) &&
     entry.anchor >= 0 &&
     entry.anchor < ANCHOR_SPACE &&
@@ -654,6 +740,65 @@ const BINARY_PART_TYPES = new Set([
 ]);
 const BINARY_FIELDS = new Set(["data", "image", "image_url", "imageUrl", "file_data", "fileData"]);
 
+/** One call's work, over all its texts. */
+type Pass = {
+  /** Candidate checks so far. */
+  spent: number;
+  readonly limit: number;
+  /** Work done since the last yield. */
+  sinceYield: number;
+};
+
+/** Where the scan of one text is. */
+type TextScan = {
+  readonly text: string;
+  /** Matches that could not change the merged spans are left out. */
+  readonly merged: boolean;
+  readonly found: SecretRedactionSpan[];
+  index: number;
+  hash: number;
+  /** A match covers a character beside its text, so `found` may be out of order. */
+  edged: boolean;
+  hits: number;
+  tails: TailHashes | null;
+  hashed: number;
+  wholes: WholeHashes | null;
+  confirmed: Map<number, Map<number, string>> | null;
+  confirmedCount: number;
+  /** The run of overlapping matches found last. */
+  runStart: number;
+  runEnd: number;
+};
+
+/** Runs `steps` to the end at once. */
+function finish<T>(steps: Generator<void, T, void>): T {
+  for (;;) {
+    const next = steps.next();
+    if (next.done) return next.value;
+  }
+}
+
+function startScan(text: string, merged: boolean): TextScan {
+  return {
+    text,
+    merged,
+    found: [],
+    index: 0,
+    hash: 0,
+    edged: false,
+    hits: 0,
+    tails: null,
+    hashed: 0,
+    wholes: null,
+    confirmed: null,
+    confirmedCount: 0,
+    runStart: 0,
+    runEnd: 0,
+  };
+}
+
+const NEEDS_STEPS = Symbol("needs steps");
+
 /**
  * Finds and replaces entries' texts in tool results. Holds lengths, anchors,
  * MACs and labels only, never a value, and never logs.
@@ -665,14 +810,11 @@ export class SecretOutputRedactor {
   /** Markers this redactor writes. */
   private readonly markers = new Set<string>();
   private count = 0;
-  /** What is left of `maxWork` for the value being redacted. */
-  private work = Number.POSITIVE_INFINITY;
 
   /**
-   * `maxWork`: how many candidate checks one `redact`, `redactError` or
-   * `redactText` call may cost, over all its texts. Ordinary text has almost
-   * no candidates. A text made to have millions is replaced by a marker from
-   * the first one that is left unchecked.
+   * `maxWork`: how many candidate checks one call may cost, over all its
+   * texts. Ordinary text has almost no candidates. A text made to have millions
+   * is replaced by a marker from the first one that is left unchecked.
    */
   constructor(
     readonly key: SecretRedactionKey,
@@ -765,7 +907,7 @@ export class SecretOutputRedactor {
 
   /** Matched spans in `text`, sorted, overlapping ones merged. */
   spans(text: string): SecretRedactionSpan[] {
-    return this.bounded(() => mergeSecretRedactionSpans(this.scan(text, true)));
+    return mergeSecretRedactionSpans(finish(this.scanSteps(text, true, this.pass())));
   }
 
   /**
@@ -774,42 +916,44 @@ export class SecretOutputRedactor {
    * recognise a copy stored by a writer that knew only some of them).
    */
   matches(text: string): SecretRedactionSpan[] {
-    return this.bounded(() => this.scan(text, false));
+    return finish(this.scanSteps(text, false, this.pass()));
   }
 
-  /** Runs `read` (never async) with a whole budget, or inside the one it is part of. */
-  private bounded<T>(read: () => T): T {
-    if (this.work !== Number.POSITIVE_INFINITY) return read();
-    this.work = this.maxWork;
-    try {
-      return read();
-    } finally {
-      this.work = Number.POSITIVE_INFINITY;
-    }
+  private pass(): Pass {
+    return { spent: 0, limit: this.maxWork, sinceYield: 0 };
   }
 
-  /** With `merged`, matches that could not change the merged spans are left out. */
-  private scan(text: string, merged: boolean): SecretRedactionSpan[] {
+  private *scanSteps(
+    text: string,
+    merged: boolean,
+    pass: Pass,
+  ): Generator<void, SecretRedactionSpan[], void> {
     if (this.count === 0 || text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return [];
+    const scan = startScan(text, merged);
+    const before = pass.spent;
+    while (!this.scanOn(scan, pass)) yield;
+    // Many texts that each fit in one step must still add up to a yield.
+    pass.sinceYield += Math.min(text.length, STEP_WORK) + pass.spent - before;
+    return this.scanned(scan);
+  }
+
+  private scanned({ found, edged }: TextScan): SecretRedactionSpan[] {
+    // A match widened to its edge characters can start before one found
+    // earlier, or end after one at the same start: longest first per start.
+    if (edged) found.sort((left, right) => left.start - right.start || right.end - left.end);
+    return found;
+  }
+
+  /** Scans on for about `STEP_WORK`; whether the text is done. */
+  private scanOn(scan: TextScan, pass: Pass): boolean {
+    const { text, merged, found } = scan;
     const { base, dropFactor } = this.key;
     const anchors = this.anchors;
-    const found: SecretRedactionSpan[] = [];
-    // Tail hashes are computed per candidate until a text has many anchor
-    // hits (a common run sharing an anchor), then read from one rolling pass.
-    let hits = 0;
-    let rolling: Int32Array | null = null;
-    let edged = false;
-    // Characters hashed so far: past the text's own length, whole hashes
-    // decide, and a text already confirmed is not hashed again.
-    let hashed = 0;
-    let wholes: WholeHashes | null = null;
-    let confirmed: Map<number, Map<number, string>> | null = null;
-    let confirmedCount = 0;
-    // The run of overlapping matches found last.
-    let runStart = 0;
-    let runEnd = 0;
-    let hash = 0;
-    scanning: for (let index = 0; index < text.length; index += 1) {
+    const stopSpent = pass.spent + STEP_WORK;
+    const stop = Math.min(text.length, scan.index + STEP_WORK);
+    let hash = scan.hash;
+    let index = scan.index;
+    for (; index < stop && pass.spent < stopSpent; index += 1) {
       hash = (Math.imul(hash, base) + text.charCodeAt(index)) | 0;
       if (index >= ANCHOR_CHARS) {
         hash = (hash - Math.imul(text.charCodeAt(index - ANCHOR_CHARS), dropFactor)) | 0;
@@ -820,112 +964,135 @@ export class SecretOutputRedactor {
       const start = index + 1 - ANCHOR_CHARS;
       for (const group of this.groups.get(anchor) ?? []) {
         const end = start + group.length;
-        if (this.work <= 0) {
+        if (pass.spent >= pass.limit) {
           // The character before may hold a base64 value's first bits.
           found.push({ start: Math.max(start - 1, 0), end: text.length, label: UNCHECKED_LABEL });
-          edged = true;
-          break scanning;
+          scan.edged = true;
+          return true;
         }
-        this.work -= 1;
+        pass.spent += 1;
         if (end > text.length) continue;
         // Wholly inside a run, edge characters included: adds nothing to it.
-        if (merged && start - 1 > runStart && end + 1 <= runEnd) continue;
-        // A common run (spaces, zeros) can share an anchor: the tail hash
-        // rules it out before any HMAC.
-        hits += 1;
-        if (rolling === null && hits > ROLLING_TAIL_AFTER_HITS) rolling = this.rollingHashes(text);
-        const tail = rolling ? rolling[end - 1]! : this.key.windowHash(text, end - ANCHOR_CHARS);
-        if (!group.tails.has(tail)) continue;
-        // Never split a surrogate pair; short texts match whole words only.
-        if (isLowSurrogate(text, start) || isLowSurrogate(text, end)) continue;
-        const inWord = continuesWord(text, start - 1, -1) || continuesWord(text, end, 1);
-        if (inWord && group.allWordBounded) continue;
-        if (hashed > text.length) wholes ??= this.key.wholeHashes(text);
-        if (wholes && group.wholes && !group.firsts.has(wholes.firstOf(start, end, group.powers)))
-          continue;
-        const whole = wholes?.range(start, end, group.powers);
-        if (whole !== undefined && group.wholes && !group.wholes.has(whole)) continue;
-        for (const edges of group.shapes) {
-          let from = start;
-          let to = end;
-          let leadValue = 0;
-          let tailValue = 0;
-          if (edges !== 0) {
-            // The value's bits in the base64 characters either side: the
-            // match covers those characters too.
-            const leadBits = (edges >> 2) * 2;
-            const tailBits = (edges & 3) * 2;
-            if (leadBits > 0) {
-              const digit = base64Digit(text.charCodeAt(start - 1));
-              if (digit < 0) continue;
-              leadValue = digit & ((1 << leadBits) - 1);
-              from = start - 1;
-            }
-            if (tailBits > 0) {
-              const digit = base64Digit(text.charCodeAt(end));
-              if (digit < 0) continue;
-              tailValue = digit >> (6 - tailBits);
-              to = end + 1;
-            }
-          }
-          const shape = ((edges << 4) | leadValue) * 16 + tailValue;
-          let mac = whole === undefined ? undefined : confirmed?.get(shape)?.get(whole);
-          if (mac === undefined) {
-            const slice = text.slice(start, end);
-            hashed += slice.length;
-            this.work -= CONFIRM_WORK + slice.length / HASHED_CHARS_PER_WORK;
-            mac =
-              edges === 0
-                ? this.key.mac(slice)
-                : this.key.edgeMac(slice, edges, leadValue, tailValue);
-            if (whole !== undefined && confirmedCount < MAX_CONFIRMED_TEXTS) {
-              confirmed ??= new Map();
-              let texts = confirmed.get(shape);
-              if (!texts) confirmed.set(shape, (texts = new Map()));
-              texts.set(whole, mac);
-              confirmedCount += 1;
-            }
-          }
-          const match = group.labels.get(mac);
-          if (match === undefined || (inWord && match.wordBounded)) continue;
-          // Every match is kept, also a shorter one at the same start (a known
-          // value that a later-learned one begins with) and a wider one of
-          // the same text with edge characters (a saved field that equals
-          // the inside of another's base64): merged spans cover all of them,
-          // and the retry check needs each.
-          found.push({ start: from, end: to, label: match.label });
-          if (edges !== 0) edged = true;
-          if (from >= runEnd) {
-            runStart = from;
-            runEnd = to;
-          } else if (to > runEnd) runEnd = to;
-        }
+        if (merged && start - 1 > scan.runStart && end + 1 <= scan.runEnd) continue;
+        this.check(scan, pass, group, start, end);
       }
     }
-    // A match widened to its edge characters can start before one found
-    // earlier, or end after one at the same start: longest first per start.
-    if (edged) found.sort((left, right) => left.start - right.start || right.end - left.end);
-    return found;
+    scan.hash = hash;
+    scan.index = index;
+    return index >= text.length;
   }
 
-  /** The rolling hash of the 8 characters ending at each index of `text`. */
-  private rollingHashes(text: string): Int32Array {
-    const { base, dropFactor } = this.key;
-    const out = new Int32Array(text.length);
-    let hash = 0;
-    for (let index = 0; index < text.length; index += 1) {
-      hash = (Math.imul(hash, base) + text.charCodeAt(index)) | 0;
-      if (index >= ANCHOR_CHARS) {
-        hash = (hash - Math.imul(text.charCodeAt(index - ANCHOR_CHARS), dropFactor)) | 0;
-      }
-      out[index] = hash;
+  /** Adds the matches of one length at `start`, whose first characters fit. */
+  private check(scan: TextScan, pass: Pass, group: AnchorGroup, start: number, end: number): void {
+    const { text } = scan;
+    // A common run (spaces, zeros) can share an anchor: the tail hash rules it
+    // out before any HMAC. It is computed per candidate until a text has many.
+    scan.hits += 1;
+    if (scan.hits > ROLLING_TAIL_AFTER_HITS) scan.tails ??= new TailHashes(text, start, this.key);
+    const tail = scan.tails
+      ? scan.tails.before(end)
+      : this.key.windowHash(text, end - ANCHOR_CHARS);
+    if (!group.tails.has(tail)) return;
+    // Never split a surrogate pair; short texts match whole words only.
+    if (isLowSurrogate(text, start) || isLowSurrogate(text, end)) return;
+    const inWord = continuesWord(text, start - 1, -1) || continuesWord(text, end, 1);
+    if (inWord && group.allWordBounded) return;
+    // After some hashing, whole hashes decide, and a text already confirmed is
+    // not hashed again.
+    if (scan.hashed > WHOLE_AFTER_HASHED_CHARS) {
+      scan.wholes ??= this.key.wholeHashes(text, start);
     }
-    return out;
+    const { wholes } = scan;
+    if (wholes && group.wholes && !group.firsts.has(wholes.firstOf(start, end, group.powers))) {
+      return;
+    }
+    const whole = wholes?.range(start, end, group.powers);
+    if (whole !== undefined && group.wholes && !group.wholes.has(whole)) return;
+    for (const edges of group.shapes) {
+      let from = start;
+      let to = end;
+      let leadValue = 0;
+      let tailValue = 0;
+      if (edges !== 0) {
+        // The value's bits in the base64 characters either side: the
+        // match covers those characters too.
+        const leadBits = (edges >> 2) * 2;
+        const tailBits = (edges & 3) * 2;
+        if (leadBits > 0) {
+          const digit = base64Digit(text.charCodeAt(start - 1));
+          if (digit < 0) continue;
+          leadValue = digit & ((1 << leadBits) - 1);
+          from = start - 1;
+        }
+        if (tailBits > 0) {
+          const digit = base64Digit(text.charCodeAt(end));
+          if (digit < 0) continue;
+          tailValue = digit >> (6 - tailBits);
+          to = end + 1;
+        }
+      }
+      const shape = ((edges << 4) | leadValue) * 16 + tailValue;
+      let mac = whole === undefined ? undefined : scan.confirmed?.get(shape)?.get(whole);
+      if (mac === undefined) {
+        const slice = text.slice(start, end);
+        scan.hashed += slice.length;
+        pass.spent += CONFIRM_WORK + slice.length / HASHED_CHARS_PER_WORK;
+        mac =
+          edges === 0 ? this.key.mac(slice) : this.key.edgeMac(slice, edges, leadValue, tailValue);
+        if (whole !== undefined && scan.confirmedCount < MAX_CONFIRMED_TEXTS) {
+          scan.confirmed ??= new Map();
+          let texts = scan.confirmed.get(shape);
+          if (!texts) scan.confirmed.set(shape, (texts = new Map()));
+          texts.set(whole, mac);
+          scan.confirmedCount += 1;
+        }
+      }
+      const match = group.labels.get(mac);
+      if (match === undefined || (inWord && match.wordBounded)) continue;
+      if (edges !== 0) scan.edged = true;
+      this.addMatch(scan, from, to, match.label);
+    }
+  }
+
+  private addMatch(scan: TextScan, from: number, to: number, label: string): void {
+    const last = scan.merged ? scan.found.at(-1) : undefined;
+    // A run's first matches name its marker, so only later ones are merged here.
+    if (last && last.start > scan.runStart + 1 && from > last.start && from < last.end) {
+      if (to > last.end) last.end = to;
+    } else {
+      // Every other match is kept, also a shorter one at the same start (a
+      // known value that a later-learned one begins with) and a wider one of
+      // the same text with edge characters (a saved field that equals the
+      // inside of another's base64): merged spans cover all of them, and the
+      // retry check needs each.
+      scan.found.push({ start: from, end: to, label });
+    }
+    if (from >= scan.runEnd) {
+      scan.runStart = from;
+      scan.runEnd = to;
+    } else if (to > scan.runEnd) scan.runEnd = to;
   }
 
   /** `text` with every match replaced by its marker (the same string when none). */
   redactText(text: string): string {
-    return replaceSecretRedactionSpans(text, this.spans(text));
+    return finish(this.textSteps(text, this.pass()));
+  }
+
+  private *textSteps(text: string, pass: Pass): Generator<void, string, void> {
+    // Overlapping matches need no merging: the replacement writes one marker for them.
+    const spans = yield* this.scanSteps(text, true, pass);
+    if (spans.length <= STEP_SPANS) return replaceSecretRedactionSpans(text, spans);
+    const parts: string[] = [];
+    let start = 0;
+    for (let first = 0; first < spans.length; first += STEP_SPANS) {
+      yield;
+      const some = spans.slice(first, first + STEP_SPANS);
+      const last = first + STEP_SPANS >= spans.length;
+      const end = last ? text.length : some.reduce((max, span) => Math.max(max, span.end), start);
+      parts.push(replaceSecretRedactionSpansInRange(text, some, start, end));
+      start = end;
+    }
+    return parts.join("");
   }
 
   /**
@@ -933,21 +1100,50 @@ export class SecretOutputRedactor {
    * identity; binary parts (images, files, data URLs) are left alone.
    */
   redact<T>(value: T): T {
-    if (this.count === 0) return value;
-    return this.bounded(() => this.redactValue(value, 0) as T);
+    return finish(this.redactSteps(value));
   }
 
-  private redactValue(value: unknown, depth: number): unknown {
+  /** `redact` in steps that each take well under a millisecond. */
+  *redactSteps<T>(value: T): Generator<void, T, void> {
+    if (this.count === 0) return value;
+    return (yield* this.valueSteps(value, 0, this.pass())) as T;
+  }
+
+  /** Values that need no steps of their own: everything but objects and long texts. */
+  private redactAtOnce(value: unknown, pass: Pass): unknown {
+    pass.sinceYield += 1;
     if (typeof value === "string") {
-      return MEDIA_DATA_URL.test(value) ? value : this.redactText(value);
+      if (value.length > SHORT_TEXT_CHARS) return NEEDS_STEPS;
+      if (value.length < SECRET_OUTPUT_REDACTION_MIN_CHARS || MEDIA_DATA_URL.test(value)) {
+        return value;
+      }
+      const before = pass.spent;
+      const scan = startScan(value, true);
+      while (!this.scanOn(scan, pass));
+      pass.sinceYield += value.length + pass.spent - before;
+      if (scan.found.length === 0) return value;
+      return replaceSecretRedactionSpans(value, this.scanned(scan));
+    }
+    return value === null || typeof value !== "object" ? value : NEEDS_STEPS;
+  }
+
+  private *valueSteps(value: unknown, depth: number, pass: Pass): Generator<void, unknown, void> {
+    if (pass.sinceYield >= STEP_WORK) {
+      pass.sinceYield = 0;
+      yield;
+    }
+    const atOnce = this.redactAtOnce(value, pass);
+    if (atOnce !== NEEDS_STEPS) return atOnce;
+    if (typeof value === "string") {
+      return MEDIA_DATA_URL.test(value) ? value : yield* this.textSteps(value, pass);
     }
     if (value === null || typeof value !== "object") return value;
     if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value;
-    if (depth > MAX_REDACT_DEPTH) return this.redactAsJson(value);
+    if (depth > MAX_REDACT_DEPTH) return yield* this.jsonSteps(value, pass);
     if (Array.isArray(value)) {
       let copy: unknown[] | null = null;
       for (let index = 0; index < value.length; index += 1) {
-        const next = this.redactValue(value[index], depth + 1);
+        const next = yield* this.valueSteps(value[index], depth + 1, pass);
         if (next !== value[index]) {
           copy ??= value.slice();
           copy[index] = next;
@@ -957,7 +1153,7 @@ export class SecretOutputRedactor {
     }
     const prototype = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) {
-      return this.redactInstance(value, prototype, depth);
+      return yield* this.instanceSteps(value, prototype, depth, pass);
     }
     const record = value as Record<string, unknown>;
     const binary = typeof record.type === "string" && BINARY_PART_TYPES.has(record.type);
@@ -966,7 +1162,7 @@ export class SecretOutputRedactor {
       // The bytes of image, audio and file parts are left as they are; text
       // or objects under the same names are scanned.
       if (binary && BINARY_FIELDS.has(field) && isBinaryData(child)) continue;
-      const next = this.redactValue(child, depth + 1);
+      const next = yield* this.valueSteps(child, depth + 1, pass);
       if (next !== child) {
         copy ??= { ...record };
         copy[field] = next;
@@ -981,35 +1177,42 @@ export class SecretOutputRedactor {
    * holds a match; a Map, Set or class instance gets a copy with its
    * entries or own fields redacted.
    */
-  private redactInstance(value: object, prototype: object, depth: number): unknown {
+  private *instanceSteps(
+    value: object,
+    prototype: object,
+    depth: number,
+    pass: Pass,
+  ): Generator<void, unknown, void> {
     if (value instanceof Error) {
-      this.redactErrorFields(value, new Set(), depth);
+      yield* this.errorFieldSteps(value, new Set(), depth, pass);
       return value;
     }
     if (value instanceof Date || value instanceof RegExp || value instanceof Promise) return value;
     if (value instanceof Map) {
       let changed = false;
-      const entries = [...value].map(([key, child]) => {
-        const next = this.redactValue(child, depth + 1);
+      const entries: [unknown, unknown][] = [];
+      for (const [key, child] of [...value]) {
+        const next = yield* this.valueSteps(child, depth + 1, pass);
         if (next !== child) changed = true;
-        return [key, next] as const;
-      });
+        entries.push([key, next]);
+      }
       return changed ? new Map(entries) : value;
     }
     if (value instanceof Set) {
       let changed = false;
-      const items = [...value].map((child) => {
-        const next = this.redactValue(child, depth + 1);
+      const items: unknown[] = [];
+      for (const child of [...value]) {
+        const next = yield* this.valueSteps(child, depth + 1, pass);
         if (next !== child) changed = true;
-        return next;
-      });
+        items.push(next);
+      }
       return changed ? new Set(items) : value;
     }
     const toJson = (value as { toJSON?: unknown }).toJSON;
     if (typeof toJson === "function") {
       try {
         const json: unknown = toJson.call(value);
-        const next = this.redactValue(json, depth + 1);
+        const next = yield* this.valueSteps(json, depth + 1, pass);
         return next === json ? value : next;
       } catch {
         return value;
@@ -1018,7 +1221,7 @@ export class SecretOutputRedactor {
     const record = value as Record<string, unknown>;
     let copy: Record<string, unknown> | null = null;
     for (const [field, child] of Object.entries(record)) {
-      const next = this.redactValue(child, depth + 1);
+      const next = yield* this.valueSteps(child, depth + 1, pass);
       if (next !== child) {
         copy ??= Object.assign(Object.create(prototype) as Record<string, unknown>, record);
         copy[field] = next;
@@ -1028,11 +1231,11 @@ export class SecretOutputRedactor {
   }
 
   /** A value nested too deep to walk: its JSON text, redacted, when that holds a match. */
-  private redactAsJson(value: object): unknown {
+  private *jsonSteps(value: object, pass: Pass): Generator<void, unknown, void> {
     try {
       const json = JSON.stringify(value);
       if (typeof json !== "string") return value;
-      const redacted = this.redactText(json);
+      const redacted = yield* this.textSteps(json, pass);
       return redacted === json ? value : redacted;
     } catch {
       return value;
@@ -1047,8 +1250,13 @@ export class SecretOutputRedactor {
    * returned redacted like a result.
    */
   redactError<T>(error: T): T {
+    return finish(this.redactErrorSteps(error));
+  }
+
+  /** `redactError` in steps that each take well under a millisecond. */
+  *redactErrorSteps<T>(error: T): Generator<void, T, void> {
     if (this.count === 0) return error;
-    if (!(error instanceof Error)) return this.redact(error);
+    if (!(error instanceof Error)) return yield* this.redactSteps(error);
     let before: string;
     let stackBefore: string | undefined;
     try {
@@ -1057,7 +1265,7 @@ export class SecretOutputRedactor {
     } catch {
       return error;
     }
-    this.bounded(() => this.redactErrorFields(error, new Set(), 0));
+    yield* this.errorFieldSteps(error, new Set(), 0, this.pass());
     // A frozen error, or one whose message is a getter, keeps its text: throw
     // a plain copy with the redacted text instead.
     let message: string;
@@ -1069,10 +1277,12 @@ export class SecretOutputRedactor {
       return error;
     }
     // Text that changed was redacted in place.
-    const [redactedMessage, redactedStack] = this.bounded(() => [
-      message === before ? this.redactText(message) : message,
-      stack === undefined || stack !== stackBefore ? stack : this.redactText(String(stack)),
-    ]);
+    const pass = this.pass();
+    const redactedMessage = message === before ? yield* this.textSteps(message, pass) : message;
+    const redactedStack =
+      stack === undefined || stack !== stackBefore
+        ? stack
+        : yield* this.textSteps(String(stack), pass);
     if (redactedMessage === message && redactedStack === stack) return error;
     const replacement = new Error(redactedMessage);
     replacement.name = error.name;
@@ -1080,7 +1290,12 @@ export class SecretOutputRedactor {
     return replacement as T;
   }
 
-  private redactErrorFields(error: Error, seen: Set<object>, depth: number): void {
+  private *errorFieldSteps(
+    error: Error,
+    seen: Set<object>,
+    depth: number,
+    pass: Pass,
+  ): Generator<void, void, void> {
     if (seen.has(error) || depth > 16) return;
     seen.add(error);
     // `cause` and `errors` aren't enumerable, so they are named here.
@@ -1094,15 +1309,17 @@ export class SecretOutputRedactor {
     for (const field of fields) {
       const value = (error as unknown as Record<PropertyKey, unknown>)[field];
       if (value instanceof Error) {
-        this.redactErrorFields(value, seen, depth + 1);
+        yield* this.errorFieldSteps(value, seen, depth + 1, pass);
         continue;
       }
       if (field === "errors" && Array.isArray(value)) {
         for (const each of value) {
-          if (each instanceof Error) this.redactErrorFields(each, seen, depth + 1);
+          if (each instanceof Error) {
+            yield* this.errorFieldSteps(each, seen, depth + 1, pass);
+          }
         }
       }
-      const next = this.redactValue(value, depth + 1);
+      const next = yield* this.valueSteps(value, depth + 1, pass);
       if (next === value) continue;
       try {
         (error as unknown as Record<PropertyKey, unknown>)[field] = next;
@@ -1153,17 +1370,18 @@ export function replaceSecretRedactionSpansInRange(
   start: number,
   end: number,
 ): string {
-  let out = "";
+  const parts: string[] = [];
   let cursor = start;
   for (const span of spans) {
     if (span.end <= start || span.start >= end) continue;
     if (span.start >= cursor) {
-      out += text.slice(cursor, span.start) + secretRedactionMarker(span.label);
+      parts.push(text.slice(cursor, span.start), secretRedactionMarker(span.label));
     }
     cursor = Math.max(cursor, Math.min(span.end, end));
   }
-  if (cursor === start && out === "") return text.slice(start, end);
-  return out + text.slice(cursor, end);
+  if (cursor === start && parts.length === 0) return text.slice(start, end);
+  parts.push(text.slice(cursor, end));
+  return parts.join("");
 }
 
 const MARKER_PATTERN = /\[redacted secret: [^\]\r\n]{1,200}\]/gu;

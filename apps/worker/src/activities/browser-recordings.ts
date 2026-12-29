@@ -28,6 +28,8 @@ export type BrowserRecordingVideoInput = {
   startedAt: string;
   durationMilliseconds: number;
   bundle: { byteLength: number; sha256: string };
+  /** Saved with a credential limited to selected workspaces. Absent from older servers. */
+  limitedCredential?: boolean;
 };
 
 export type BrowserRecordingVideoActivityOptions = {
@@ -70,6 +72,7 @@ export function createBrowserRecordingActivities(
       startedAt: new Date(input.startedAt),
       durationMilliseconds: input.durationMilliseconds,
       bundle: input.bundle,
+      limitedCredential: input.limitedCredential,
     });
   }
 

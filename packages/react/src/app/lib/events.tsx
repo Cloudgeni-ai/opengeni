@@ -25,8 +25,10 @@ export function projectSessionTimeline(
   creationClientEventId?: string,
   projectedItems?: TimelineItem[],
   showPurchasePrompts = true,
+  nameProviderBlocks = false,
 ): TimelineItem[] {
-  const items = projectedItems ?? buildTimeline(t, events, { showPurchasePrompts });
+  const items =
+    projectedItems ?? buildTimeline(t, events, { showPurchasePrompts, nameProviderBlocks });
   if (creationClientEventId) {
     const reconciliationKey = `user-message:${creationClientEventId}`;
     if (
@@ -92,6 +94,8 @@ export type SessionFailureSummary = {
   quotaScope?: string | null | undefined;
   /** Spent automatic same-turn recovery: the affected model/provider and condition. */
   providerRecovery?: ProviderRecoveryFacts | undefined;
+  /** OpenAI blocked the answer and every automatic retry of it. */
+  blockedByOpenAi?: true | undefined;
   /** Why the provider refused the request, when it said. */
   providerRefusal?: ProviderRefusal | undefined;
 };
@@ -103,6 +107,7 @@ function recordedFailureFacts(payload: Record<string, unknown>): {
   failureOrigin?: string | undefined;
   quotaScope?: string | undefined;
   providerRecovery?: ProviderRecoveryFacts | undefined;
+  blockedByOpenAi?: true | undefined;
   providerRefusal?: ProviderRefusal | undefined;
 } {
   const text = (key: string): string | null => {
@@ -118,9 +123,16 @@ function recordedFailureFacts(payload: Record<string, unknown>): {
   const quotaScope = text("quotaScope")?.trim();
   const providerRecovery =
     payload.recoveryExhausted === true ? parseProviderRecovery(payload) : null;
+  // The detail read projects the condition and the retry count, not the whole
+  // recovery record, so this can't rely on `providerRecovery` alone.
+  const blockedByOpenAi =
+    code === "provider_unavailable" &&
+    payload.providerCondition === "blocked" &&
+    (payload.recoveryExhausted === true || (failureRecoveryStreak(payload) ?? 0) > 0);
   const providerRefusal = readProviderRefusal(payload.providerRefusal);
   return {
     ...(providerRecovery ? { providerRecovery } : {}),
+    ...(blockedByOpenAi ? { blockedByOpenAi } : {}),
     ...(providerRefusal ? { providerRefusal } : {}),
     ...(recorded.length > 0 ? { recordedDetail: recorded.join("\n") } : {}),
     ...(code ? { failureCode: code } : {}),

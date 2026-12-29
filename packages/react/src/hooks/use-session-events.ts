@@ -48,6 +48,7 @@ export function useSessionEvents(
   const showPurchasePrompts = useShowPurchasePrompts();
   const { client, workspaceId, reconcileSession } = useEmbeddedSession(options);
   const enabled = options.enabled ?? true;
+  const { nameProviderBlocks } = options;
   const pageLive = usePageLiveActivity();
   const streamEnabled = enabled && pageLive;
   const after = options.after ?? 0;
@@ -222,6 +223,7 @@ export function useSessionEvents(
     const timelineOptions = {
       partialStart: visibleHasOlder || visibleTruncated || after > 0,
       showPurchasePrompts,
+      nameProviderBlocks,
       ...(turnSteps ? { turnSteps } : {}),
       ...(liveSteps ? { toolOutputs: toolOutputs.reader } : {}),
     };
@@ -245,6 +247,7 @@ export function useSessionEvents(
     liveSteps,
     toolOutputs.reader,
     showPurchasePrompts,
+    nameProviderBlocks,
     t,
   ]);
 

@@ -507,7 +507,8 @@ or admin manages.
   secret it set or received. App data written with one, by server code or a
   data sync it starts, or by an app webhook or data sync it made or changed,
   carries the limit to the runs that data starts, and what such a data sync's
-  tool call starts is limited too. Answering a question or deciding an approval
+  tool call starts is limited too. So does a recording made or changed with one,
+  its notes included: every later event of that recording carries it. Answering a question or deciding an approval
   with one limits the rest of that turn. The turn records this in its initiator
   context (`opengeniLimitedCredential`), which only ever takes access away and
   can be added but not removed; a turn without it runs as before. The granter's next message sent signed in, or with

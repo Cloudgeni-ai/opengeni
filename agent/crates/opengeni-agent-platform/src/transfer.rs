@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::error::Error as _;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -22,6 +23,10 @@ pub const NO_FOLDER: &str = "TRANSFER_NO_FOLDER";
 pub const OUTSIDE: &str = "TRANSFER_OUTSIDE";
 /// Something other than a regular file has that name.
 pub const NOT_A_FILE: &str = "TRANSFER_NOT_A_FILE";
+/// There is no such file to send.
+pub const NOT_FOUND: &str = "TRANSFER_NOT_FOUND";
+/// The file is not the one that was read first.
+pub const CHANGED: &str = "TRANSFER_CHANGED";
 /// Another file has that name and may not be replaced.
 pub const EXISTS: &str = "TRANSFER_EXISTS";
 /// Another program holds the file open.
@@ -209,14 +214,62 @@ impl Patience {
 /// The client for signed addresses. It has no limit for a whole transfer, only
 /// for silence, and never passes an address on to the server a redirect names.
 pub(crate) fn client(patience: &Patience) -> PlatformResult<reqwest::Client> {
+    build(builder(patience).read_timeout(patience.silence))
+}
+
+/// [`client`] for uploads. The read timeout would count from the start of a
+/// request, however much of its body still moves, so the upload keeps watch. It
+/// follows no redirect: the answer from another page says nothing about the
+/// upload, and the signed headers are for this address only.
+pub(crate) fn upload_client(patience: &Patience) -> PlatformResult<reqwest::Client> {
+    build(builder(patience).redirect(reqwest::redirect::Policy::none()))
+}
+
+fn builder(patience: &Patience) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .user_agent(concat!("opengeni-agent/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(patience.silence)
-        .read_timeout(patience.silence)
         .referer(false)
         .use_preconfigured_tls(opengeni_agent_tls::http_client_config())
+}
+
+fn build(builder: reqwest::ClientBuilder) -> PlatformResult<reqwest::Client> {
+    builder
         .build()
         .map_err(|error| failure(IO, format!("prepare the storage client: {error}")))
+}
+
+/// Parses the SHA-256 a request expects.
+pub(crate) fn sha256(digest: &str) -> PlatformResult<[u8; 32]> {
+    let mut sha256 = [0; 32];
+    hex::decode_to_slice(digest, &mut sha256).map_err(|_| {
+        failure(
+            REQUEST,
+            "the SHA-256 of the content is not 64 hex characters",
+        )
+    })?;
+    Ok(sha256)
+}
+
+/// Fails unless `resolved`, where every symlink is resolved already, is inside
+/// `within`. `shown` is the path as it was asked for.
+pub(crate) fn check_within(
+    resolved: &Path,
+    within: Option<&Path>,
+    shown: &Path,
+) -> PlatformResult<()> {
+    let Some(within) = within else {
+        return Ok(());
+    };
+    let within = std::fs::canonicalize(within)
+        .map_err(|error| failure(NO_FOLDER, format!("open {}: {error}", within.display())))?;
+    if resolved.starts_with(&within) {
+        return Ok(());
+    }
+    Err(failure(
+        OUTSIDE,
+        format!("{} is outside the folder it must stay in", shown.display()),
+    ))
 }
 
 /// Parses a signed address without repeating it in the error.
@@ -225,6 +278,26 @@ pub(crate) fn address(url: &str) -> PlatformResult<reqwest::Url> {
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
         .ok_or_else(|| failure(REQUEST, "the storage address is not an http(s) address"))
+}
+
+/// Whether the system takes `name` as it is written. Windows would otherwise
+/// drop a trailing dot, or write to a device or a hidden stream.
+pub(crate) fn valid_name(name: &std::ffi::OsStr) -> bool {
+    !cfg!(windows) || valid_windows_name(&name.to_string_lossy())
+}
+
+fn valid_windows_name(name: &str) -> bool {
+    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let stem = stem.to_ascii_uppercase();
+    let numbered_device = ["COM", "LPT"].iter().any(|device| {
+        stem.strip_prefix(device)
+            .is_some_and(|number| matches!(number.as_bytes(), [b'1'..=b'9']))
+    });
+    !name.ends_with(['.', ' '])
+        && !name.contains(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+        && !DEVICES.contains(&stem.as_str())
+        && !numbered_device
 }
 
 /// Whether another attempt at the same address can help.
@@ -299,6 +372,18 @@ mod tests {
         for url in ["", "secret-token", "file:///secret-token", "http://"] {
             let error = address(url).unwrap_err().to_string();
             assert!(!error.contains("secret-token"), "{error}");
+        }
+    }
+
+    #[test]
+    fn windows_file_names_are_checked() {
+        for name in ["Tegning æøå 1.pdf", ".env", "COM", "COM10", "console.txt"] {
+            assert!(valid_windows_name(name), "{name}");
+        }
+        for name in [
+            "a.", "a ", "a:b", "a?", "a\u{1}", "con", "Nul.txt", "COM1", "lpt9.log", "aux .txt",
+        ] {
+            assert!(!valid_windows_name(name), "{name}");
         }
     }
 }

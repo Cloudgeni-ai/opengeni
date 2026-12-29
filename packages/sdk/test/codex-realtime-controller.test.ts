@@ -2327,12 +2327,15 @@ describe("Codex realtime browser controller", () => {
     negotiateRefusal?: boolean;
     negotiateTerminal?: boolean;
     negotiateIncompatible?: boolean;
+    /** Every connection after the first is refused for what it says. */
+    replacementRefused?: { retryable: boolean };
     beginConflict?: boolean;
   }) {
     const browser = rotatingBrowserFixture();
     const timers = timerFixture();
     let current = mode();
     const ends: string[] = [];
+    let negotiations = 0;
     let uuid = 500;
     const controller = createCodexRealtimeController({
       workspaceId: WORKSPACE_ID,
@@ -2369,6 +2372,21 @@ describe("Codex realtime browser controller", () => {
           return { mode: current, replay: false };
         },
         negotiateCodexRealtimeWebrtc: async (_workspaceId, _sessionId, request) => {
+          negotiations += 1;
+          if (options.replacementRefused && negotiations > 1) {
+            throw new OpenGeniApiError(
+              422,
+              JSON.stringify({
+                error: {
+                  status: 422,
+                  code: "validation_failed",
+                  message: "Voice calls don't work in this chat right now.",
+                  retryable: options.replacementRefused.retryable,
+                  details: { reason: "invalid_request" },
+                },
+              }),
+            );
+          }
           if (options.negotiateIncompatible) {
             throw new OpenGeniApiError(
               422,
@@ -2444,7 +2462,7 @@ describe("Codex realtime browser controller", () => {
         },
       },
     });
-    return { controller, browser, ends };
+    return { controller, browser, ends, timers };
   }
 
   test("a heartbeat stop instruction ends the call gracefully with a credit refusal", async () => {
@@ -2525,6 +2543,31 @@ describe("Codex realtime browser controller", () => {
       error: "Connected Codex subscription is not compatible with realtime V3.",
     });
   });
+
+  // The server says retryable, for older SDKs; the reason alone decides here.
+  test.each([true, false])(
+    "a lost call whose new connection is refused for what it says ends at once (retryable: %p)",
+    async (retryable) => {
+      const { controller, ends, browser, timers } = refusalController({
+        replacementRefused: { retryable },
+      });
+      await controller.start();
+      browser.peers[0]!.setState("failed");
+      timers.runTimeout(10);
+      await eventually(() => controller.snapshot().status === "error", "the call went on");
+      expect(controller.snapshot()).toMatchObject({
+        status: "error",
+        mode: null,
+        failureCode: "invalid_request",
+      });
+      // The server hears it in the background.
+      await eventually(() => ends.length > 0, "the server was never told");
+      expect(ends).toEqual(["user_stop"]);
+      expect(browser.calls).toContain("track.0.stop");
+      // No further reconnect (10 ms here) is planned.
+      expect(timers.timeoutDelays()).not.toContain(10);
+    },
+  );
 
   test("a used-up allowance keeps its code, scope and reset on every try", async () => {
     const resetsAt = "2027-01-01T00:00:00.000Z";

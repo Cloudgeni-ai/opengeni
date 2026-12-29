@@ -421,8 +421,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
                 ...(runtimeCancellationSignal ? { abortSignal: runtimeCancellationSignal } : {}),
               });
               media.rememberGeneratedImageCreatedThisTurn(receipt);
-              await media.materializeGeneratedImage(receipt);
-              return receipt;
+              return await media.materializeGeneratedImage(receipt);
             },
           },
         };
@@ -454,8 +453,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
               ...(runtimeCancellationSignal ? { abortSignal: runtimeCancellationSignal } : {}),
             });
             media.rememberGeneratedImageCreatedThisTurn(receipt);
-            await media.materializeGeneratedImage(receipt);
-            return receipt;
+            return await media.materializeGeneratedImage(receipt);
           },
         },
       };
@@ -494,8 +492,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
                 ...(runtimeCancellationSignal ? { abortSignal: runtimeCancellationSignal } : {}),
               });
               media.rememberGeneratedImageCreatedThisTurn(receipt);
-              await media.materializeGeneratedImage(receipt);
-              return receipt;
+              return await media.materializeGeneratedImage(receipt);
             },
           },
         };
@@ -573,8 +570,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
             throw error;
           }
           media.rememberGeneratedImageCreatedThisTurn(receipt);
-          await media.materializeGeneratedImage(receipt);
-          return receipt;
+          return await media.materializeGeneratedImage(receipt);
         },
       },
     };
@@ -1096,14 +1092,14 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
                 // Stored results already hide the session's stored entries;
                 // this adds values only this attempt knows.
                 take: async ({ maxBytes }) =>
-                  (
+                  await secretOutputRedaction.redactDelivered(
                     await claimPendingBackgroundCommandResults(db, {
                       accountId: input.accountId,
                       workspaceId: input.workspaceId,
                       sessionId: input.sessionId,
                       maxBytes,
-                    })
-                  ).map((result) => secretOutputRedaction.redactKnown(result)),
+                    }),
+                  ),
                 maxTextBytes: () =>
                   modelToolTextBudgetBytes(
                     eventing.modelRunSettings.modelToolOutputTruncationTokens,

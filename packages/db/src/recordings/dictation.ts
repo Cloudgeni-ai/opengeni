@@ -26,7 +26,7 @@ export async function takeDictation(
   },
 ): Promise<{ taken: boolean; ownerSubjectId: string }> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    const recording = await lockRecording(tx, input, input.recordingId);
     if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
     if (recording.purpose !== "dictation") {
       throw new RecordingConflictError("Only a dictation can be taken", "purpose_mismatch");

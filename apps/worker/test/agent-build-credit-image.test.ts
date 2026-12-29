@@ -101,7 +101,7 @@ async function creditTurnImageGeneration(input: {
       rememberGeneratedImageCreatedThisTurn: (receipt: GeneratedImageReceipt) => {
         remembered.push(receipt);
       },
-      materializeGeneratedImage: async () => true,
+      materializeGeneratedImage: async (receipt: GeneratedImageReceipt) => receipt,
     } as unknown as BuildTurnAgentDeps["media"],
     turn: {
       id: "turn",

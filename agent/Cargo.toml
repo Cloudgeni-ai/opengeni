@@ -24,7 +24,7 @@ members = [
 # we lean on clippy::pedantic at the workspace level and silence only the few
 # lints that fight generated code or add no value here.
 [workspace.package]
-version = "0.1.184"
+version = "0.1.185"
 edition = "2021"
 rust-version = "1.82"
 license = "Apache-2.0"
@@ -49,7 +49,15 @@ async-trait = "0.1"
 # claims and subscribes to `agent.<ws>.<id>.connection.<instance>.rpc`, then
 # answers ControlRequests. 0.47+ requires
 # Rust 1.88, so keep the newest lineage compatible with our declared 1.82 floor.
-async-nats = { version = "=0.46.0", path = "vendor/async-nats" }
+async-nats = { version = "=0.46.0", path = "vendor/async-nats", default-features = false, features = [
+    "nkeys",
+    "nuid",
+    "ring",
+    "server_2_10",
+    "server_2_11",
+    "server_2_12",
+    "websockets",
+] }
 
 # Structured logging; never log secret values.
 tracing = "0.1"

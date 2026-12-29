@@ -29,6 +29,8 @@ type TrackedAgentResponse = { item: AgentMessageItem; completed: boolean };
 export type BuildTimelineOptions = {
   partialStart?: boolean;
   showPurchasePrompts?: boolean;
+  /** Say when OpenAI blocked an answer. Off by default: embedding products name no provider. */
+  nameProviderBlocks?: boolean | undefined;
   /**
    * Turns whose steps are not all loaded, keyed by turn id. Each becomes a
    * `turn-steps` item placed at the turn's start (its `turn.started`, or its

@@ -33,7 +33,8 @@ import {
 import { gptLiveVoiceProvider, resolveRealtimeVoice } from "./realtime-websocket";
 import {
   loadSessionRealtimeContext,
-  realtimeInstructionsWithPriorConversation,
+  OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS,
+  realtimeInstructionsWithinLimit,
 } from "./session-realtime-context";
 
 /**
@@ -103,9 +104,10 @@ export async function openAiLiveCall(
   return {
     profile,
     session: gptLiveSessionConfig(profile, {
-      instructions: realtimeInstructionsWithPriorConversation(
+      instructions: await realtimeInstructionsWithinLimit(
         openGeniRealtimeInstructions({ agent: context.agent }),
-        context.initialItems,
+        context,
+        OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS,
       ),
       voice: voice.voice,
       speechEagerness: voice.turnEagerness,

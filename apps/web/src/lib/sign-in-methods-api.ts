@@ -1,6 +1,6 @@
-import { createBrowserAccountsClient } from "@opengeni/sdk/accounts";
 import { OPENGENI_API_CONTRACT_HEADER, OPENGENI_API_CONTRACT_REVISION } from "@opengeni/contracts";
 import type { RegistrationResponseJSON } from "@simplewebauthn/browser";
+import { assertManagedActor, managedActorMutationHeaders } from "@/lib/managed-actor-proof";
 import type { PasskeyCeremony } from "@/lib/passkeys";
 import {
   ApiError,
@@ -81,10 +81,7 @@ export type PreparedSignInCommand = {
 
 export function createSignInMethodsApi(sessionSetMode: "legacy" | "dual" | "broker") {
   const actorEpoch = currentManagedActorEpoch();
-  const assertActor = () => {
-    if (currentManagedActorEpoch() !== actorEpoch)
-      throw new DOMException("The browser account changed", "AbortError");
-  };
+  const assertActor = () => assertManagedActor(actorEpoch);
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     assertActor();
     const response = await managedActorFetch(`${apiBaseUrl}/v1/auth/sign-in-methods${path}`, {
@@ -118,18 +115,8 @@ export function createSignInMethodsApi(sessionSetMode: "legacy" | "dual" | "brok
       assertActor();
       if (!canonicalIdentityId(body.expectedIdentityId))
         throw new Error("Missing expected canonical identity binding");
-      const headers: Record<string, string> = {};
-      if (sessionSetMode !== "legacy") {
-        const projection = await createBrowserAccountsClient({
-          baseUrl: apiBaseUrl,
-          fetch: managedActorFetch,
-        }).getSessionSet();
-        assertActor();
-        if (!projection.selectedSlotId || projection.actorEpoch !== actorEpoch)
-          throw new DOMException("The browser account changed", "AbortError");
-        headers["x-opengeni-session-csrf"] = projection.csrfToken;
-        headers["x-opengeni-actor-epoch"] = projection.actorEpoch;
-      }
+      const headers =
+        sessionSetMode === "legacy" ? {} : await managedActorMutationHeaders(actorEpoch);
       return { path, body, headers };
     },
     execute: <T extends SignInChangeResult | { url: string }>(command: PreparedSignInCommand) =>

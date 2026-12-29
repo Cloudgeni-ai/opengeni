@@ -2772,6 +2772,10 @@ Connected Machine interaction creation must match the source session's current
 placement. Move the session first; a creation mismatch is a 422, while an existing
 resource on a retired placement retains the terminal stale-resource fence.
 
+A browser that finishes opening after its turn was stopped is ended by the
+request that opened it, because the stopped turn's credential is refused from
+then on. A paused, steered or handed-over turn keeps it.
+
 #### Unused browsers
 
 A managed browser on a machine keeps its tabs and sign-ins until someone ends

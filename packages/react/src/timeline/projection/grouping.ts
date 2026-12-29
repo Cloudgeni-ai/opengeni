@@ -19,7 +19,7 @@ import {
   isRoutineInput,
 } from "./activity";
 import { type TimelinePauseSpan, unionLength } from "./pauses";
-import { foldSettledTurn, stampTurnOutcome } from "./settled-turns";
+import { foldSettledTurn, stampTurnOutcome, turnEndEventId, turnEndNotice } from "./settled-turns";
 
 export type GroupTimelineOptions = {
   /** Readable assistant prose with an independent work summary for each turn. */
@@ -53,21 +53,11 @@ export function groupTimeline(
   if (options.readableTurns || options.foldExchanges)
     return groupReadableTurns(t, items, options.pauses ?? []);
   const groups: TimelineGroup[] = [];
-  // A failure's own notice (a turn that failed before any work, keyed by the
-  // failure event like its turn end) carries its text; the turn header then
-  // keeps only the outcome.
-  const failureNoticeIds = new Set(
-    items.flatMap((item) =>
-      item.kind === "notice" &&
-      item.tone === "failed" &&
-      !item.allowance &&
-      !item.sessionUsageLimit &&
-      !item.learningRefusal &&
-      !item.cardRequired
-        ? [item.id]
-        : [],
-    ),
-  );
+  // Notices that say how a turn ended, by the event that ended it.
+  const endNotices = new Set(items.flatMap((item) => (onlyTellsTurnEnd(item) ? [item.id] : [])));
+  const presented = new Set(options.presentedFailureEventIds);
+  // Stopped turns whose header says so.
+  const headed = new Set<string>();
   const replaced = replacedAttemptEnds(items);
   for (const item of items) {
     // A recovered capacity wait is over; it leaves no warning behind.
@@ -86,22 +76,34 @@ export function groupTimeline(
       continue;
     }
     if (item.kind === "turn-end") {
-      const ownNotice =
-        item.outcome === "failed" && failureNoticeIds.has(item.id.replace(/-turn-end$/, ""));
       // An attempt a Retry replaced is one quiet step; the turn's final
       // settlement folds both attempts together. Its own steps keep its own
       // outcome, and a failure with its own row needs no second step.
       if (replaced.has(item.id)) {
-        // Its quiet step (or its own row) carries the text.
-        stampTurnOutcome(groups, withoutFailureText(item));
+        stampTurnOutcome(groups, item);
         if (!item.ownRow) groups.push({ kind: "item", item: retriedAttemptNotice(t, item) });
         continue;
       }
-      const settled = ownNotice ? withoutFailureText(item) : item;
+      const id = turnEndEventId(item);
+      // A failure's own notice carries its text; the header keeps the outcome.
+      const settled =
+        item.outcome === "failed" && endNotices.has(id) ? withoutFailureText(item) : item;
       stampTurnOutcome(groups, settled);
-      foldSettledTurn(groups, settled);
+      if (foldSettledTurn(groups, settled)) {
+        if (item.outcome === "cancelled") headed.add(id);
+      } else if (
+        // Nothing to fold, such as when it ended right after a new message: it
+        // still says how it ended, unless its own row or the host does.
+        item.outcome !== "complete" &&
+        !item.ownRow &&
+        !endNotices.has(id) &&
+        !(item.outcome === "failed" && presented.has(id))
+      ) {
+        groups.push({ kind: "item", item: turnEndNotice(t, item) });
+      }
       continue;
     }
+    if (headed.has(item.id) && onlyTellsTurnEnd(item)) continue;
     if (isBlankAgentMessage(item)) continue;
     groups.push({ kind: "item", item });
   }
@@ -171,6 +173,19 @@ function retriedAttemptNotice(t: OpenGeniText, item: TurnEndItem): NoticeItem {
   };
 }
 
+/** A notice with nothing but how its turn ended: no reset time, button or next step of its own. */
+function onlyTellsTurnEnd(item: TimelineItem): item is NoticeItem {
+  return (
+    item.kind === "notice" &&
+    (item.tone === "failed" || item.tone === "cancelled") &&
+    !item.action &&
+    !item.allowance &&
+    !item.sessionUsageLimit &&
+    !item.learningRefusal &&
+    !item.cardRequired
+  );
+}
+
 /** Live prose stays primary; settled progress joins its own turn's work history. */
 function groupReadableTurns(
   t: OpenGeniText,
@@ -204,6 +219,8 @@ function groupReadableTurns(
   // the time between a failed attempt and the Retry that reopened the turn.
   const idleSpans = new Map<string, Array<{ startedAt: string; endedAt?: string }>>();
   const liveCapacityWaits = new Map<string, NoticeItem>();
+  // The turn each final failure or stop ended, by its event.
+  const endedTurns = new Map<string, string>();
   const inputs = new Map<string, Extract<TimelineItem, { kind: "machine-input-batch" }>>();
   const itemOrder = new Map(items.map((item, index) => [item.id, index]));
   // Turns that answer a person's message: the first turn after it, and a live
@@ -345,6 +362,7 @@ function groupReadableTurns(
           { startedAt: item.occurredAt, endedAt: item.resumedAt! },
         ]);
       } else {
+        endedTurns.set(turnEndEventId(item), key);
         settlements.set(key, {
           endedAt: item.occurredAt,
           outcome: item.outcome,
@@ -551,6 +569,12 @@ function groupReadableTurns(
     turns.delete(key);
     groups = groups.filter((entry) => entry !== group);
   }
+  // A turn with a row says there why it ended; its notice would only repeat it.
+  groups = groups.filter((entry) => {
+    if (entry.kind !== "item" || !onlyTellsTurnEnd(entry.item)) return true;
+    const key = endedTurns.get(entry.item.id);
+    return key === undefined || turns.get(key)?.outcome !== entry.item.tone;
+  });
   // A declared answer starts the response clock immediately. Without a phase,
   // only settlement identifies the last response; text length never does.
   const beforeRows = new Map<TimelineGroup, Work>();
