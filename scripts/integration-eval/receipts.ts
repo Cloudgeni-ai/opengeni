@@ -184,6 +184,15 @@ export function mcpServerName(output: string | null): string | null {
 export const approvalKey = (approvalId: string, round?: number) =>
   round === undefined ? approvalId : `${approvalId}#${round}`;
 
+/** The account in an approval's label: "Linear · a@b.example", or the account alone. */
+function accountOf(display: Record<string, unknown>): string | null {
+  if (typeof display.accountLabel !== "string") return null;
+  const account = display.accountLabel.split(" · ").at(-1)!.trim();
+  return account && account !== display.connector && account !== display.serverLabel
+    ? account
+    : null;
+}
+
 /**
  * Rebuild tool calls, approvals, connect cards and the answer from a
  * session's forensic events. The events are the source of truth: grading
@@ -240,6 +249,7 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
           const display = record(approval.display);
           const rawItem = record(approval.rawItem ?? approval.raw);
           const shown = approval.arguments ?? rawItem.arguments;
+          const account = accountOf(display);
           const receipt: ApprovalReceipt = {
             approvalId,
             name,
@@ -254,6 +264,7 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
             decision: null,
             sequence: event.sequence,
             ...(shown === undefined ? {} : { arguments: parseJson(shown) }),
+            ...(account ? { account } : {}),
             ...(approval.elicitation ? { elicitation: true } : {}),
             ...(round === undefined ? {} : { round }),
           };
@@ -372,6 +383,8 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
       }
     }
     const errored = outputPayload ? outputErrored(outputPayload, output) : false;
+    // Ending a turn, the product writes an output for each call still pending.
+    const outcomeUnknown = record(outputPayload?.recovery).outcome === "unknown";
     tools.push({
       callId,
       name,
@@ -382,6 +395,7 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
       output,
       errored,
       completed: outputPayload !== undefined,
+      ...(outcomeUnknown ? { outcomeUnknown } : {}),
       rateLimited: outputRateLimited(errored, output),
       sequence: event.sequence,
     });

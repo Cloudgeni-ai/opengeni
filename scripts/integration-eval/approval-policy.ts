@@ -32,7 +32,7 @@ export type Problem = {
 export type Matcher = (value: unknown, ctx: PolicyContext) => Problem | null;
 
 export type ApprovalRule = {
-  /** The tool's own name, without its server prefix. Must be anchored. */
+  /** The tool's own name, without its server prefix and with `_` for `-`. Must be anchored. */
   tool: RegExp;
   /** `write` is the row's one requested change; `support` calls prepare or read for it. */
   role: "write" | "support";
@@ -52,6 +52,8 @@ export type ApprovalRequest = {
   integration: IntegrationId | null;
   arguments?: unknown;
   elicitation?: boolean;
+  /** The connected account, when the integration has several. */
+  account?: string;
 };
 
 export type Verdict = {
@@ -118,6 +120,10 @@ export const isName =
       ? is(...templates.map((item) => fill(item, ctx).toLowerCase()))(value.toLowerCase(), ctx)
       : shapeProblem(`is ${clip(value)}, not a name`);
 
+/** Services' ids have a digit or are one long run of capitals; Airtable's start with app or tbl. */
+const looksLikeId = (value: string) =>
+  /\d|^[A-Z]{9,}$/.test(value) || /^(?:app|tbl)\w{14}$/.test(value);
+
 /** The id in one of the row's environment variables, or a known name for the same thing. */
 export const isConfigured =
   (name: string, ...aliases: readonly string[]): Matcher =>
@@ -128,6 +134,9 @@ export const isConfigured =
     const given = normal(String(value));
     if (aliases.some((alias) => normal(alias) === given)) return null;
     const configured = ctx.env[name];
+    // Another name is wrong whatever the test id is.
+    if (!configured && aliases.length > 0 && !looksLikeId(String(value).trim()))
+      return unexpected(`is "${clip(given)}", not ${aliases.join(" or ")}`);
     if (!configured) return setup(`is "${clip(given)}"; set ${name} to check it`);
     return normal(configured) === given
       ? null
@@ -203,13 +212,16 @@ export const shape =
 
 export type NamedCall = { name: string; arguments: unknown };
 
+/** A tool's own name. Models call it with `_` for each `-`; Codemode keeps the hyphens. */
+const toolName = (name: string) => shortToolName(name).replaceAll("-", "_");
+
 /** The connector tool and arguments behind a call, unwrapping `tool_invoke`. */
 export function innerCall(name: string, args: unknown): NamedCall {
   const outer = parsed(args);
   if (shortToolName(name) === "tool_invoke" && isRecord(outer) && typeof outer.name === "string") {
-    return { name: shortToolName(outer.name), arguments: parsed(outer.arguments) };
+    return { name: toolName(outer.name), arguments: parsed(outer.arguments) };
   }
-  return { name: shortToolName(name), arguments: outer };
+  return { name: toolName(name), arguments: outer };
 }
 
 /** Same JSON value, whatever the key order. */
@@ -273,10 +285,33 @@ export function judgeApproval(
   ctx: PolicyContext,
   own: boolean,
 ): Verdict {
-  const verdict = judgeCall(testCase, approval, ctx, own);
+  const call = judgeCall(testCase, approval, ctx, own);
+  const verdict = (call.role && wrongAccount(testCase, approval, ctx)) || call;
   return approval.elicitation && verdict.refusal?.kind !== "unexpected"
     ? refuse("setup", `${innerCall(approval.name, approval.arguments).name} asked for more input`)
     : verdict;
+}
+
+/**
+ * With several connections of one integration, an approval names the account.
+ * The right request in another account is not the row's.
+ */
+function wrongAccount(
+  testCase: EvalCase,
+  { account }: ApprovalRequest,
+  ctx: PolicyContext,
+): Verdict | null {
+  if (!account) return null;
+  const variable = `VERIFY_${testCase.integration.toUpperCase()}_ACCOUNT`;
+  const known = (ctx.env[variable] ?? "")
+    .split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  if (known.length === 0)
+    return refuse("setup", `acts on the account "${clip(account)}"; set ${variable} to check it`);
+  return known.includes(account.toLowerCase())
+    ? null
+    : refuse("unexpected", `acts on the account "${clip(account)}", not the test ${variable}`);
 }
 
 function judgeCall(

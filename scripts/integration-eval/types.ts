@@ -172,6 +172,8 @@ export type ToolReceipt = {
   errored: boolean;
   /** An output event exists. A call without one never finished (turn failed or was cancelled). */
   completed: boolean;
+  /** The turn ended while the call ran, so whether it took effect isn't known. */
+  outcomeUnknown?: boolean;
   /** The output says the service rate-limited the call. */
   rateLimited: boolean;
   sequence: number;
@@ -182,6 +184,8 @@ export type ApprovalReceipt = {
   name: string;
   integration: IntegrationId | null;
   decision: "approve" | "reject" | null;
+  /** The connected account it acts on; shown only when the connector has several. */
+  account?: string;
   sequence: number;
   /** What the approval showed the person it would run. */
   arguments?: unknown;

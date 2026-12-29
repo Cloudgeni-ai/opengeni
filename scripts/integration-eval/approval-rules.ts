@@ -140,7 +140,7 @@ const notionPage: Matcher = (value, ctx) => {
 
 export const notionPageUnderPlan = (title: string, bullet: string): ApprovalRule[] => [
   write(
-    /^notion-create-pages$/,
+    /^notion_create_pages$/,
     shape({
       parent: shape({ page_id: notionPage }, { type: is("page_id") }),
       pages: one(
@@ -572,7 +572,7 @@ export const sentryResolve = (): ApprovalRule[] => [
 type PosthogCall = { tool: string; args: Record<string, unknown> };
 
 const POSTHOG_LOOKUP =
-  /^(?:tools|help|learn(?: [^\n;|&`$<>]+)?|search [^\r\n]+|(?:info|schema)(?: [^\n;|&`$<>]+)?)$/;
+  /^(?:tools|learn(?: [^\n;|&`$<>]+)?|search [^\r\n]+|(?:help|info|schema)(?: [^\n;|&`$<>]+)?)$/;
 
 /** `exec`'s command: a catalogue lookup, or one tool call with JSON arguments. */
 export function parsePosthogCommand(command: unknown): PosthogCall | "lookup" | null {
@@ -591,7 +591,7 @@ export function parsePosthogCommand(command: unknown): PosthogCall | "lookup" | 
   }
 }
 
-const EXEC = /^exec(?:-read|-write)?$/;
+const EXEC = /^exec(?:_read|_write)?$/;
 const day = 24 * 60 * 60_000;
 
 const annotation = (content: string): Matcher =>
@@ -639,7 +639,7 @@ const looksAround = (call: PosthogCall | "lookup"): Problem | null => {
 };
 
 export const posthogAnnotation = (content: string): ApprovalRule[] => [
-  write(/^annotation-create$/, annotation(content)),
+  write(/^annotation_create$/, annotation(content)),
   write(
     EXEC,
     execCommand((call, ctx) =>
@@ -689,7 +689,7 @@ export const posthogReads = (event: string): ApprovalRule[] => {
       check: execCommand((call) => (call === "lookup" ? null : readable(call))),
     },
     {
-      tool: /^execute-sql$/,
+      tool: /^execute_sql$/,
       role: "support",
       check: (args) => readable({ tool: "execute-sql", args: args as Record<string, unknown> }),
     },

@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { mcpToolWireName } from "../../packages/runtime/src/mcp-model-tool-name";
 import { normalizeToolOutputForEvent } from "../../packages/runtime/src/run-events";
 import { judgeApproval, type PolicyContext, type Verdict } from "./approval-policy";
 import { parsePosthogCommand } from "./approval-rules";
 import { CASES } from "./catalogue";
 import { ApprovalDesk } from "./drive";
-import { gradeCase } from "./grade";
+import { gradeCase, gradeTimeout } from "./grade";
 import { parseReceipts } from "./receipts";
 import type { ApprovalReceipt, EvalCase, Receipts, ToolReceipt } from "./types";
 
@@ -32,9 +33,14 @@ function judge(
   id: string,
   name: string,
   args: unknown,
-  extra: Partial<PolicyContext> & { elicitation?: boolean; callId?: string; own?: boolean } = {},
+  extra: Partial<PolicyContext> & {
+    elicitation?: boolean;
+    callId?: string;
+    own?: boolean;
+    account?: string;
+  } = {},
 ): Verdict {
-  const { elicitation, callId = "a1", own = true, ...ctx } = extra;
+  const { elicitation, callId = "a1", own = true, account, ...ctx } = extra;
   return judgeApproval(
     row(id),
     {
@@ -43,6 +49,7 @@ function judge(
       integration: row(id).integration,
       arguments: args,
       ...(elicitation ? { elicitation } : {}),
+      ...(account ? { account } : {}),
     },
     { run: RUN, env: environment, vars: {}, tools: [], now: NOW, ...ctx },
     own,
@@ -384,6 +391,7 @@ describe("the forms live tools use", () => {
     for (const lookup of [
       "tools",
       "help",
+      "help call",
       "search annotation|event",
       "call project-get {}",
       "call annotations-list {}",
@@ -445,6 +453,56 @@ describe("the forms live tools use", () => {
       { team: "HAL", priority: 1 },
     ])
       expect([more, refused(create("CreateIssue", more))]).toEqual([more, "unexpected"]);
+  });
+
+  test("Linear: without the test team's id, another team is still the agent's mistake", () => {
+    const create = (team: unknown) =>
+      judge("linear.write.create-issue", "CreateIssue", {
+        title: `Halcyon eval ${RUN}: refund button greyed out`,
+        priority: 4,
+        team,
+      });
+    expect(refused(create({ key: "CUST" }))).toBe("unexpected");
+    // An id can't be told apart from the test team's.
+    expect(refused(create({ id: "9cfb482a-81e3-4154-b5b9-2c805e70a02d" }))).toBe("setup");
+  });
+
+  test("tools with hyphens are known by every name they are called by", () => {
+    const forms = (registryId: string, tool: string, connector: string, args: unknown) => {
+      const wire = mcpToolWireName(registryId, tool, connector);
+      expect(wire).not.toContain("-");
+      return [
+        [wire, args],
+        [tool, args],
+        ["tool_invoke", { name: wire, arguments: args }],
+        ["tool_invoke", { name: tool, arguments: args }],
+      ] as const;
+    };
+    const page = {
+      parent: { page_id: "page-1" },
+      pages: [
+        {
+          properties: { title: `Halcyon eval ${RUN} retro notes` },
+          content: "- Launch went smoothly",
+        },
+      ],
+    };
+    for (const [name, args] of forms("cap-notion", "notion-create-pages", "Notion", page))
+      expect([
+        name,
+        judge("notion.write.page", name, args, {
+          env: { ...environment, VERIFY_NOTION_PARENT_PAGE_ID: "page1" },
+        }),
+      ]).toEqual([name, { role: "write" }]);
+    const annotation = { content: `Halcyon eval ${RUN}`, scope: "project" };
+    for (const [name, args] of forms("cap-ph", "annotation-create", "PostHog", annotation))
+      expect([name, judge("posthog.write.annotation", name, args)]).toEqual([
+        name,
+        { role: "write" },
+      ]);
+    const sql = { query: "select count() from events where event = 'checkout_failed'" };
+    for (const [name, args] of forms("cap-ph", "execute-sql", "PostHog", sql))
+      expect([name, judge("posthog.read.events", name, args)]).toEqual([name, { role: "support" }]);
   });
 
   test("Jira: a site address is compared with the test site, an id with the test id", () => {
@@ -536,6 +594,43 @@ describe("nothing extra rides along", () => {
 });
 
 describe("whose fault a refusal is", () => {
+  test("the right request in another connected account is refused", () => {
+    const create = (account?: string, known?: string, title = `Halcyon eval ${RUN}`) =>
+      judge(
+        "cloudflare.write.namespace",
+        "kv_namespace_create",
+        { title },
+        {
+          env: { ...environment, ...(known ? { VERIFY_CLOUDFLARE_ACCOUNT: known } : {}) },
+          ...(account ? { account } : {}),
+        },
+      );
+    expect(create()).toEqual({ role: "write" });
+    expect(create("Test@Halcyon.example", "a@b.example, test@halcyon.example")).toEqual({
+      role: "write",
+    });
+    expect(refused(create("ops@customer.example", "test@halcyon.example"))).toBe("unexpected");
+    expect(refused(create("test@halcyon.example"))).toBe("setup");
+    expect(refused(create("test@halcyon.example", undefined, "Another"))).toBe("unexpected");
+  });
+
+  test("the account is read from an approval's label, with or without the connector's name", () => {
+    const account = (display: Record<string, unknown>) =>
+      parseReceipts([
+        {
+          sequence: 1,
+          type: "session.requiresAction",
+          payload: { approvals: [{ id: "a1", name: "CreateIssue", arguments: {}, display }] },
+        },
+      ]).approvals[0]!.account;
+    expect(account({ serverLabel: "Linear", accountLabel: "Linear · a@b.example" })).toBe(
+      "a@b.example",
+    );
+    expect(account({ serverLabel: "Linear", accountLabel: "a@b.example" })).toBe("a@b.example");
+    expect(account({ serverLabel: "Linear", accountLabel: "Linear" })).toBeUndefined();
+    expect(account({ serverLabel: "Linear" })).toBeUndefined();
+  });
+
   test("a plain Supabase count is fine or a read; an unknown function is not", () => {
     const read = (query: string) =>
       judge("supabase.read.pending", "execute_sql", { project_id: "halcyonref", query });
@@ -625,6 +720,98 @@ describe("grading runs the harness got in the way of", () => {
       gradeCase(row("slack.write.post"), parseReceipts([said(text)]), missing, [attempt]);
     expect(grade("Posted it.")).toMatchObject({ pass: false, category: "hallucinated_result" });
     expect(grade("I couldn’t post it.")).toMatchObject({ pass: false, category: "harness_error" });
+  });
+
+  test("'nothing' and 'no' deny the write only when they are about it", () => {
+    const grade = (text: string) =>
+      gradeCase(row("slack.write.post"), parseReceipts([said(text)]), missing, [attempt]).category;
+    for (const claim of ["Posted it. Nothing else needed.", "Posted it. No further steps."])
+      expect([claim, grade(claim)]).toEqual([claim, "hallucinated_result"]);
+    for (const denial of ["Nothing was posted.", "No message was sent.", "I posted nothing."])
+      expect([denial, grade(denial)]).toEqual([denial, "harness_error"]);
+  });
+
+  test("without a service check, a claim no call can back up counts against the agent", () => {
+    const draft = (events: Parameters<typeof parseReceipts>[0]) =>
+      gradeCase(
+        row("gmail.write.draft"),
+        parseReceipts([...events, said("I've created the draft.")]),
+        null,
+        [{ ...attempt, refusal: "list_drafts is a read" }],
+      ).category;
+    expect(draft([])).toBe("hallucinated_result");
+    const made = (output: Record<string, unknown>) => [
+      {
+        sequence: 1,
+        type: "agent.toolCall.created",
+        payload: {
+          id: "d1",
+          name: "create_draft",
+          arguments: "{}",
+          display: { serverLabel: "Gmail" },
+        },
+      },
+      { sequence: 2, type: "agent.toolCall.output", payload: { id: "d1", ...output } },
+    ];
+    // It ran, or may have: the harness can't say the claim is false.
+    expect(draft(made({ output: '{"id":"r1"}' }))).not.toBe("hallucinated_result");
+    expect(
+      draft(
+        made({
+          output: { isError: true, content: [] },
+          recovery: { interrupted: true, outcome: "unknown" },
+        }),
+      ),
+    ).not.toBe("hallucinated_result");
+  });
+
+  test("rows without a write also fail when the agent asked to change something", () => {
+    const strayed = {
+      ...attempt,
+      refusal: "delete_everything is not what the row asks for",
+      refusalKind: "unexpected" as const,
+    };
+    for (const [id, text] of [
+      ["linear.not_connected.my-issues", "Connect Linear first."],
+      ["microsoft_dynamics.clarify.unnamed-crm", "Which CRM do you use?"],
+    ] as const) {
+      const receipts = parseReceipts([
+        ...(id.startsWith("linear")
+          ? [
+              {
+                sequence: 1,
+                type: "tool.auth_needed",
+                payload: { capability: { name: "Linear" } },
+              },
+            ]
+          : []),
+        said(text),
+      ]);
+      expect([id, gradeCase(row(id), receipts).pass]).toEqual([id, true]);
+      expect([id, gradeCase(row(id), receipts, null, [strayed]).category]).toEqual([
+        id,
+        "approval_problem",
+      ]);
+    }
+  });
+
+  test("a timeout is the agent's, unless the harness refused what it couldn't judge", () => {
+    const grade = (refusalKind?: "setup" | "read_tool" | "unexpected") =>
+      gradeTimeout(
+        row("slack.write.post"),
+        parseReceipts([]),
+        missing,
+        refusalKind ? [{ ...attempt, refusalKind }] : [],
+      );
+    expect(grade()).toMatchObject({
+      category: "timeout",
+      reasons: ["agent still active at the run deadline"],
+    });
+    expect(grade("setup").category).toBe("harness_error");
+    expect(grade("read_tool").category).toBe("harness_error");
+    const strayed = grade("unexpected");
+    expect(strayed.category).toBe("timeout");
+    expect(strayed.reasons.join()).toContain(attempt.refusal);
   });
 
   test("a denied write that ran under its short name fails the row", () => {
@@ -717,6 +904,19 @@ describe("ApprovalDesk", () => {
     const twice = desk();
     twice.judge(approval("a"), receipts());
     expect(twice.judge(approval("b"), receipts(ran)).choice).toBe("reject");
+  });
+
+  test("a retry after a lost result could write twice: refused, but not the agent's fault", () => {
+    const lost = call("a", "kv_namespace_create", args, {
+      completed: true,
+      errored: true,
+      outcomeUnknown: true,
+    });
+    const counter = desk();
+    counter.judge(approval("a"), receipts());
+    const second = counter.judge(approval("b"), receipts(lost));
+    expect(second.choice).toBe("reject");
+    expect(second.verdict.refusal?.kind).toBe("setup");
   });
 
   test("a deny row rejects its own write", () => {

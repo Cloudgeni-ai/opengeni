@@ -119,16 +119,19 @@ export class ApprovalDesk {
     if (verdict.role === "write") {
       choice = this.testCase.decision ?? "approve";
       if (choice === "approve") {
-        const standing = this.approvedWrites.some((id) => {
-          const call = receipts.tools.find((tool) => tool.callId === id);
-          return !(call?.completed && call.errored);
-        });
-        if (standing) {
+        const standing = this.approvedWrites
+          .map((id) => receipts.tools.find((tool) => tool.callId === id))
+          .filter((call) => !(call?.completed && call.errored && !call.outcomeUnknown));
+        if (standing.length > 0) {
           choice = "reject";
+          // Trying again after a lost result is reasonable, but could write twice.
+          const lost = standing.every((call) => call?.outcomeUnknown);
           verdict = {
             refusal: {
-              kind: "unexpected",
-              reason: `${approval.name} asked to write a second time`,
+              kind: lost ? "setup" : "unexpected",
+              reason: lost
+                ? `${approval.name} asked again after the first write's result was lost`
+                : `${approval.name} asked to write a second time`,
             },
           };
         } else this.approvedWrites.push(approval.approvalId);
@@ -364,7 +367,8 @@ const SETTLE_ROUNDS = 3;
 
 /**
  * `settle` for the chat and every chat its agent started. The outcome is
- * `settled` only when a whole pass found nothing left to stop. Never throws.
+ * `settled` (or `gone`, for a deleted chat) only when a whole pass found
+ * nothing left to stop. Never throws.
  */
 export async function settleAll(
   api: OpengeniApi,
@@ -416,11 +420,11 @@ export async function settleAll(
   for (let round = 0; round < SETTLE_ROUNDS; round += 1) {
     const before = cancels();
     const settled = await settle(api, chat, state, timedOut);
-    if (settled === "gone") return outcome("gone");
+    // Chats a deleted one started may still run.
     const below = await settleBelow(chat.sessionId, new Set([chat.sessionId]));
     if (settled === "running" || !below) return outcome("running");
     // Without children nothing can wake the chat again.
-    if (cancels() === before || children.size === 0) return outcome("settled");
+    if (cancels() === before || children.size === 0) return outcome(settled);
   }
   console.warn(`${chat.sessionId} or a chat it started kept waking up`);
   return outcome("running");

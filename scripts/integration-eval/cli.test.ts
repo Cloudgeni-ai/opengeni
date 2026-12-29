@@ -491,6 +491,15 @@ describe("chats an agent starts itself", () => {
     expect((await cli(["cleanup", "--out", out])).code).toBe(0);
     expect(children()[0]!.cancelled).toBe(true);
   });
+
+  test("are stopped also when the chat that started them was deleted", async () => {
+    opengeni.agent = async (chat) => {
+      await spawning(chat);
+      opengeni.chats.splice(opengeni.chats.indexOf(chat), 1);
+    };
+    await run("clickup.not_connected.task");
+    expect(children().map((chat) => chat.cancelled)).toEqual([true]);
+  });
 });
 
 describe("Ctrl-C", () => {
@@ -540,6 +549,51 @@ describe("Ctrl-C", () => {
 });
 
 describe("cleanup", () => {
+  test("a write cut off by a failed turn is looked for until it can no longer appear", async () => {
+    opengeni.agent = async (chat) => {
+      await chat.call({
+        label: "ClickUp",
+        name: "clickup_create_task",
+        args: { name: `Halcyon eval ${chat.run}: order lanyards`, list_id: "9001" },
+        ask: true,
+        run: () => chat.fail(0.25 * DOLLAR),
+      });
+    };
+    const env = { OPENGENI_EVAL_GRACE_MS: "600000" };
+    await run("clickup.write.task", [], env);
+    const [record] = records();
+    expect(record).toMatchObject({
+      charge: { micros: 0.25 * DOLLAR },
+      cleanup: { ok: false, detail: expect.stringContaining("may still appear") },
+    });
+
+    services.tasks.push({
+      id: services.id(),
+      name: `Halcyon eval ${record!.runId}: order lanyards`,
+    });
+    const early = await cli(["cleanup", "--out", out], env);
+    expect([early.code, early.text]).toEqual([1, expect.stringContaining("another")]);
+    expect(services.tasks).toEqual([]);
+    expect((await cli(["cleanup", "--out", out])).code).toBe(0);
+  }, 20_000);
+
+  test("against another API it fails and keeps the charge it knew", async () => {
+    services.fail = (method) => (method === "DELETE" ? 403 : null);
+    await run("clickup.write.task");
+    services.fail = () => null;
+    const elsewhere = Object.fromEntries(
+      Object.entries(opengeni.env).map(([name, value]) => [
+        name,
+        value.replace("127.0.0.1", "localhost"),
+      ]),
+    );
+    expect(elsewhere).not.toEqual(opengeni.env);
+    const { code, text } = await cli(["cleanup", "--out", out], elsewhere);
+    expect([code, text]).toEqual([1, expect.stringContaining("the run is on ")]);
+    expect(services.tasks).toHaveLength(1);
+    expect(readFileSync(join(out, "runs.csv"), "utf8")).toContain(",0.2500,");
+  });
+
   test("finishes a removal that failed, and the report stops listing it", async () => {
     services.fail = (method, path) =>
       method === "DELETE" && path.startsWith("/clickup") ? 403 : null;
@@ -636,6 +690,55 @@ describe("cleanup", () => {
 });
 
 describe("list, regrade and report", () => {
+  test("a misspelled command, name or file is an error, and nothing starts", async () => {
+    const typo = await cli(["clenup", "--out", out]);
+    expect([typo.code, typo.text]).toEqual([
+      1,
+      expect.stringContaining('unknown command "clenup"'),
+    ]);
+    for (const args of [[], ["help"], ["--help"]]) expect((await cli(args)).code).toBe(0);
+
+    for (const flags of [
+      ["--skip-integrations", "clickupp"],
+      ["--include", "clickupp"],
+      ["--integration-concurrency", "clickupp=1"],
+      ["--integration-concurrency", "clickup=0"],
+      ["--integration-concurrency", "clickup"],
+      ["--rerun", join(root, "missing.jsonl")],
+    ])
+      expect([flags, (await run("clickup.not_connected.task", flags)).code]).toEqual([flags, 1]);
+    for (const cases of ["clickup.write.tsk", "clickup.not_connected.task,clickupp", "core,all"])
+      expect([cases, (await run(cases)).code]).toEqual([cases, 1]);
+    expect((await cli(["list", "--cases", "clickupp"])).code).toBe(1);
+    expect(opengeni.chats).toHaveLength(0);
+  }, 30_000);
+
+  test("regrade doesn't pass a write whose check never ran", async () => {
+    let wrote = false;
+    let failed = false;
+    opengeni.agent = async (chat) => {
+      await chat.call({
+        label: "Cloudflare",
+        name: "kv_namespace_create",
+        args: { title: `Halcyon eval ${chat.run}` },
+        ask: true,
+      });
+      wrote = true;
+      chat.finish("Created.", 0);
+    };
+    opengeni.statusFault = () => {
+      if (!wrote || failed) return null;
+      failed = true;
+      return 403;
+    };
+    await run("cloudflare.write.namespace");
+    const before = records();
+    expect(failed).toBe(true);
+    expect(before[0]).toMatchObject({ grade: { pass: false, category: "harness_error" } });
+    expect((await cli(["regrade", "--out", out])).text).toContain("0 changed verdict");
+    expect(records()).toEqual(before);
+  });
+
   test("list names the row the connector can't do, and never runs it", async () => {
     const { text } = await cli(["list", "--cases", "cloudflare"]);
     expect(text).toMatch(/cloudflare\.read\.kv\tnot run: .*key's value/);

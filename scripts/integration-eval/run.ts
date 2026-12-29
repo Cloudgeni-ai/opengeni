@@ -28,7 +28,8 @@
  *
  * --budget-usd stops starting chats once the credits charged to every run in
  * DIR reach N, or once a charge isn't known. Chats already running finish, so
- * the total can pass N by what those (at most --concurrency) chats cost.
+ * the total can pass N by what those (at most --concurrency) chats and the
+ * chats their agents start cost, and by charges that arrive late.
  * Models on a connected subscription cost no credits and a customer's own key
  * only the platform fee, so it does not limit what those providers charge.
  */
@@ -84,8 +85,9 @@ const SWITCHES: ReadonlySet<string> = new Set(["dry-run", "failed-only"]);
 function args(argv: string[]): { command: string; flags: Map<string, string> } {
   const [command = "help", ...rest] = argv;
   const flags = new Map<string, string>();
+  if (["help", "--help", "-h"].includes(command)) return { command: "help", flags };
   const known = FLAGS[command];
-  if (!known) return { command: "help", flags };
+  if (!known) throw new Error(`unknown command "${command}"`);
   for (let index = 0; index < rest.length; index += 1) {
     const token = rest[index]!;
     const name = token.slice(2);
@@ -105,6 +107,37 @@ function args(argv: string[]): { command: string; flags: Map<string, string> } {
     index += 1;
   }
   return { command, flags };
+}
+
+const names = (list: string | undefined): string[] =>
+  (list ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+/** A misspelled name must not quietly run something else, or nothing. */
+function checkNames(flags: Map<string, string>): void {
+  const integration = (flag: string, id: string) => {
+    if (!INTEGRATIONS.some((spec) => spec.id === id))
+      throw new Error(`--${flag}: there is no integration "${id}"`);
+  };
+  for (const flag of ["skip-integrations", "include"])
+    for (const id of names(flags.get(flag))) integration(flag, id);
+  for (const part of names(flags.get("integration-concurrency"))) {
+    const cap = /^([^=]+)=[1-9]\d*$/.exec(part);
+    if (!cap) throw new Error(`--integration-concurrency: write "${part}" as integration=number`);
+    integration("integration-concurrency", cap[1]!);
+  }
+  const cases = flags.get("cases") ?? "all";
+  if (!["core", "scope", "all"].includes(cases)) {
+    const unmatched = names(cases).find(
+      (part) => !CASES.some(({ id }) => id === part || id.startsWith(`${part}.`)),
+    );
+    if (unmatched || names(cases).length === 0)
+      throw new Error(`--cases: no row matches "${unmatched ?? cases}"`);
+  }
+  const rerun = flags.get("rerun");
+  if (rerun && !existsSync(rerun)) throw new Error(`--rerun: ${rerun} does not exist`);
 }
 
 /** Categories that are not a product verdict and stay out of pass rates. */
@@ -178,10 +211,7 @@ export function selectCases(
     return all.filter((testCase) => DEFAULT_SCOPE.includes(testCase.integration));
   }
   if (selector === "all") return all;
-  const parts = selector
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
+  const parts = names(selector);
   return all.filter((testCase) =>
     parts.some((part) => testCase.id === part || testCase.id.startsWith(`${part}.`)),
   );
@@ -298,6 +328,7 @@ async function workspaceApprovalKey(baseUrl: string): Promise<OpengeniApi | unde
 }
 
 async function runAll(flags: Map<string, string>) {
+  checkNames(flags);
   const limit = parseBudget(flags.get("budget-usd"));
   const outDir =
     flags.get("out") ??
@@ -323,7 +354,8 @@ async function runLocked(flags: Map<string, string>, outDir: string, limit: numb
       return false;
     }
   });
-  const skip = (flags.get("skip-integrations") ?? "").split(",").filter(Boolean);
+  const skip = names(flags.get("skip-integrations"));
+  const include = names(flags.get("include"));
 
   let jobs: Job[];
   const rerun = flags.get("rerun");
@@ -331,11 +363,7 @@ async function runLocked(flags: Map<string, string>, outDir: string, limit: numb
     // --cases and --skip-integrations narrow a rerun too.
     const casesFlag = flags.get("cases");
     const allowed = casesFlag
-      ? new Set(
-          selectCases(casesFlag, skip, (flags.get("include") ?? "").split(",").filter(Boolean)).map(
-            (testCase) => testCase.id,
-          ),
-        )
+      ? new Set(selectCases(casesFlag, skip, include).map((testCase) => testCase.id))
       : null;
     const previous = latestRecords(readRecords(rerun)).filter(
       (record) =>
@@ -356,7 +384,6 @@ async function runLocked(flags: Map<string, string>, outDir: string, limit: numb
         : [];
     });
   } else {
-    const include = (flags.get("include") ?? "").split(",").filter(Boolean);
     const cases = selectCases(flags.get("cases"), skip, include);
     const cells = parseCells(flags.get("cells"), api.clientConfig);
     const repeats = countFlag(flags.get("repeats"), 1);
@@ -412,13 +439,10 @@ async function runLocked(flags: Map<string, string>, outDir: string, limit: numb
   // `--integration-concurrency slack=1,linear=2` caps parallel chats that
   // reach one service (its API rate limits), apart from not_connected rows.
   const caps = new Map<string, number>(
-    (flags.get("integration-concurrency") ?? "")
-      .split(",")
-      .filter(Boolean)
-      .map((part) => {
-        const [name = "", cap = "1"] = part.split("=");
-        return [name, countFlag(cap, 1)] as const;
-      }),
+    names(flags.get("integration-concurrency")).map((part) => {
+      const [name = "", cap] = part.split("=");
+      return [name, Number(cap)] as const;
+    }),
   );
   const running = new Map<string, number>();
   const capped = (job: Job) =>
@@ -533,8 +557,8 @@ async function cleanupAll(flags: Map<string, string>) {
 /**
  * Regrades every recorded chat from its session events with the current
  * catalogue and grader, without new chats. Write rows keep the verification
- * they had; runs that failed before grading are left as they were, and so are
- * earlier attempts, whose cost still counts.
+ * they had; write runs that failed before their check are left as they were,
+ * and so are earlier attempts, whose cost still counts.
  */
 async function regradeAll(flags: Map<string, string>) {
   const outDir = resultsDirectory(flags);
@@ -556,13 +580,14 @@ async function regradeLocked(outDir: string) {
   for (const { raw, value: record } of lines) {
     const testCase = record && CASES.find((item) => item.id === record.caseId);
     // A run that failed mid-drive still has a chat to grade if it got a session.
-    // A write checked while its chat may still have been writing has no
-    // verification to grade by.
+    // A write that failed before its check, or was checked while its chat may
+    // still have been writing, has no verification to grade by.
     if (
       !record?.sessionId ||
       !testCase ||
       !latest.has(record) ||
-      (record.kind === "write" && record.grade.reasons.includes(NOT_STOPPED))
+      (record.kind === "write" &&
+        ((record.error && !record.verification) || record.grade.reasons.includes(NOT_STOPPED)))
     ) {
       updated.push(raw);
       continue;
@@ -817,7 +842,8 @@ export function writeReport(outDir: string) {
 async function main() {
   const { command, flags } = args(process.argv.slice(2));
   if (command === "list") {
-    const include = (flags.get("include") ?? "").split(",").filter(Boolean);
+    checkNames(flags);
+    const include = names(flags.get("include"));
     const selector = flags.get("cases") ?? "all";
     for (const testCase of selectCases(selector, [], include)) {
       console.log(`${testCase.id}\t${testCase.kind}${testCase.core ? "\tcore" : ""}`);

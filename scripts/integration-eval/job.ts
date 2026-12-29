@@ -5,6 +5,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { HttpFailure, type OpengeniApi } from "./api";
+import { readsByName } from "./approval-policy";
 import {
   driveSession,
   newDriveState,
@@ -112,13 +113,22 @@ async function stopChat(
   };
 }
 
-/** When the chat last did anything, if an approved call never reported its result. */
+/** When the chat last did anything, if a call that may have written never reported its result. */
 function writeUnknownSince(events: DriveState["events"]): string | null {
   const { approvals, tools } = parseReceipts(events);
-  const open = approvals.some(
-    ({ approvalId, decision }) =>
-      decision === "approve" && !tools.some((tool) => tool.callId === approvalId && tool.completed),
+  const asked = new Set(approvals.map(({ approvalId }) => approvalId));
+  const approved = new Set(
+    approvals.filter(({ decision }) => decision === "approve").map(({ approvalId }) => approvalId),
   );
+  const known = new Set(
+    tools.filter((tool) => tool.completed && !tool.outcomeUnknown).map((tool) => tool.callId),
+  );
+  const open =
+    [...approved].some((id) => !known.has(id)) ||
+    tools.some(
+      ({ callId, effectiveName }) =>
+        !known.has(callId) && !asked.has(callId) && !readsByName(effectiveName),
+    );
   return open ? (events.at(-1)?.createdAt ?? new Date().toISOString()) : null;
 }
 
@@ -334,12 +344,16 @@ export async function cleanupRun(
   run: LedgerRun,
 ): Promise<Cleanup & { charge: Charge }> {
   const { start, sessionId } = run;
+  if (start.apiUrl !== api.baseUrl) {
+    // Nothing was looked at, so the ledger keeps the charge it has.
+    const failure = { ok: false, detail: `the run is on ${start.apiUrl}, not ${api.baseUrl}` };
+    append(outDir, { type: "cleanup", runId: start.runId, ...failure });
+    return { ...failure, charge: run.cleanup?.charge ?? { micros: null, reason: "not checked" } };
+  }
   const outcome = await (async (): Promise<Cleanup & { charge: Charge }> => {
     let charge: Charge = run.creating
       ? { micros: null, reason: "the chat may have been created" }
       : { micros: 0 };
-    if (start.apiUrl !== api.baseUrl)
-      return { ok: false, detail: `the run is on ${start.apiUrl}, not ${api.baseUrl}`, charge };
     let writing: string | null = null;
     const vars = { ...run.vars };
     if (sessionId) {

@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionEvent } from "./api";
 import { DEADLINE_REASON } from "./drive";
-import { gradeCase, type Verification } from "./grade";
+import { gradeCase, gradeTimeout, type Verification } from "./grade";
 import { parseReceipts } from "./receipts";
 import type { ApprovalAttempt, EvalCase, Grade, RunRecord } from "./types";
 
@@ -44,7 +44,8 @@ export function gradeEvents(
   const receipts = parseReceipts(events);
   writeFileSync(receiptsFile, JSON.stringify(receipts, null, 2));
   // A run still going at the deadline is the agent's verdict (looping or
-  // stalled), not the harness's; an event history cut short is the harness's.
+  // stalled) unless the harness refused something it couldn't judge; an event
+  // history cut short is the harness's.
   // The main key couldn't decide an approval (the harness stopped the chat):
   // a setup problem, not the agent's verdict.
   const refused = attempts.find((attempt) => attempt.key === "main" && attempt.status === 403);
@@ -69,11 +70,7 @@ export function gradeEvents(
             reasons: ["no model capacity (provider quota or capacity); not a product verdict"],
           }
         : timedOut
-          ? {
-              pass: false,
-              category: "timeout",
-              reasons: ["agent still active at the run deadline"],
-            }
+          ? gradeTimeout(testCase, receipts, verification, attempts)
           : gradeCase(testCase, receipts, verification, attempts);
   if (
     !timedOut &&

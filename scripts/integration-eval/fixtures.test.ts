@@ -174,6 +174,12 @@ describe("objects a write row creates", () => {
     const early = await cleanup(unknown());
     expect(early.ok).toBe(false);
     expect(early.detail).toMatch(/may still appear; run cleanup again after \d\d:\d\d UTC/);
+    // Removing one object says nothing about a second the chat may have written.
+    services.namespaces.push({ id: services.id(), title: `Halcyon eval ${RUN}` });
+    const one = await cleanup(unknown());
+    expect(one.ok).toBe(false);
+    expect(one.detail).toMatch(/^removed .*; another .* may still appear/);
+    expect(services.namespaces).toEqual([]);
     process.env.OPENGENI_EVAL_GRACE_MS = "0";
     expect(await cleanup(unknown())).toMatchObject({ ok: true });
 

@@ -248,6 +248,8 @@ export class FakeChat {
   /** The question open on each approval id: 0 is the approval itself. */
   private readonly rounds = new Map<string, number>();
   private readonly seen = new Set<string>();
+  /** Calls without an output yet, and whether each was started. */
+  private readonly pending = new Map<string, boolean>();
   cancelled = false;
   /** Called when the chat is stopped while it runs. */
   onStop: () => void = () => {};
@@ -316,20 +318,52 @@ export class FakeChat {
     const id = `${this.id}-call-${this.events.length}`;
     const display = { serverLabel: label };
     this.emit("agent.toolCall.created", { id, name, arguments: JSON.stringify(args), display });
+    this.pending.set(id, !ask);
     if (ask) {
       for (let round = 0; round <= (asksAgain ? 1 : 0); round += 1) {
         if ((await this.asked(id, round, { name, arguments: args, display })) !== "approve") {
+          this.pending.delete(id);
           this.emit("agent.toolCall.output", { id, output: "The person declined this call." });
           return false;
         }
+        this.pending.set(id, true);
       }
     }
-    this.emit("agent.toolCall.output", { id, output: JSON.stringify(run?.() ?? { ok: true }) });
+    const output = JSON.stringify(run?.() ?? { ok: true });
+    // The turn may have ended while the call ran.
+    if (!this.pending.delete(id)) return false;
+    this.emit("agent.toolCall.output", { id, output });
     return true;
   }
 
   card(name: string): void {
     this.emit("tool.auth_needed", { capability: { name } });
+  }
+
+  /** As the product does when a turn ends early: every pending call gets an output. */
+  private interrupt(reason: string): void {
+    for (const [id, started] of this.pending) {
+      const outcome = started ? "unknown" : "not_started";
+      const text = started
+        ? `Tool execution was interrupted by ${reason}; its side-effect outcome is unknown.`
+        : `Tool execution was interrupted by ${reason} before it started.`;
+      this.emit("agent.toolCall.output", {
+        id,
+        output: { isError: true, content: [{ type: "text", text }] },
+        recovery: { interrupted: true, outcome, reason },
+      });
+    }
+    this.pending.clear();
+    this.waiting.clear();
+  }
+
+  /** The turn fails, with whatever it was doing. */
+  fail(micros: number | null): void {
+    if (!this.activeTurnId) return;
+    this.interrupt("turn_failed");
+    this.emit("turn.failed", { usage: { creditsMicros: micros } });
+    this.status = "idle";
+    this.activeTurnId = null;
   }
 
   /** `micros` null: the turn ends without a known price. */
@@ -362,6 +396,7 @@ export class FakeChat {
   cancel(reason: string): void {
     this.cancelled = true;
     if (!this.activeTurnId) return;
+    this.interrupt("turn_cancelled");
     this.emit("turn.cancelled", { reason, usage: { creditsMicros: 0 } });
     this.status = "idle";
     this.activeTurnId = null;
@@ -381,6 +416,8 @@ export class FakeOpengeni {
   /** Answer the listing of an agent's own chats with this status. */
   childrenFault: number | null = null;
   childrenPage = 100;
+  /** Answer a look at a chat's status with this error instead. */
+  statusFault: (chat: FakeChat) => number | null = () => null;
   private readonly byKey = new Map<string, FakeChat>();
   private readonly server = Bun.serve({
     port: 0,
@@ -486,8 +523,12 @@ export class FakeOpengeni {
       (item) => item.id === sessionId && item.workspaceId === workspaceId,
     );
     if (!chat) return reply({}, 404);
-    if (!action)
-      return reply({ id: chat.id, status: chat.status, activeTurnId: chat.activeTurnId });
+    if (!action) {
+      const fault = this.statusFault(chat);
+      return fault
+        ? reply({ error: "no" }, fault)
+        : reply({ id: chat.id, status: chat.status, activeTurnId: chat.activeTurnId });
+    }
     if (action === "human-input-requests") return reply([]);
     if (action === "control") {
       chat.cancel(((await request.json()) as { reason: string }).reason);

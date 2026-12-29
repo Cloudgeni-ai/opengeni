@@ -35,8 +35,8 @@ Asking for something the row didn't request fails the row as
 `approval_problem`. When the harness is what falls short, the approval is
 still refused but the row is a `harness_error`: a read that needs approval, a
 setting it lacks, a connector that asks for more input, or, only for the
-unconfirmed writes under [Not covered](#not-covered), an unknown tool name or
-argument form.
+unconfirmed writes under [Not covered](#not-covered), an unknown create
+tool name or argument form.
 
 ## Setup
 
@@ -103,6 +103,11 @@ read rows only when it names a project, and `VERIFY_JIRA_BASE_URL` when it
 gives the Jira site as an address. `VERIFY_<SERVICE>_API_URL`
 points ClickUp, PostHog, Cloudflare, Supabase or Sentry at another host, such
 as PostHog's EU region.
+
+Where an integration has several connections, as Microsoft Dynamics does here,
+an approval names the connected account. `VERIFY_<INTEGRATION>_ACCOUNT`, such
+as `VERIFY_MICROSOFT_DYNAMICS_ACCOUNT`, lists the accounts its rows may use,
+separated by commas.
 
 Cloudflare's create tool takes only a title, so the connection's active
 account must be the test account; the check afterwards reads that account.
@@ -197,7 +202,8 @@ Wilson 95% interval). Each run's parsed receipts are kept in `DIR/receipts/`.
 included, have been charged N dollars of Opengeni credits. The total can pass
 N by what the running chats still cost (at most `--concurrency`, with no
 limit on each), what chats they started cost, and charges that arrive late.
-Chats an agent starts are stopped with its run and counted.
+Chats an agent starts are stopped with its run and counted. A charge that
+arrives after a turn failed or was replaced by another is not counted.
 
 A chat whose cost isn't known also stops the run. That includes a chat
 stopped mid-turn, such as a timeout, until 10 minutes have passed: run

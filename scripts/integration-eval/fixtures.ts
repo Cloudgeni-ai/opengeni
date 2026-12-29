@@ -197,8 +197,11 @@ function tagged(spec: Tagged): Fixture {
     cleanup: async (ctx) => {
       const seeded = ctx.vars.seededId;
       // Whether an object was made isn't known, so one empty look proves nothing.
-      const doubt = ctx.vars.writeUnknown || (seeded ? "" : ctx.vars.seeding);
+      // The harness seeds one object at most; a chat may have written more.
+      const { writeUnknown } = ctx.vars;
+      const seeding = seeded ? "" : ctx.vars.seeding;
       const removed = new Set<string>();
+      const doubt = () => writeUnknown || (removed.size === 0 ? seeding : "");
       try {
         if (seeded) {
           await spec.remove(seeded, ctx);
@@ -209,18 +212,19 @@ function tagged(spec: Tagged): Fixture {
           if (attempt > 0) await sleep(pollMs() * attempt);
           left = await spec.find(ctx);
           const mine = left.filter((item) => item.own);
-          if (mine.length === 0 && (!doubt || removed.size > 0 || left.length > 0)) break;
+          if (mine.length === 0 && (!doubt() || left.length > 0)) break;
           for (const item of mine) {
             await spec.remove(item.id, ctx);
             removed.add(item.id);
           }
         }
         const did = removed.size > 0 ? `removed ${[...removed].join(", ")}` : "nothing to remove";
-        const until = doubt && removed.size === 0 && left.length === 0 ? doubtUntil(doubt) : null;
+        const since = left.length === 0 ? doubt() : "";
+        const until = since ? doubtUntil(since) : null;
         if (until)
           return {
             ok: false,
-            detail: `${spec.what} may still appear; run cleanup again after ${clock(until)}`,
+            detail: `${removed.size > 0 ? `${did}; another ${spec.what}` : spec.what} may still appear; run cleanup again after ${clock(until)}`,
           };
         return left.length === 0
           ? { ok: true, detail: did }
