@@ -9,7 +9,10 @@
  * sent to the model: an 8-character keyed rolling hash finds candidate
  * positions, the tail hash discards almost every false candidate in a few
  * multiplications, and the HMAC of the candidate text confirms an exact
- * match. A match becomes `[redacted secret: Item/field]`. Nothing else
+ * match. Repetitive text can make nearly every position a candidate, so once
+ * a text has cost more hashing than its own length, a keyed hash of the whole
+ * candidate, read in constant time, decides which ones still need an HMAC. A
+ * match becomes `[redacted secret: Item/field]`. Nothing else
  * is matched: no patterns, no guessing, and text already sent is never
  * rewritten, so the result is the same bytes every time it is replayed.
  */
@@ -56,6 +59,11 @@ const MAX_REDACT_DEPTH = 256;
 const BASE64_LINE_WIDTHS = [64, 76];
 /** Anchor hits in one text after which tail hashes come from one rolling pass. */
 const ROLLING_TAIL_AFTER_HITS = 256;
+/** Largest prime below 2^26: products of two residues stay exact in a double. */
+const WHOLE_PRIME = 67_108_859;
+const WHOLE_SHIFT = 2 ** 26;
+/** Confirmed (or refused) candidate texts remembered while scanning one text. */
+const MAX_CONFIRMED_TEXTS = 1024;
 const KEY_LABEL = "opengeni secret output redaction v1";
 
 export type SecretRedactionEntry = {
@@ -83,6 +91,11 @@ export type SecretRedactionEntry = {
    * characters. Absent or 0 for every other form.
    */
   edges?: number;
+  /**
+   * Keyed hash of the whole text (52 bits), only on entries made in this
+   * process: it is never sealed or stored, so stored entries lack it.
+   */
+  whole?: number;
 };
 
 /** What redaction needs of a value: its text and what the marker names. */
@@ -124,6 +137,8 @@ export class SecretRedactionKey {
   readonly dropFactor: number;
   /** Names this key in stored rows (64 bits of a keyed hash, hex). */
   readonly keyId: string;
+  /** Bases of the two residues that make up a text's whole hash. */
+  private readonly wholeBases: readonly [number, number];
   private readonly key: Buffer;
   private readonly sealKey: Buffer;
 
@@ -136,6 +151,9 @@ export class SecretRedactionKey {
     this.base = (this.hmac("base").readUInt32BE(0) | 1) >>> 0;
     this.keyId = this.hmac("key id").subarray(0, 8).toString("hex");
     this.sealKey = this.hmac("seal");
+    const wholeBase = (label: string) =>
+      WHOLE_PRIME / 2 + 0.5 + (this.hmac(label).readUInt32BE(0) % (WHOLE_PRIME >> 1));
+    this.wholeBases = [wholeBase("whole 1"), wholeBase("whole 2")];
     let factor = 1;
     for (let index = 0; index < ANCHOR_CHARS; index += 1) {
       factor = Math.imul(factor, this.base);
@@ -233,6 +251,21 @@ export class SecretRedactionKey {
     return this.windowHash(text, text.length - ANCHOR_CHARS);
   }
 
+  /** The keyed hash of a whole text, as `WholeHashes` reads it for a range. */
+  whole(text: string): number {
+    return this.wholeHashes(text).range(0, text.length, this.wholePowers(text.length));
+  }
+
+  /** What `WholeHashes` needs to read ranges of `length` characters. */
+  wholePowers(length: number): readonly [number, number] {
+    return [wholePower(this.wholeBases[0], length), wholePower(this.wholeBases[1], length)];
+  }
+
+  /** Hashes of any range of `text`, each in constant time. */
+  wholeHashes(text: string): WholeHashes {
+    return new WholeHashes(text, this.wholeBases);
+  }
+
   /** The rolling hash of the 8 characters from `start` (signed 32 bits). */
   windowHash(text: string, start: number): number {
     let hash = 0;
@@ -241,6 +274,61 @@ export class SecretRedactionKey {
     }
     return hash;
   }
+}
+
+/** `value % WHOLE_PRIME` for a non-negative integer below 2^53, without a slow float remainder. */
+function wholeResidue(value: number): number {
+  const rest = value - Math.floor(value / WHOLE_PRIME) * WHOLE_PRIME;
+  return rest < 0 ? rest + WHOLE_PRIME : rest >= WHOLE_PRIME ? rest - WHOLE_PRIME : rest;
+}
+
+/** Prefix hashes of one text: two residues that together hash any range of it. */
+class WholeHashes {
+  private readonly first: Int32Array;
+  private readonly second: Int32Array;
+
+  constructor(text: string, bases: readonly [number, number]) {
+    const [one, two] = bases;
+    const first = new Int32Array(text.length + 1);
+    const second = new Int32Array(text.length + 1);
+    let a = 0;
+    let b = 0;
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index) + 1;
+      a = wholeResidue(a * one + code);
+      b = wholeResidue(b * two + code);
+      first[index + 1] = a;
+      second[index + 1] = b;
+    }
+    this.first = first;
+    this.second = second;
+  }
+
+  /** `powers`: both bases to the power of the range's length (`wholePowers`). */
+  range(start: number, end: number, powers: readonly [number, number]): number {
+    return this.firstOf(start, end, powers) * WHOLE_SHIFT + this.secondOf(start, end, powers);
+  }
+
+  /** The first residue alone, which rules out almost every other text. */
+  firstOf(start: number, end: number, powers: readonly [number, number]): number {
+    const rest = this.first[end]! - wholeResidue(this.first[start]! * powers[0]);
+    return rest < 0 ? rest + WHOLE_PRIME : rest;
+  }
+
+  private secondOf(start: number, end: number, powers: readonly [number, number]): number {
+    const rest = this.second[end]! - wholeResidue(this.second[start]! * powers[1]);
+    return rest < 0 ? rest + WHOLE_PRIME : rest;
+  }
+}
+
+function wholePower(base: number, exponent: number): number {
+  let result = 1;
+  let square = base;
+  for (let rest = exponent; rest > 0; rest = Math.floor(rest / 2)) {
+    if (rest % 2 === 1) result = wholeResidue(result * square);
+    square = wholeResidue(square * square);
+  }
+  return result;
 }
 
 function isLowSurrogate(text: string, index: number): boolean {
@@ -433,7 +521,11 @@ function secretRedactionForms(value: string): SecretRedactionForm[] {
     }
   };
   for (const text of [value.trim()]) {
-    encoded(JSON.stringify(text).slice(1, -1));
+    const json = JSON.stringify(text).slice(1, -1);
+    encoded(json);
+    // Other languages' JSON: PHP escapes `/`, Go escapes `&`, `<` and `>`.
+    encoded(json.replace(/\//gu, "\\/"));
+    encoded(json.replace(/[&<>]/gu, (char) => `\\u00${char.charCodeAt(0).toString(16)}`));
     const percent = percentEncode(text);
     encoded(percent);
     encoded(percent?.replace(/%[0-9A-F]{2}/gu, (escape) => escape.toLowerCase()) ?? null);
@@ -442,6 +534,7 @@ function secretRedactionForms(value: string): SecretRedactionForm[] {
     for (const form of [...base64Forms(bytes, false), ...base64Forms(bytes, true)]) {
       if (form.edges === 0) {
         encoded(form.text, true);
+        if (form.text.includes("/")) encoded(form.text.replace(/\//gu, "\\/"), true);
       } else if (form.text.length <= SECRET_OUTPUT_REDACTION_MAX_CHARS * 4) {
         const id = `${form.edges}\0${form.leadValue}\0${form.tailValue}\0${form.text}`;
         if (!edged.has(id)) edged.set(id, { ...form, base64: true });
@@ -492,6 +585,7 @@ export function secretRedactionEntriesFor(
         label,
         wordBounded: !base64 && text.length < WORD_BOUNDED_BELOW_CHARS,
         ...(edges === 0 ? {} : { edges }),
+        whole: key.whole(text),
       });
     }
   }
@@ -523,12 +617,26 @@ type AnchorGroup = {
   length: number;
   tails: Set<number>;
   /** Per MAC: the label, and whether the text matches only as a whole word. */
-  labels: Map<string, { label: string; wordBounded: boolean }>;
+  labels: Map<string, { label: string; wordBounded: boolean; whole?: number }>;
   /** Every text of the group matches only as a whole word. */
   allWordBounded: boolean;
   /** The edge shapes of the group's texts (0: none), each tried in turn. */
   shapes: number[];
+  /** Whole hashes of the group's texts, or null while one of them has none. */
+  wholes: Set<number> | null;
+  /** The first residues of `wholes`. */
+  firsts: Set<number>;
+  powers: readonly [number, number];
 };
+
+function wholesOf(group: AnchorGroup): Set<number> | null {
+  const wholes = new Set<number>();
+  for (const { whole } of group.labels.values()) {
+    if (whole === undefined) return null;
+    wholes.add(whole);
+  }
+  return wholes;
+}
 
 /** Parts whose data is media; file parts are scanned (a text file's base64 holds its text). */
 const BINARY_PART_TYPES = new Set([
@@ -552,10 +660,14 @@ export class SecretOutputRedactor {
   /** Markers this redactor writes. */
   private readonly markers = new Set<string>();
   private count = 0;
+  /** Characters of the longest text matched, edge characters included. */
+  private longest = 0;
 
+  /** `maxTextChars`: `redactText` keeps this much of a longer text, never a cut value. */
   constructor(
     readonly key: SecretRedactionKey,
     entries: Iterable<SecretRedactionEntry> = [],
+    private readonly maxTextChars = Number.POSITIVE_INFINITY,
   ) {
     this.add(entries);
   }
@@ -583,21 +695,40 @@ export class SecretOutputRedactor {
           labels: new Map(),
           allWordBounded: true,
           shapes: [],
+          wholes: new Set(),
+          firsts: new Set(),
+          powers: this.key.wholePowers(entry.length),
         };
         groups.push(group);
         groups.sort((left, right) => right.length - left.length);
       }
-      if (group.labels.has(entry.mac)) continue;
+      const known = group.labels.get(entry.mac);
+      if (known) {
+        // The same text, first loaded from storage and now resolved here.
+        if (known.whole === undefined && entry.whole !== undefined) {
+          known.whole = entry.whole;
+          group.firsts.add(Math.floor(entry.whole / WHOLE_SHIFT));
+          group.wholes = wholesOf(group);
+        }
+        continue;
+      }
       const edges = entry.edges ?? 0;
       if (!group.shapes.includes(edges)) group.shapes.push(edges);
       group.tails.add(entry.tail);
       group.labels.set(entry.mac, {
         label: cutText(entry.label, MAX_LABEL_CHARS),
         wordBounded: entry.wordBounded,
+        ...(entry.whole === undefined ? {} : { whole: entry.whole }),
       });
+      if (entry.whole === undefined) group.wholes = null;
+      else {
+        group.wholes?.add(entry.whole);
+        group.firsts.add(Math.floor(entry.whole / WHOLE_SHIFT));
+      }
       if (!entry.wordBounded) group.allWordBounded = false;
       this.markers.add(secretRedactionMarker(cutText(entry.label, MAX_LABEL_CHARS)));
       this.anchors[entry.anchor] = 1;
+      this.longest = Math.max(this.longest, entry.length + 2);
       this.count += 1;
       added += 1;
     }
@@ -625,7 +756,7 @@ export class SecretOutputRedactor {
 
   /** Matched spans in `text`, sorted, overlapping ones merged. */
   spans(text: string): SecretRedactionSpan[] {
-    return mergeSecretRedactionSpans(this.matches(text));
+    return mergeSecretRedactionSpans(this.scan(text, true));
   }
 
   /**
@@ -634,6 +765,11 @@ export class SecretOutputRedactor {
    * recognise a copy stored by a writer that knew only some of them).
    */
   matches(text: string): SecretRedactionSpan[] {
+    return this.scan(text, false);
+  }
+
+  /** With `merged`, matches that could not change the merged spans are left out. */
+  private scan(text: string, merged: boolean): SecretRedactionSpan[] {
     if (this.count === 0 || text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return [];
     const { base, dropFactor } = this.key;
     const anchors = this.anchors;
@@ -643,6 +779,15 @@ export class SecretOutputRedactor {
     let hits = 0;
     let rolling: Int32Array | null = null;
     let edged = false;
+    // Characters hashed so far: past the text's own length, whole hashes
+    // decide, and a text already confirmed is not hashed again.
+    let hashed = 0;
+    let wholes: WholeHashes | null = null;
+    let confirmed: Map<number, Map<number, string>> | null = null;
+    let confirmedCount = 0;
+    // The run of overlapping matches found last.
+    let runStart = 0;
+    let runEnd = 0;
     let hash = 0;
     for (let index = 0; index < text.length; index += 1) {
       hash = (Math.imul(hash, base) + text.charCodeAt(index)) | 0;
@@ -656,6 +801,8 @@ export class SecretOutputRedactor {
       for (const group of this.groups.get(anchor) ?? []) {
         const end = start + group.length;
         if (end > text.length) continue;
+        // Wholly inside a run, edge characters included: adds nothing to it.
+        if (merged && start - 1 > runStart && end + 1 <= runEnd) continue;
         // A common run (spaces, zeros) can share an anchor: the tail hash
         // rules it out before any HMAC.
         hits += 1;
@@ -666,20 +813,21 @@ export class SecretOutputRedactor {
         if (isLowSurrogate(text, start) || isLowSurrogate(text, end)) continue;
         const inWord = continuesWord(text, start - 1, -1) || continuesWord(text, end, 1);
         if (inWord && group.allWordBounded) continue;
-        const slice = text.slice(start, end);
+        if (hashed > text.length) wholes ??= this.key.wholeHashes(text);
+        if (wholes && group.wholes && !group.firsts.has(wholes.firstOf(start, end, group.powers)))
+          continue;
+        const whole = wholes?.range(start, end, group.powers);
+        if (whole !== undefined && group.wholes && !group.wholes.has(whole)) continue;
         for (const edges of group.shapes) {
           let from = start;
           let to = end;
-          let mac: string;
-          if (edges === 0) {
-            mac = this.key.mac(slice);
-          } else {
+          let leadValue = 0;
+          let tailValue = 0;
+          if (edges !== 0) {
             // The value's bits in the base64 characters either side: the
             // match covers those characters too.
             const leadBits = (edges >> 2) * 2;
             const tailBits = (edges & 3) * 2;
-            let leadValue = 0;
-            let tailValue = 0;
             if (leadBits > 0) {
               const digit = base64Digit(text.charCodeAt(start - 1));
               if (digit < 0) continue;
@@ -692,7 +840,23 @@ export class SecretOutputRedactor {
               tailValue = digit >> (6 - tailBits);
               to = end + 1;
             }
-            mac = this.key.edgeMac(slice, edges, leadValue, tailValue);
+          }
+          const shape = ((edges << 4) | leadValue) * 16 + tailValue;
+          let mac = whole === undefined ? undefined : confirmed?.get(shape)?.get(whole);
+          if (mac === undefined) {
+            const slice = text.slice(start, end);
+            hashed += slice.length;
+            mac =
+              edges === 0
+                ? this.key.mac(slice)
+                : this.key.edgeMac(slice, edges, leadValue, tailValue);
+            if (whole !== undefined && confirmedCount < MAX_CONFIRMED_TEXTS) {
+              confirmed ??= new Map();
+              let texts = confirmed.get(shape);
+              if (!texts) confirmed.set(shape, (texts = new Map()));
+              texts.set(whole, mac);
+              confirmedCount += 1;
+            }
           }
           const match = group.labels.get(mac);
           if (match === undefined || (inWord && match.wordBounded)) continue;
@@ -703,6 +867,10 @@ export class SecretOutputRedactor {
           // and the retry check needs each.
           found.push({ start: from, end: to, label: match.label });
           if (edges !== 0) edged = true;
+          if (from >= runEnd) {
+            runStart = from;
+            runEnd = to;
+          } else if (to > runEnd) runEnd = to;
         }
       }
     }
@@ -729,6 +897,11 @@ export class SecretOutputRedactor {
 
   /** `text` with every match replaced by its marker (the same string when none). */
   redactText(text: string): string {
+    const kept = this.maxTextChars;
+    if (text.length > kept) {
+      const spans = this.spans(text.slice(0, kept + this.longest));
+      return replaceSecretRedactionSpansInRange(text, spans, 0, kept);
+    }
     return replaceSecretRedactionSpans(text, this.spans(text));
   }
 

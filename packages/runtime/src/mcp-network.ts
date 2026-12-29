@@ -407,6 +407,13 @@ function recordMcpTransportRequestFailure(
   }
 }
 
+/** Passes the stored copy of a rejected request's error texts through `redact`. */
+export function redactMcpTransportRequestFailure(error: unknown, redact: <T>(value: T) => T): void {
+  if (!error || typeof error !== "object") return;
+  const diagnostic = mcpTransportRequestFailures.get(error);
+  if (diagnostic) mcpTransportRequestFailures.set(error, redact(diagnostic));
+}
+
 /**
  * Recover the request identity captured at the MCP transport boundary. SDK
  * layers may retain the source under a structural wrapper, so lookup follows a

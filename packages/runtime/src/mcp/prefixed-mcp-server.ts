@@ -1445,12 +1445,11 @@ export class PrefixedMcpServer implements MCPServer {
       const parsed = AttemptToolResult.parse(output);
       if (parsed.isError === true) this.evictCachedToolList();
       const answered = this.firstPartyCatalog ? stripFirstPartyArgumentRejection(parsed) : parsed;
+      const maxBytes = options?.maxResultBytes ?? MCP_MAX_TOOL_RESULT_BYTES;
+      // Before the scan, so an oversized answer costs no more than its refusal.
+      assertMcpPayloadWithinBytes(answered, maxBytes, "MCP tool result");
       const result = this.sentCredentials?.redactResult(answered) ?? answered;
-      assertMcpPayloadWithinBytes(
-        result,
-        options?.maxResultBytes ?? MCP_MAX_TOOL_RESULT_BYTES,
-        "MCP tool result",
-      );
+      if (result !== answered) assertMcpPayloadWithinBytes(result, maxBytes, "MCP tool result");
       if (result.isError === true) failureCause = mcpToolResultFailureCause(result);
       recordOutcome(
         result.isError !== true || exchange?.requested

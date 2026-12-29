@@ -691,14 +691,27 @@ sent, stays.
   header value except protocol headers such as `content-type`, the user name,
   password and query values of the URL, and path segments of 16 characters or
   more with both letters and digits (not for Opengeni's own servers).
-- **A tool call**, whose result the model reads: only values that are
-  credentials by the name of their header or parameter, by their place in the
-  URL, or because the value sent is itself shaped like a token. A tenant or
-  project name sent to the server stays in its results.
+- **A tool call**, whose result the model reads: only credentials. A value is one
+  by the last word of its header, parameter or cookie name (`X-Auth-Token`, but not
+  `X-Token-Type` or `X-Project-Key`), as the user name or password in the URL or a
+  Basic header, in a published token format such as `ghp_…`, or when a connected
+  account's sign-in supplies it (16 characters or more with both letters and
+  digits, unless its name is that of an id, version or similar). Every other
+  setting stays in the server's results: a tenant or project name, a region, an
+  address, an id in the URL's path. Tool arguments that the protocol copies into
+  `Mcp-Param-*` headers are never treated as credentials.
+
+So a secret in the URL's path, or in a configured header with an unusual name such
+as `X-Acme`, is removed from a failed setup but not from a tool result. Also not
+found: a value split across two content parts, percent-encoded twice, in
+hexadecimal, inside an image, or used as an object key, and what a server writes
+in its tool descriptions.
 
 This never changes bytes already sent to a model, and an answer that repeats
 nothing is passed on unchanged. It can hide ordinary text that happens to equal a
-value sent. It costs one in-memory scan per answer and never fails a call.
+value sent. It costs one in-memory scan per answer, a few milliseconds per MiB of
+ordinary text, and never fails a call. A result over the size limit is refused
+before the scan, and only the first 1 MiB of an error text is scanned and kept.
 A failed turn keeps at most 4 KiB of a tool server's text.
 
 ## Agent-visible content

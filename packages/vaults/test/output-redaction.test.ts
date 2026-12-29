@@ -331,7 +331,10 @@ describe("secret output redaction", () => {
     expect(sealed.sealed.length).toBeLessThanOrEqual(256);
     // A fresh nonce every time, so equal entries don't look equal.
     expect(key.seal(entry!).sealed).not.toBe(sealed.sealed);
-    expect(key.unseal(sealed)).toEqual(entry!);
+    // The whole hash stays in this process.
+    const { whole, ...stored } = entry!;
+    expect(whole).toBeNumber();
+    expect(key.unseal(sealed)).toEqual(stored);
     const other = new SecretRedactionKey("rotated").scoped("workspace\0w1");
     expect(other.keyId).not.toBe(key.keyId);
     expect(other.unseal(sealed)).toBeNull();
@@ -342,6 +345,79 @@ describe("secret output redaction", () => {
     bytes[14] = bytes[14]! ^ 1;
     expect(key.unseal({ ...sealed, sealed: bytes.toString("base64url") })).toBeNull();
     expect(key.unseal({ ...sealed, sealed: "short" })).toBeNull();
+  });
+
+  test("JSON as other languages write it", () => {
+    const value = "ab/cd&ef<gh>ij-0123456789";
+    const redactor = redactorFor(resolved(value));
+    expect(redactor.redactText(`"${value.replace("/", "\\/")}"`)).toBe(`"${MARKER}"`);
+    const go = value.replace(/[&<>]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`);
+    expect(redactor.redactText(`"${go}"`)).toBe(`"${MARKER}"`);
+    // Its base64 holds a slash.
+    const bytes = "\u00ff\u00fe??>>??>>secret";
+    const base64 = Buffer.from(bytes).toString("base64");
+    expect(base64).toContain("/");
+    expect(redactorFor(resolved(bytes)).redactText(`"${base64.replaceAll("/", "\\/")}"`)).toBe(
+      `"${MARKER}"`,
+    );
+  });
+
+  test("repetitive text costs about its own length, not its length times the value's", () => {
+    const run = (length: number) => "a".repeat(length);
+    const middle = `${run(4000)}b${run(3999)}`;
+    for (const [value, text, found] of [
+      [run(8000), run(1_000_000), true],
+      [run(64), run(1_000_000), true],
+      [middle, `${run(5000)}b`.repeat(180), true],
+      [middle, run(1_000_000), false],
+    ] as const) {
+      const redactor = redactorFor(resolved(value));
+      const start = performance.now();
+      const out = redactor.redactText(text);
+      // These took from 2 to 50 seconds when every candidate was hashed whole.
+      expect(performance.now() - start).toBeLessThan(5_000);
+      expect(out === text).toBe(!found);
+    }
+  }, 30_000);
+
+  test("whole hashes don't change what is found", () => {
+    const key = new SecretRedactionKey("test-server-secret").scoped("workspace");
+    let seed = 7;
+    const next = (limit: number) => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return (seed >>> 8) % limit;
+    };
+    const word = (letters: string, length: number) =>
+      Array.from({ length }, () => letters[next(letters.length)]).join("");
+    for (let round = 0; round < 300; round += 1) {
+      const letters = ["a", "ab", "ab-", "aB1/", "ab &="][next(5)]!;
+      const values = Array.from({ length: 1 + next(4) }, () => word(letters, 8 + next(30)));
+      const entries = secretRedactionEntriesFor(
+        key,
+        values.map((value, index) => resolved(value, { itemName: `Item ${index}` })),
+      );
+      // Stored entries have no whole hash, so every candidate gets its HMAC.
+      const stored = entries.map((entry) => key.unseal(key.seal(entry))!);
+      const text = Array.from({ length: next(60) }, () =>
+        next(2) ? values[next(values.length)]! : word(letters, next(40)),
+      ).join(next(2) ? "" : " ");
+      const fast = new SecretOutputRedactor(key, entries);
+      const slow = new SecretOutputRedactor(key, stored);
+      expect(fast.matches(text)).toEqual(slow.matches(text));
+      expect(fast.redactText(text)).toBe(slow.redactText(text));
+    }
+  });
+
+  test("a length limit never leaves part of a value", () => {
+    const key = new SecretRedactionKey("test-server-secret").scoped("workspace");
+    const entries = secretRedactionEntriesFor(key, [resolved(SECRET)]);
+    const redactor = new SecretOutputRedactor(key, entries, 100);
+    for (let lead = 60; lead <= 100; lead += 1) {
+      const out = redactor.redactText(`${"x ".repeat(50).slice(0, lead)}${SECRET} tail`);
+      expect(out).not.toContain(SECRET.slice(0, 6));
+      expect(out.length).toBeLessThan(100 + MARKER.length + 1);
+    }
+    expect(redactor.redactText("short")).toBe("short");
   });
 
   test("a thrown string or object is redacted like a result", () => {

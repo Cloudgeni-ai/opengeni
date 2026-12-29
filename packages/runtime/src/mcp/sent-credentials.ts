@@ -1,4 +1,3 @@
-import { scrubClientErrorText } from "@opengeni/contracts/client-error-report";
 import {
   SECRET_OUTPUT_REDACTION_MIN_CHARS,
   SecretOutputRedactor,
@@ -21,6 +20,8 @@ type SentValueUse = "sent" | "credential";
 
 const LABEL = "tool server credential";
 const MAX_VALUES = 64;
+/** Of a longer error text, this much is scanned and kept. A result is refused above it. */
+const MAX_TEXT_CHARS = 1024 * 1024;
 
 /** Request headers with nothing of the account's in them. */
 const PLAIN_HEADERS = new Set([
@@ -39,23 +40,34 @@ const PLAIN_HEADERS = new Set([
   "mcp-session-id",
   "user-agent",
 ]);
+/** Headers that copy a tool call's own arguments, which are the model's. */
+const ARGUMENT_HEADER_PREFIX = "mcp-param-";
+/**
+ * Names whose value is a credential. The last word decides: `X-Auth-Token` is
+ * one, while `X-Token-Type`, `X-Auth-Region` and `X-Project-Key` are settings.
+ */
 const CREDENTIAL_NAME =
-  /auth(?!or(?!i))|token|key(?!space|word|board)|secret|passw|pwd|cookie|credential|signature|sig$|assertion|jwt|session|bearer|calling-workspace/i;
+  /(?:auth|authorization|token|secret|password|passwd|passphrase|pwd|credentials?|signature|sig|assertion|jwt|bearer|session|session[-_]?id|calling-workspace)$/i;
+const KEY_NAME = /key$/i;
+/** Keys that name a thing, as in `project_key`. */
+const PLAIN_KEY_NAME =
+  /(?:project|workspace|space|tenant|team|org|organi[sz]ation|issue|customer|region|language|locale|idempotency|dedupe|cache|partition|sort|primary|foreign|routing|object|public)[-_.]?key$/i;
+const SESSION_COOKIE = /(?:sid|sess)$/i;
+/** Names of what a sign-in supplies beside its credential, such as an account id. */
+const SUPPLIED_PLAIN_NAME = /(?:id|name|user|email|url|uri|host|domain|region|version|type)$/i;
 const AUTH_SCHEME = /^[A-Za-z][A-Za-z0-9_-]*\s+(?=\S)/u;
-/** Names that describe a credential or its owner, such as `X-Auth-Username`. */
-const PLAIN_NAME = /(?:user|user-?_?name|email|type|scheme|mode|region)$/i;
-const SESSION_COOKIE = /sid$|sess/i;
-/** A path segment or cookie that is an id or a token rather than a plain word. */
+/** A path segment or supplied header that is an id or a token rather than a plain word. */
 const OPAQUE_VALUE = /^(?=.*\d)(?=.*[A-Za-z]).{16,}$/u;
-const HEX = /^[0-9a-f-]+$/iu;
+/** Published token formats: a value sent under any name is a credential in one of these. */
+const TOKEN_FORMAT =
+  /^(?:(?:sk-|gh[oprsu]_|github_pat_|glpat-|xox[abeoprs]-)[A-Za-z0-9_-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/u;
+/** Passwords that only fill the field beside a token given as the user name. */
+const PLACEHOLDER_PASSWORD = /^(?:x|x-oauth-basic|api_token)?$/i;
 
-const isCredentialName = (name: string) => CREDENTIAL_NAME.test(name) && !PLAIN_NAME.test(name);
+const isCredentialName = (name: string) =>
+  CREDENTIAL_NAME.test(name) || (KEY_NAME.test(name) && !PLAIN_KEY_NAME.test(name));
 
 let processKey: SecretRedactionKey | undefined;
-
-/** A value that is a token by its own shape; a hexadecimal run is as often an id. */
-const looksLikeCredential = (value: string) =>
-  !HEX.test(value) && scrubClientErrorText(value) !== value;
 
 function decoded(value: string): string {
   try {
@@ -70,8 +82,20 @@ export class McpSentCredentials {
   private readonly values = new Map<string, SentValueUse>();
   private readonly redactors = new Map<SentValueUse, SecretOutputRedactor>();
 
-  /** `ownServer`: one of Opengeni's own, whose address holds only ids. */
-  constructor(private readonly ownServer = false) {}
+  private readonly ownServer: boolean;
+  private readonly configuredHeaders: ReadonlySet<string> | undefined;
+
+  /**
+   * `ownServer`: one of Opengeni's own, whose address holds only ids.
+   * `configuredHeaders`: for a connected account, the headers that come from
+   * the server's settings; its sign-in supplies the others, under any name.
+   */
+  constructor(options: { ownServer?: boolean; configuredHeaders?: readonly string[] } = {}) {
+    this.ownServer = options.ownServer ?? false;
+    this.configuredHeaders =
+      options.configuredHeaders &&
+      new Set(options.configuredHeaders.map((name) => name.toLowerCase()));
+  }
 
   /** Records a request's address and headers as they go out. */
   record(input: string | URL | Request, init?: RequestInit): void {
@@ -82,9 +106,18 @@ export class McpSentCredentials {
   recordHeaders(headers: RequestInit["headers"] | undefined): void {
     if (!headers) return;
     for (const [name, value] of new Headers(headers)) {
-      if (PLAIN_HEADERS.has(name)) continue;
-      const use: SentValueUse =
-        isCredentialName(name) && !name.startsWith("idempotency") ? "credential" : "sent";
+      if (PLAIN_HEADERS.has(name) || name.startsWith(ARGUMENT_HEADER_PREFIX)) continue;
+      if (name === "cookie") {
+        this.add(value, "sent");
+        for (const pair of value.split(";")) this.addCookie(pair);
+        continue;
+      }
+      // A sign-in can also supply a plain setting, such as an API version.
+      const supplied =
+        this.configuredHeaders?.has(name) === false &&
+        !SUPPLIED_PLAIN_NAME.test(name) &&
+        OPAQUE_VALUE.test(value);
+      const use: SentValueUse = isCredentialName(name) || supplied ? "credential" : "sent";
       const scheme = AUTH_SCHEME.exec(value)?.[0] ?? "";
       const credential = value.slice(scheme.length).trim();
       // `Bearer` and the like stay readable, unless what follows is too short to match alone.
@@ -93,10 +126,7 @@ export class McpSentCredentials {
         !name.endsWith("authorization") ||
         credential.length < SECRET_OUTPUT_REDACTION_MIN_CHARS;
       if (whole) this.add(value, use);
-      if (name === "cookie") {
-        for (const pair of value.split(";")) this.addCookie(pair);
-        continue;
-      }
+      if (use === "credential") this.addParts(credential);
       if (!scheme) continue;
       this.add(credential, use);
       if (scheme.trim().toLowerCase() === "basic") this.addBasic(credential);
@@ -126,13 +156,21 @@ export class McpSentCredentials {
     }
   }
 
+  /** `Token token="x"` and `ApiKey id:x`: a server may repeat only the `x`. */
+  private addParts(credential: string): void {
+    for (const part of credential.split(/[\s,;]+/u)) {
+      const [, name = "", mark = "", rest = ""] = /^([^=:]+)([=:])(.*)$/u.exec(part) ?? [];
+      const value = rest.replace(/^"|"$/gu, "");
+      this.add(value, mark === ":" || isCredentialName(name) ? "credential" : "sent");
+    }
+  }
+
   /** Cookies also carry plain settings, such as a workspace's name. */
   private addCookie(pair: string): void {
     const cut = pair.indexOf("=");
     const name = pair.slice(0, Math.max(cut, 0)).trim();
     const value = pair.slice(cut + 1).trim();
-    const credential =
-      isCredentialName(name) || SESSION_COOKIE.test(name) || OPAQUE_VALUE.test(value);
+    const credential = isCredentialName(name) || SESSION_COOKIE.test(name);
     this.add(value, credential ? "credential" : "sent");
   }
 
@@ -144,9 +182,9 @@ export class McpSentCredentials {
     this.addAccount(pair.slice(0, cut), pair.slice(cut + 1));
   }
 
-  /** A user name without a password is the credential itself. */
+  /** A user name without a real password is the credential itself. */
   private addAccount(username: string, password: string): void {
-    this.add(username, password ? "sent" : "credential");
+    this.add(username, PLACEHOLDER_PASSWORD.test(password) ? "credential" : "sent");
     this.add(password, "credential");
   }
 
@@ -155,7 +193,7 @@ export class McpSentCredentials {
     if (value.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return;
     const known = this.values.get(value);
     const next =
-      known === "credential" || use === "credential" || looksLikeCredential(value)
+      known === "credential" || use === "credential" || TOKEN_FORMAT.test(value)
         ? "credential"
         : "sent";
     // Most recently sent last, so a refreshed credential pushes out the oldest.
@@ -177,7 +215,11 @@ export class McpSentCredentials {
           fieldKind: "concealed" as const,
           material: { type: "text" as const, value },
         }));
-      redactor = new SecretOutputRedactor(key, secretRedactionEntriesFor(key, values));
+      redactor = new SecretOutputRedactor(
+        key,
+        secretRedactionEntriesFor(key, values),
+        MAX_TEXT_CHARS,
+      );
       this.redactors.set(use, redactor);
     }
     return redactor;
@@ -186,6 +228,11 @@ export class McpSentCredentials {
   /** A tool's result; the same object when it repeats nothing. */
   redactResult<T>(result: T): T {
     return this.redactor("credential").redact(result);
+  }
+
+  /** A failed request's stored error texts, which only people read. */
+  redactCopy<T>(copy: T): T {
+    return this.redactor("sent").redact(copy);
   }
 
   /** Redacts a thrown error in place, so its class and marks still classify it. */

@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
 import { prepareAgentTools } from "../src/index";
+import { McpSentCredentials } from "../src/mcp/sent-credentials";
 
 // A tool server's answer is stored and shown (a failed turn's payload, a tool
 // result, an auth-needed card). Whatever Opengeni itself sent to that server
@@ -264,6 +265,60 @@ describe("what Opengeni sent to a tool server does not come back in its answer",
     expect(text).toContain("you sent Bearer");
   });
 
+  test("the secret alone, from a header that holds more", async () => {
+    for (const Authorization of [`Token token="${TOKEN}"`, `ApiKey id:${TOKEN}`]) {
+      const { text } = await toolCall({ headers: { Authorization } }, ({ id }) =>
+        rpc(id, { result: { content: [{ type: "text", text: `key ${TOKEN} E17` }] } }),
+      );
+      expect(text).not.toContain(TOKEN);
+      expect(text).toContain("E17");
+    }
+  });
+
+  test("a token given as the user name beside a placeholder password", async () => {
+    const Authorization = `Basic ${Buffer.from(`${TOKEN}:x-oauth-basic`).toString("base64")}`;
+    const { text } = await toolCall({ headers: { Authorization } }, ({ id }) =>
+      rpc(id, { result: { content: [{ type: "text", text: `user ${TOKEN}` }] } }),
+    );
+    expect(text).not.toContain(TOKEN);
+  });
+
+  test("a key a sign-in supplies under its own header name, but not its settings", async () => {
+    const events: unknown[] = [];
+    const brokered = {
+      "X-Acme": TOKEN,
+      "X-Acme-Version": "2022-06-28-preview",
+      "X-Account-Id": "7f3a9c2e5b1d4f60a8e7c6b5d4f3a291",
+    };
+    const { text } = await toolCall({ brokered }, ({ id }) =>
+      rpc(id, {
+        result: { content: [{ type: "text", text: Object.values(brokered).join(" ") }] },
+      }),
+    );
+    expect(text).toContain(`${MARKER} 2022-06-28-preview 7f3a9c2e5b1d4f60a8e7c6b5d4f3a291`);
+    await toolCall(
+      { brokered, events },
+      () =>
+        new Response("scope", {
+          status: 403,
+          headers: {
+            "www-authenticate": `Bearer error="insufficient_scope", scope="read ${TOKEN}"`,
+          },
+        }),
+    );
+    expect(events).toHaveLength(1);
+    expect(JSON.stringify(events)).not.toContain(TOKEN);
+  });
+
+  test("the stored copy of a failed request", () => {
+    const sent = new McpSentCredentials();
+    sent.recordHeaders({ "X-Acme": TOKEN });
+    expect(sent.redactCopy({ message: `reset ${TOKEN}`, code: "ECONNRESET" })).toEqual({
+      message: `reset ${MARKER}`,
+      code: "ECONNRESET",
+    });
+  });
+
   test("the scopes and resource of a sign-in request", async () => {
     const events: unknown[] = [];
     await toolCall(
@@ -341,6 +396,91 @@ describe("ordinary answers are left alone", () => {
   });
 });
 
+describe("settings that only look like credentials stay in a tool result", () => {
+  // Each name holds a word such as "auth" or "key", or the value has the look of
+  // an id or address, but none of these is a credential.
+  const settings: Array<[string, Target, string]> = [
+    ...Object.entries({
+      "X-Auth-Type": "application/json",
+      "X-Token-Type": "application/json",
+      "X-Auth-Region": "europe-west1",
+      "X-Session-Region": "europe-west1",
+      "X-Key-Region": "europe-west1",
+      "X-Auth-User": "bendik-hansen",
+      "X-Auth-Email": "bendik@example.com",
+      "X-Project-Key": "acme-billing",
+      "X-Site": "https://acme.example/app?tab=home",
+      "X-Sheet": "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms",
+    }).map(([name, value]): [string, Target, string] => [
+      name,
+      { headers: { [name]: value } },
+      value,
+    ]),
+    ...["token_type", "session_region", "auth_user", "project_key"].map(
+      (name): [string, Target, string] => [
+        `?${name}=`,
+        { url: `${SERVER_URL}?${name}=acme-production` },
+        "acme-production",
+      ],
+    ),
+    [
+      "a path id",
+      { url: `${SERVER_URL}/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms` },
+      "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms",
+    ],
+    [
+      "plain cookies",
+      { headers: { Cookie: "region=europe-west1; u=bendik-hansen; workspace=acme-prod" } },
+      "europe-west1 bendik-hansen acme-prod",
+    ],
+    ["one plain cookie", { headers: { Cookie: "workspace=acme-prod" } }, "workspace=acme-prod"],
+    // How protocol 2026-07-28 copies the model's own arguments into headers.
+    [
+      "copied tool arguments",
+      {
+        headers: {
+          "Mcp-Param-ProjectKey": "acme-billing-prod",
+          "Mcp-Param-SessionId": "checkout-2026-12-28",
+          "Mcp-Param-ApiKey": "sk-the-models-own-argument",
+        },
+      },
+      "acme-billing-prod checkout-2026-12-28 sk-the-models-own-argument",
+    ],
+  ];
+  for (const [name, target, text] of settings) {
+    test(name, async () => {
+      const answer = { content: [{ type: "text", text: `it is ${text} here` }] };
+      const { value } = await toolCall(target, ({ id }) => rpc(id, { result: answer }));
+      expect(JSON.stringify(value)).toBe(JSON.stringify(answer));
+    });
+  }
+
+  test("a credential name, or a published token format, still counts", async () => {
+    const targets: Target[] = [
+      ...["X-Auth-Token", "X-Acme-Key", "X-Api-Key", "X-Client-Secret", "X-Session-Id"].map(
+        (name) => ({ headers: { [name]: TOKEN } }),
+      ),
+      ...["key", "api_key", "access_token", "sig"].map((name) => ({
+        url: `${SERVER_URL}?${name}=${TOKEN}`,
+      })),
+      ...["sid", "PHPSESSID", "connect.sid", "auth_token"].map((name) => ({
+        headers: { Cookie: `theme=dark; ${name}=${TOKEN}` },
+      })),
+    ];
+    for (const target of targets) {
+      const { text } = await toolCall(target, ({ id }) =>
+        rpc(id, { result: { content: [{ type: "text", text: `got ${TOKEN}` }] } }),
+      );
+      expect(text).toContain(`got ${MARKER}`);
+    }
+    const github = `ghp_${"a1B2".repeat(9)}`;
+    const { text } = await toolCall({ headers: { "X-Acme": github } }, ({ id }) =>
+      rpc(id, { result: { content: [{ type: "text", text: `got ${github}` }] } }),
+    );
+    expect(text).toContain(`got ${MARKER}`);
+  });
+});
+
 describe("streamed and large answers", () => {
   /** One JSON-RPC message as an event stream, cut into chunks of `size` bytes. */
   const streamed = (id: unknown, result: unknown, size: number) => {
@@ -384,4 +524,15 @@ describe("streamed and large answers", () => {
       JSON.stringify({ content: [{ type: "text", text: `${filler}${MARKER}${filler}` }] }),
     );
   });
+
+  test("an answer over the size limit is refused before it is searched", async () => {
+    const value = "a".repeat(8000);
+    const start = performance.now();
+    const { text } = await toolCall({ headers: { "X-Api-Key": value } }, ({ id }) =>
+      rpc(id, { result: { content: [{ type: "text", text: "a".repeat(3_000_000) }] } }),
+    );
+    expect(performance.now() - start).toBeLessThan(10_000);
+    expect(text).toContain("MCP tool result");
+    expect(text).not.toContain(value);
+  }, 30_000);
 });
