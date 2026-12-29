@@ -232,11 +232,16 @@ async function databasePosture(
       current_setting('full_page_writes') as "fullPageWrites"`;
   const forceRls = new Map(relations.map((row) => [row.relation, row.forceRls]));
   if (
+    server &&
+    (server.fsync !== "on" || server.synchronousCommit !== "on" || server.fullPageWrites !== "on")
+  ) {
+    throw new Error(
+      "Benchmark needs PostgreSQL with fsync, synchronous_commit and full_page_writes on. The shared test container turns some off, so set OPENGENI_TEST_PG_URL to a server with the default settings",
+    );
+  }
+  if (
     !role ||
     !server?.pgvectorVersion ||
-    server.fsync !== "on" ||
-    server.synchronousCommit !== "on" ||
-    server.fullPageWrites !== "on" ||
     role.superuser ||
     role.bypassRls ||
     !forceRls.get("sessions") ||

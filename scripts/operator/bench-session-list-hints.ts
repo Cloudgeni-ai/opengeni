@@ -13,9 +13,10 @@ import { createSessionListChangeSource } from "../../packages/db/src/session-lis
 //             trigger queues the hint and the pump sends it after commit;
 //   unlisted  the same writers change an unlisted column: no hint at all,
 //             the ceiling without the list trigger.
-// The database defaults apply (fsync and synchronous_commit on), so each
-// commit flushes WAL, which a notifying transaction does while holding the
-// database-wide notify lock.
+// Point OPENGENI_TEST_PG_URL at a server with the default settings (fsync and
+// synchronous_commit on), so each commit flushes WAL, which a notifying
+// transaction does while holding the database-wide notify lock. The shared
+// test container runs with fsync off and would give faster numbers.
 //
 //   OPENGENI_TEST_PG_URL=… BENCH_WRITERS=32 BENCH_SECONDS=8 bun scripts/operator/bench-session-list-hints.ts
 const writers = Number(process.env.BENCH_WRITERS ?? 32);

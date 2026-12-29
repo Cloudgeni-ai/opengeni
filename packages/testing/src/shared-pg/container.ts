@@ -121,9 +121,13 @@ async function waitForReady(url: string): Promise<void> {
       }
     } catch (err) {
       if (Date.now() > deadline) {
-        throw new Error(`shared-pg: postgres did not become ready in time: ${String(err)}`, {
-          cause: err,
-        });
+        const recovery = NATIVE_PG_URL
+          ? ""
+          : `. If this repeats, remove the container and run again: docker rm -f -v ${CONTAINER}`;
+        throw new Error(
+          `shared-pg: postgres did not become ready in time: ${String(err)}${recovery}`,
+          { cause: err },
+        );
       }
       await Bun.sleep(500);
     }
@@ -364,9 +368,10 @@ function sharedTestContainerOptions(): string[] {
 
 /*
  * The server holds only throwaway test databases, so it never waits for the
- * disk: that wait was about a third of the database files' time. Commits stay
- * visible, ordered and safe across a PostgreSQL crash. Only a machine crash can
- * damage the data; then remove the container and the next test run rebuilds it.
+ * disk: that wait was about a third of the database files' time. Commits still
+ * survive a PostgreSQL crash, because `synchronous_commit` stays on. Only a
+ * machine crash can damage the data; then remove the container and the next
+ * test run rebuilds it.
  */
 const SHARED_TEST_SERVER_ARGS = [
   "-c",
@@ -375,8 +380,6 @@ const SHARED_TEST_SERVER_ARGS = [
   "shared_buffers=256MB",
   "-c",
   "fsync=off",
-  "-c",
-  "synchronous_commit=off",
   "-c",
   "full_page_writes=off",
 ];

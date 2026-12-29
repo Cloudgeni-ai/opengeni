@@ -181,8 +181,9 @@ async function main(): Promise<void> {
       sources,
     },
     environment: {
-      platform: process.platform,
-      architecture: process.arch,
+      // The runners that measured the files, not the machine reading their logs.
+      platform: "linux",
+      architecture: "x64",
       bunVersion: readFileSync(join(root, ".bun-version"), "utf8").trim(),
       bunVersionFileSha256: sha256(join(root, ".bun-version")),
       dependencyLockSha256: sha256(join(root, "bun.lock")),

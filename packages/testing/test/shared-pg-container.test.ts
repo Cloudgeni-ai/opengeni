@@ -72,8 +72,6 @@ describe("shared test PostgreSQL container", () => {
       "-c",
       "fsync=off",
       "-c",
-      "synchronous_commit=off",
-      "-c",
       "full_page_writes=off",
     ]);
   });
