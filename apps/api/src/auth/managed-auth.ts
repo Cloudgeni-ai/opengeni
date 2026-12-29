@@ -1093,7 +1093,9 @@ export function createManagedAuth(
       // on every sign-in, or a lock per account, which made sign-ins at the same
       // time fail. Another reset ends it.
       onPasswordReset: async ({ user }) => {
-        await endSessionsAfterPasswordReset(pool, user.id);
+        await endSessionsAfterPasswordReset(pool, user.id, (message, attributes) =>
+          options.observability?.warn(message, attributes),
+        );
       },
       // A deferred sign-up is answered for the stand-in address; its answer
       // names the address the person signed up with, like every sign-up's.

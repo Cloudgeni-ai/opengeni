@@ -173,6 +173,16 @@ test("a sign-in that got too old while the dialog was open leads to the same ste
   await unmount();
 });
 
+test("a session that ended before the request asks to sign in again", async () => {
+  const unmount = await render();
+  await click("Review deletion");
+  await typeDelete();
+  refuse = new OpenGeniApiError(401, "");
+  await click("Permanently delete account");
+  expect(dialog()!.textContent).toContain("Sign in again to check.");
+  await unmount();
+});
+
 test("an older server, which doesn't say, asks for DELETE as before", async () => {
   const unmount = await render();
   await click("Review deletion");

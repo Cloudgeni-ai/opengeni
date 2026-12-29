@@ -367,11 +367,16 @@ export function BrowserAccountsNativeSignInProvider({
 
   // Reading the accounts hides this page for a moment, so nothing here may rely on its state.
   async function switchToAdded(usableBefore: ReadonlySet<string>) {
-    const latest = await refresh();
-    const added = latest?.slots.find(
-      (slot) => slot.state === "active" && !usableBefore.has(slot.id),
-    );
-    if (added && added.id !== latest?.selectedSlotId) await selectSlot(added.id);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const latest = await refresh();
+      const added = latest?.slots.find(
+        (slot) => slot.state === "active" && !usableBefore.has(slot.id),
+      );
+      if (latest && (!added || added.id === latest.selectedSlotId)) return;
+      if (added && (await selectSlot(added.id))) return;
+      // Another tab's notice took over; let it finish.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 
   function switchAccount() {

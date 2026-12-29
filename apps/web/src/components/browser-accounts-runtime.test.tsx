@@ -472,14 +472,19 @@ describe("signed-out browser account recovery", () => {
     const added = "00000000-0000-4000-8000-000000000002";
     const transactionId = "00000000-0000-4000-8000-0000000000aa";
     let current: ManagedAuthSessionSetProjection = { ...projection(true), slots };
+    let answerAfterMs = 0;
+    const read = async () => {
+      if (answerAfterMs) await new Promise((resolve) => setTimeout(resolve, answerAfterMs));
+      return current;
+    };
     const begun: string[] = [];
     const chosen: string[] = [];
     const unused = async () => {
       throw new Error("not used");
     };
     const client: BrowserAccountsClientLike = {
-      getSessionSet: async () => current,
-      reconcileSessionSetAuthority: async () => current,
+      getSessionSet: read,
+      reconcileSessionSetAuthority: read,
       bootstrapSessionSet: async () => current,
       beginLoginTransaction: async (request) => {
         begun.push(request.kind);
@@ -557,7 +562,8 @@ describe("signed-out browser account recovery", () => {
         await act(async () => button!.click());
         await flush();
       },
-      async finish(type: "complete" | "cancel", noticeFirst = false) {
+      async finish(type: "complete" | "cancel", notice?: "before" | "after") {
+        if (notice === "after") answerAfterMs = 5;
         if (type === "complete") {
           current = {
             ...current,
@@ -579,8 +585,14 @@ describe("signed-out browser account recovery", () => {
         });
         Object.defineProperty(event, "source", { value: popup });
         await act(async () => {
-          if (noticeFirst) void noticeFromAnotherTab();
+          if (notice === "before") void noticeFromAnotherTab();
           window.dispatchEvent(event);
+          if (notice === "after") {
+            // The page is reading the accounts, first to finish the sign-in and then to choose.
+            await new Promise((resolve) => setTimeout(resolve, 7));
+            void noticeFromAnotherTab();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+          }
         });
         await flush();
         await flush();
@@ -611,8 +623,20 @@ describe("signed-out browser account recovery", () => {
     const page = await approvalPage(projection(true).slots);
     try {
       await page.click("Not beta@example.test");
-      await page.finish("complete", true);
+      await page.finish("complete", "before");
       expect(page.chosen).toEqual([page.added]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("the added account is used when another tab's notice arrives while it is chosen", async () => {
+    const page = await approvalPage(projection(true).slots);
+    try {
+      await page.click("Not beta@example.test");
+      await page.finish("complete", "after");
+      expect(page.chosen).toEqual([page.added]);
+      expect(page.container.textContent).toBe("Not beta@example.test");
     } finally {
       await page.close();
     }

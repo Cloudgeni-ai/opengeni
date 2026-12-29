@@ -368,6 +368,8 @@ export function BrowserAccountsProvider({
             expectedGeneration: first.generation,
           });
           bootstrapOperationRef.current = null;
+          // A newer read owns the page now; going on would abort it.
+          if (sequenceRef.current !== sequence) return null;
         } catch (caught) {
           if (!needsReconciliation(caught)) throw caught;
           const reconciled = await client.getSessionSet();

@@ -103,6 +103,7 @@ export function managedPasswordResetPlugin(pool: Pool): BetterAuthPlugin {
 export async function endSessionsAfterPasswordReset(
   pool: Pick<Pool, "query">,
   userId: string,
+  warn: (message: string, attributes: Record<string, string>) => void = () => {},
 ): Promise<void> {
   try {
     for (let round = 0; round < 10; round += 1) {
@@ -112,7 +113,9 @@ export async function endSessionsAfterPasswordReset(
       if (!rowCount) return;
     }
   } catch (error) {
-    if (!busy(error)) throw error;
+    warn("Ending sessions after a password reset failed", {
+      sqlState: nestedPostgresSqlState(error) ?? "unknown",
+    });
   }
   // The password did change, so the answer may not suggest the link still works.
   throw new APIError("CONFLICT", {

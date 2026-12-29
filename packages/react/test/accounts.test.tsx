@@ -245,6 +245,24 @@ describe("BrowserAccountsProvider", () => {
     await accounts.unmount();
   });
 
+  test("settles when another tab's notice arrives while a session is adopted", async () => {
+    let release!: () => void;
+    const adopting = new Promise<void>((resolve) => (release = resolve));
+    const { client, calls } = legacySessionClient(() => adopting);
+    const accounts = await renderHostWithSession(client, true);
+    expect(calls.bootstraps).toBe(1);
+
+    await actRun(async () => {
+      void accounts.current.invalidateActor();
+      release();
+    });
+    await accounts.settle();
+    expect(accounts.current.phase).toBe("ready");
+    expect(accounts.current.projection?.selectedSlotId).toBe(SLOT_A);
+    expect(calls.bootstraps).toBe(1);
+    await accounts.unmount();
+  });
+
   test("a refused adoption is shown with a retry and is not repeated by itself", async () => {
     let refused = true;
     const { client, calls } = legacySessionClient(async () => {

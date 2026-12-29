@@ -33,7 +33,7 @@ function deletionError(error: unknown, submitted: boolean) {
   if (error instanceof OpenGeniApiError) {
     if (error.status === 401 || error.status === 403) {
       return submitted
-        ? "We couldn’t verify the result. If your request was accepted, you’ll be signed out."
+        ? "We couldn’t verify the result. Sign in again to check."
         : "Your sign-in has changed. Sign in again to review account deletion.";
     }
     if (error.details?.code === "ACCOUNT_DELETION_BUSY")

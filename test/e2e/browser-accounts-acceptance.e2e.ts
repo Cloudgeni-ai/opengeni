@@ -766,6 +766,7 @@ const PERSON_ACTOR_READ_PATHS = new Set([
   "/v1/organization-invitations",
   "/v1/inbox",
   "/v1/billing",
+  "/v1/decision-cards",
 ]);
 
 function isPersonActorRead(method: string, url: URL): boolean {
