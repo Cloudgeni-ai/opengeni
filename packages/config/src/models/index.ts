@@ -105,6 +105,8 @@ export {
   type DecisionModelSettings,
   type DecisionModelConfiguration,
   publicDecisionModelSettings,
+  voiceSpokenStopDecisionModelSettings,
+  voiceSpokenStopEnabled,
   decisionModelConfiguration,
   decisionModelTarget,
   decisionModelRoute,

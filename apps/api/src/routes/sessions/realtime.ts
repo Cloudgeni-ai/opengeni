@@ -2,18 +2,23 @@ import {
   isAzureLiveRealtimeModel,
   realtimeModelCapabilities,
   resolveOpenAiLiveModel,
+  voiceSpokenStopEnabled,
 } from "@opengeni/config";
 import {
   ActivateCodexRealtimeConnectionRequest,
   ReleaseSessionRealtimeConnectionRequest,
   BeginSessionRealtimeRequest,
+  CheckSessionRealtimeSpokenStopRequest,
   CodexRealtimeWebrtcRequest,
   EndSessionRealtimeRequest,
   type ErrorCode,
   PrepareSessionRealtimeConnectionRequest,
   RenewSessionRealtimeRequest,
+  type SessionRealtimeStopInstruction,
   SessionRealtimeWebsocketRequest,
   SyncSessionRealtimeLedgerRequest,
+  ReportSessionRealtimeSpokenStopRequest,
+  type SessionRealtimeModel,
 } from "@opengeni/contracts";
 import { errorMessage } from "@opengeni/contracts/values";
 import {
@@ -27,6 +32,7 @@ import {
   requireAccessGrantAuthorization,
   resolveRealtimeDelegationAdmission,
   resolveTurnAppActionGrant,
+  settingsWithInferenceResidency,
   workflowIdForSession,
 } from "@opengeni/core";
 import {
@@ -41,7 +47,9 @@ import {
   endSessionRealtimeInTransaction,
   failSessionRealtimeConnectionInTransaction,
   getSessionEvent,
+  loadSessionRealtimeBillingFacts,
   renewSessionRealtimeInTransaction,
+  requireWorkspace,
   syncSessionRealtimeLedgerInTransaction,
   withWorkspaceRls,
   withWorkspaceSessionActivityRls,
@@ -77,6 +85,12 @@ import {
   createRealtimeWebsocketConnection,
   realtimeWebsocketProvider,
 } from "../../realtime-websocket";
+import {
+  SPOKEN_STOP_RATE_LIMIT,
+  judgeSpokenStop,
+  observeSpokenStopCheck,
+  observeSpokenStopEnd,
+} from "../../spoken-stop";
 import { transcriptionBillingRefusal } from "../../transcription/billing-refusal";
 import { requireAiProcessingConsent } from "../ai-processing-consent";
 import type { SessionRouteDeps } from "./route-context";
@@ -87,6 +101,37 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
 
   /** Per-user budget for preparing call connections (eager, so bounded). */
   const instantConnectRateLimit = createConnectionRateLimiter(INSTANT_CONNECT_RATE_LIMIT);
+
+  /** Per-user budget for checking words spoken over the voice. */
+  const spokenStopRateLimit = createConnectionRateLimiter(SPOKEN_STOP_RATE_LIMIT);
+
+  /**
+   * Whether this call mutes the voice when the caller asks it to be quiet.
+   * Reads nothing where the deployment has it off.
+   */
+  const spokenStopOn = async (
+    accountId: string,
+    workspaceId: string,
+    model: SessionRealtimeModel,
+  ): Promise<boolean> => {
+    if (settings.voiceSpokenStopMode === "off" || !deps.spokenStopDecisions) return false;
+    if (!resolveOpenAiLiveModel(model) && !isAzureLiveRealtimeModel(model)) return false;
+    const [workspaceSettings, workspace] = await Promise.all([
+      settingsWithInferenceResidency(db, { accountId, workspaceId, settings }),
+      requireWorkspace(db, workspaceId),
+    ]);
+    return voiceSpokenStopEnabled(workspaceSettings, workspace.settings);
+  };
+
+  /** For the answer that opens a connection. A call never fails over it. */
+  const spokenStopField = async (
+    accountId: string,
+    workspaceId: string,
+    model: SessionRealtimeModel,
+  ): Promise<{ spokenStop?: true }> =>
+    (await spokenStopOn(accountId, workspaceId, model).catch(() => false))
+      ? { spokenStop: true }
+      : {};
 
   /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
   const realtimeVoiceRefusalResponse = async (
@@ -288,6 +333,7 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
                     "live voice",
                     await isNativeIosRequest(c, deps),
                   ),
+                  ...allowanceFields(stop),
                 },
               }
             : {}),
@@ -450,6 +496,7 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
           startupFenceSequence: claim.connection.startupFenceSequence,
           modeVersion: legacyActivation?.mode.version ?? claim.modeVersion,
           replay: true,
+          ...(await spokenStopField(grant.accountId, workspaceId, claim.mode.model)),
         });
       }
       try {
@@ -525,10 +572,13 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
             "This voice model does not take a pre-negotiated data channel",
           );
         }
-        const answer = await broker({
-          request: providerRequest,
-          signal: c.req.raw.signal,
-        });
+        const [answer, spokenStop] = await Promise.all([
+          broker({
+            request: providerRequest,
+            signal: c.req.raw.signal,
+          }),
+          spokenStopField(grant.accountId, workspaceId, claim.mode.model),
+        ]);
         const completed = await withWorkspaceRls(db, workspaceId, async (scopedDb) =>
           scopedDb.transaction(async (tx) =>
             completeSessionRealtimeConnectionInTransaction(tx as unknown as Database, {
@@ -576,6 +626,7 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
           startupFenceSequence: completed.connection.startupFenceSequence,
           modeVersion: legacyActivation?.mode.version ?? claim.modeVersion,
           replay: false,
+          ...spokenStop,
         });
       } catch (error) {
         if (error instanceof CodexRealtimeBrokerError) {
@@ -1006,6 +1057,97 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
     },
   );
 
+  /**
+   * Whether words the caller spoke over the voice only ask it to be quiet. Only
+   * for the call's owner while it runs. The words are not logged or stored.
+   */
+  app.post(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/spoken-stop",
+    async (c) => {
+      const { workspaceId, sessionId, realtimeId } = c.req.param();
+      const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+      await requireAiProcessingConsent(c, deps);
+      requireRealtimeIds(sessionId, realtimeId);
+      const words = parseRequestBody(
+        CheckSessionRealtimeSpokenStopRequest,
+        await c.req.json().catch(() => null),
+        { status: 422, message: "invalid spoken stop check" },
+      );
+      c.header("cache-control", "private, no-store");
+      const call = await loadSessionRealtimeBillingFacts(db, {
+        workspaceId,
+        sessionId,
+        realtimeId,
+      });
+      const service = deps.spokenStopDecisions;
+      if (
+        !service ||
+        call?.state !== "active" ||
+        call.ownerSubjectId !== grant.subjectId ||
+        !(await spokenStopOn(grant.accountId, workspaceId, call.model))
+      ) {
+        throw new HTTPException(404, { message: "spoken stop is not available on this call" });
+      }
+      const retryAfterSeconds = spokenStopRateLimit.admit(`${grant.accountId}:${grant.subjectId}`);
+      if (retryAfterSeconds > 0) {
+        observeSpokenStopCheck(deps.observability, "rate_limited");
+        c.header("retry-after", String(retryAfterSeconds));
+        throw new ApiHttpError(429, {
+          code: "limit_exceeded",
+          message: "Too many spoken stop checks; try again shortly",
+          retryable: true,
+          details: { retryAfterSeconds },
+        });
+      }
+      const startedAt = performance.now();
+      try {
+        const stop = await judgeSpokenStop(
+          service,
+          {
+            grant,
+            accountId: grant.accountId,
+            workspaceId,
+            subjectId: grant.subjectId,
+            requestId: crypto.randomUUID(),
+            signal: c.req.raw.signal,
+          },
+          words,
+        );
+        observeSpokenStopCheck(
+          deps.observability,
+          stop ? "stop" : "other",
+          performance.now() - startedAt,
+        );
+        return c.json({ stop });
+      } catch {
+        // The provider's own text may repeat the words, so nothing of it is kept.
+        observeSpokenStopCheck(deps.observability, "failed", performance.now() - startedAt);
+        throw new ApiHttpError(502, {
+          code: "upstream_unavailable",
+          message: "The words could not be checked",
+          retryable: true,
+        });
+      }
+    },
+  );
+
+  /** Count one finished mute after a spoken stop. */
+  app.post(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/spoken-stop/ended",
+    async (c) => {
+      const { workspaceId, sessionId, realtimeId } = c.req.param();
+      await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+      requireRealtimeIds(sessionId, realtimeId);
+      const mute = parseRequestBody(
+        ReportSessionRealtimeSpokenStopRequest,
+        await c.req.json().catch(() => null),
+        { status: 422, message: "invalid spoken stop report" },
+      );
+      if (settings.voiceSpokenStopMode !== "off") observeSpokenStopEnd(deps.observability, mute);
+      return c.body(null, 204);
+    },
+  );
+
   app.post(
     "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/sync",
     async (c) => {
@@ -1087,6 +1229,15 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
   );
 }
 
+function requireRealtimeIds(sessionId: string, realtimeId: string): void {
+  if (
+    !z.string().uuid().safeParse(sessionId).success ||
+    !z.string().uuid().safeParse(realtimeId).success
+  ) {
+    throw new HTTPException(404, { message: "call not found" });
+  }
+}
+
 function codexRealtimeHttpFailure(error: CodexRealtimeBrokerError): {
   status: ContentfulStatusCode;
   code: ErrorCode;
@@ -1125,6 +1276,15 @@ const SESSION_REALTIME_USER_MESSAGES: Partial<Record<string, string>> = {
   CONTROL_NOT_ACTIVE: "Resume this session to start voice.",
   SESSION_CANCELLED: "This session was cancelled, so voice can't start.",
 };
+
+/** Whose allowance ended the call and when it resets, as a refused start says it. */
+function allowanceFields(
+  stop: Error,
+): Pick<SessionRealtimeStopInstruction, "scope" | "resetsAt"> | null {
+  if (!(stop instanceof TranscriptionBillingRefusedError)) return null;
+  const { scope, resetsAt } = stop.details;
+  return scope === "workspace" || scope === "member" ? { scope, resetsAt: resetsAt ?? null } : null;
+}
 
 export function sessionRealtimeHttpError(error: unknown): HTTPException {
   if (error instanceof HTTPException) return error;

@@ -23,6 +23,7 @@ export type SandboxLogicalProvisionCategory =
   | "archive_recovery"
   | "provider_transport"
   | "configuration"
+  | "card_required"
   | "unknown";
 
 export type SandboxLogicalProvisionStage =

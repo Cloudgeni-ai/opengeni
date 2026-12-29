@@ -3,6 +3,7 @@ import type { BillingAutoTopUpSettings } from "@opengeni/contracts";
 import {
   autoTopUpCreditKey,
   AutoTopUpStoreError,
+  isAutoTopUpPauseReason,
   type AutoTopUpAccountStore,
   type AutoTopUpIntent,
   type AutoTopUpOperation,
@@ -26,7 +27,9 @@ export function decideAutoTopUp(input: {
   chargeMicros?: number;
 }): AutoTopUpDecision {
   if (input.pending) return "processing";
-  if (input.settings?.failure_reason) return "payment_failed";
+  // Paused by a refund or dispute: off, not a card problem.
+  if (input.settings?.failure_reason && !isAutoTopUpPauseReason(input.settings.failure_reason))
+    return "payment_failed";
   if (!input.settings?.enabled) return "off";
   if (!input.settings.payment_method_id) return "payment_method_required";
   if (

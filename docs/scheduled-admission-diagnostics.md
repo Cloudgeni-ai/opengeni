@@ -43,6 +43,7 @@ dropped occurrence. The run carries `admissionRefusal`
 | `machine_target_unavailable` | no | `failed` | The Connected Machine target or its enrollment is gone, or a self-hosted task names no machine. |
 | `variable_set_unavailable` | no | `failed` | Legacy only: a task created before the vault migration still names a Variable Set that is no longer visible to its authority. Clear the task's set (vaults need no attachment). |
 | `rig_version_unavailable` | no | `failed` | The Sandbox Environment has no active version. |
+| `scheduled_target_chat_unavailable` | no | `failed` | The schedule's owner can't use the chat it runs in: it is another person's Only me chat, or its Sandbox Environment is gone or out of the owner's reach. The receipt doesn't say which, and names nothing about the chat (migration `2310_scheduled_target_chat_unavailable_refusal.sql`, rolling). |
 | `machine_enrollment_inactive` | yes | `skipped` | The machine's enrollment is not active right now. |
 | `insufficient_credits`, `monthly_model_cost_limit`, `monthly_agent_run_limit` | yes | `skipped` | Billing admission refused this occurrence. |
 
@@ -90,6 +91,8 @@ runs from before the last edit or resume do not count):
   delete it. The confirmations for suspending a member, removing them from the
   organization and removing them from a workspace say that schedules they own
   stop running.
+  `scheduled_target_chat_unavailable` is the exception: the worker tells the
+  owner as it records the run, and the schedule stays on.
 - When runs fail or are skipped for a reason that may clear by itself (a busy
   chat, a paused workspace, a retryable refusal, a failed turn), the owner is
   told once and the schedule keeps running. Only a schedule that runs at least
@@ -129,6 +132,11 @@ a person resumes, pauses or deletes the schedule. `GET /scheduled-tasks` and
 `GET /scheduled-tasks/:id` return the current `blocker` (`state` `paused` or
 `notified`, `reason`, `message`, `runId`, `since`), and the schedule page shows it.
 
+A run also fails when a tool server its chat needs refuses access (HTTP 401 or
+403) before the model starts. A server the customer attached gives that turn
+the code `mcp_server_access_refused`, so the notice says so; the turn isn't
+retried, and the schedule keeps running.
+
 The text says in plain words what stopped the run and what to do, from the
 refusal or the failed turn's recorded code (`turn_failure`); only a failure
 without a wording points to the run. For an event run it also says that the
@@ -155,9 +163,10 @@ by `1571_scheduled_task_blocker_inbox_notices_grant.sql`.
 When a GitHub pull request event (a pull request, its review, review comment
 or comment) starts a run that is refused or fails before its chat starts, the
 worker also says so on that pull request: one short comment through the
-workspace's GitHub App naming the automation (only when it is shared, quoted
-as code so it can't mention or link), why in plain words (billing causes only
-as "a usage limit"), and that its owner can see why in Opengeni
+workspace's GitHub App naming the automation (only when it is shared and its
+chat isn't out of its owner's reach, quoted as code so it can't mention or
+link), why in plain words (billing causes only as "a usage limit"), and that
+its owner can see why in Opengeni
 (`apps/worker/src/scheduled-refusal-pr-comments.ts`). The pull request is
 trusted only as an event run's repositories are: the allowlist must offer its
 repository through one of the workspace's installations and GitHub must

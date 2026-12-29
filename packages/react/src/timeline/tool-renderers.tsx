@@ -176,6 +176,7 @@ const PRESENTATION_RENDERERS: ReadonlyMap<ToolRenderer, PresentedToolKind> = new
   [ApplyPatchRenderer, "apply_patch"],
   [GenericRenderer, "generic"],
   [AppActionCallRenderer, "generic"],
+  [RunOnRenderer, "run_on"],
 ]);
 
 /**

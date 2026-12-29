@@ -324,6 +324,20 @@ export function inspectMcpTransportError(
 }
 
 /**
+ * Whether a server the customer attached answered its setup with HTTP 401 or
+ * 403 and nothing else. For wording a failed turn only: never a retry or
+ * authorization input.
+ */
+export function isCustomerMcpAccessRefusal(error: unknown): boolean {
+  if (!isCustomerMcpServerFailure(error)) return false;
+  // The client SDK carries a refused request's HTTP status as a numeric `code`.
+  const { complete, statuses } = inspectMcpTransportError(error);
+  return (
+    complete && statuses.length > 0 && statuses.every((status) => status === 401 || status === 403)
+  );
+}
+
+/**
  * Classify an allowlisted transport-connectivity meaning across MCP SDK
  * wrappers. HTTP client failures remain authoritative and fail closed even if
  * a nested object also carries a socket-looking code. Classification never

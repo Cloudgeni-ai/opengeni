@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   changedToolReviewText,
+  checkDecisionCardDraft,
   checkToolReviewEdits,
   ClientSessionEvent,
   editableReviewEmail,
@@ -272,4 +273,53 @@ test("a decision carries edits only in their exact shape", () => {
   expect(event({ actionDigest: "d", fields: { attachments: [] } })).toBe(false);
   expect(event({ actionDigest: "d", fields: { body: "x" } })).toBe(false);
   expect(event({ fields: {} })).toBe(false);
+});
+
+describe("a person's version of the draft on a decision card", () => {
+  const draft = { to: "Ida", subject: "Offer", text: "Hi Ida,\nsix months?" };
+  const check = (over: Partial<typeof draft>) =>
+    checkDecisionCardDraft(draft, { ...draft, ...over });
+
+  test("saying the same is no change, however its lines end", () => {
+    expect(check({})).toEqual({ ok: true, draft: null });
+    expect(check({ to: " Ida ", text: "Hi Ida,\r\nsix months?\n" })).toEqual({
+      ok: true,
+      draft: null,
+    });
+  });
+
+  test("it is kept as written, with one line in the recipient and the subject", () => {
+    expect(check({ subject: "Offer\nagain", text: "Hi Ida,\n\n  three \ud83d months." })).toEqual({
+      ok: true,
+      draft: { to: "Ida", subject: "Offer again", text: "Hi Ida,\n\n  three \ufffd months." },
+    });
+    // Only the parts the agent's draft has.
+    expect(checkDecisionCardDraft({ text: "Hi" }, { to: "Ida", text: "Hello" })).toEqual({
+      ok: true,
+      draft: { text: "Hello" },
+    });
+  });
+
+  test("a subject may go, but not the recipient or the message", () => {
+    expect(check({ subject: " " })).toMatchObject({ ok: true, draft: { subject: "" } });
+    for (const [field, over] of [
+      ["to", { to: " " }],
+      ["body", { text: "\n" }],
+    ] as const) {
+      expect(check(over)).toEqual({ ok: false, problem: { code: "draft_empty", field } });
+    }
+  });
+
+  test("what can't be stored or is too long says where", () => {
+    expect(check({ to: "I\u0000da" })).toMatchObject({
+      problem: { code: "draft_invalid_character", field: "to" },
+    });
+    expect(check({ subject: "x".repeat(201) })).toMatchObject({
+      problem: { code: "draft_too_long", field: "subject" },
+    });
+    expect(check({ text: "x".repeat(8_000) }).ok).toBe(true);
+    expect(check({ text: "x".repeat(8_001) })).toMatchObject({
+      problem: { code: "draft_too_long", field: "body" },
+    });
+  });
 });

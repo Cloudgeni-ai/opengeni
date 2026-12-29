@@ -38,6 +38,7 @@ function runtime(
   mode: "legacy" | "dual" | "broker" = "legacy",
   allowedUserEmails?: string[],
   push: Partial<Parameters<typeof testSettings>[0]> = {},
+  db: DbClient["db"] = client.db,
 ) {
   const settings = testSettings({
     databaseUrl: shared!.appUrl,
@@ -48,15 +49,15 @@ function runtime(
     ...(allowedUserEmails ? { allowedUserEmails } : {}),
     ...push,
   });
-  const auth = createManagedAuth(settings, client.db, {
+  const auth = createManagedAuth(settings, db, {
     sender: "auth@example.test",
     idempotency: { scope: "test:native-desktop", retentionSeconds: 86400 },
     send: async () => ({ status: "sent" as const, providerMessageId: null }),
   })!;
-  const adapter = createBetterAuthSessionAdapter(auth, client.db);
+  const adapter = createBetterAuthSessionAdapter(auth, db);
   const app = createApp({
     settings,
-    db: client.db,
+    db,
     managedAuth: auth,
     managedAuthSessionAdapter: adapter,
     bus: new MemoryEventBus(),
@@ -168,6 +169,41 @@ describe("desktop app sign-in", () => {
       headers: { authorization: `Bearer ${credential}` },
     });
     expect(again.status).toBe(401);
+  }, 120_000);
+
+  const signOut = (rt: ReturnType<typeof runtime>, credential: string) =>
+    rt.app.request("/v1/native-app/sign-out", {
+      method: "POST",
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+      body: "{}",
+    });
+  const deviceSessions = async (credential: string) =>
+    (await admin`select 1 from auth_sessions where token = ${credential.slice("ogapp_".length)}`)
+      .length;
+
+  test("signing a device out ends its session although the person lost access, and may be repeated", async () => {
+    const open = runtime();
+    const browser = await signedInBrowser(open);
+    const credential = await desktopCredential(open, browser.cookie);
+    const other = await desktopCredential(open, browser.cookie);
+    const restricted = runtime("legacy", ["someone-else@example.test"]);
+    expect((await signOut(restricted, credential)).status).toBe(200);
+    expect(await deviceSessions(credential)).toBe(0);
+    expect(await deviceSessions(other)).toBe(1);
+    expect((await signOut(restricted, credential)).status).toBe(200);
+  }, 120_000);
+
+  test("a sign-out the database couldn't carry out isn't reported as done", async () => {
+    const rt = runtime();
+    const browser = await signedInBrowser(rt);
+    const credential = await desktopCredential(rt, browser.cookie);
+    const closed = createDb(shared!.appUrl, { max: 1, rlsStrategy: "force" });
+    await closed.close();
+    const refused = await signOut(runtime("legacy", undefined, {}, closed.db), credential);
+    expect(refused.status).toBeGreaterThanOrEqual(500);
+    expect(await deviceSessions(credential)).toBe(1);
+    expect((await signOut(rt, credential)).status).toBe(200);
+    expect(await deviceSessions(credential)).toBe(0);
   }, 120_000);
 
   test("only a device credential can mint the window cookie", async () => {

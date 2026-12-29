@@ -175,6 +175,12 @@ export const API_RUNTIME_SCRIPT_COMMANDS = [
     script: "operator:workspace-capture-storage-sweep",
     path: "scripts/operator/workspace-capture-storage-sweep.ts",
   },
+  // Technical events that moved to files, back in the database
+  // (docs/session-storage-lifecycle.md), run by an operator from /app.
+  {
+    script: "operator:restore-technical-events",
+    path: "scripts/operator/restore-technical-events.ts",
+  },
 ] as const;
 
 /**

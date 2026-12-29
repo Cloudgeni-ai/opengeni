@@ -6,6 +6,7 @@ import {
   type RealtimeContextDelivery,
   type RealtimeContextDeliveryChannel,
 } from "./gpt-live-context-outbox";
+import type { SpokenStopVoice } from "./realtime-spoken-stop";
 import type { CodexRealtimeWebrtcResponse } from "./types";
 
 type Envelope = Record<string, unknown>;
@@ -91,6 +92,7 @@ export class AzureLiveDataChannel
   private readonly context = new GptLiveContextOutbox((message) =>
     this.raw.send(JSON.stringify(message)),
   );
+  private readonly wordListeners = new Set<Parameters<SpokenStopVoice["onWords"]>[0]>();
   // The share state the model was last told, and the one it should know.
   private announcedVideo: "camera" | "screen" | "none" = "none";
   private videoState: "camera" | "screen" | "none" = "none";
@@ -175,6 +177,7 @@ export class AzureLiveDataChannel
         return;
       this.context.timelineRuns();
       const role = value.type === "session.input_transcript.delta" ? "user" : "assistant";
+      for (const listener of this.wordListeners) listener(role, value.delta);
       if (role === "user") {
         this.userSinceDelegation = takeUtf8Tail(this.userSinceDelegation + value.delta);
         if (value.delta.trim()) this.context.personSpeaks();
@@ -321,6 +324,18 @@ export class AzureLiveDataChannel
   transcriptPending(): boolean {
     return this.pending !== null;
   }
+  /** Words the moment they arrive, before they are grouped into transcripts. */
+  onWords(listener: Parameters<SpokenStopVoice["onWords"]>[0]): () => void {
+    this.wordListeners.add(listener);
+    return () => void this.wordListeners.delete(listener);
+  }
+  /** Hold back what the voice would say next, for as long as it is muted. */
+  holdCommentary(hold: boolean): void {
+    this.context.holdCommentary(hold);
+  }
+  commentaryWaitingSince(): number | null {
+    return this.context.commentaryWaitingSince();
+  }
   keepForSuccessor(keep: boolean): void {
     this.context.keepForSuccessor(keep);
   }
@@ -464,11 +479,25 @@ export function createGptLiveTransportStarter(
           ),
       });
       const events = channel!;
+      const quietOutput = transport.quietOutput;
       return {
         ...transport,
         events: events.asRtcDataChannel(),
         drain: () => events.drain(),
         sendsContinuously: () => events.sendsContinuously,
+        ...(quietOutput
+          ? {
+              spokenStop: {
+                onWords: (listener) => events.onWords(listener),
+                setQuiet: (quiet) => {
+                  quietOutput.set(quiet);
+                  events.holdCommentary(quiet);
+                },
+                answerWaitingSince: () => events.commentaryWaitingSince(),
+                outputLevel: () => quietOutput.level(),
+              } satisfies SpokenStopVoice,
+            }
+          : {}),
         ...(transport.setVideoTrack
           ? { announceVideo: (source: "camera" | "screen" | null) => events.announceVideo(source) }
           : {}),

@@ -56,9 +56,9 @@ async function fixture() {
       stripeWebhookSecret: "whsec_example",
     }),
   } as never);
-  const send = async (type: string, status = "won") => {
+  const send = async (type: string, status = "won", delivery = "") => {
     const payload = JSON.stringify({
-      id: `evt_${disputeId}_${type}`,
+      id: `evt_${disputeId}_${type}${delivery}`,
       type,
       livemode: false,
       data: {
@@ -113,6 +113,40 @@ test.each(["charge.dispute.closed", "charge.dispute.funds_reinstated"])(
   },
   180_000,
 );
+
+test("an inquiry that closes without a chargeback returns its credits once, in any order", async () => {
+  if (!client) return;
+  for (const order of ["ordered", "reordered", "concurrent"] as const) {
+    const f = await fixture();
+    const hold = () => f.send("charge.dispute.created", "warning_needs_response");
+    const close = (delivery = "") => f.send("charge.dispute.closed", "warning_closed", delivery);
+    const responses =
+      order === "concurrent"
+        ? await Promise.all([hold(), close(), close("_other")])
+        : order === "ordered"
+          ? [await hold(), await close()]
+          : [await close(), await hold()];
+    for (const response of responses) expect(response.status).toBe(200);
+    expect((await close()).status).toBe(200);
+    expect((await close("_again")).status).toBe(200);
+    const balance = await db.getBillingBalance(client.db, f.accountId);
+    expect(balance.generalBalanceMicros).toBe(25_000_000);
+    expect(balance.promotionalCredits?.[0]?.remainingMicros).toBe(100_000_000);
+  }
+}, 180_000);
+
+test("an inquiry that becomes a lost chargeback keeps one hold", async () => {
+  if (!client) return;
+  const f = await fixture();
+  for (const [type, status] of [
+    ["charge.dispute.created", "warning_needs_response"],
+    ["charge.dispute.updated", "warning_under_review"],
+    ["charge.dispute.funds_withdrawn", "needs_response"],
+    ["charge.dispute.closed", "lost"],
+  ] as const)
+    expect((await f.send(type, status)).status).toBe(200);
+  expect((await db.getBillingBalance(client.db, f.accountId)).generalBalanceMicros).toBe(0);
+}, 180_000);
 
 test("a failed release rolls back its synthesized hold and remains retryable", async () => {
   if (!client) return;

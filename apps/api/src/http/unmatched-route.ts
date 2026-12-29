@@ -29,6 +29,11 @@ function routesFor(app: Hono, method: string, path: string): RegisteredRoute[] {
 
 export type UnmatchedRoute = { status: 404 } | { status: 405; allow: string[] };
 
+/** The methods with a registered handler for this path. */
+export function registeredMethods(app: Hono, path: string): string[] {
+  return PROBED_METHODS.filter((method) => routesFor(app, method, path).some(isTerminalRoute));
+}
+
 /**
  * Classify a request no registered handler can answer, BEFORE authentication
  * or authorization middleware runs. Those layers otherwise turn a request for a

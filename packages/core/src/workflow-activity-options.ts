@@ -136,6 +136,16 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
     heartbeatTimeout: MINUTE,
     retry: once,
   },
+  storeOldModelHistory: {
+    startToCloseTimeout: 30 * MINUTE,
+    heartbeatTimeout: MINUTE,
+    retry: once,
+  },
+  storeOldToolCalls: {
+    startToCloseTimeout: 30 * MINUTE,
+    heartbeatTimeout: MINUTE,
+    retry: once,
+  },
   // session-title.ts (turn queue)
   reconcileSessionTitle: {
     startToCloseTimeout: MINUTE,

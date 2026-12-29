@@ -271,7 +271,7 @@ export function LostAnswer(props: { lost: DecisionCardLost; onDismiss: () => voi
         </p>
       ) : null}
       {words ? (
-        <p className="mt-2 max-h-[84px] overflow-y-auto overscroll-contain border-l-2 border-og-border-strong pl-3 text-[14px] leading-5 break-words whitespace-pre-wrap">
+        <p className="mt-2 max-h-[130px] overflow-y-auto overscroll-contain border-l-2 border-og-border-strong pl-3 text-[14px] leading-5 break-words whitespace-pre-wrap">
           {words}
         </p>
       ) : null}

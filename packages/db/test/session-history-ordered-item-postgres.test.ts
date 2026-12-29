@@ -132,7 +132,11 @@ describe("model history", () => {
       select attname as name from pg_attribute
       where attrelid = 'session_history_items'::regclass and attnum > 0 and not attisdropped
         and attname like 'item%' order by 1`;
-    expect(columns.map((column) => column.name)).toEqual(["item_codec_version", "item_ordered"]);
+    expect(columns.map((column) => column.name)).toEqual([
+      "item_codec_version",
+      "item_file_id",
+      "item_ordered",
+    ]);
   });
 
   test("no SQL in the source reads or writes the dropped jsonb copy", async () => {

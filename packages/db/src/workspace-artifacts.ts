@@ -16,7 +16,12 @@ import { and, desc, eq, lt, or, sql } from "drizzle-orm";
 import { isDeepStrictEqual } from "node:util";
 import { appAvatarField } from "./app-avatar";
 import type { Database } from "./database";
-import { withRlsContext, withWorkspaceRls, withWorkspaceSubjectRls } from "./database";
+import {
+  withRlsContext,
+  withWorkspaceRls,
+  withWorkspaceSubjectRls,
+  WorkspaceNotFoundError,
+} from "./database";
 import type { PrivateSubjectId } from "./private-subject";
 import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
@@ -710,27 +715,32 @@ export async function getWorkspaceArtifactContentRef(
  * The asset manifest of one version, for the console's asset route. That
  * route has no signed-in caller (app frames send no credentials): the
  * version's unguessable token in the URL is the capability, checked by the
- * caller against this manifest. Null for an unknown version or a
- * single-file app.
+ * caller against this manifest. Null for an unknown version, a single-file
+ * app, or a workspace that no longer exists.
  */
 export async function getSiteVersionAssetManifest(
   db: Database,
   workspaceId: string,
   versionId: string,
 ): Promise<SiteAssetManifest | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({ assetManifest: schema.workspaceArtifactVersions.assetManifest })
-      .from(schema.workspaceArtifactVersions)
-      .where(
-        and(
-          eq(schema.workspaceArtifactVersions.workspaceId, workspaceId),
-          eq(schema.workspaceArtifactVersions.id, versionId),
-        ),
-      )
-      .limit(1);
-    return row?.assetManifest ?? null;
-  });
+  try {
+    return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+      const [row] = await scopedDb
+        .select({ assetManifest: schema.workspaceArtifactVersions.assetManifest })
+        .from(schema.workspaceArtifactVersions)
+        .where(
+          and(
+            eq(schema.workspaceArtifactVersions.workspaceId, workspaceId),
+            eq(schema.workspaceArtifactVersions.id, versionId),
+          ),
+        )
+        .limit(1);
+      return row?.assetManifest ?? null;
+    });
+  } catch (error) {
+    if (error instanceof WorkspaceNotFoundError && error.workspaceId === workspaceId) return null;
+    throw error;
+  }
 }
 
 type PublishMetadata = {

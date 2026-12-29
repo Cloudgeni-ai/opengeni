@@ -89,6 +89,10 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       // Whether agents get the Jev-backed `code_search` tool. Absent or null
       // follows the deployment default; the deployment can always keep it off.
       codeSearchEnabled: z.boolean().nullable().optional(),
+      // Whether a live voice is muted when the caller asks it to be quiet while it
+      // speaks. Absent or null follows the deployment default; the deployment can
+      // always keep it off.
+      voiceSpokenStopEnabled: z.boolean().nullable().optional(),
       // Optional Slack reaction invocation. Absent/invalid fails closed to the
       // disabled default via resolveWorkspaceSlackReactionSummonSettings.
       slackReactionSummon: WorkspaceSlackReactionSummonSettings.optional(),
@@ -338,6 +342,8 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       agentTasksChats: z.array(z.string().uuid()).max(500).nullable().optional(),
       // null returns the workspace to the deployment default.
       codeSearchEnabled: z.boolean().nullable().optional(),
+      // null returns the workspace to the deployment default.
+      voiceSpokenStopEnabled: z.boolean().nullable().optional(),
       slackReactionSummon: WorkspaceSlackReactionSummonSettings.optional(),
       slackOrchestrationNotices: WorkspaceSlackOrchestrationNoticeSettings.optional(),
       defaultSandboxImage: WorkspaceDefaultSandboxImage.nullable().optional(),

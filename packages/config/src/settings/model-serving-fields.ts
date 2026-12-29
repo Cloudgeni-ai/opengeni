@@ -236,6 +236,18 @@ export const modelServingFields = {
   // a fixed half of sessions in workspaces without their own setting, for
   // comparison. It also needs jevApiKey.
   codeSearchMode: z.enum(["off", "opt_in", "default_on", "experiment"]).default("off"),
+  // Muting a live GPT-Live voice when the caller asks it to be quiet. `off`
+  // never offers it, `opt_in` offers it only where workspace settings enable
+  // it, `default_on` everywhere except workspaces that disable it. It also
+  // needs its own decision model below: the question it asks is only as good
+  // as the model it was measured with, so no other category is borrowed.
+  voiceSpokenStopMode: z.enum(["off", "opt_in", "default_on"]).default("off"),
+  voiceSpokenStopModelProvider: z.enum(["jev", "openai", "openrouter"]).optional(),
+  voiceSpokenStopModelId: z.string().trim().min(1).optional(),
+  voiceSpokenStopModelApiKey: z.string().optional(),
+  voiceSpokenStopModelBaseUrl: z.string().url().optional(),
+  voiceSpokenStopModelEndpoint: z.string().url().optional(),
+  voiceSpokenStopModelAuth: z.enum(["api_key", "deployment_identity"]).optional(),
   // Deployment-default agent persona template (the white-label surface). The
   // runtime resolves the effective template per turn as
   // per-session-override > per-workspace override > this default, substitutes

@@ -91,6 +91,7 @@ export {
 } from "./heif-image";
 export {
   runSingleModelCall,
+  SingleModelCallFailedAnswerError,
   SingleModelCallProviderError,
   SingleModelCallUnsupportedError,
   type SingleModelCallContentPart,
