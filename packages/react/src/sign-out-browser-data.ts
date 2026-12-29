@@ -1,5 +1,6 @@
-import { forgetAllComposerOperations } from "./hooks/use-composer";
+import { forgetAllComposerOperations } from "./hooks/use-composer/operation-memory";
 import { forgetAllHumanInputDrafts } from "./human-input-draft-store";
+import { forgetSignedOutMemory } from "./sign-out-memory";
 
 /**
  * Session-storage entries that hold nobody's content and must outlive a
@@ -37,6 +38,7 @@ function sessionStore(): Storage | null {
 export function forgetSignedOutBrowserData(storage: Storage | null = sessionStore()): void {
   forgetAllHumanInputDrafts();
   forgetAllComposerOperations();
+  forgetSignedOutMemory();
   if (!storage) return;
   try {
     const keys: string[] = [];

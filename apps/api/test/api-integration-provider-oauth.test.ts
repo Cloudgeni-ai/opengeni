@@ -35,16 +35,24 @@ import { updateOrganizationIntegrationPolicy } from "@opengeni/db/organization-i
 import { createSignedState, readSignedState } from "@opengeni/github";
 import { resolveOAuthStateReference } from "../src/integrations/oauth-state-reference";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { answerPublicDns } from "@opengeni/testing/public-dns";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
 
 import { createApp } from "../src/app";
 import { requireAccessGrantAuthorization } from "@opengeni/core";
-import { requireWorkspaceToolGatewayAuthorization } from "../src/workspace-tool-gateway";
+import { requireWorkspaceToolGatewayAuthorization } from "../src/workspace-tool-gateway/authorization";
 import {
   setCuratedConnectFinishRetryDelays,
   stopCuratedConnectFinishRetries,
 } from "../src/integrations/curated-connect-finish";
+
+answerPublicDns(
+  "graph.microsoft.com",
+  "login.microsoftonline.com",
+  "raw.githubusercontent.com",
+  "www.googleapis.com",
+);
 
 const DELEGATION_SECRET = "api-integration-provider-oauth-delegation";
 const STATE_SECRET = "api-integration-provider-oauth-state";
@@ -892,8 +900,8 @@ describe("API Integration provider OAuth", () => {
       token_endpoint: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.authentication.tokenUrl,
     });
     // The connection names the configured client, so refresh uses its current
-    // secret from settings; the stored copy only serves earlier releases.
-    expect(credential?.credential).toMatchObject({ client_secret: MICROSOFT_CLIENT_SECRET });
+    // secret from settings; none is stored with the connection.
+    expect(credential?.credential).not.toHaveProperty("client_secret");
     expect(credential?.oauthClient).toMatchObject({
       source: "operator",
       clientId: MICROSOFT_CLIENT_ID,

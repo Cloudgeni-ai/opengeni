@@ -4,15 +4,22 @@ import { InboxIcon } from "lucide-react";
 import { CountBadge, countBadgeAriaLabel } from "@opengeni/react/app/components/rail/count-badge";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import { hasInbox, inboxRailBadge, useInbox } from "@opengeni/react/app/lib/inbox";
+import {
+  hasInbox,
+  inboxNeedsYouAnywhere,
+  inboxRailBadge,
+  useDecisionCards,
+  useInbox,
+  useInboxOfWorkspace,
+} from "@opengeni/react/app/lib/inbox";
 import { billingGroupNeedsYou } from "@opengeni/react/app/lib/inbox-billing";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { cn } from "@opengeni/react/app/lib/utils";
 
 /**
  * The Inbox entry: visible to a signed-in person, with how many things wait on them, or a dot
- * for unread updates. When the person's layout hides it, it still shows while something waits
- * or the Inbox is open.
+ * for unread updates. With decision cards that is about what the Inbox shows. When the person's
+ * layout hides it, it still shows while something waits in any workspace or the Inbox is open.
  */
 export function InboxLink({ hiddenUnlessNeeded = false }: { hiddenUnlessNeeded?: boolean }) {
   const { accessContext } = useAppContext();
@@ -28,12 +35,18 @@ function PersonInboxLink({ hiddenUnlessNeeded }: { hiddenUnlessNeeded: boolean }
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const active = pathname === `/workspaces/${rail.workspaceId}/inbox`;
   const { data } = useInbox({ workspaceId: rail.workspaceId });
-  const { count, updates } = inboxRailBadge(data, (group) =>
-    billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
+  const { stack } = useDecisionCards();
+  const { open } = useInboxOfWorkspace(rail.workspaceId);
+  const { count, updates } = inboxRailBadge(
+    data,
+    (group) => billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
+    stack,
   );
   const dot = updates > 0;
   const label = countBadgeAriaLabel("Inbox", count, dot);
-  if (hiddenUnlessNeeded && count === 0 && !active) return null;
+  if (hiddenUnlessNeeded && count === 0 && !active && !inboxNeedsYouAnywhere(data, stack)) {
+    return null;
+  }
   return (
     <Link
       to="/workspaces/$workspaceId/inbox"
@@ -41,7 +54,10 @@ function PersonInboxLink({ hiddenUnlessNeeded }: { hiddenUnlessNeeded: boolean }
       data-active={active ? "true" : undefined}
       aria-label={label}
       title={rail.collapsed ? label : undefined}
-      onClick={() => rail.setDrawerOpen(false)}
+      onClick={() => {
+        rail.setDrawerOpen(false);
+        open();
+      }}
       className={cn(
         "group relative flex h-8 items-center rounded-md text-sm font-normal text-fg-label outline-none transition-colors pointer-coarse:h-10",
         "hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/50",

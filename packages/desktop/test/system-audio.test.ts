@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { join } from "node:path";
 
 import type { DesktopSystemAudioError } from "../src/contract";
@@ -140,6 +141,35 @@ describe("system audio", () => {
       code: "capture_failed",
       detail: "The helper did not start in time.",
     });
+  });
+
+  test("the reason a helper gives as it exits is kept when it arrives after the exit", async () => {
+    const stream = () => Object.assign(new EventEmitter(), { setEncoding() {} });
+    const child = Object.assign(new EventEmitter(), {
+      stdout: stream(),
+      stderr: stream(),
+      stdin: Object.assign(new EventEmitter(), { end() {} }),
+      exitCode: 1,
+      signalCode: null,
+      kill() {},
+    });
+    const audio = new SystemAudioCaptures({
+      helperPath: process.execPath,
+      excludePid: 1,
+      excludeBundlePrefix: "x",
+      channels: { samples: "samples", ended: "ended" },
+      platform: "linux",
+      osRelease: "6.8.0",
+      spawnProcess: (() => child) as never,
+    });
+    const starting = audio.start(new Page(10)).catch((reason: unknown) => reason);
+    child.emit("exit", 1, null);
+    child.stderr.emit(
+      "data",
+      Buffer.from(`${JSON.stringify({ event: "error", code: "permission_denied" })}\n`),
+    );
+    child.emit("close", 1, null);
+    expect(await starting).toMatchObject({ code: "permission_denied" });
   });
 
   test("while the OS asks the person, the start waits for their answer", async () => {

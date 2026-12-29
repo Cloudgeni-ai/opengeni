@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 
 import {
   app,
+  autoUpdater,
   BrowserWindow,
   desktopCapturer,
   dialog,
@@ -72,11 +73,13 @@ import { AppShots, AppShotSettingsStore, MacAppShots } from "./app-shots";
 import { meetingImageNotice } from "./app-shots/meeting-notice";
 import { ScreenPicker, stepAside as stepAsideWindows } from "./app-shots/screen-picker";
 import { handleScreenPickerIpc } from "./app-shots/screen-picker-ipc";
+import { appWindows } from "./screen-picker";
 import type { Dictation } from "./dictation";
 import { createDesktopDictation } from "./dictation/electron";
 import { handleDictationIpc } from "./dictation/ipc";
 import { ComputerCapabilities, ComputerSettingsStore } from "./computer-capabilities";
 import type { DesktopAppConfig } from "./config";
+import { cardPath } from "./card-model";
 import { InboxNotifier } from "./inbox-notifier";
 import { inboxItemPath } from "./inbox-model";
 import { reopenablePath } from "./page-paths";
@@ -99,11 +102,14 @@ import { buildApplicationMenu, readMenuActions } from "./menu";
 import { flushMarks, mark, measuring, privateMemoryMb } from "./perf";
 import { retryDelayMs } from "./reachability";
 import { nativeSignInUrl, parseSignInCallback, pkcePair, randomState } from "./pkce";
+import { asksBeforeQuitting, type ComputerSummary } from "./quit-question";
 import { handleSystemAudioIpc, SystemAudioCaptures } from "./system-audio";
 import { AppTray, type TrayMeeting, type TrayMeetingAction } from "./tray";
 import { AppUpdates } from "./updates";
+import { UnfinishedSignOuts } from "./unfinished-sign-outs";
 import { refuseAllPermissions } from "./web-permissions";
 import { MainWindow, openExternalSafely } from "./window";
+import { within } from "./within";
 import { completeComputerLink, computerLinkAccount } from "./computer-link";
 
 type SdkModule = typeof import("@opengeni/sdk");
@@ -113,6 +119,8 @@ interface PendingSignIn {
   verifier: string;
   baseUrl: string;
   computerLink?: ComputerConnectLink;
+  /** The browser came back, and its code is being exchanged. */
+  finishing?: boolean;
 }
 
 /** The account the window should show while its server is out of reach. */
@@ -127,6 +135,12 @@ interface Unreachable {
 
 /** A try that never reports back counts as failed after this long. */
 const RETRY_WATCHDOG_MS = 30_000;
+/** How long signing out waits for the server to end the session it is told about. */
+const SIGN_OUT_WAIT_MS = 10_000;
+/** How long quitting waits to learn whether agents use this computer. */
+const QUIT_SUMMARY_WAIT_MS = 5_000;
+/** How long quitting waits for the agent to stop, or to go back to its service. */
+const QUIT_SHUTDOWN_WAIT_MS = 30_000;
 
 function desktopPlatform(): DesktopPlatform {
   if (process.platform === "darwin") return "macos";
@@ -181,6 +195,7 @@ export class DesktopShell {
   private readonly clients = new Map<string, { token: string; client: Promise<OpenGeniClient> }>();
   private sdk: Promise<SdkModule> | null = null;
   private pending: PendingSignIn | null = null;
+  private trayRefreshes = 0;
   private connectingFromLink = false;
   private welcomeError: string | null = null;
   /** Read once; "" when the app wasn't installed by a server's install script. */
@@ -189,6 +204,8 @@ export class DesktopShell {
   /** Beside System Settings while a screen-control permission is being allowed there. */
   private readonly permissionGuide: PermissionGuide;
   private readonly inbox: InboxNotifier;
+  /** Sign-outs a server still has to hear of. */
+  private readonly signOuts: UnfinishedSignOuts;
   /** The shortcut that sends the window in front into the composer. */
   private readonly appShots: AppShots;
   /** The page's list of windows and screens to take a picture of. */
@@ -207,6 +224,8 @@ export class DesktopShell {
   /** Quitting was confirmed (or needs no confirmation); the agent is stopping. */
   private quitConfirmed = false;
   private confirmingQuit = false;
+  /** This computer's state when it last answered, for quitting while it doesn't. */
+  private lastSummary: ComputerSummary | null = null;
   private readonly lastPaths = new Map<string, string>();
   /** Each account page's menu bar actions, as it last reported them. */
   private readonly pageMenuActions = new Map<
@@ -245,6 +264,23 @@ export class DesktopShell {
       available: () => keyring().isEncryptionAvailable(),
       encrypt: (plain) => keyring().encryptString(plain),
       decrypt: (sealed) => keyring().decryptString(sealed),
+    });
+    this.signOuts = new UnfinishedSignOuts(app.getPath("userData"), {
+      cipher: {
+        // Without a keyring a sign-out is not kept: that needs real encryption.
+        available: () =>
+          keyring().isEncryptionAvailable() &&
+          (process.platform !== "linux" ||
+            safeStorage.getSelectedStorageBackend() !== "basic_text"),
+        encrypt: (plain) => keyring().encryptString(plain),
+        decrypt: (sealed) => keyring().decryptString(sealed),
+      },
+      // Not an account's client: its window and cookies are gone.
+      endSession: async (baseUrl, token) => {
+        const { OpenGeniClient } = await this.loadSdk();
+        await endSession(new OpenGeniClient(this.clientOptions(baseUrl, token)));
+      },
+      online: () => net.isOnline(),
     });
     this.permissionGuide = new PermissionGuide({
       electron: { BrowserWindow, screen, nativeTheme },
@@ -466,8 +502,9 @@ export class DesktopShell {
       platform: pickerPlatform,
       getSources: (options) => desktopCapturer.getSources(options),
       displays: () => screen.getAllDisplays(),
-      ownSourceIds: () => BrowserWindow.getAllWindows().map((window) => window.getMediaSourceId()),
-      stepAside: () => stepAsideWindows(BrowserWindow.getAllWindows(), pickerPlatform),
+      // The main window is a BaseWindow, which BrowserWindow.getAllWindows() leaves out.
+      ownSourceIds: () => appWindows().map((window) => window.getMediaSourceId()),
+      stepAside: () => stepAsideWindows(appWindows(), pickerPlatform),
       mac: macAppShots,
       // Through the app-shots, so the permission guide shows beside System Settings.
       requestPermission: () => this.appShots.requestPermission("screenRecording"),
@@ -529,6 +566,7 @@ export class DesktopShell {
       },
       client: (accountId) => this.client(accountId),
       open: (accountId, item) => this.openInboxItem(accountId, item),
+      openCard: (accountId, card) => this.showAccount(accountId, cardPath(card, this.paths)),
       unauthorized: (accountId) => this.markSignedOut(accountId),
       setBadge: (count) => app.setBadgeCount(count),
     });
@@ -628,6 +666,7 @@ export class DesktopShell {
     app.on("activate", () => this.reveal());
     powerMonitor.on("resume", () => {
       this.retryUnreachable();
+      void this.signOuts.finish();
       this.meetings.refreshCalendar();
     });
     powerMonitor.on("unlock-screen", () => this.meetings.refreshCalendar());
@@ -679,12 +718,25 @@ export class DesktopShell {
             this.quitConfirmed = true;
             this.quitting = true;
           },
+          () => {
+            // A quit the person confirmed meanwhile goes on.
+            if (this.confirmingQuit) return;
+            this.quitConfirmed = false;
+            this.quitting = false;
+          },
         );
+        // The updater can take longer than that to restart, and then closes
+        // the windows before `before-quit`.
+        autoUpdater.on("before-quit-for-update", () => {
+          this.quitConfirmed = true;
+          this.quitting = true;
+        });
         this.updates.start();
       }
       if (this.config.thisComputer) void this.computer.boot();
       Menu.setApplicationMenu(this.menu());
       this.inbox.start();
+      void this.signOuts.finish();
       void this.refreshTray();
       const appImage = appImagePath();
       if (appImage) {
@@ -714,13 +766,14 @@ export class DesktopShell {
     if (this.confirmingQuit) return;
     this.confirmingQuit = true;
     try {
-      const summary = this.config.thisComputer ? await this.computer.summary() : null;
-      if (
-        summary?.running &&
-        summary.management !== "service" &&
-        !summary.handsBackOnQuit &&
-        !summary.needsPermissions
-      ) {
+      const asks =
+        this.config.thisComputer &&
+        (await asksBeforeQuitting(
+          () => this.computer.summary(),
+          this.lastSummary,
+          QUIT_SUMMARY_WAIT_MS,
+        ));
+      if (asks) {
         const parent = this.window?.window;
         const options: Electron.MessageBoxOptions = {
           type: "question",
@@ -738,7 +791,8 @@ export class DesktopShell {
       }
       this.quitConfirmed = true;
       this.quitting = true;
-      await this.computer.shutdown();
+      // An agent still running after this is stopped as the app ends (see `will-quit`).
+      await within(QUIT_SHUTDOWN_WAIT_MS, this.computer.shutdown()).catch(() => undefined);
       app.quit();
     } finally {
       this.confirmingQuit = false;
@@ -793,7 +847,6 @@ export class DesktopShell {
     const window = new MainWindow(this.config, app.getPath("userData"), {
       connectComputer: (url) => this.handleUrl(url),
       navigated: (accountId, url) => this.rememberPath(accountId, url),
-      crashed: (accountId) => this.window?.reload(accountId),
       loadFailed: (accountId, url) => this.loadFailed(accountId, url),
       loaded: (accountId) => this.loaded(accountId),
       closed: () => {
@@ -875,6 +928,16 @@ export class DesktopShell {
     }
     this.window?.reveal();
     this.accountsChanged();
+  }
+
+  /** The Settings shortcut and menu item: opens Settings, or leaves it again. */
+  private showOrLeaveSettings(accountId: string, path: string): void {
+    if (this.window?.accountId !== accountId) {
+      this.showAccount(accountId, path);
+      return;
+    }
+    this.window.showOrLeaveSettings(accountId, path);
+    this.window.reveal();
   }
 
   // --- Reachability -------------------------------------------------------------------------------
@@ -1096,6 +1159,8 @@ export class DesktopShell {
       this.pushWelcome();
       return;
     }
+    // The browser can open the same link twice; its code works once.
+    if (pending.finishing) return;
     if (callback.kind === "error") {
       this.pending = null;
       this.welcomeError =
@@ -1103,6 +1168,7 @@ export class DesktopShell {
       this.pushWelcome();
       return;
     }
+    pending.finishing = true;
     try {
       const { OpenGeniClient } = await this.loadSdk();
       const anonymous = new OpenGeniClient(this.clientOptions(pending.baseUrl));
@@ -1117,7 +1183,7 @@ export class DesktopShell {
         client.listWorkspaces().catch(() => []),
       ]);
       if (pending.computerLink && context.subjectId !== pending.computerLink.subjectId) {
-        await client.signOutNativeApp().catch(() => undefined);
+        await this.endSignIn(client, pending.baseUrl, token.accessToken);
         throw new Error(
           "You signed in with a different account. Return to the browser, switch to the account that offered to connect this computer, and try again.",
         );
@@ -1132,14 +1198,17 @@ export class DesktopShell {
         token.accessToken,
       );
       this.clients.delete(account.id);
-      await this.establishWebSession(account.id);
-      this.pending = null;
+      // Signed in from here on: a page without its web session asks for it again.
+      await this.establishWebSession(account.id).catch(() => false);
+      if (this.pending === pending) this.pending = null;
       this.welcomeError = null;
       this.window?.removeAccount(account.id);
       this.showAccount(account.id);
       if (pending.computerLink) await this.connectFromLink(account, pending.computerLink);
       void this.inbox.poll();
     } catch (caught) {
+      // Cancelled, or another sign-in started: this one's failure isn't its news.
+      if (this.pending !== pending) return;
       this.pending = null;
       this.welcomeError = errorMessage(caught, "The sign-in couldn't finish. Try again.");
       this.pushWelcome();
@@ -1206,7 +1275,8 @@ export class DesktopShell {
       credentials: "include",
     });
     if (response.status === 401) {
-      this.markSignedOut(accountId);
+      // Signed in again while this ran: the newer credential still counts.
+      if (this.store.token(accountId) === token) this.markSignedOut(accountId);
       return false;
     }
     if (!response.ok)
@@ -1238,11 +1308,17 @@ export class DesktopShell {
   }
 
   private async signOut(accountId: string): Promise<void> {
+    const baseUrl = this.store.get(accountId)?.baseUrl;
+    const credential = this.store.token(accountId);
     const client = await this.client(accountId).catch(() => null);
-    await client?.signOutNativeApp().catch(() => undefined);
+    if (client && baseUrl && credential) await this.endSignIn(client, baseUrl, credential);
+    // Signed in again while this waited: that sign-in stays.
+    if (this.store.token(accountId) !== credential) return;
     this.inbox.forget(accountId);
     this.clients.delete(accountId);
     this.failedLoads.delete(accountId);
+    this.lastPaths.delete(accountId);
+    this.pageMenuActions.delete(accountId);
     if (this.unreachable?.accountId === accountId) this.clearUnreachable();
     this.window?.removeAccount(accountId);
     await session
@@ -1258,6 +1334,11 @@ export class DesktopShell {
     }
     this.accountsChanged();
     void this.refreshTray();
+  }
+
+  /** End a session. One that a server doesn't confirm in time is ended later. */
+  private async endSignIn(client: OpenGeniClient, baseUrl: string, token: string): Promise<void> {
+    await endSession(client).catch(() => this.signOuts.keep(baseUrl, token));
   }
 
   // --- API clients --------------------------------------------------------------------------------
@@ -1671,7 +1752,7 @@ export class DesktopShell {
       signOut: active ? () => void this.signOut(active.id) : null,
       openSettings:
         active?.workspaceId && !active.signedOut && settings
-          ? () => this.showAccount(active.id, settings(active.workspaceId!))
+          ? () => this.showOrLeaveSettings(active.id, settings(active.workspaceId!))
           : null,
       command:
         active && !active.signedOut
@@ -1706,6 +1787,7 @@ export class DesktopShell {
   }
 
   private async refreshTray(): Promise<void> {
+    const refresh = ++this.trayRefreshes;
     const hasAccounts = this.store.snapshot().accounts.length > 0;
     const summary = this.config.thisComputer
       ? await this.computer.summary()
@@ -1718,12 +1800,20 @@ export class DesktopShell {
           needsPermissions: false,
           missingPermissions: [],
         };
+    // A later refresh read a newer state: don't put this one over it.
+    if (refresh !== this.trayRefreshes) return;
+    this.lastSummary = summary;
     if (app.isPackaged) {
       const change = this.computer.openAtLoginChange(
         this.config.thisComputer && summary.connected,
         this.dictation.enabled,
       );
-      if (change) setOpenAtLogin(this.config, change === "open");
+      try {
+        if (change) setOpenAtLogin(this.config, change === "open");
+      } catch (caught) {
+        // The menu bar item doesn't depend on it.
+        console.warn("Opening at login couldn't be changed", caught);
+      }
     }
     // macOS keeps running without a window anyway; the menu bar item is for the
     // computer, for dictation and for a meeting being recorded. Elsewhere the
@@ -1838,6 +1928,13 @@ function migrateMacLoginItem(appId: string): void {
   if (!agent || !app.getLoginItemSettings().openAtLogin) return;
   app.setLoginItemSettings({ openAtLogin: true, ...agent });
   app.setLoginItemSettings({ openAtLogin: false });
+}
+
+/** End a session on its server. One the server no longer knows is over too. */
+async function endSession(client: OpenGeniClient): Promise<void> {
+  await within(SIGN_OUT_WAIT_MS, client.signOutNativeApp()).catch((caught: unknown) => {
+    if ((caught as { status?: number }).status !== 401) throw caught;
+  });
 }
 
 /** A Set-Cookie header as Electron cookie details. */

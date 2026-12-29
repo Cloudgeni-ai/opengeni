@@ -100,6 +100,8 @@ export type SessionWorkflowClient = {
     initiator: TurnInitiator;
     /** Server-frozen caller ceiling for this run, independent of task ownership. */
     credentialRestriction?: "developer_setup";
+    /** Set when the caller's credential is limited to selected workspaces; restricts this run only. */
+    limitedCredential?: true;
     triggerType?: Extract<
       ScheduledTaskTriggerType,
       "manual" | "initial" | "provider_event" | "retry" | "repair"
@@ -121,6 +123,17 @@ export type SessionWorkflowClient = {
     workspaceId: string;
     objectKeys: string[];
     deleteAfter: Date;
+  }) => Promise<void>;
+  /**
+   * Durably reads one file's text in the worker (domain/knowledge-file-reads.ts).
+   * Repeating one read is a no-op. Optional for embedded clients; without it the
+   * caller reads the file itself.
+   */
+  startKnowledgeFileRead?: (input: {
+    workspaceId: string;
+    fileId: string;
+    readId: string;
+    parserVersion: string;
   }) => Promise<void>;
   startAccountDeletion?: (requestId: string) => Promise<void>;
   /**
@@ -324,6 +337,25 @@ export type AppDependencies = {
    */
   userPresence?: UserPresenceRecorder | null;
   readinessChecks?: Partial<Record<"db" | "nats" | "temporal", () => Promise<void> | void>>;
+  /**
+   * A handle on the process's own small database pool for readiness probes.
+   * Probes on the shared pool queue behind requests, so a saturated pool (a
+   * burst of slow requests) failed every replica's probe at once and took the
+   * whole API out of the load balancer although the database was fine.
+   * Unset → probes use `db`, as before.
+   */
+  readinessDb?: Database;
+  /**
+   * Takes the place of `readinessDb` with a connection that is replaced when
+   * it stops answering (`createReadinessPool`). The host closes it.
+   */
+  readinessPool?: import("@opengeni/db").ReadinessPool;
+  /**
+   * Acknowledges the GitHub App's webhooks fast under load and records the
+   * rest in the background (createGitHubWebhookIntake). Without it every
+   * delivery is recorded while GitHub waits.
+   */
+  githubWebhookIntake?: import("./domain/event-triggers").GitHubWebhookIntake;
   /** The browser-state signing secret, or a ring whose first entry signs. */
   githubStateSecret?: VerificationSecrets;
   /**
@@ -401,7 +433,7 @@ export type AppDependencies = {
    */
   mcpAutoConnectFetch?: typeof fetch;
   /** Injectable bounded MCP initialization/tools-list probe for Connect tests. */
-  mcpCapabilityProbe?: import("./domain/capabilities").McpCapabilityProbe;
+  mcpCapabilityProbe?: import("./domain/capabilities/mcp-probe").McpCapabilityProbe;
   atlassianFetch?: typeof fetch;
   /** Injectable Microsoft sign-in transport for Teams self-serve setup tests. */
   teamsAdminSignInFetch?: typeof fetch;
@@ -423,6 +455,8 @@ export type AppDependencies = {
   /** Stateless single model calls (chat completions); built from settings when omitted. */
   modelCalls?: ModelCallService | null;
   decisions?: DecisionCallService | null;
+  /** Judges spoken stops with their own model; built from settings when omitted. */
+  spokenStopDecisions?: DecisionCallService | null;
   // The API process's OWN agent-loop-free sandbox client (constructed from
   // settings via @opengeni/runtime/sandbox). Undefined when sandboxBackend=none.
   // This is the foundation of the API-direct control plane: the API resumes

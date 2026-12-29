@@ -8,8 +8,8 @@ import {
   workspaceGovernanceContextItem,
 } from "@opengeni/contracts";
 import { hostedSearchFixture } from "./fixtures/hosted-search";
-import { anthropicMessages } from "../src/anthropic-messages";
-import { TURN_OPERATIONAL_NOTICE_PREFIX } from "../src/context-compaction";
+import { anthropicMessages } from "../src/anthropic-messages/messages";
+import { TURN_OPERATIONAL_NOTICE_PREFIX } from "../src/compaction/constants";
 import {
   chatRouteHoistsSystemMessages,
   isToolDisclosureText,

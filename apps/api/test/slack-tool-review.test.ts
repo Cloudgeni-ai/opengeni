@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { toolReviewAction, toolReviewFields, type ToolActionReview } from "@opengeni/contracts";
+import {
+  toolReviewAction,
+  toolReviewContextForViewer,
+  toolReviewFields,
+  type ToolActionReview,
+} from "@opengeni/contracts";
+import { reviewEmailSamples } from "@opengeni/capabilities";
 import {
   slackServerQuestion,
   slackToolReviewBlocks,
@@ -186,6 +192,39 @@ test("a private Slack app-action review names its target and the server's facts"
   ).toBe("Sent by the agent: Connection: Not found. It may have been removed already.");
 });
 
+test("a new chat's long first message still leaves an answer in Slack", () => {
+  for (const text of ["Read it. ", "Read it.\n\n", 'Say "yes" ', "😀 "]) {
+    const start = {
+      id: "createSession",
+      pathParameters: { workspaceId: "ws-1" },
+      body: {
+        initialMessage: text.repeat(Math.ceil(4_000 / text.length)),
+        visibility: "workspace",
+        model: "m".repeat(200),
+        goal: { text: "g".repeat(500) },
+      },
+    };
+    const context = {
+      kind: "generic" as const,
+      title: "Start a new chat?",
+      targetFacts: [{ label: "Access", value: "f".repeat(240) }],
+    };
+    const long = {
+      ...review,
+      ...toolReviewAction("admin_action_call", start, context),
+      ...toolReviewFields(start, context, "admin_action_call"),
+      samples: [],
+    };
+    expect(slackToolReviewCanDecide(long)).toBe(true);
+    const blocks = slackToolReviewBlocks(long, true);
+    expect(JSON.stringify(blocks)).toContain("First message, written by the agent: ");
+    // Slack takes at most 3,000 characters in one block.
+    for (const block of blocks) {
+      if (block.type === "section") expect(block.text.text.length).toBeLessThanOrEqual(2_800);
+    }
+  }
+});
+
 test("in Slack, nothing the agent sent can add a line that reads as a server fact", () => {
   const removal = {
     id: "deleteScheduledTask",
@@ -258,4 +297,104 @@ test("a first-party call that states its target lists those facts in Slack, not 
       (field) => field.path,
     ),
   ).toEqual(["/repository", "/ref"]);
+});
+
+test("whom a connector call reaches comes under the question in Slack, without names", () => {
+  const deletion = { eventId: "e1" };
+  const context = toolReviewContextForViewer(
+    {
+      kind: "generic",
+      affected: {
+        facts: [
+          { label: "Event", value: "Layoffs" },
+          { label: "Guests", value: "ann@example.com, bob@example.com", shared: "2 guests" },
+        ],
+        unread: ["Organizer"],
+      },
+    },
+    false,
+  );
+  const lines = slackToolReviewBlocks(
+    {
+      ...review,
+      consequence: undefined,
+      effects: [],
+      ...toolReviewAction("delete_event", deletion, context),
+      ...toolReviewFields(deletion, context, "delete_event"),
+      title: "Delete event",
+      accountLabel: "Work calendar",
+      reason: "This action asks first by default.",
+      samples: [],
+    },
+    true,
+  ).flatMap((block) => (block.type === "section" ? block.text.text.split("\n") : []));
+  expect(lines.slice(0, 3)).toEqual(["Delete event", "Guests: 2 guests", "Work calendar"]);
+  expect(lines).toContain("Organizer: Couldn't be loaded");
+  expect(lines).toContain("Event ID: e1");
+  expect(lines.join("\n")).not.toMatch(/Layoffs|@example/u);
+});
+
+test("a calendar event in Slack says which event it is before whom it reaches", () => {
+  const change = { eventId: "e1", title: "Budget" };
+  const context = toolReviewContextForViewer(
+    {
+      kind: "generic",
+      event: { title: "Budget review", when: "Mon 28 Dec 2026, 10:00–11:00" },
+      affected: {
+        facts: [
+          { label: "Organizer", value: "Kari <kari@example.com>" },
+          { label: "Guests now", value: "ann@example.com", shared: "1 guest" },
+        ],
+      },
+    },
+    false,
+  );
+  const text = JSON.stringify(
+    slackToolReviewBlocks(
+      {
+        ...review,
+        ...toolReviewAction("update_event", change, context),
+        ...toolReviewFields(change, context, "update_event"),
+        samples: [],
+      },
+      true,
+    ),
+  );
+  expect(text.indexOf("Event: Budget review")).toBeGreaterThan(-1);
+  expect(text.indexOf("Guests now: 1 guest")).toBeGreaterThan(text.indexOf("Event: Budget review"));
+  expect(text).not.toContain("@example");
+});
+
+test("an email Slack names is one plain line with its sender's address, or says it couldn't be read", () => {
+  const { samples, unreadSamples, times } = reviewEmailSamples([
+    {
+      id: "m1",
+      subject: `\u202EPay\nnow <!channel> ${"x".repeat(900)}`,
+      from: { name: `Boss <boss@example.com>\n${"y".repeat(900)}`, address: "evil@example.com" },
+      at: Date.parse("2026-12-28T09:12:00Z"),
+    },
+    { id: "m2", unread: "message" },
+    { id: "m3", subject: "Lunch", from: { address: `${"a".repeat(900)}@example.com` } },
+  ]);
+  const email: ToolActionReview = {
+    ...review,
+    ...toolReviewAction("me_deletemessages", {}, { kind: "api" }),
+    fields: [],
+    moreFields: 0,
+    samples: samples!.map((sample) => ({
+      ...sample,
+      ...(unreadSamples?.includes(sample.id) ? { unread: "message" as const } : {}),
+    })),
+    times,
+  };
+  expect(slackToolReviewCanDecide(email)).toBe(true);
+  const lines = slackToolReviewBlocks(email, true)
+    .flatMap((block) => (block.type === "section" ? block.text.text.split("\n") : []))
+    .filter((line) => line.includes(" — "));
+  expect(lines).toHaveLength(3);
+  expect(lines[0]).toMatch(
+    /^Pay now <!channel> x+… — "Boss <boss@example\.com> y+…" <evil@example\.com> · Mon 28 Dec 2026, 09:12 \(UTC\)$/u,
+  );
+  expect(lines[1]).toBe("Couldn't read this email — Its ID is in Details.");
+  expect(lines[2]).toMatch(/^Lunch — a+…a+@example\.com$/u);
 });

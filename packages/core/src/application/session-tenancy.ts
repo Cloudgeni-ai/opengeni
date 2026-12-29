@@ -11,6 +11,8 @@ import {
   type UpdateSessionVisibilityRequest,
 } from "@opengeni/contracts";
 import {
+  applySessionAccessDefault,
+  withWorkspaceRls,
   assertSessionIsNotImported,
   forkSessionContent,
   getSessionForSubject,
@@ -34,6 +36,7 @@ import {
   type ForkSessionContentResult,
   type TransitionSessionVisibilityResult,
 } from "@opengeni/db";
+import { sessionAccessDefaultPerson } from "../session-access-default";
 import {
   currentSandboxBackendFor,
   sandboxBackendServed,
@@ -53,11 +56,12 @@ import {
 } from "../access";
 import { requireSessionAuthorization } from "../session-authorization";
 import type { AppDependencies } from "../dependencies";
+import { forkWithStoredHistory } from "./fork-stored-history";
 import { externalContinuationCommitAuthorizer } from "./external-continuation";
 
 type SessionTenancyDependencies = Pick<
   AppDependencies,
-  "db" | "bus" | "sessionAuthorization" | "settings"
+  "db" | "bus" | "objectStorage" | "sessionAuthorization" | "settings"
 >;
 
 type SessionVisibilityDependencies = SessionTenancyDependencies & {
@@ -686,11 +690,34 @@ export async function forkManagedHumanSession(
   const runtimeConfiguration = runtimeSetupRequested ? await resolveRuntimeConfiguration() : null;
   const result = await runTenancyMutation(
     async () =>
-      await forkSessionContent(deps.db, {
-        ...forkInput,
-        ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
-      }),
+      await forkWithStoredHistory(
+        deps,
+        {
+          accountId: authorization.grant.accountId,
+          workspaceId,
+          sessionId: sourceSessionId,
+        },
+        async () =>
+          await forkSessionContent(deps.db, {
+            ...forkInput,
+            ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
+          }),
+      ),
   );
+  // The person's choice for sessions they start. Nothing runs in a new fork
+  // until its next message.
+  const accessDefaultPerson = result.replay
+    ? null
+    : sessionAccessDefaultPerson(authorization.grant, authorization);
+  if (accessDefaultPerson)
+    await withWorkspaceRls(deps.db, workspaceId, (scopedDb) =>
+      applySessionAccessDefault(scopedDb, {
+        accountId: authorization.grant.accountId,
+        workspaceId,
+        sessionId: result.sessionId,
+        subjectId: accessDefaultPerson,
+      }),
+    );
   const response = await projectAndPublishSessionFork(deps, authorization.grant.subjectId, result);
   await publishRuntimeConfiguration(result);
   return response;

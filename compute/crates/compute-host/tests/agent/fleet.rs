@@ -27,7 +27,7 @@ use tokio::time::{Instant, sleep};
 
 use super::{Delays, END_QUICKLY, Lab, NEVER, PAUSE_SOON, id, vm_name};
 
-fn config(sleep: SleepConfig) -> SandboxConfig {
+pub(super) fn config(sleep: SleepConfig) -> SandboxConfig {
     SandboxConfig {
         disk_mib: None,
         scratch_disk: false,
@@ -43,7 +43,7 @@ fn config(sleep: SleepConfig) -> SandboxConfig {
 }
 
 /// Two hosts keeping sandboxes in one store.
-async fn hosts() -> (Lab, Lab, PathBuf) {
+pub(super) async fn hosts() -> (Lab, Lab, PathBuf) {
     let a = Lab::root();
     let shelf = a.join("shelf");
     let one = Lab::start_stored(a, Arc::default(), Directory::new(&shelf)).await;
@@ -51,7 +51,7 @@ async fn hosts() -> (Lab, Lab, PathBuf) {
     (one, two, shelf)
 }
 
-fn code(reply: &Reply) -> Option<ErrorCode> {
+pub(super) fn code(reply: &Reply) -> Option<ErrorCode> {
     match reply {
         Reply::Error { code, .. } => Some(*code),
         _ => None,
@@ -66,13 +66,15 @@ fn ruling(id: Id, verdict: Verdict) -> Ruling {
     }
 }
 
-async fn hand_off(lab: &Lab, id: Id, owner_epoch: u64) -> Reply {
+pub(super) async fn hand_off(lab: &Lab, id: Id, owner_epoch: u64) -> Reply {
     lab.client
         .call(&Request::HandOff {
             id,
             owner_epoch,
             awake: false,
             keep_memory: false,
+            leaving: false,
+            once_stored: false,
         })
         .await
         .unwrap()
@@ -85,6 +87,8 @@ async fn hand_off_awake(lab: &Lab, id: Id, owner_epoch: u64) -> Reply {
             owner_epoch,
             awake: true,
             keep_memory: false,
+            leaving: false,
+            once_stored: false,
         })
         .await
         .unwrap()
@@ -97,6 +101,8 @@ async fn hand_off_keeping_memory(lab: &Lab, id: Id, owner_epoch: u64) -> Reply {
             owner_epoch,
             awake: false,
             keep_memory: true,
+            leaving: false,
+            once_stored: false,
         })
         .await
         .unwrap()
@@ -142,9 +148,14 @@ async fn a_sandbox_handed_off_by_one_host_wakes_on_another_with_its_files_and_pr
     );
     assert_eq!(code(&one.wake(sandbox).await), Some(ErrorCode::NotFound));
     assert_eq!(
-        code(&hand_off(&one, sandbox, 1).await),
+        hand_off(&one, sandbox, 1).await,
+        Reply::Done,
+        "asked again, it still vouches for the copy it stored"
+    );
+    assert_eq!(
+        code(&hand_off(&one, sandbox, 2).await),
         Some(ErrorCode::NotFound),
-        "done once it is gone"
+        "but for no other ownership's"
     );
 
     assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
@@ -490,7 +501,7 @@ async fn an_adopted_sandbox_keeps_the_length_of_the_disk_it_was_handed_off_with(
 
 /// Has `lab` adopt sandbox `id` under `owner_epoch` at the shape `config`
 /// gives, as after a resize, with the copy vouched for as whole or not.
-async fn adopt_as(
+pub(super) async fn adopt_as(
     lab: &Lab,
     id: Id,
     owner_epoch: u64,
@@ -863,6 +874,80 @@ async fn a_wake_cancels_a_hand_off_that_stores_for_too_long() {
     })
     .await
     .expect("the hand-off and the wake end");
+}
+
+/// A wake the host has no room for never cancels a hand-off, however long
+/// that has taken: it would only be refused as full, and the hand-off that
+/// takes the sandbox to a host with room would start over. Once the host
+/// has room, the wake cancels it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_without_room_leaves_a_hand_off_going() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let root = Lab::root();
+        let archives = Arc::new(Semaphore::new(0));
+        let gated = Gated {
+            inner: Directory::new(root.join("shelf")),
+            claims: Arc::new(Semaphore::new(OPEN)),
+            archives: Arc::clone(&archives),
+        };
+        let unwakeable = Duration::from_millis(300);
+        // Room for two of the labs' 256 MiB sandboxes.
+        let one = Lab::start_stored_configured(root, Arc::default(), gated, |config| {
+            config.hand_off_unwakeable = unwakeable;
+            config.policy.admission = Some(compute_core::Admission {
+                budget: 512 << 20,
+                buffer: 0,
+                busy_grace: Duration::from_millis(100),
+            });
+        })
+        .await;
+        let sandbox = id(3);
+        one.create(sandbox, NEVER).await;
+        one.run(sandbox, &["set first"]).await;
+        assert_eq!(one.sleep_to(sandbox, LevelName::Saved).await, Reply::Done);
+        one.wait_level(sandbox, LevelName::Saved).await;
+        for n in 1..=2 {
+            one.create(id(n), NEVER).await;
+            assert!(matches!(one.wake(id(n)).await, Reply::Woken { .. }));
+        }
+        assert_eq!(code(&one.wake(sandbox).await), Some(ErrorCode::HostFull));
+
+        let handle = one.handle.clone();
+        let handing =
+            tokio::spawn(async move { handle.hand_off(sandbox, OwnerEpoch::FIRST, false).await });
+        one.wait_until("the hand-off to begin", |status| {
+            status
+                .sandboxes
+                .iter()
+                .any(|held| held.id == sandbox && held.step.is_some())
+        })
+        .await;
+        sleep(unwakeable + Duration::from_millis(50)).await;
+        for _ in 0..3 {
+            assert_eq!(
+                code(&one.wake(sandbox).await),
+                Some(ErrorCode::Busy),
+                "a wake without room is refused as during any hand-off"
+            );
+        }
+        assert!(!handing.is_finished(), "the hand-off goes on");
+
+        assert_eq!(one.sleep_to(id(1), LevelName::Saved).await, Reply::Done);
+        one.wait_level(id(1), LevelName::Saved).await;
+        let woken = one.wake(sandbox).await;
+        assert!(
+            matches!(woken, Reply::Woken { .. }),
+            "with room, a wake cancels the hand-off: {woken:?}"
+        );
+        assert!(matches!(
+            handing.await.unwrap(),
+            Err(HostError::HandOffCancelled(cancelled)) if cancelled == sandbox
+        ));
+        assert_eq!(one.run(sandbox, &["get"]).await, ["first"]);
+        archives.add_permits(OPEN);
+    })
+    .await
+    .expect("the hand-off and the wakes end");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1563,14 +1648,14 @@ async fn a_request_that_waited_past_its_admission_does_nothing() {
 }
 
 /// Permits enough for every claim or archive a test makes.
-const OPEN: usize = 1 << 20;
+pub(super) const OPEN: usize = 1 << 20;
 
 /// A store whose claims and archives each take a permit for good, so an
 /// adopt or a sleep to the store stays under way until the test adds one.
-struct Gated {
-    inner: Directory,
-    claims: Arc<Semaphore>,
-    archives: Arc<Semaphore>,
+pub(super) struct Gated {
+    pub(super) inner: Directory,
+    pub(super) claims: Arc<Semaphore>,
+    pub(super) archives: Arc<Semaphore>,
 }
 
 impl Store for Gated {

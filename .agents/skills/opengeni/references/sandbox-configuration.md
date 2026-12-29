@@ -16,11 +16,11 @@ rg -n "selfhosted|OPENGENI_SANDBOX_SELFHOSTED_ENABLED|sandboxSelfhostedEnabled|e
 
 Then inspect:
 
-- Contracts: `packages/contracts/src/index.ts` for allowed backend names, the per-backend `CAPABILITY_DESCRIPTORS` metadata table, and resource shapes.
-- Config: `packages/config/src/index.ts` and `.env.example` for env var parsing/defaults/validation (including the `OPENGENI_SANDBOX_SELFHOSTED_ENABLED` gate).
+- Contracts: `packages/contracts/src/sandbox/backends.ts` for allowed backend names, the per-backend `CAPABILITY_DESCRIPTORS` metadata table, and resource shapes.
+- Config: `packages/config/src/settings/sandbox-provider-fields.ts`, `packages/config/src/settings/validation.ts` and `.env.example` for env var parsing/defaults/validation (including the `OPENGENI_SANDBOX_SELFHOSTED_ENABLED` gate).
 - Core: domain/access/billing helpers moved to `@opengeni/core` under `packages/core/src`; API routes adapt over that package.
-- Connected Machine (`selfhosted`): `apps/worker/src/activities/agent-turn/sandbox-establish.ts` (the machine-primary turn branch + `resolveActiveSandboxBackend`), `packages/runtime/src/sandbox/selfhosted/session.ts` (`toMachinePath`, per-session `workingDir`), `repositoryUsesSandboxClone` in `packages/runtime/src/index.ts` (the clone-guard), the routes/services `apps/api/src/routes/{machines,enrollments}.ts` and `apps/api/src/sandbox/{machines,enrollment}.ts`, and the `agent/` Rust crate.
-- Runtime: `packages/runtime/src/index.ts` for sandbox client creation, agent construction, manifest entries, resume behavior, resource mounts, and sandbox lifecycle hooks.
+- Connected Machine (`selfhosted`): `apps/worker/src/activities/agent-turn/sandbox-establish.ts` (the machine-primary turn branch + `resolveActiveSandboxBackend`), `packages/runtime/src/sandbox/selfhosted/session.ts` (`toMachinePath`, per-session `workingDir`), `repositoryUsesSandboxClone` in `packages/runtime/src/repositories/git-connection.ts` (the clone-guard), the routes/services `apps/api/src/routes/{machines,enrollments}.ts` and `apps/api/src/sandbox/{machines,enrollment}.ts`, and the `agent/` Rust crate.
+- Runtime: `packages/runtime/src/sandbox/` for sandbox clients and resume behavior, `packages/runtime/src/agent/` for agent construction, `packages/runtime/src/sandbox-setup/` for manifest entries, resource mounts, and sandbox lifecycle hooks, and `packages/runtime/src/repositories/` for clones.
 - Worker env: `apps/worker/src/activities/environment.ts` for per-run sandbox env, GitHub App token injection, git identity, and cloud credential behavior.
 - Files: `apps/api/src/routes/files.ts`, `packages/storage/src/index.ts`, and file resource handling in runtime code.
 - Docker image: `docker/sandbox.Dockerfile` and any helper scripts under `docker/`.
@@ -40,7 +40,7 @@ Separate sandbox configuration into these independent questions:
 
 ## Backend Selection
 
-Find the current backend enum (`SandboxBackend`) in `packages/contracts/src/index.ts`. Do not describe it as only Docker/Modal/local/none — the shipped enum is broader. As of this writing it has thirteen members, added additively at the end (a contracts/SDK/deployment parity test pins their order): the original four (`docker`, `modal`, `local`, `none`), then six cloud backends (`daytona`, `runloop`, `e2b`, `blaxel`, `cloudflare`, `vercel`), `selfhosted` (bring-your-own-compute — a user's own machine enrolled as a first-class sandbox; see the Connected Machine section below), `opensandbox` (retired: kept only so stored sessions parse; selecting it fails at startup, see `RETIRED_SANDBOX_BACKENDS`), and `compute` (Opengeni compute, Firecracker microVMs). Each backend is treated as an OpenAI Agents SDK sandbox client, and static per-backend metadata (tier, OS support, capabilities, lifetime, snapshot, workspace root, port exposure) lives in the `CAPABILITY_DESCRIPTORS` table in the same contracts file, so downstream code branches on that data, never a hard-coded backend name.
+Find the current backend enum (`SandboxBackend`) in `packages/contracts/src/sandbox/backends.ts`. Do not describe it as only Docker/Modal/local/none — the shipped enum is broader. As of this writing it has thirteen members, added additively at the end (a contracts/SDK/deployment parity test pins their order): the original four (`docker`, `modal`, `local`, `none`), then six cloud backends (`daytona`, `runloop`, `e2b`, `blaxel`, `cloudflare`, `vercel`), `selfhosted` (bring-your-own-compute — a user's own machine enrolled as a first-class sandbox; see the Connected Machine section below), `opensandbox` (retired: kept only so stored sessions parse; selecting it fails at startup, see `RETIRED_SANDBOX_BACKENDS`), and `compute` (Opengeni compute, Firecracker microVMs). Each backend is treated as an OpenAI Agents SDK sandbox client, and static per-backend metadata (tier, OS support, capabilities, lifetime, snapshot, workspace root, port exposure) lives in the `CAPABILITY_DESCRIPTORS` table in the same contracts file, so downstream code branches on that data, never a hard-coded backend name.
 
 Typical meanings of the original four:
 
@@ -55,19 +55,18 @@ Verify exact backend names and options in current code before documenting them.
 
 ## Docker Sandbox Setup
 
-Current local development expects the Docker sandbox image to be built before real sandbox runs:
-
-```bash
-docker build -f docker/sandbox.Dockerfile -t opengeni-sandbox:local .
-```
-
-The Docker backend is usually configured by:
+Local development uses the `local` backend by default. To run local sandboxes in Docker, set this in `.env` and start with `bun run dev`:
 
 ```bash
 OPENGENI_SANDBOX_BACKEND=docker
-OPENGENI_DOCKER_IMAGE=opengeni-sandbox:local
 # OPENGENI_DOCKER_EXPOSED_PORTS=3000,8080
 ```
+
+`bun run dev` builds the sandbox image, sets `OPENGENI_DOCKER_IMAGE`, and connects sandboxes to the Compose network that object storage is on. On Linux Docker Engine it also publishes the route sandboxes use to reach the API. The manual startup steps in `docs/local-development.md` do none of this, so use them only with the `local` backend.
+
+If `OPENGENI_SANDBOX_BACKEND` is unset, `bun run dev` uses `local`, but a process started on its own falls back to `docker`.
+
+Docker sandboxes need a running Docker daemon. Without one, `bun run dev` on Linux or WSL2 switches to native infrastructure and the `local` backend, where agent commands run directly on the machine. Set `OPENGENI_DEV_BACKEND=docker` to make it stop instead.
 
 Inspect `docker/sandbox.Dockerfile` for what the agent can use. The current image is infrastructure-oriented: Terraform, Checkov, Azure CLI, GitHub CLI, git, jq, curl, shell utilities, rclone/FUSE support, and an askpass helper for GitHub credentials. Do not promise these tools unless the Dockerfile still installs them.
 
@@ -126,10 +125,10 @@ A machine-targeted turn is materially different from a cloud turn. The effective
 
 - **No phantom cloud box.** The worker establishes a `SelfhostedSession` directly (`establishSelfhostedTurnSession`) and does NOT call `resumeBoxForTurn` — no Modal box is created, leased, or billed. The warm-seconds meter keys off the *effective* backend, so a machine accrues zero cloud warm-time (`selfhosted` has no configured warm rate).
 - **No Opengeni-minted token on the machine.** `sandboxEnvironmentForRun` is called with `skipGitHubToken` for a selfhosted-effective turn (`apps/worker/src/activities/environment.ts`), so the platform mints no GitHub App installation token and injects no git auth env. The machine uses its OWN git credentials. The token also never structurally crosses the wire — selfhosted exec does not forward the run environment onto the machine.
-- **No repo clone onto the machine.** `repositoryUsesSandboxClone` (`packages/runtime/src/index.ts`) returns false for a selfhosted effective backend, so the repository-clone lifecycle hook is skipped. A connected machine already owns its filesystem, and the clone hook would otherwise write onto the user's real disk — so the platform must never `git clone` there.
+- **No repo clone onto the machine.** `repositoryUsesSandboxClone` (`packages/runtime/src/repositories/git-connection.ts`) returns false for a selfhosted effective backend, so the repository-clone lifecycle hook is skipped. A connected machine already owns its filesystem, and the clone hook would otherwise write onto the user's real disk — so the platform must never `git clone` there.
 - **Per-session working directory, not `/workspace`.** The machine runs the session under `sessions.working_dir` (added by migration `0027_session_working_dir.sql`). `packages/runtime/src/sandbox/selfhosted/session.ts` keeps a virtual `/workspace` root purely for manifest/root-delta parity with the cloud path, then `toMachinePath` re-anchors that virtual frame onto the chosen host path. An empty/NULL `workingDir` (the default) is a byte-identical no-op that resolves to the agent's launch workspace root.
 
-Targeting a machine at session creation uses `CreateSessionRequest.targetSandboxId` (the enrolled machine's sandbox id) plus optional `workingDir` (validated in `packages/core/src/domain/sessions.ts`); `workingDir` supplied without `targetSandboxId` is a 422. A child spawn with a machine target is an own-box create even when the parent is `backend: none`; explicit `shared`/`{groupId}` plus a machine target is a 422. The dashboard/enrollment surfaces are `apps/api/src/routes/machines.ts` and `enrollments.ts` over `apps/api/src/sandbox/{machines,enrollment}.ts`, and the opt-in UI lives at the `@opengeni/react/machines` subpath (the package root stays a clean sandbox-only default).
+Targeting a machine at session creation uses `CreateSessionRequest.targetSandboxId` (the enrolled machine's sandbox id) plus optional `workingDir` (validated in `packages/core/src/domain/sessions/`); `workingDir` supplied without `targetSandboxId` is a 422. A child spawn with a machine target is an own-box create even when the parent is `backend: none`; explicit `shared`/`{groupId}` plus a machine target is a 422. The dashboard/enrollment surfaces are `apps/api/src/routes/machines.ts` and `enrollments.ts` over `apps/api/src/sandbox/{machines,enrollment}.ts`, and the opt-in UI lives at the `@opengeni/react/machines` subpath (the package root stays a clean sandbox-only default).
 
 ## Workspace And Resources
 
@@ -153,17 +152,19 @@ Always trace resource flow end to end:
 
 ## Object Storage For File Mounts
 
-Opengeni uses object storage for uploaded bytes. The API and browser use the host-visible endpoint. Sandboxes often need a different endpoint because `127.0.0.1` inside a container points at the container, not the host. Local/self-contained modes usually use `s3-compatible` MinIO. Production modes should use `azure-blob`, `aws-s3`, or `gcs`.
+Opengeni uses object storage for uploaded bytes. The API and browser use the host-visible endpoint. Sandboxes often need a different endpoint because `127.0.0.1` inside a container points at the container, not the host. Fresh local setups use `s3-compatible` Garage. Existing native MinIO data keeps MinIO; with Docker, MinIO is used only when `OPENGENI_OBJECT_STORAGE_FIXTURE=minio` is set, and Docker sandboxes then reach it at `http://minio:9000`. Production modes should use `azure-blob`, `aws-s3`, or `gcs`.
 
-Typical local shape:
+Typical local shape for Docker sandboxes:
 
 ```bash
-OPENGENI_OBJECT_STORAGE_ENDPOINT=http://127.0.0.1:9000
-OPENGENI_OBJECT_STORAGE_SANDBOX_ENDPOINT=http://host.docker.internal:9000
+OPENGENI_OBJECT_STORAGE_ENDPOINT=http://127.0.0.1:3900
+OPENGENI_OBJECT_STORAGE_SANDBOX_ENDPOINT=http://garage:3900
 OPENGENI_OBJECT_STORAGE_BUCKET=opengeni-files
 OPENGENI_OBJECT_STORAGE_ACCESS_KEY_ID=...
 OPENGENI_OBJECT_STORAGE_SECRET_ACCESS_KEY=...
 ```
+
+`garage` resolves only on the Compose network, which `bun run dev` sets through `OPENGENI_DOCKER_NETWORK`. With the `local` backend, `bun run dev` gives sandboxes the host endpoint instead. Do not use `host.docker.internal` here: it does not resolve in sandboxes on Linux Docker Engine.
 
 When debugging file mounts, verify:
 
@@ -222,6 +223,7 @@ Important wording:
 
 - Say "pre-authenticates Azure CLI when the `azure` preparation profile is enabled and service-principal vars are present."
 - Do not say there is a custom Opengeni Azure login helper.
+- The sign-in is kept in `/tmp/opengeni-azure-cli` on the sandbox, outside the saved workspace, so a replaced or restored sandbox signs in again at the start of its next turn. See `docs/credentials.md` ("Azure CLI sign-in in sandboxes").
 - Do not imply all cloud providers have equivalent lifecycle hooks unless current code shows it.
 
 ## Ports And Network Policy

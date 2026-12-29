@@ -13,6 +13,8 @@ import {
   type StartedProcess,
   waitFor,
 } from "@opengeni/testing/process";
+import { startBuiltWebApp, type BuiltWebPreview } from "./built-web-preview";
+import { startHttp2Origin, type Http2Origin } from "./http2-origin";
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 
@@ -20,7 +22,8 @@ describe("browser e2e", () => {
   let services: TestServices;
   let api: StartedProcess;
   let worker: StartedE2eWorkerTopology;
-  let web: StartedProcess;
+  let web: BuiltWebPreview;
+  let http2: Http2Origin;
   let browser: Browser;
   let apiPort: number;
   let webPort: number;
@@ -55,32 +58,16 @@ describe("browser e2e", () => {
         timeoutMs: 90_000,
         describe: () => worker.logs(),
       });
-      web = await startProcess(
-        [
-          "bun",
-          "run",
-          "vite",
-          "dev",
-          "--port",
-          String(webPort),
-          "--strictPort",
-          "--host",
-          "127.0.0.1",
-        ],
-        {
-          cwd: `${repoRoot}/apps/web`,
-          env: { VITE_API_BASE_URL: `http://127.0.0.1:${apiPort}` },
-          ready: async () => {
-            const request = new Request(`http://127.0.0.1:${webPort}`, {
-              signal: AbortSignal.timeout(1_000),
-            });
-            return (await fetch(request).catch(() => null))?.ok === true;
-          },
-          timeoutMs: 45_000,
-        },
-      );
+      web = await startBuiltWebApp({ apiBaseUrl: `http://127.0.0.1:${apiPort}`, port: webPort });
+      http2 = await startHttp2Origin({ apiPort, webPort });
     } catch (error) {
-      await Promise.allSettled([browser?.close(), web?.stop(), worker?.stop(), api?.stop()]);
+      await Promise.allSettled([
+        browser?.close(),
+        http2?.stop(),
+        web?.stop(),
+        worker?.stop(),
+        api?.stop(),
+      ]);
       await services?.down().catch(() => undefined);
       throw error;
     }
@@ -89,6 +76,7 @@ describe("browser e2e", () => {
   afterAll(async () => {
     const processResults = await Promise.allSettled([
       browser?.close(),
+      http2?.stop(),
       web?.stop(),
       worker?.stop(),
       api?.stop(),
@@ -113,7 +101,7 @@ describe("browser e2e", () => {
     } catch (error) {
       browserObservation.stop();
       throw new Error(
-        `Opengeni home did not become interactive: ${String(error)}\n${await pageDiagnostics(pageA, browserObservation.diagnostics)}\n[web]\n${web.logs()}\n[api]\n${api.logs()}\n[workers]\n${worker.logs()}`,
+        `Opengeni home did not become interactive: ${String(error)}\n${await pageDiagnostics(pageA, browserObservation.diagnostics)}\n[api]\n${api.logs()}\n[workers]\n${worker.logs()}`,
         { cause: error },
       );
     }
@@ -164,7 +152,10 @@ describe("browser e2e", () => {
   }, 120_000);
 
   test("runs Send, queue mutations, Steer, Pause, Resume, lost responses, reload, and two-tab reconciliation through the real worker", async () => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      ignoreHTTPSErrors: true,
+    });
     const page = await context.newPage();
     const secondPage = await context.newPage();
     const diagnostics = observePageFailures(page);
@@ -175,7 +166,7 @@ describe("browser e2e", () => {
         turnWorkerSuspended = worker.turns.proc.kill("SIGSTOP");
         expect(turnWorkerSuspended).toBe(true);
       }
-      const response = await page.goto(`http://127.0.0.1:${webPort}`);
+      const response = await page.goto(http2.url);
       expect(response?.ok()).toBe(true);
       await page.evaluate(() => {
         const browserWindow = window as typeof window & {
@@ -223,7 +214,7 @@ describe("browser e2e", () => {
 
       await timeline.getByText("E2E HOLD INITIAL DIRECTION", { exact: true }).waitFor();
       if (turnWorkerSuspended) {
-        expect((await browserQueueSnapshot(page, apiPort, coordinates)).items).toEqual([]);
+        expect((await browserQueueSnapshot(page, coordinates)).items).toEqual([]);
         expect(await queueChip.count()).toBe(0);
         expect(
           await timeline.getByText("E2E HOLD INITIAL DIRECTION", { exact: true }).count(),
@@ -249,6 +240,7 @@ describe("browser e2e", () => {
       // queue-row handoff. The button must not lose the pointer gesture while
       // React replaces the optimistic row with durable queue truth.
       await submitSessionPrompt(page, composer, "E2E HOLD EARLIEST STEER", {
+        queue: true,
         waitForResponse: false,
       });
       await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
@@ -263,14 +255,14 @@ describe("browser e2e", () => {
       expect((await earliestSteerResponse).status()).toBe(200);
       await timeline.getByText("E2E HOLD EARLIEST STEER", { exact: true }).waitFor();
       await waitFor(
-        async () => (await browserQueueSnapshot(page, apiPort, coordinates)).items.length === 0,
+        async () => (await browserQueueSnapshot(page, coordinates)).items.length === 0,
         { timeoutMs: 15_000 },
       );
 
-      await submitSessionPrompt(page, composer, "E2E QUEUED FIRST");
+      await submitSessionPrompt(page, composer, "E2E QUEUED FIRST", { queue: true });
       await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
       expect(await timeline.getByText("E2E QUEUED FIRST", { exact: true }).count()).toBe(0);
-      await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND");
+      await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND", { queue: true });
       await queueChip.getByText(/^2\squeued(?: prompts)?$/).waitFor();
       if ((await queueChip.getAttribute("aria-expanded")) !== "true") await queueChip.click();
       const queue = page.getByRole("list", { name: "Queued prompts" });
@@ -287,9 +279,9 @@ describe("browser e2e", () => {
       await page.getByRole("button", { name: "Edit queued prompt 2" }).click();
       await waitFor(async () => (await composer.inputValue()) === "E2E HOLD QUEUED SECOND");
       await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
-      await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND EDITED");
+      await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND EDITED", { queue: true });
       await queueChip.getByText(/^2\squeued(?: prompts)?$/).waitFor();
-      await waitForQueuePrompts(page, apiPort, coordinates, [
+      await waitForQueuePrompts(page, coordinates, [
         "E2E QUEUED FIRST",
         "E2E HOLD QUEUED SECOND EDITED",
       ]);
@@ -301,7 +293,7 @@ describe("browser e2e", () => {
         .getByTestId("session-chrome-queue")
         .getByText(/^2\squeued(?: prompts)?$/)
         .waitFor();
-      await waitForQueuePrompts(page, apiPort, coordinates, [
+      await waitForQueuePrompts(page, coordinates, [
         "E2E QUEUED FIRST",
         "E2E HOLD QUEUED SECOND EDITED",
       ]);
@@ -311,12 +303,12 @@ describe("browser e2e", () => {
       }
       await page.getByRole("button", { name: "Remove queued prompt 1" }).click();
       await reloadedQueueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
-      await waitForQueuePrompts(page, apiPort, coordinates, ["E2E HOLD QUEUED SECOND EDITED"]);
+      await waitForQueuePrompts(page, coordinates, ["E2E HOLD QUEUED SECOND EDITED"]);
       expect(await page.getByTestId("session-timeline").getByText("E2E QUEUED FIRST").count()).toBe(
         0,
       );
 
-      const beforeSteer = await browserQueueSnapshot(page, apiPort, coordinates);
+      const beforeSteer = await browserQueueSnapshot(page, coordinates);
       const steeredTurnId = beforeSteer.items[0]?.id;
       if (!steeredTurnId) throw new Error("expected one durable queued turn before Steer");
       const steerPath = `/v1/workspaces/${coordinates.workspaceId}/sessions/${coordinates.sessionId}/queue/${steeredTurnId}/steer`;
@@ -339,7 +331,7 @@ describe("browser e2e", () => {
       expect(steerCommitStatus).toBe(200);
       expect(await page.getByText("Changing direction…", { exact: true }).count()).toBe(0);
       await waitFor(
-        async () => (await browserQueueSnapshot(page, apiPort, coordinates)).items.length === 0,
+        async () => (await browserQueueSnapshot(page, coordinates)).items.length === 0,
         { timeoutMs: 15_000 },
       );
       await page.unroute(`**${steerPath}`);
@@ -352,7 +344,7 @@ describe("browser e2e", () => {
         .getByText("E2E HOLD QUEUED SECOND EDITED", { exact: true });
       await steeredMessage.waitFor();
       expect(await steeredMessage.count()).toBe(1);
-      expect((await browserQueueSnapshot(page, apiPort, coordinates)).items).toEqual([]);
+      expect((await browserQueueSnapshot(page, coordinates)).items).toEqual([]);
 
       const reloadedComposer = page.getByRole("textbox", { name: "Message the agent" });
       await reloadedComposer.fill("E2E FAST DIRECT STEER");
@@ -366,7 +358,8 @@ describe("browser e2e", () => {
           describe: () => "the composer did not become ready for direct Steer after reload",
         },
       );
-      await reloadedComposer.press("ControlOrMeta+Enter");
+      // Enter follows Send, which steers while the agent works.
+      await reloadedComposer.press("Enter");
       await page
         .getByTestId("session-timeline")
         .getByText("E2E FAST DIRECT STEER", { exact: true })
@@ -376,15 +369,15 @@ describe("browser e2e", () => {
         .getByText("E2E FAST COMPLETE", { exact: true })
         .last()
         .waitFor({ timeout: 30_000 });
-      await waitForSessionStatus(page, apiPort, coordinates, "idle");
+      await waitForSessionStatus(page, coordinates, "idle");
 
       // The composer has no Pause button (Stop is the send button and
       // cancels), so pause through the API; a paused chat's composer offers
       // Resume.
       const pauseStatus = await page.evaluate(
-        async ({ port, workspaceId, sessionId }) => {
+        async ({ workspaceId, sessionId }) => {
           const controlResponse = await fetch(
-            `http://127.0.0.1:${port}/v1/workspaces/${workspaceId}/sessions/${sessionId}/control`,
+            `/v1/workspaces/${workspaceId}/sessions/${sessionId}/control`,
             {
               method: "POST",
               headers: { "content-type": "application/json" },
@@ -394,7 +387,7 @@ describe("browser e2e", () => {
           );
           return controlResponse.status;
         },
-        { port: apiPort, workspaceId: coordinates.workspaceId, sessionId: coordinates.sessionId },
+        { workspaceId: coordinates.workspaceId, sessionId: coordinates.sessionId },
       );
       expect(pauseStatus).toBe(200);
       await page.reload();
@@ -436,11 +429,11 @@ describe("browser e2e", () => {
       await page.reload();
       await page.getByRole("button", { name: "Resume this workstream" }).waitFor();
       expect(await page.getByRole("textbox", { name: "Message the agent" }).inputValue()).toBe("");
-      const persistedQueue = await browserQueueSnapshot(page, apiPort, coordinates);
+      const persistedQueue = await browserQueueSnapshot(page, coordinates);
       expect(persistedQueue.items.map((item) => item.prompt)).toEqual([
         "E2E FAST PAUSED LOST RESPONSE",
       ]);
-      expect((await browserComposerDraft(page, apiPort, coordinates)).text).toBe("");
+      expect((await browserComposerDraft(page, coordinates)).text).toBe("");
 
       await secondPage.goto(sessionUrl);
       await secondPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
@@ -473,9 +466,9 @@ describe("browser e2e", () => {
           },
         );
       }
-      await waitForSessionStatus(page, apiPort, coordinates, "idle");
-      expect((await browserQueueSnapshot(page, apiPort, coordinates)).items).toEqual([]);
-      expect((await browserComposerDraft(page, apiPort, coordinates)).text).toBe("");
+      await waitForSessionStatus(page, coordinates, "idle");
+      expect((await browserQueueSnapshot(page, coordinates)).items).toEqual([]);
+      expect((await browserComposerDraft(page, coordinates)).text).toBe("");
 
       // Prove the durable owner independently of every immediate optimization:
       // manufacture one committed, due wake revision and do not trigger it.
@@ -626,7 +619,9 @@ describe("browser e2e", () => {
     // Composer `blob:` URLs are transient. The sent timeline preview must be a
     // fully loaded signed object URL, and opening it via keyboard must enter the
     // focus-trapped lightbox and restore focus after Escape.
-    const preview = page.getByTestId("timeline-user").locator("[data-og-message-attachments] img");
+    const preview = page
+      .getByTestId("session-timeline")
+      .locator("[data-og-message-attachments] img");
     await waitForImage(preview);
     const signedPreviewUrl = await preview.getAttribute("src");
     expect(signedPreviewUrl?.startsWith("blob:")).toBe(false);
@@ -710,7 +705,7 @@ describe("browser e2e", () => {
       .getByText("inspect the screenshot", { exact: true })
       .waitFor({ timeout: 15_000 });
     const reloadedPreview = page
-      .getByTestId("timeline-user")
+      .getByTestId("session-timeline")
       .locator("[data-og-message-attachments] img");
     await waitForImage(reloadedPreview);
     expect((await reloadedPreview.getAttribute("src"))?.startsWith("blob:")).toBe(false);
@@ -738,7 +733,7 @@ describe("browser e2e", () => {
         await client.evaluate(() => document.documentElement.getAttribute("data-og-theme")),
       ).toBe(variant.theme);
       const clientPreview = client
-        .getByTestId("timeline-user")
+        .getByTestId("session-timeline")
         .locator("[data-og-message-attachments] img");
       await waitForImage(clientPreview);
       expect((await clientPreview.getAttribute("src"))?.startsWith("blob:")).toBe(false);
@@ -903,7 +898,16 @@ async function registerWorkflowWakeRepairProbe(
 ): Promise<number> {
   const sql = postgres(databaseUrl, { max: 1, prepare: false });
   try {
-    const rows = await sql`
+    const rows = await sql.begin(async (tx) => {
+      // Lock the session before its wake, as every product writer does: the
+      // wake's archive guard locks the session, so the other order can deadlock.
+      await tx`
+        select id from sessions
+        where workspace_id = ${coordinates.workspaceId}::uuid
+          and id = ${coordinates.sessionId}::uuid
+        for no key update
+      `;
+      return await tx`
       update session_workflow_wake_outbox
       set wake_revision = wake_revision + 1,
         reason = 'e2e_schedule_repair_probe',
@@ -915,6 +919,7 @@ async function registerWorkflowWakeRepairProbe(
         and session_id = ${coordinates.sessionId}::uuid
       returning wake_revision
     `;
+    });
     const revision = Number(rows[0]?.wake_revision);
     if (!Number.isSafeInteger(revision) || revision <= 0) {
       throw new Error("workflow wake repair probe had no valid outbox revision");
@@ -1058,11 +1063,12 @@ async function submitSessionPrompt(
   page: import("playwright").Page,
   composer: import("playwright").Locator,
   text: string,
-  options: { waitForResponse?: boolean } = {},
+  options: { queue?: boolean; waitForResponse?: boolean } = {},
 ): Promise<void> {
   await composer.fill(text);
+  // While the agent works, Send steers by default; Queue is its own button.
   const submit = page.getByRole("button", {
-    name: /Send message|Add message to queue/,
+    name: options.queue ? /^Queue$/ : /Send message|Add message to queue/,
   });
   await waitFor(async () => !(await submit.isDisabled()), {
     timeoutMs: 10_000,
@@ -1086,20 +1092,17 @@ async function submitSessionPrompt(
 
 async function browserQueueSnapshot(
   page: import("playwright").Page,
-  browserApiPort: number,
   coordinates: BrowserSessionCoordinates,
 ): Promise<{ items: Array<{ id: string; prompt: string }> }> {
   return await page.evaluate(
-    async ({ port, workspaceId, sessionId }) => {
-      const response = await fetch(
-        `http://127.0.0.1:${port}/v1/workspaces/${workspaceId}/sessions/${sessionId}/queue`,
-        { signal: AbortSignal.timeout(10_000) },
-      );
+    async ({ workspaceId, sessionId }) => {
+      const response = await fetch(`/v1/workspaces/${workspaceId}/sessions/${sessionId}/queue`, {
+        signal: AbortSignal.timeout(10_000),
+      });
       if (!response.ok) throw new Error(`queue read failed with ${response.status}`);
       return (await response.json()) as { items: Array<{ id: string; prompt: string }> };
     },
     {
-      port: browserApiPort,
       workspaceId: coordinates.workspaceId,
       sessionId: coordinates.sessionId,
     },
@@ -1108,20 +1111,18 @@ async function browserQueueSnapshot(
 
 async function browserComposerDraft(
   page: import("playwright").Page,
-  browserApiPort: number,
   coordinates: BrowserSessionCoordinates,
 ): Promise<{ text: string }> {
   return await page.evaluate(
-    async ({ port, workspaceId, sessionId }) => {
+    async ({ workspaceId, sessionId }) => {
       const response = await fetch(
-        `http://127.0.0.1:${port}/v1/workspaces/${workspaceId}/sessions/${sessionId}/composer-draft`,
+        `/v1/workspaces/${workspaceId}/sessions/${sessionId}/composer-draft`,
         { signal: AbortSignal.timeout(10_000) },
       );
       if (!response.ok) throw new Error(`composer draft read failed with ${response.status}`);
       return (await response.json()) as { text: string };
     },
     {
-      port: browserApiPort,
       workspaceId: coordinates.workspaceId,
       sessionId: coordinates.sessionId,
     },
@@ -1130,16 +1131,13 @@ async function browserComposerDraft(
 
 async function waitForQueuePrompts(
   page: import("playwright").Page,
-  browserApiPort: number,
   coordinates: BrowserSessionCoordinates,
   expectedPrompts: string[],
 ): Promise<void> {
   let latest: string[] = [];
   await waitFor(
     async () => {
-      latest = (await browserQueueSnapshot(page, browserApiPort, coordinates)).items.map(
-        (item) => item.prompt,
-      );
+      latest = (await browserQueueSnapshot(page, coordinates)).items.map((item) => item.prompt);
       return JSON.stringify(latest) === JSON.stringify(expectedPrompts);
     },
     {
@@ -1152,23 +1150,20 @@ async function waitForQueuePrompts(
 
 async function waitForSessionStatus(
   page: import("playwright").Page,
-  browserApiPort: number,
   coordinates: BrowserSessionCoordinates,
   expectedStatus: string,
 ): Promise<void> {
   await waitFor(
     async () =>
       await page.evaluate(
-        async ({ port, workspaceId, sessionId, status }) => {
-          const response = await fetch(
-            `http://127.0.0.1:${port}/v1/workspaces/${workspaceId}/sessions/${sessionId}`,
-            { signal: AbortSignal.timeout(10_000) },
-          );
+        async ({ workspaceId, sessionId, status }) => {
+          const response = await fetch(`/v1/workspaces/${workspaceId}/sessions/${sessionId}`, {
+            signal: AbortSignal.timeout(10_000),
+          });
           if (!response.ok) return false;
           return ((await response.json()) as { status?: string }).status === status;
         },
         {
-          port: browserApiPort,
           workspaceId: coordinates.workspaceId,
           sessionId: coordinates.sessionId,
           status: expectedStatus,
@@ -1212,13 +1207,33 @@ async function expectCount(locator: import("playwright").Locator, count: number)
   await waitFor(async () => (await locator.count()) === count, { timeoutMs: 10_000 });
 }
 
+/**
+ * A finger can hit the control across at least 40px in both directions. Asks
+ * the page what a touch would land on, so an invisible hit area around a small
+ * button counts and an area another element covers does not.
+ */
 async function expectCoarseTarget(locator: import("playwright").Locator): Promise<void> {
-  const box = await locator.boundingBox();
-  if (!box) {
-    throw new Error("coarse target has no rendered bounding box");
-  }
-  expect(box.width).toBeGreaterThanOrEqual(40);
-  expect(box.height).toBeGreaterThanOrEqual(40);
+  // In view, still, and uncovered at its centre; clicks nothing.
+  await locator.click({ trial: true, timeout: 10_000 });
+  const missed = await locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
+    // Just inside a centred 40px target, whose far edge is already outside it.
+    const reach = 19.5;
+    const points = {
+      centre: [0, 0],
+      left: [-reach, 0],
+      right: [reach, 0],
+      top: [0, -reach],
+      bottom: [0, reach],
+    };
+    return Object.entries(points).flatMap(([side, [dx, dy]]) => {
+      const hit = document.elementFromPoint(x + dx!, y + dy!);
+      return hit !== null && element.contains(hit) ? [] : [side];
+    });
+  });
+  expect(missed).toEqual([]);
 }
 
 async function captureEvidence(page: import("playwright").Page, filename: string): Promise<void> {

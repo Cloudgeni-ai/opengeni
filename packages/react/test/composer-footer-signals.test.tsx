@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { Footer } from "../src/components/composer";
+import { Footer } from "../src/components/composer/slots";
 import {
   useComposerFooterSignal,
   type ComposerFooterSignal,

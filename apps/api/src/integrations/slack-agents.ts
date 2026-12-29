@@ -17,7 +17,7 @@ import { agentMemoryAccess, agentMemoryGuidance, type ApiRouteDeps } from "@open
 import { ensureSlackInstallationAgents } from "./agent-slack-availability";
 import type { SlackRoutingAgent } from "./slack-agent-address";
 import { escapeSlackMrkdwn } from "./slack-app-home";
-import type { SlackMessageBlock } from "./slack-bot";
+import type { SlackMessageBlock } from "./slack-bot/messages";
 
 export type LoadedSlackAgents = {
   records: SlackAgentRecord[];

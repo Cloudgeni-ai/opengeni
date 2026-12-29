@@ -1,37 +1,35 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { buildProfileResult } from "./turn-density-profile/result";
 import {
-  buildProfileResult,
   cleanupDensityWorkspace,
+  densityActivityFailureBeforeGate,
+} from "./turn-density-profile/wave";
+import {
   DEFAULT_ACTIVE_HISTORY_BYTES,
   DEFAULT_COMPACTION_TAIL_BYTES,
   DEFAULT_DENSITIES,
   DEFAULT_HISTORY_ROW_PAYLOAD_BYTES,
   DEFAULT_INACTIVE_HISTORY_BYTES,
   DEFAULT_DENSITY_WAVES,
-  densityActivityFailureBeforeGate,
-  expectedCompactionCallsForDensity,
   FORCED_COMPACTION_RULE,
-  historyRowShape,
-  historyRows,
   MEASUREMENT_ISOLATION,
-  parseDensitySeedManifest,
   SYNTHETIC_SCENARIOS,
-  parseDensitySweep,
   PRODUCTION_ACTIVE_HISTORY_LIMITS,
-  profileConfigFromEnv,
-  quantile,
+} from "./turn-density-profile/constants";
+import {
+  expectedCompactionCallsForDensity,
   scenarioForTurn,
   shouldForceCompactionForTurn,
-  summarizeNumbers,
   syntheticAllocatedWorkBytesByScenario,
-  verifyDensityProfileArtifactText,
-  withDeadline,
-  withDensitySeedChildCleanup,
-  withTimeout,
-  type DensityMemorySample,
-  type DensityMeasurement,
-} from "./turn-density-profile";
+} from "./turn-density-profile/scenarios";
+import { historyRowShape, historyRows } from "./turn-density-profile/history";
+import { parseDensitySeedManifest, withDensitySeedChildCleanup } from "./turn-density-profile/seed";
+import { parseDensitySweep, profileConfigFromEnv } from "./turn-density-profile/config";
+import { quantile, summarizeNumbers } from "./turn-density-profile/statistics";
+import { verifyDensityProfileArtifactText } from "./turn-density-profile/verification";
+import { withDeadline, withTimeout } from "./turn-density-profile/timeouts";
+import { type DensityMemorySample, type DensityMeasurement } from "./turn-density-profile/types";
 
 describe("turn density profile release-gate helpers", () => {
   test("defaults to the exact density candidates", () => {

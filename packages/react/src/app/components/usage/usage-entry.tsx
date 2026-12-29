@@ -34,14 +34,17 @@ export function useOwnUsageState(workspaceId: string, refreshKey?: unknown) {
   const context = useAppContext();
   const workspace = context.workspaces.find((candidate) => candidate.id === workspaceId) ?? null;
   const personal = isPersonalWorkspace(workspace, context.managedSelfContext);
-  const enabled = Boolean(workspace) && !(personal && unlimitedPersonalWorkspaces.has(workspaceId));
+  const known = Boolean(workspace);
+  const enabled = known && !(personal && unlimitedPersonalWorkspaces.has(workspaceId));
   const client = context.client;
   const [usage, setUsage] = useState<{
     workspaceId: string;
     value: WorkspaceUsageResponse | null;
   } | null>(null);
   useEffect(() => {
-    if (!enabled) return;
+    // Checked when a read would start, not a dependency: another reader finding
+    // the workspace unlimited must not cancel the read this one has under way.
+    if (!known || (personal && unlimitedPersonalWorkspaces.has(workspaceId))) return;
     const abort = new AbortController();
     getMyUsage(client, workspaceId, {}, { signal: abort.signal })
       .then((value) => {
@@ -56,7 +59,7 @@ export function useOwnUsageState(workspaceId: string, refreshKey?: unknown) {
         if (!abort.signal.aborted) setUsage({ workspaceId, value: null });
       });
     return () => abort.abort();
-  }, [client, enabled, personal, workspaceId, refreshKey]);
+  }, [client, known, personal, workspaceId, refreshKey]);
   const value = enabled && usage?.workspaceId === workspaceId ? usage.value : null;
   const summary = useMemo(() => (value ? summarizeUsage(value) : null), [value]);
   return { summary, personal, settled: !enabled || usage?.workspaceId === workspaceId };

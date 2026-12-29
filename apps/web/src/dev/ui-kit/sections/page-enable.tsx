@@ -6,20 +6,20 @@ import { AvailableApps } from "@opengeni/react/app/components/artifacts/availabl
 import { Button } from "@opengeni/react/ui/button";
 import workSummary from "../../../../../../packages/core/src/app-templates/work-summary.app.json";
 import { EnablePage } from "../../../components/enable/enable-page";
-import { GetStartedPage } from "../../../components/get-started/get-started-page";
+import { FirstAgentStep } from "../../../components/onboarding/first-agent-step";
 import { OnboardingUseCaseStep } from "../../../components/onboarding/use-case-step";
 import { KitCanvas, KitSection } from "../kit";
 
 /*
- * DEV only. The production Get started showcase, Enable page and first-run
- * question over an in-memory client. Which connections are on is a fixture
+ * DEV only. The production Enable page and first-run questions (how you'll
+ * use it, then your first agent) over an in-memory client. Which connections are on is a fixture
  * choice; nothing is written anywhere.
  */
 
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 
 type State =
-  | "showcase"
+  | "first-agent"
   | "enable-nothing"
   | "enable-ready"
   | "enable-ask-admin"
@@ -29,7 +29,7 @@ type State =
   | "onboarding";
 
 const STATES: { value: State; label: string }[] = [
-  { value: "showcase", label: "Get started" },
+  { value: "first-agent", label: "First agent" },
   { value: "enable-nothing", label: "Enable: nothing connected" },
   { value: "enable-ready", label: "Enable: ready" },
   { value: "enable-ask-admin", label: "Enable: ask an admin" },
@@ -244,7 +244,7 @@ function Provider({ state, children }: { state: State; children: ReactNode }) {
 export default function EnableSection() {
   const initial = new URLSearchParams(window.location.search).get("state");
   const [state, setState] = useState<State>(
-    STATES.some((entry) => entry.value === initial) ? (initial as State) : "showcase",
+    STATES.some((entry) => entry.value === initial) ? (initial as State) : "first-agent",
   );
   return (
     <KitSection sectionKey="page-enable">
@@ -263,8 +263,12 @@ export default function EnableSection() {
       <KitCanvas className="min-h-[640px]" padding={false}>
         <div data-kit-enable-state={state}>
           <Provider key={state} state={state}>
-            {state === "showcase" ? (
-              <GetStartedPage workspaceId={WORKSPACE_ID} />
+            {state === "first-agent" ? (
+              <FirstAgentStep
+                workspaceId={WORKSPACE_ID}
+                onChoose={() => undefined}
+                onSkip={() => undefined}
+              />
             ) : state === "onboarding" ? (
               <OnboardingUseCaseStep onChoose={() => undefined} />
             ) : state === "apps-available" ? (

@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { useImageLoadRecovery } from "../lib/image-load-recovery";
+import { createContext, useContext, type ReactNode } from "react";
 
 import type { ToolDisplayMetadata } from "@opengeni/sdk";
 import { displayImageSrc } from "../lib/content-hosting";
@@ -37,8 +38,7 @@ export function ConnectorLogoIcon({
   fallback: ReactNode;
   className?: string;
 }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src]);
+  const { failed, onError } = useImageLoadRecovery(src ? displayImageSrc(src) : null);
   const { ink, measure } = useLogoInk(src);
   if (!src || failed) return <>{fallback}</>;
   return (
@@ -53,7 +53,7 @@ export function ConnectorLogoIcon({
       data-og-logo-ink={ink}
       className={className ?? "size-3.5 shrink-0 rounded-[3px] object-contain"}
       onLoad={(event) => measure(event.currentTarget)}
-      onError={() => setFailed(true)}
+      onError={onError}
     />
   );
 }

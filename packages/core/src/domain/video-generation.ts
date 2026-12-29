@@ -49,14 +49,6 @@ export type VideoGenerationOperationState =
   | "outcome_unknown"
   | "retention_failed";
 
-const TERMINAL_STATES = new Set<VideoGenerationOperationState>([
-  "completed",
-  "provider_failed",
-  "cancelled_before_submit",
-  "outcome_unknown",
-  "retention_failed",
-]);
-
 const ALLOWED_TRANSITIONS: Readonly<
   Record<VideoGenerationOperationState, readonly VideoGenerationOperationState[]>
 > = Object.freeze({
@@ -203,10 +195,6 @@ export function assertVideoGenerationTransition(
   if (!ALLOWED_TRANSITIONS[from].includes(to)) {
     throw new Error(`Invalid video generation transition ${from} -> ${to}`);
   }
-}
-
-export function isTerminalVideoGenerationState(state: VideoGenerationOperationState): boolean {
-  return TERMINAL_STATES.has(state);
 }
 
 function assertReferenceRoles(

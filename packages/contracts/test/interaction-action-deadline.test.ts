@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   BROWSER_ACTION_SETTLE_MAX_MS,
+  BROWSER_UPLOAD_SELECT_MS,
+  BROWSER_UPLOAD_TRANSFER_BYTES_PER_SECOND,
   BrowserActionBatch,
   INTERACTION_ACTION_DEADLINE_FLOOR_MS,
   INTERACTION_ACTION_DEADLINE_MARGIN_MS,
@@ -101,7 +103,70 @@ describe("browser action deadlines", () => {
         locator: button,
         workspaceFileIds: ["00000000-0000-4000-8000-000000000000"],
       }),
-    ).toBe(10_000 + 30_000 + 2_000);
+    ).toBe(10_000 + 30_000 + BROWSER_UPLOAD_SELECT_MS + 2_000);
+  });
+
+  test("an upload of unknown size may use the whole request to move its bytes", () => {
+    expect(
+      browserActionDeadlineMs({
+        type: "upload",
+        locator: button,
+        workspaceFileIds: ["00000000-0000-4000-8000-000000000000"],
+      }),
+    ).toBe(INTERACTION_ACTION_DEADLINE_MAX_MS);
+  });
+
+  test("an upload of known size gets time that follows its bytes", () => {
+    const upload: BrowserAction = {
+      type: "upload",
+      locator: button,
+      workspaceFileIds: ["00000000-0000-4000-8000-000000000000"],
+    };
+    const fixed = 10_000 + 30_000 + BROWSER_UPLOAD_SELECT_MS + 2_000;
+    // A small file keeps a short deadline, so a stuck upload is reported soon.
+    expect(browserActionDeadlineMs(upload, { uploadBytes: 1024 })).toBe(
+      fixed + 1 + BROWSER_ACTION_SETTLE_MAX_MS + 30_000,
+    );
+    const gib = 1024 ** 3;
+    expect(browserActionDeadlineMs(upload, { uploadBytes: gib })).toBe(
+      fixed +
+        (gib / BROWSER_UPLOAD_TRANSFER_BYTES_PER_SECOND) * 1_000 +
+        BROWSER_ACTION_SETTLE_MAX_MS +
+        30_000,
+    );
+    // Larger files grow the deadline up to the controller request maximum.
+    expect(browserActionDeadlineMs(upload, { uploadBytes: 64 * gib })).toBe(
+      INTERACTION_ACTION_DEADLINE_MAX_MS,
+    );
+  });
+
+  test("each upload in a batch gets its own selection time, and the bytes are counted once", () => {
+    const upload = (id: string): BrowserAction => ({
+      type: "upload",
+      locator: button,
+      workspaceFileIds: [id],
+    });
+    const batch = BrowserActionBatch.parse({
+      type: "batch",
+      actions: [
+        upload("00000000-0000-4000-8000-000000000000"),
+        upload("00000000-0000-4000-8000-000000000001"),
+      ],
+    });
+    const bytes = 100 * 1024 * 1024;
+    expect(browserActionDeadlineMs(batch, { uploadBytes: bytes })).toBe(
+      2 * (10_000 + 30_000 + BROWSER_UPLOAD_SELECT_MS + 2_000) +
+        Math.ceil((bytes / BROWSER_UPLOAD_TRANSFER_BYTES_PER_SECOND) * 1_000) +
+        BROWSER_ACTION_SETTLE_MAX_MS +
+        30_000,
+    );
+  });
+
+  test("the upload size does not change a request without uploads", () => {
+    const click: BrowserAction = { type: "click", locator: button };
+    expect(browserActionDeadlineMs(click, { uploadBytes: 1024 ** 4 })).toBe(
+      browserActionDeadlineMs(click),
+    );
   });
 
   test("is capped at the controller request maximum", () => {

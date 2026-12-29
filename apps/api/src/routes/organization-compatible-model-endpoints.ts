@@ -12,6 +12,7 @@ import {
   COMPATIBLE_MODEL_NO_API_KEY,
   compatibleModelStoredApiKey,
   type CompatibleModelApi,
+  type CompatibleModelAuthHeader,
   type CompatibleModelReasoning,
 } from "@opengeni/contracts";
 import {
@@ -50,7 +51,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
-import { requireOrganizationCodexHuman } from "./codex";
+import { requireOrganizationCodexHuman } from "./codex/authority";
 import { acceptedListPrice, listPriceSettings } from "./organization-model-providers";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { parseRequestBody } from "../http/request-body";
@@ -112,6 +113,8 @@ function endpointJson(
     api: endpoint.api,
     label: endpoint.label,
     hasKey: keyed,
+    authHeader: endpoint.authHeader,
+    apiVersion: endpoint.apiVersion,
     models: models.map((model) => modelJson(settings, model)),
     createdAt: endpoint.createdAt.toISOString(),
     updatedAt: endpoint.updatedAt.toISOString(),
@@ -135,14 +138,34 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
   /** The same transport as every call to the endpoint (see modelEndpointFetch). */
   const endpointFetch = deps.directModelFetch ?? modelEndpointFetch(deps.settings);
 
-  /** Send one short test request to the endpoint. */
+  /** How requests to an endpoint carry its key and which `api-version` they add. */
+  type RequestOptions = {
+    authHeader?: CompatibleModelAuthHeader | undefined;
+    apiVersion?: string | null | undefined;
+  };
+  function requestOptions(endpoint: RequestOptions) {
+    return {
+      ...(endpoint.authHeader && endpoint.authHeader !== "authorization_bearer"
+        ? { authHeader: endpoint.authHeader }
+        : {}),
+      ...(endpoint.apiVersion ? { apiVersion: endpoint.apiVersion } : {}),
+    };
+  }
+
+  /** Send one short test request to the endpoint, signed and addressed as every later call. */
   async function verify(
-    endpoint: { baseUrl: string; api: CompatibleModelApi },
+    endpoint: { baseUrl: string; api: CompatibleModelApi } & RequestOptions,
     model: string,
     apiKey: string,
   ): Promise<void> {
     await verifyDirectModelAccess(
-      { provider: "openai_compatible", baseUrl: endpoint.baseUrl, api: endpoint.api, model },
+      {
+        provider: "openai_compatible",
+        baseUrl: endpoint.baseUrl,
+        api: endpoint.api,
+        model,
+        ...requestOptions(endpoint),
+      },
       apiKey,
       endpointFetch,
     );
@@ -151,13 +174,13 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
   /** The levels the administrator gave (null for none), or else those the endpoint lists. */
   async function reasoningFor(
     requested: CompatibleModelReasoning | null | undefined,
-    endpoint: { baseUrl: string },
+    endpoint: { baseUrl: string } & RequestOptions,
     model: string,
     apiKey: string,
   ): Promise<CompatibleModelReasoning | null> {
     if (requested !== undefined) return requested;
     return await discoverCompatibleModelReasoning(
-      { baseUrl: endpoint.baseUrl, model },
+      { baseUrl: endpoint.baseUrl, model, ...requestOptions(endpoint) },
       apiKey,
       endpointFetch,
     );
@@ -223,6 +246,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
         baseUrl: payload.baseUrl,
         api: payload.api,
         label: payload.label ?? null,
+        ...requestOptions(payload),
         upstreamModelId: payload.model,
         reasoning,
         operationId: payload.operationId,

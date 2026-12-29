@@ -19,7 +19,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
 import { parseRequestJson } from "../http/request-body";
-import { requireWorkspaceIntegrationAdministration } from "./connections";
+import { requireWorkspaceIntegrationAdministration } from "./connections/rules";
 import { acceptedListPrice, listPriceSettings } from "./organization-model-providers";
 
 // What a workspace's own OpenAI, Azure OpenAI or OpenAI-compatible model key

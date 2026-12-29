@@ -35,12 +35,13 @@ import {
 import {
   stripeBillingPortalSessionCreateParams,
   stripeCheckoutSessionCreateParams,
-  stripeCustomerProvider,
 } from "../src/routes/billing";
+import { stripeCustomerProvider } from "../src/routes/billing-stripe";
 import {
   applyCapabilityEnablement,
   createCatalogItem,
   discoverMcpRegistryCapabilities,
+  ScheduledTaskScheduleRejectedError,
   ScheduledTaskSyncError,
   settingsWithCodexAppsMcpServer,
   settingsWithMcpCapabilityServers,
@@ -49,6 +50,7 @@ import {
 import { CODEX_APPS_MCP_URL } from "@opengeni/codex";
 import {
   DEFAULT_OPENROUTER_MODEL_ID,
+  OPENGENI_OPENROUTER_MODELS,
   configuredAllowedModels,
   type Settings,
 } from "@opengeni/config";
@@ -1192,6 +1194,27 @@ describe("API helpers", () => {
       unavailable: new ScheduledTaskSyncError(cause, true, "scheduler_unavailable"),
       rejected: new ScheduledTaskSyncError(cause, true, "scheduler_error"),
       unsettled: new ScheduledTaskSyncError(cause, false, "scheduler_error"),
+      // The scheduler refused the write for a reason that isn't the schedule.
+      refusedWrite: new ScheduledTaskSyncError(
+        new ScheduledTaskScheduleRejectedError(cause),
+        true,
+        "scheduler_error",
+      ),
+      unusableYear: new ScheduledTaskSyncError(
+        new ScheduledTaskScheduleRejectedError(cause, { runYearOutOfRange: true }),
+        true,
+        "scheduler_error",
+      ),
+      unusable: new ScheduledTaskSyncError(
+        new ScheduledTaskScheduleRejectedError(cause, { scheduleUnbuildable: true }),
+        true,
+        "scheduler_error",
+      ),
+      unusableUnsettled: new ScheduledTaskSyncError(
+        new ScheduledTaskScheduleRejectedError(cause, { scheduleUnbuildable: true }),
+        false,
+        "scheduler_error",
+      ),
     };
     for (const [name, failure] of Object.entries(failures))
       app.post(`/v1/test/schedule-${name}`, () => {
@@ -1227,6 +1250,29 @@ describe("API helpers", () => {
       message: "The schedule could not be registered, so the change was not saved.",
       details: { code: "scheduled_task_scheduler_error" },
     });
+    expect(await answer("refusedWrite")).toMatchObject({
+      status: 500,
+      code: "internal_error",
+      message: "The schedule could not be registered, so the change was not saved.",
+    });
+    // A schedule that can't be built as written is the caller's to change.
+    expect(await answer("unusableYear")).toMatchObject({
+      status: 422,
+      code: "validation_failed",
+      message:
+        "The schedule could not be registered, so the change was not saved. A one-time run must fall in the years 2000 to 2100.",
+      retryable: false,
+    });
+    expect(await answer("unusable")).toMatchObject({
+      status: 422,
+      code: "validation_failed",
+      message:
+        "The schedule could not be registered, so the change was not saved. Check its dates, times and time zone.",
+      retryable: false,
+      details: { code: "scheduled_task_scheduler_error" },
+    });
+    // Unless the change may still be saved: that stays an unknown outcome.
+    expect(await answer("unusableUnsettled")).toMatchObject({ status: 500, outcomeUnknown: true });
     // Not undone: the outcome is unknown and the caller checks before retrying.
     expect(await answer("unsettled")).toMatchObject({
       status: 500,
@@ -2770,7 +2816,10 @@ describe("GET /v1/config/client", () => {
   });
 
   test("projects managed OpenRouter as a secret-free external rail with explicit cost", async () => {
-    const settings = testSettings({ openrouterApiKey: "openrouter-client-config-secret" });
+    const settings = testSettings({
+      openrouterApiKey: "openrouter-client-config-secret",
+      resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
+    });
     const config = await fetchClientConfig(settings);
     expect(config.models.find((model) => model.id === DEFAULT_OPENROUTER_MODEL_ID)).toMatchObject({
       id: DEFAULT_OPENROUTER_MODEL_ID,

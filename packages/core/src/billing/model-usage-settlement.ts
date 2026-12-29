@@ -1,10 +1,12 @@
 import {
+  azureDeploymentPriceBps,
   calculateGatewayReportedCostBreakdown,
   calculateGatewayReportedProviderCostMicros,
   calculateModelListUsageCostSnapshot,
   calculateModelUsageCostBreakdown,
   canonicalizeConfiguredModelId,
   configuredModelListPricingSchedules,
+  reviewedModelListPricing,
   servedModelPricingSchedules,
   resolveModelProvider,
   resolveModelProviderForTurn,
@@ -20,7 +22,9 @@ import {
 import { createHash } from "node:crypto";
 import type {
   BillingOrigin,
+  InternalModelCallPurpose,
   LatencyMode,
+  StatelessModelUsage,
   TurnInitiator,
   TurnInitiatorContext,
 } from "@opengeni/contracts";
@@ -43,6 +47,7 @@ import {
   WEB_SEARCH_DEBIT_TYPE,
   settleHostedWebSearchUsage,
 } from "../domain/web-search-billing";
+import { keepingFirstCharge } from "./first-charge";
 import {
   byokListEquivalent,
   byokPlatformFeeActive,
@@ -91,6 +96,10 @@ export type ModelUsageSettlementInput = {
   /** Stateless caller provenance. Context labels never select a paying workspace. */
   initiator?: TurnInitiator;
   initiatorContext?: TurnInitiatorContext;
+  /** Opt in only for the single-call APIs. Session facts remain separate. */
+  statelessKind?: StatelessModelUsage["kind"];
+  /** Opengeni's own call (see `recordInternalModelUsage`); absent for a caller's request. */
+  statelessPurpose?: InternalModelCallPurpose;
   /** Product model id used for pricing and ledger attribution. */
   model: string;
   chargesOpenGeniCredits: boolean;
@@ -276,24 +285,26 @@ async function chargeByokPlatformFee(
 ): Promise<number> {
   if (feeMicros <= 0) return 0;
   const list = byokListEquivalent(priced);
-  await applyByokPlatformFeeDebit(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    amountMicros: feeMicros,
-    sourceType: "model_response",
-    sourceId: input.sourceId,
-    idempotencyKey: `credit:${BYOK_PLATFORM_FEE_TYPE}:${input.sourceId}`,
-    ...(input.billingOrigin ? { usageOrigin: input.billingOrigin } : {}),
-    metadata: {
-      ...input.debitMetadata,
-      model: input.model,
-      listEquivalentMicros: list.listMicros,
-      listEquivalentSource: list.source,
-      ...(priced.pricingSource ? { pricingSource: priced.pricingSource } : {}),
-      feeBps: settings.byokPlatformFeeBps,
-    },
-  });
-  return feeMicros;
+  const settled = await keepingFirstCharge(() =>
+    applyByokPlatformFeeDebit(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      amountMicros: feeMicros,
+      sourceType: "model_response",
+      sourceId: input.sourceId,
+      idempotencyKey: `credit:${BYOK_PLATFORM_FEE_TYPE}:${input.sourceId}`,
+      ...(input.billingOrigin ? { usageOrigin: input.billingOrigin } : {}),
+      metadata: {
+        ...input.debitMetadata,
+        model: input.model,
+        listEquivalentMicros: list.listMicros,
+        listEquivalentSource: list.source,
+        ...(priced.pricingSource ? { pricingSource: priced.pricingSource } : {}),
+        feeBps: settings.byokPlatformFeeBps,
+      },
+    }),
+  );
+  return settled ? feeMicros : 0;
 }
 
 /**
@@ -430,13 +441,30 @@ function settlementCharges(
         ? creditCostMicros > 0
           ? `credit:model_usage_debit:${sourceId}`
           : `usage:model.cost:${sourceId}`
-        : tokensKey),
+        : input.statelessKind
+          ? `usage:model.cost:${sourceId}`
+          : tokensKey),
   };
 }
 
-function modelUsagePricing(settings: Settings, input: ModelUsageSettlementInput) {
-  const normalizedUsage = input.normalizedUsage;
-  const usageContext = {
+type CostSource = Pick<
+  ModelUsageSettlementInput,
+  | "accountId"
+  | "workspaceId"
+  | "sourceId"
+  | "model"
+  | "statelessKind"
+  | "statelessPurpose"
+  | "initiator"
+  | "initiatorContext"
+  | "sessionId"
+  | "turnId"
+  | "turnAttemptId"
+  | "processingResidency"
+>;
+
+function usageAttribution(input: CostSource) {
+  return {
     ...(input.initiator
       ? { initiator: input.initiator, initiatorContext: input.initiatorContext ?? {} }
       : {}),
@@ -445,6 +473,151 @@ function modelUsagePricing(settings: Settings, input: ModelUsageSettlementInput)
     ...(input.turnAttemptId ? { turnAttemptId: input.turnAttemptId } : {}),
     ...(input.processingResidency ? { processingResidency: input.processingResidency } : {}),
   };
+}
+
+// One idempotency key and one immutable source for both reporting and the
+// model charge. Never put provider cost in quantity or repeat the snapshot
+// on model.tokens, which measures only deployment-funded cap consumption.
+async function recordModelCost(
+  db: Database,
+  input: CostSource,
+  quantity: number,
+  pricing: ModelUsageBillingRecord | null,
+) {
+  const context = usageAttribution(input);
+  if (input.statelessKind && input.initiator) {
+    const usage = pricing?.normalizedUsage;
+    const statelessUsage: Omit<StatelessModelUsage, "model"> = {
+      kind: input.statelessKind,
+      inputTokens: usage?.telemetry.inputTokens ?? null,
+      outputTokens: usage?.telemetry.outputTokens ?? null,
+      cachedTokens: usage?.telemetry.cachedTokens ?? null,
+      cacheWriteTokens: usage?.telemetry.cacheWriteTokens ?? null,
+      reasoningTokens: usage?.telemetry.reasoningTokens ?? null,
+      totalTokens: usage?.totalTokens ?? null,
+      providerCostMicros: pricing?.estimatedProviderCostMicros ?? null,
+      costSource: !pricing?.pricingSource
+        ? null
+        : pricing.pricingSource === "gateway_reported"
+          ? "provider-reported"
+          : "estimate",
+      ...(input.statelessPurpose ? { purpose: input.statelessPurpose } : {}),
+    };
+    context.initiatorContext = { ...context.initiatorContext, model: input.model, statelessUsage };
+  }
+  await recordUsageEvent(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    eventType: "model.cost",
+    quantity,
+    unit: "usd_micros",
+    sourceResourceType: "model_response",
+    sourceResourceId: input.sourceId,
+    ...context,
+    idempotencyKey: `usage:model.cost:${input.sourceId}`,
+    keepFirstAttempt: true,
+  });
+}
+
+/** Reporting only: no usage frame to settle and no evidence of provider cost. */
+export async function recordUnreportedModelCall(
+  db: Database,
+  input: CostSource & Required<Pick<CostSource, "statelessKind" | "initiator">>,
+): Promise<void> {
+  await recordModelCost(db, input, 0, null);
+}
+
+/**
+ * Reporting only, for a model call Opengeni makes on its own (embedding
+ * Knowledge, ranking tools): one priced `model.cost` marker with the usage
+ * snapshot, and nothing else. No credit debit, token-cap event, platform fee
+ * or task usage receipt: whatever those calls are charged stays where it is.
+ * Without a usage report the call is still counted, with unknown tokens.
+ */
+export async function recordInternalModelUsage(
+  settings: Settings,
+  db: Database,
+  input: Required<
+    Pick<CostSource, "accountId" | "workspaceId" | "sourceId" | "model" | "statelessPurpose">
+  > &
+    Pick<CostSource, "processingResidency"> & {
+      statelessKind: "embedding";
+      normalizedUsage: ModelCallUsageNormalization | null;
+    },
+): Promise<void> {
+  const source: CostSource = {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sourceId: input.sourceId,
+    model: input.model,
+    statelessKind: input.statelessKind,
+    statelessPurpose: input.statelessPurpose,
+    // Opengeni itself is the writer; the purpose says what the call was for.
+    initiator: { kind: "service", subjectId: `opengeni:${input.statelessPurpose}` },
+    initiatorContext: {},
+    ...(input.processingResidency ? { processingResidency: input.processingResidency } : {}),
+  };
+  if (!input.normalizedUsage) {
+    await recordModelCost(db, source, 0, null);
+    return;
+  }
+  // An operator's served price wins; otherwise the reviewed list rate of the
+  // embedding model at the deployment type its route records, when known.
+  const listEstimate =
+    servedModelPricingSchedules(settings)[input.model] === undefined
+      ? internalEmbeddingListCostUsd(
+          input.model,
+          input.normalizedUsage.telemetry.inputTokens,
+          input.processingResidency,
+        )
+      : null;
+  const pricing = modelUsagePricing(settings, {
+    ...source,
+    chargesOpenGeniCredits: false,
+    countsTowardTokenCap: false,
+    byok: false,
+    normalizedUsage: input.normalizedUsage,
+    ...(listEstimate !== null
+      ? { externalProviderCost: { costUsd: listEstimate, source: "estimate" as const } }
+      : {}),
+  });
+  await recordModelCost(db, source, 0, pricing.record);
+}
+
+/**
+ * An embedding bills input tokens only. Priced only where the rate is known:
+ * OpenAI's own host, or an Azure deployment type with a reviewed price.
+ */
+function internalEmbeddingListCostUsd(
+  model: string,
+  inputTokens: number | null,
+  residency: CostSource["processingResidency"],
+): number | null {
+  const schedule = reviewedModelListPricing[model];
+  if (!schedule || inputTokens === null || !residency) return null;
+  const bps =
+    residency.deploymentType === "provider_default"
+      ? 10_000
+      : residency.deploymentType === "azure_global" ||
+          residency.deploymentType === "azure_data_zone"
+        ? azureDeploymentPriceBps(model, {
+            deploymentType: residency.deploymentType,
+            geography:
+              residency.geography === "eu" || residency.geography === "us"
+                ? residency.geography
+                : "unknown",
+          })
+        : null;
+  if (bps === null) return null;
+  const micros = Math.round(
+    (inputTokens * schedule.default.inputMicrosPerMillionTokens * bps) / 10_000 / 1_000_000,
+  );
+  return micros / 1_000_000;
+}
+
+function modelUsagePricing(settings: Settings, input: ModelUsageSettlementInput) {
+  const normalizedUsage = input.normalizedUsage;
+  const usageContext = usageAttribution(input);
   const sanitizedUsage = sanitizedModelUsageInput(normalizedUsage);
   const inputTokens = sanitizedUsage.inputTokens ?? 0;
   const outputTokens = sanitizedUsage.outputTokens ?? 0;
@@ -719,6 +892,7 @@ export async function settleModelUsage(
       sourceResourceId: input.sourceId,
       ...usageContext,
       idempotencyKey: `usage:model.tokens:${input.sourceId}`,
+      keepFirstAttempt: true,
     });
   }
   if (!chargesOpenGeniCredits) {
@@ -737,19 +911,10 @@ export async function settleModelUsage(
         sourceResourceId: input.sourceId,
         ...usageContext,
         idempotencyKey: `usage:${eventType}:${input.sourceId}`,
+        keepFirstAttempt: true,
       });
     }
-    await recordUsageEvent(db, {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      eventType: "model.cost",
-      quantity: 0,
-      unit: "usd_micros",
-      sourceResourceType: "model_response",
-      sourceResourceId: input.sourceId,
-      ...usageContext,
-      idempotencyKey: `usage:model.cost:${input.sourceId}`,
-    });
+    await recordModelCost(db, input, 0, pricing.record);
     // The fee is planned in `settlementCharges`: explicit from the caller,
     // else the served route (the person's own API key, never their own
     // subscription or a deployment-funded free model).
@@ -797,6 +962,7 @@ export async function settleModelUsage(
     });
   };
   if (!charges.debits) {
+    if (input.statelessKind) await recordModelCost(db, input, 0, pricing.record);
     // Only a debiting deployment plans hosted searches.
     await settleHostedWebSearch();
     return {
@@ -814,49 +980,44 @@ export async function settleModelUsage(
     throw new Error(`Missing model pricing for ${input.model}`);
   }
   const costMicros = charges.creditCostMicros;
-  await recordUsageEvent(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    eventType: "model.cost",
-    quantity: costMicros,
-    unit: "usd_micros",
-    sourceResourceType: "model_response",
-    sourceResourceId: input.sourceId,
-    ...usageContext,
-    idempotencyKey: `usage:model.cost:${input.sourceId}`,
-  });
+  let pricedCostMicros = costMicros;
+  await recordModelCost(db, input, costMicros, pricing.record);
   if (costMicros > 0) {
-    const result = await applyCreditDebitAfterUse(db, {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      type: "model_usage_debit",
-      amountMicros: costMicros,
-      // Grants scoped to this model pay first where they cover it.
-      usage: canonicalizeConfiguredModelId(settings, input.model),
-      creditPolicyRevision: input.creditPolicyRevision,
-      sourceType: "model_response",
-      sourceId: input.sourceId,
-      idempotencyKey: `credit:model_usage_debit:${input.sourceId}`,
-      ...(input.billingOrigin ? { usageOrigin: input.billingOrigin } : {}),
-      metadata: {
-        model: input.model,
-        ...input.debitMetadata,
-        latencyMode: input.latencyMode ?? "standard",
-        inputTokens,
-        outputTokens,
-        totalTokens,
-        // Additive: the prompt-cache slice of this call's input tokens, so the
-        // per-call debit record carries cache efficiency alongside the token
-        // counts. 0 when the provider did not report cached tokens.
-        cachedTokens: normalizedUsage.telemetry.cachedTokens ?? 0,
-        ...(gatewayBilling ? { gatewayProvider: gatewayBilling.finalProvider } : {}),
-        ...(input.creditPolicyRevision !== undefined
-          ? { creditPolicyRevision: input.creditPolicyRevision }
-          : {}),
-      },
-    });
+    const result = await keepingFirstCharge(() =>
+      applyCreditDebitAfterUse(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        type: "model_usage_debit",
+        amountMicros: costMicros,
+        // Grants scoped to this model pay first where they cover it.
+        usage: canonicalizeConfiguredModelId(settings, input.model),
+        creditPolicyRevision: input.creditPolicyRevision,
+        sourceType: "model_response",
+        sourceId: input.sourceId,
+        idempotencyKey: `credit:model_usage_debit:${input.sourceId}`,
+        ...(input.billingOrigin ? { usageOrigin: input.billingOrigin } : {}),
+        metadata: {
+          model: input.model,
+          ...input.debitMetadata,
+          latencyMode: input.latencyMode ?? "standard",
+          inputTokens,
+          outputTokens,
+          totalTokens,
+          // Additive: the prompt-cache slice of this call's input tokens, so the
+          // per-call debit record carries cache efficiency alongside the token
+          // counts. 0 when the provider did not report cached tokens.
+          cachedTokens: normalizedUsage.telemetry.cachedTokens ?? 0,
+          ...(gatewayBilling ? { gatewayProvider: gatewayBilling.finalProvider } : {}),
+          ...(input.creditPolicyRevision !== undefined
+            ? { creditPolicyRevision: input.creditPolicyRevision }
+            : {}),
+        },
+      }),
+    );
+    // An earlier charge under this response id stands; this one charged nothing.
+    if (result === null) pricedCostMicros = 0;
     try {
-      input.onCreditsDebited?.(result);
+      if (result) input.onCreditsDebited?.(result);
     } catch {
       // The debit is committed; metrics are best-effort only.
     }
@@ -864,7 +1025,7 @@ export async function settleModelUsage(
   await settleHostedWebSearch();
   return {
     billingPath: "opengeni_credits",
-    pricedCostMicros: costMicros,
+    pricedCostMicros,
     estimatedProviderCostMicros,
     equivalentCreditCostMicros,
     pricingSource,

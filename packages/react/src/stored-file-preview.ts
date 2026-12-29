@@ -1,6 +1,7 @@
 import type { FileAsset, OpenGeniClient } from "@opengeni/sdk";
 import type { ChatClient } from "@opengeni/sdk";
 import { useCallback, useEffect, useState } from "react";
+import { loadsAsImage, retryImageUntilRecovered } from "./lib/image-load-recovery";
 
 /**
  * The reads that show a file already stored on the server: its metadata and a
@@ -239,6 +240,29 @@ export function useStoredFilePreview(
       return { ...base, stored: undefined, failed: true };
     });
   }, [canLoad, key, localUrl]);
+  // A stored copy that couldn't be shown (the server or its storage briefly
+  // unreachable) is signed again and shown once it actually loads.
+  const waiting = current.failed && canLoad && !useLocal;
+  useEffect(() => {
+    if (!waiting || !client || workspaceId === undefined || !fileId) return;
+    let recoveredUrl: string | undefined;
+    return retryImageUntilRecovered(
+      async () => {
+        const url = await readStoredFilePreviewUrl({ client, workspaceId, sessionId }, fileId, {
+          refresh: true,
+        });
+        if (!(await loadsAsImage(url))) return false;
+        recoveredUrl = url;
+        return true;
+      },
+      () =>
+        setState((previous) => ({
+          ...(previous.key === key ? previous : freshPreviewState(key)),
+          stored: recoveredUrl,
+          failed: false,
+        })),
+    );
+  }, [waiting, client, fileId, key, sessionId, workspaceId]);
   if (useLocal) return { url: localUrl, failed: false, onError };
   return {
     url: current.stored,

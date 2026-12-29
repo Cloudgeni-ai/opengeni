@@ -6,8 +6,10 @@ import {
   matchReopenedTabs,
   readBrowserTabIds,
   tabUrlHash,
+  takeLiveBrowserTabs,
   takeStoppedBrowserTabs,
   writeBrowserTabIds,
+  writeLiveBrowserTabs,
   writeStoppedBrowserTabs,
 } from "../src/stopped-browser-tabs";
 
@@ -183,6 +185,37 @@ test("a running browser's tab IDs are kept for a reattach until a browser has no
     expect(await readBrowserTabIds(directory)).toEqual([]);
     await writeFile(join(directory, "browser-tab-ids.json"), JSON.stringify({ version: 2, tabs }));
     expect(await readBrowserTabIds(directory)).toEqual([]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a running browser's live tabs are kept as URL hashes and taken once", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "ogb-live-tabs-"));
+  try {
+    expect(await takeLiveBrowserTabs(directory)).toBeNull();
+    const tabs = [
+      stoppedTab("open", "https://secret.example.test/path?token=1", true),
+      stoppedTab("blank", "about:blank"),
+    ];
+    await writeLiveBrowserTabs(directory, tabs);
+    const text = await readFile(join(directory, "live-browser-tabs.json"), "utf8");
+    expect(text).not.toContain("secret.example.test");
+    expect(await takeLiveBrowserTabs(directory)).toEqual(tabs);
+    expect(await takeLiveBrowserTabs(directory)).toBeNull();
+    expect(await readdir(directory)).toEqual([]);
+    // A browser with no tabs leaves no record.
+    await writeLiveBrowserTabs(directory, tabs);
+    await writeLiveBrowserTabs(directory, []);
+    expect(await readdir(directory)).toEqual([]);
+    await writeFile(join(directory, "live-browser-tabs.json"), "{not json");
+    expect(await takeLiveBrowserTabs(directory)).toBeNull();
+    await writeFile(
+      join(directory, "live-browser-tabs.json"),
+      JSON.stringify({ version: 1, tabs: [{ targetId: "raw", urlHash: "https://a.test/" }] }),
+    );
+    expect(await takeLiveBrowserTabs(directory)).toBeNull();
+    expect(await readdir(directory)).toEqual([]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

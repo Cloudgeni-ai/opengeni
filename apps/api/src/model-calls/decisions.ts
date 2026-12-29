@@ -17,6 +17,7 @@ import {
   configuredDecisionModel,
   assertSideFeatureRoute,
   normalizeModelCallUsage,
+  servedDecisionModelId,
   withInferenceResidency,
 } from "@opengeni/runtime/model-call";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
@@ -26,6 +27,8 @@ export function createDecisionCallService(deps: {
   db: Database;
   settings: Settings;
   fetch?: typeof fetch;
+  /** Which configured model answers; the public decisions model unless given. */
+  selectModel?: (settings: Settings) => Settings;
   log?: (message: string, attributes: Record<string, string | number>) => void;
 }): DecisionCallService {
   // Content-free receipts only. Writes and DB-only retries never delay a provider answer.
@@ -72,7 +75,7 @@ export function createDecisionCallService(deps: {
     flushUsage,
     async decide(input: DecisionCallInput) {
       input.signal?.throwIfAborted();
-      const settings = publicDecisionModelSettings(
+      const settings = (deps.selectModel ?? publicDecisionModelSettings)(
         await withAccessGrantSessionRlsContext(deps, input.grant, () =>
           settingsWithInferenceResidency(deps.db, {
             accountId: input.accountId,
@@ -102,7 +105,8 @@ export function createDecisionCallService(deps: {
           message: "The deployment's decision model does not accept images.",
         });
       const record = (usage: DecisionUsage) => {
-        const model = `${usage.provider}/${usage.model}`;
+        // Where the call ran (an Azure resource serving the API), not only its API.
+        const model = servedDecisionModelId(configured, usage);
         const receipt = {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
@@ -112,6 +116,7 @@ export function createDecisionCallService(deps: {
           byok: false,
           billingOrigin: "api" as const,
           sourceId: `model_call:${input.requestId}`,
+          statelessKind: "decision" as const,
           processingResidency: sideFeatureProcessingResidency(settings, target),
           initiator: {
             kind:

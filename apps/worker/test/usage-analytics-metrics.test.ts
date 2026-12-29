@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 
-import { recordActiveUserGauges, recordCreditGrantGauges } from "../src/observability-metrics";
+import {
+  recordActiveUserGauges,
+  recordCreditGrantGauges,
+} from "../src/observability-metrics/accounts";
 
 describe("usage analytics gauges", () => {
   test("publish every presence window and grant class with bounded labels", async () => {

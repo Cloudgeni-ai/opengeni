@@ -15,6 +15,7 @@ import type { RailSession as Session } from "./session-list-entry";
 // The flat list rules are shared with native renderers through the pure
 // session-list model; the rail-only forest, project and browse logic stays here.
 import {
+  compareScheduledRuns,
   compareSessionActivity,
   compareSessionPins,
   hasActiveEffectiveControl,
@@ -23,6 +24,7 @@ import {
   recencyGroupFor,
   SESSION_GROUP_LABELS,
   SESSION_GROUP_ORDER,
+  scheduledRunRowKey,
   scheduledRunsOf,
   scheduledTaskIdOf,
   sessionActivityTime,
@@ -32,6 +34,7 @@ import {
 export { failureHandledByAgent, needsFailureReview };
 
 export {
+  compareScheduledRuns,
   compareSessionActivity,
   compareSessionPins,
   groupSessionsForRail,
@@ -41,6 +44,7 @@ export {
   relativeTimeLabel,
   SESSION_GROUP_LABELS,
   SESSION_GROUP_ORDER,
+  scheduledRunRowKey,
   scheduledRunsOf,
   scheduledTaskIdOf,
   sessionActivityTime,
@@ -856,23 +860,6 @@ export function nodeIsActive(node: SessionTreeNode): boolean {
   return isEffectivelyRunning(node.session) || node.hasActiveDescendant || summarizedActive;
 }
 
-/** Bucket already-built roots using the rail's activity and recency rules. */
-/** The rail row a root session folds into: runs of one scheduled task share a row. */
-export function scheduledRunRowKey(session: Session): string {
-  const taskId = scheduledTaskIdOf(session);
-  return taskId === null ? session.id : `scheduled-task:${taskId}`;
-}
-
-/**
- * Orders runs of one automation newest first, with the row a folded read
- * returned for it (the one carrying `scheduledRuns`) first: that row holds the
- * count, whichever run was active last, and the rail keeps it as the umbrella.
- */
-export function compareScheduledRuns(left: Session, right: Session): number {
-  const folded = Number(scheduledRunsOf(right) !== null) - Number(scheduledRunsOf(left) !== null);
-  return folded !== 0 ? folded : compareSessionActivity(left, right);
-}
-
 const SCHEDULED_RUNS_BRANCH_PREFIX = "scheduled-runs:";
 
 /** Branch key for the older runs behind a folded automation row. */
@@ -984,11 +971,15 @@ function siteRowSummaries(
   >();
   for (const group of groups) {
     const key = siteRowKey(group.siteId, byProject ? group.channelId : undefined);
-    const { siteId, channelId, title, ...summary } = group;
+    const { siteId, channelId, title, avatar, ...summary } = group;
     const current = rows.get(key);
     if (!current) {
       // A Site this viewer cannot read and that kept no label still needs a name.
-      const origin = { siteId, title: title.trim() || "Untitled app" };
+      const origin = {
+        siteId,
+        title: title.trim() || "Untitled app",
+        ...(avatar ? { avatar } : {}),
+      };
       rows.set(key, { origin, channelId, summary: { ...summary } });
       continue;
     }

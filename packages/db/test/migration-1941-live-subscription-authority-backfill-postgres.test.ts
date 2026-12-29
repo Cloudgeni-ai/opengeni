@@ -83,6 +83,9 @@ beforeAll(async () => {
   // migrations introduce (each adds them idempotently) so seeding works on
   // the pre-1941 schema.
   await owned.admin`alter table sessions add column if not exists sandbox_size text`;
+  // Today's session code counts only visible background commands, which
+  // 2075's purpose column marks.
+  await owned.admin`alter table session_background_commands add column if not exists purpose text`;
   client = createDb(owned.adminUrl);
 
   for (const status of ["queued", "running", "recovering", "completed", "cancelled"]) {

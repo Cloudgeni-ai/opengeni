@@ -123,13 +123,18 @@ export const editableArtifacts = pgTable(
     /**
      * Who can open it: the whole workspace, or only its owner ("Only me"),
      * like a chat or a Site. Enforced by
-     * `opengeni_private.authorize_editable_artifact_actor` (migration 1160).
+     * `opengeni_private.authorize_editable_artifact_actor` (migration 2126).
      */
     visibility: text("visibility", { enum: ["workspace_shared", "user_private"] })
       .notNull()
       .default("workspace_shared"),
     /** The person who may change the audience; required for Only me. */
     ownerSubjectId: text("owner_subject_id"),
+    /**
+     * Kinds of content the Office import left out, as short codes, then at most one object with
+     * the cells whose formula the copy does not hold; null when none.
+     */
+    importLeftOut: jsonb("import_left_out").$type<readonly unknown[]>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

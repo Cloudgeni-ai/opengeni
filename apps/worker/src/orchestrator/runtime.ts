@@ -3,6 +3,7 @@ import {
   ORCHESTRATOR_WAKE_DISPATCHER,
   ORCHESTRATOR_WORKFLOWS,
 } from "@opengeni/core";
+import { TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS } from "@opengeni/core/workflow-activity-options";
 import { Client as TemporalClient, Connection, type WorkflowClient } from "@temporalio/client";
 import type { NativeConnection } from "@temporalio/worker";
 import type { Observability } from "@opengeni/observability";
@@ -51,13 +52,19 @@ import {
   type OrchestratorProcess,
   type TurnAdmissionPort,
 } from "@opengeni/orchestrator";
-import { databaseListenConnectionFor, dedicatedDatabasePoolFor, type Database } from "@opengeni/db";
+import {
+  countUnansweredQueries,
+  databaseListenConnectionFor,
+  dedicatedDatabasePoolFor,
+  type Database,
+} from "@opengeni/db";
 import type {
   InspectSessionAttemptActivity,
   SignalCodexCapacityWorkflow,
   SignalSessionAttemptQuiesced,
   StartBackgroundCommandCredentialRenewal,
   StartRecordingWorkflow,
+  StartDocumentIndexRound,
   StartRigProviderImageRefresh,
   StartSandboxReaperWorkflow,
   StartSessionTitleWorkflow,
@@ -69,7 +76,7 @@ import type {
   TurnTaskQueueIdentity,
   TurnTaskQueueReadOptions,
   TurnTaskQueueStats,
-} from "../observability-metrics";
+} from "../observability-metrics/turn-queue";
 import { createPostgresTurnTaskQueueStatsReader } from "../turn-task-queue-reader";
 import { combineWorkerRunTargets, type WorkerRunTarget } from "../worker-service-lifecycle";
 import { resolveWorkerShutdownTiming, type WorkerShutdownTiming } from "../worker-shutdown";
@@ -97,8 +104,6 @@ export function orchestratorEnginePoolMax(
     ? settings.orchestratorControlPoolMax
     : settings.orchestratorTurnPoolMax;
 }
-/** Temporal's heartbeat timeout for session turns (workflows/session.ts). */
-const TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS = 2 * 60_000;
 const ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC = "opengeni_orchestrator_temporal_owned_work";
 /** The drain gauge stops counting Temporal Schedules here (it only needs to reach 0). */
 const TEMPORAL_SCHEDULE_COUNT_CAP = 10_000;
@@ -126,6 +131,7 @@ export type WorkerWorkflowSignaler = {
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  startDocumentIndexRound: StartDocumentIndexRound;
   /**
    * Temporal's start, absent without Temporal. A Postgres primary starts
    * renewals as jobs, and with a Temporal primary the worker routes them by
@@ -362,7 +368,11 @@ async function createActiveOrchestratorWorkerRuntime(
   const baseQueue = settings.temporalTaskQueue;
   const turnQueue = turnTaskQueue(baseQueue);
   // Opens its connections only when the coordinator or turn runner runs.
-  const controlPool = dedicatedDatabasePoolFor(db, orchestratorEnginePoolMax(settings, role));
+  const controlPool = dedicatedDatabasePoolFor(
+    db,
+    orchestratorEnginePoolMax(settings, role),
+    countUnansweredQueries(settings, observability, "worker-orchestrator"),
+  );
   const controlDb = controlPool?.db ?? db;
 
   // One LISTEN connection per process. Through a transaction pooler LISTEN
@@ -622,7 +632,7 @@ async function createActiveOrchestratorWorkerRuntime(
         },
         shutdown: () => release(),
         requestDrain: () => release(),
-        inFlightActivities: () => runner.runningTurns,
+        inFlightActivities: () => runner.runningTurns + (runner.pendingPickup ? 1 : 0),
       };
     },
   };
@@ -640,7 +650,7 @@ async function createActiveOrchestratorWorkerRuntime(
         primaryFor: routing.primaryFor,
         temporalQuietMs:
           Math.max(
-            TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS,
+            TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
             resolveWorkerShutdownTiming("turn", settings).processExitDeadlineMs,
           ) + 60_000,
         ...(observability ? { observability } : {}),
@@ -690,6 +700,9 @@ async function createActiveOrchestratorWorkerRuntime(
         startRigProviderImageRefresh:
           temporal?.startRigProviderImageRefresh ??
           unavailableWithoutTemporal("startRigProviderImageRefresh"),
+        startDocumentIndexRound:
+          temporal?.startDocumentIndexRound ??
+          unavailableWithoutTemporal("startDocumentIndexRound"),
         ...(temporal?.temporalWorkflow ? { temporalWorkflow: temporal.temporalWorkflow } : {}),
         ...(temporal
           ? {
@@ -816,7 +829,7 @@ async function createDormantOrchestratorWorkerRuntime(
   };
   resetActivated();
   // Run targets started by the worker: stopped and restarted with the engine.
-  const runTargets = new Set<{ stopInner(): Promise<void> }>();
+  const runTargets = new Set<{ stopInner(): Promise<void>; inFlightActivities(): number }>();
   let ownedWork: OrchestratorPostgresOwnedWork | null = null;
   // What the worker opens itself once the engine starts in place (its job
   // lanes, crons and schedule tick); retried on the next check until it starts.
@@ -875,9 +888,10 @@ async function createDormantOrchestratorWorkerRuntime(
         activation.active?.published?.();
       }
     },
+    hasLocalWork: () => [...runTargets].some((target) => target.inFlightActivities() !== 0),
     beforeStop: async () => {
       resetActivated();
-      for (const target of runTargets) await target.stopInner();
+      await Promise.all([...runTargets].map((target) => target.stopInner()));
       for (const entry of [...activationStarts].reverse()) await closeStarted(entry);
     },
     ownedWork: (owned) => {
@@ -936,6 +950,7 @@ async function createDormantOrchestratorWorkerRuntime(
       let inner: ReturnType<OrchestratorWorkerHook["runTarget"]> | undefined;
       let innerRun: Promise<void> | undefined;
       const target = {
+        inFlightActivities: () => inner?.inFlightActivities?.() ?? 0,
         stopInner: async () => {
           inner?.shutdown();
           await innerRun?.catch(() => undefined);
@@ -958,16 +973,21 @@ async function createDormantOrchestratorWorkerRuntime(
               inner = runtime.worker.runTarget(targetInput);
               innerRun = inner.run();
               await innerRun;
+              // At host shutdown the bounded poller may return with a live
+              // checkpoint. Keep its counter reachable by the host lifecycle.
+              if (stopping) return;
               inner = undefined;
               innerRun = undefined;
             }
           } finally {
-            runTargets.delete(target);
+            // While the host drains, marker removal must not close the
+            // engine underneath the outstanding checkpoint either.
+            if (!target.inFlightActivities()) runTargets.delete(target);
           }
         },
         shutdown: stop,
         requestDrain: stop,
-        inFlightActivities: () => inner?.inFlightActivities?.() ?? 0,
+        inFlightActivities: target.inFlightActivities,
       };
     },
   };

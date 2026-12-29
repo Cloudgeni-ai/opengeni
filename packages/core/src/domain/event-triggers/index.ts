@@ -6,6 +6,7 @@ export * from "./github-events";
 export * from "./github-personal-source";
 export * from "./github-redelivery";
 export * from "./github-source";
+export * from "./github-webhook-intake";
 export * from "./gmail-events";
 export * from "./gmail-source";
 export * from "./matching";

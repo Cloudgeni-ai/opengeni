@@ -25,12 +25,11 @@ import {
 import { createObservability } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { createSandboxLeaseActivities, type TerminateBoxFn } from "../src/activities/sandbox-lease";
+import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import { type TerminateBoxFn } from "../src/activities/sandbox-lease/types";
 import type { ActivityServices } from "../src/activities/types";
-import {
-  maybePersistWarmWorkspaceSnapshot,
-  sandboxLeaseHolderIdForAttempt,
-} from "../src/sandbox-resume";
+import { maybePersistWarmWorkspaceSnapshot } from "../src/sandbox-resume/workspace-snapshot";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 
 const WINDOW_MS = 30 * 60_000;
 const EPOCH = 31;

@@ -8,7 +8,10 @@ import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import * as realDb from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { videoGenerationRequestDigest, type CanonicalVideoGenerationRequest } from "@opengeni/core";
-import { XaiSubscriptionError } from "@opengeni/xai-subscription";
+import {
+  XaiSubscriptionClientOutdatedError,
+  XaiSubscriptionError,
+} from "@opengeni/xai-subscription";
 
 const originalFetch = globalThis.fetch;
 afterAll(() => {
@@ -174,5 +177,18 @@ describe("a refused video start", () => {
     ).toBe(
       "The connected SuperGrok account refused this video, so none was made. Nothing was charged. It may need to be connected again in Settings; trying again won't help until then.",
     );
+  });
+
+  test("an outdated client is neither the account's fault nor the description's", () => {
+    for (const status of [401, 403, 426]) {
+      expect(
+        refusedVideoStartReason(
+          new XaiSubscriptionClientOutdatedError("1.0.3", "1.0.13", status),
+          "supergrok_subscription",
+        ),
+      ).toBe(
+        "SuperGrok needs a newer version of Opengeni to make videos, so no video was made. Nothing was charged. Trying again won't help until Opengeni is updated.",
+      );
+    }
   });
 });

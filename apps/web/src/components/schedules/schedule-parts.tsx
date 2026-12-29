@@ -28,6 +28,7 @@ import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { creatorInitials, creatorType } from "@opengeni/react/app/lib/creator-initials";
 import { hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
+import { automationListReturn, automationPageReturn } from "@/lib/automation-return";
 import { scheduledTaskStateLabel } from "@/lib/scheduled-tasks";
 import { scheduledRunErrorText, scheduledRunSkippedForPausedChat } from "@/lib/scheduled-run-error";
 import { PausedChatRunBadge } from "./schedule-blocker-notice";
@@ -131,25 +132,27 @@ export function useScheduleNavigation(workspaceId: string) {
       void navigate({
         to: "/workspaces/$workspaceId/automations",
         params: { workspaceId },
-        search: {},
+        search: automationListReturn,
       }),
     /** Connections, where a signed-out account is signed in again. */
     connections: () =>
       void navigate({
         to: "/workspaces/$workspaceId/plugins",
         params: { workspaceId },
-        search: { section: "connections" },
+        search: (previous) => ({ section: "connections", ...automationListReturn(previous) }),
       }),
     detail: (scheduleId: string, options: { replace?: boolean } = {}) =>
       void navigate({
         to: "/workspaces/$workspaceId/automations/$automationId",
         params: { workspaceId, automationId: scheduleId },
+        search: automationPageReturn,
         replace: options.replace,
       }),
     edit: (scheduleId: string) =>
       void navigate({
         to: "/workspaces/$workspaceId/automations/$automationId/edit",
         params: { workspaceId, automationId: scheduleId },
+        search: automationPageReturn,
       }),
     create: (
       search: { template?: string; from?: string; sourceSessionId?: string; source?: string } = {},
@@ -157,22 +160,25 @@ export function useScheduleNavigation(workspaceId: string) {
       void navigate({
         to: "/workspaces/$workspaceId/automations/new",
         params: { workspaceId },
-        search,
+        search: (previous) => ({ ...automationPageReturn(previous), ...search }),
       }),
     sources: () =>
       void navigate({
         to: "/workspaces/$workspaceId/automations/sources",
         params: { workspaceId },
+        search: automationPageReturn,
       }),
     templates: () =>
       void navigate({
         to: "/workspaces/$workspaceId/automations/templates",
         params: { workspaceId },
+        search: automationPageReturn,
       }),
     source: (sourceId: string, options: { replace?: boolean } = {}) =>
       void navigate({
         to: "/workspaces/$workspaceId/automations/sources/$sourceId",
         params: { workspaceId, sourceId },
+        search: automationPageReturn,
         replace: options.replace,
       }),
     agent: (agentId: string, options: { replace?: boolean } = {}) =>
@@ -185,7 +191,7 @@ export function useScheduleNavigation(workspaceId: string) {
       void navigate({
         to: "/workspaces/$workspaceId/automations/sources/new",
         params: { workspaceId },
-        search: kind ? { kind } : {},
+        search: (previous) => ({ ...automationPageReturn(previous), ...(kind ? { kind } : {}) }),
       }),
     session: (sessionId: string) =>
       void navigate({

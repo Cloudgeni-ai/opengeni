@@ -40,9 +40,22 @@ stored.
 
 Install Bun (the repository's `.bun-version`), PostgreSQL clients compatible with
 your server, restic 0.17 or newer, and `flock`. The independent container image
-includes them; build `docker/backup.Dockerfile` or pin a digest from the **Backup
-image** workflow's `backup-image-receipt`. Published images currently target Linux
-amd64 and PostgreSQL 18 clients, which also dump and restore PostgreSQL 17 and
+includes them. It is published as `ghcr.io/cloudgeni-ai/opengeni-backup`, tagged
+`sha-<commit>` with the commit it was built from; pick the newest tag on its
+[package page](https://github.com/Cloudgeni-ai/opengeni/pkgs/container/opengeni-backup).
+Pin the digest that this prints on its `Digest:` line:
+
+```bash
+docker buildx imagetools inspect ghcr.io/cloudgeni-ai/opengeni-backup:sha-<commit>
+```
+
+The images built from commits `43f408a3ac`, `de5f3ce075`, `b547b72658` and
+`6a6751197e` (20 to 24 December 2026) cannot start, so an installation that uses one
+makes no backups. Replace it with a newer image, then check that a `run` and a
+`verify` succeed.
+
+You can also build `docker/backup.Dockerfile` yourself. Published images currently
+target Linux amd64 and PostgreSQL 18 clients, which also dump and restore PostgreSQL 17 and
 older servers; a newer server major requires a compatible build using
 `--build-arg POSTGRES_MAJOR=<major>`. Do not guess a tag from the application chart
 version: the operator image publishes independently.
@@ -136,15 +149,19 @@ snapshots; give each installation its own value if several share one repository.
 {
   "name": "opengeni",
   "service": "application",
+  "streams": 6,
   "orderedTables": [
     {
       "table": "public.session_content_blobs",
       "key": ["workspace_id", "session_id", "created_at", "digest"]
     },
-    { "table": "public.session_events", "key": ["workspace_id", "session_id", "sequence"] },
+    {
+      "table": "public.session_events",
+      "key": ["workspace_id", "session_id", "sequence"]
+    },
     {
       "table": "public.session_history_items",
-      "key": ["workspace_id", "session_id", "position"]
+      "key": ["workspace_id", "session_id", "position", "id"]
     }
   ]
 }
@@ -155,9 +172,36 @@ and deleted a whole session at a time when its content is archived. Order a tabl
 only by a key that leads with the columns of an existing btree index and identifies
 each row: the rows then stream from the index, sorting at most the rows that share
 the index's leading columns. Without such an index PostgreSQL has to sort the
-whole table, which spills it to the database server's temporary disk. Names are
+whole table, which spills it to the database server's temporary disk. A key that
+does not identify each row lets rows with equal keys come out in a different order
+from run to run, so their chunks look new; end such a key with a unique column (the
+run says when no unique index lies within the key). Names are
 `schema.table` in lower-case identifiers. Reading in index order costs the
 database more random reads than a sequential dump, so a run can take longer.
+
+A large table read in index order is limited by the latency of those random reads,
+not by the disk's throughput. The database's `streams` (1 to 32, default 1) splits
+each ordered table's key range at sampled key values into many ranges and reads up
+to `streams` ranges at once, across all its ordered tables, each in its own
+connection inside the same exported snapshot, and joins them back in key order.
+The stored file is byte for byte what one stream would store, so it changes neither
+what a night adds nor how a restore works. Each waiting range holds at most 64 MiB
+in the runner before its read is paused. Splitting needs every key column to be
+`NOT NULL` (a row with a NULL key would fall outside every range); a table with a
+nullable key column is read in one stream, and the run says so. So is a table whose
+sampled boundaries would take more than its share of the 64 MiB plan (very long key
+values). Key values and column names travel as their bytes in the database's
+encoding, through psql's input rather than files, so no sampled value is written to
+disk.
+
+The run holds `ACCESS SHARE` on its ordered tables from the snapshot to the end, as
+`pg_dump` holds it on every table it dumps. DDL that needs `ACCESS EXCLUSIVE` (most
+`ALTER TABLE`s) on an ordered table waits for that, and every later query on the
+table queues behind the DDL, so give migrations a `lock_timeout`. A range read that
+finds such DDL queued fails the run at once instead of queueing behind it (the DDL
+would otherwise wait on the run forever), which ends the held transaction and lets
+the DDL proceed; the next run stores the night. The archive's `pg_dump` waits at
+most 60 seconds for each table lock for the same reason.
 
 Changing `orderedTables` needs no migration: each run records what it stored. Runs
 stored before a table was ordered keep their full archive and stay restorable.
@@ -184,9 +228,10 @@ command/Job failures; the runner does not add a notification receiver or public 
 endpoint. `list` works even when a backup is stale. None of these commands require
 the application to be up.
 
-Tool error output can contain connection details, so the runner reports only the
-failing tool and its exit status. Set `OPENGENI_BACKUP_DIAGNOSTICS=1` to see the
-tools' own error output while investigating.
+When restic fails, the runner reports its message with passwords and storage keys
+removed. Other tools' error output can contain connection details, so for them it
+reports only the tool and its exit status. Set `OPENGENI_BACKUP_DIAGNOSTICS=1` to see
+the tools' own unredacted error output while investigating.
 
 ## Retention and safety
 
@@ -205,6 +250,33 @@ added while it is still retained. The local state directory holds restic's cache
 
 `verify` proves the stored archives are complete and readable. It is not a
 database/application recovery drill; rehearse restores separately.
+
+## Metrics
+
+Set `metricsFile` (an absolute path) to have every `run`, `check` and `verify`
+rewrite a Prometheus text-format file, for example in a node exporter's
+textfile collector directory. It is observation only; leaving it unset changes
+nothing. The file is replaced atomically and holds sizes and times, no secrets:
+
+| Metric | Meaning |
+| --- | --- |
+| `opengeni_backup_last_success_timestamp_seconds{command}` | When `run`, `check` or `verify` last succeeded |
+| `opengeni_backup_last_failure_timestamp_seconds{command}` | When it last failed |
+| `opengeni_backup_run_duration_seconds` | Wall time of the latest complete run |
+| `opengeni_backup_file_bytes{file}` | Size of each stored file before deduplication |
+| `opengeni_backup_file_added_bytes{file}` | New, uncompressed bytes each file added |
+| `opengeni_backup_file_added_packed_bytes{file}` | What each file added after compression: the run's storage and upload churn |
+| `opengeni_backup_repository_bytes` | Bytes the repository holds after the run (restic raw-data statistics) |
+| `opengeni_backup_database_bytes{database}` | `pg_database_size` when the run read it |
+| `opengeni_backup_relation_bytes{database,relation,part}` | Heap, TOAST and index bytes of each database's 40 largest relations |
+
+A failed run keeps the last complete run's numbers and updates only its failure
+time. The sizes are catalog reads by the backup credential after the run;
+if one cannot be read, the run still succeeds and the file omits it. A small
+`metrics-state.json` in the state directory carries the values between commands.
+For example, alert when the newest `run` success is older than a day and a half,
+or watch `sum(opengeni_backup_file_added_packed_bytes)` and
+`opengeni_backup_database_bytes` for growth.
 
 ## Helm
 
@@ -301,6 +373,106 @@ versioning or a separate object backup. NATS is reconstructible transport, not
 durable conversation truth. Independently captured live PostgreSQL databases
 are not a cross-database atomic snapshot. For a coordinated full-system recovery
 point, explicitly quiesce writers and use the deployment's recovery procedure.
+
+### Old file versions
+
+With versioning on, a file that Opengeni deletes or replaces leaves an old
+version in the bucket. That is what lets a restored database find its files
+again. It also means the content of deleted files can still be recovered by
+storage administrators, and by anyone holding the app's own storage credential
+on Azure and Google Cloud, or on S3 and MinIO if that credential may read object
+versions, until the version and any soft-deleted copy of it are gone. Without
+versioning, and without the provider's soft delete, a deleted file is gone at
+once.
+
+The [AWS](../deploy/terraform/aws/README.md#old-file-versions),
+[Azure](../deploy/terraform/azure/README.md#old-file-versions) and
+[Google Cloud](../deploy/terraform/gcp/README.md#old-file-versions) Terraform
+modules can remove old versions after a recovery window
+(`object_storage.old_version_retention_days`). It is unset by default, which
+keeps every version. For storage you manage yourself, set the rule on the
+bucket. Make the window at least as long as the oldest database copy you may
+restore, including manual database snapshots and those this backup runner keeps,
+plus the time a recovery takes. On S3, Google Cloud and MinIO the first run
+removes every version that is already past it; on Azure existing versions get
+the full window.
+
+| Storage | Rule |
+| --- | --- |
+| Amazon S3 | A lifecycle rule with `NoncurrentVersionExpiration.NoncurrentDays` set to the window, and `Expiration.ExpiredObjectDeleteMarker` |
+| Google Cloud Storage | A `Delete` lifecycle rule with `daysSinceNoncurrentTime` set to the window and `isLive: false` |
+| Azure Blob | Blob soft delete set to the window, and a management policy that deletes versions one day after creation. Don't put the window in the policy: Azure counts from when the version was written, not from the deletion |
+| MinIO | `mc ilm rule add --noncurrent-expire-days 14 --expire-delete-marker <alias>/<bucket>` |
+
+`aws s3api put-bucket-lifecycle-configuration`, `gcloud storage buckets update
+--lifecycle-file` and `az storage account management-policy create` replace all
+existing rules, so start from the current ones. Limit the rule to Opengeni's
+files if the bucket or account holds anything else. The AWS and Google Cloud
+modules' rules cover the whole bucket. If you must keep some files for longer,
+set a hold or immutability policy on them first.
+
+To recover a file, make its old version the current one again:
+
+```sh
+# Amazon S3 and MinIO (add --endpoint-url for MinIO). Lists versions and
+# delete markers.
+aws s3api list-object-versions --bucket "$BUCKET" --prefix "$KEY"
+# Deleted file: remove its latest delete marker, and repeat until a file version
+# is the latest. Check the ID: with a version's ID, this command permanently
+# deletes that version.
+aws s3api delete-object --bucket "$BUCKET" --key "$KEY" --version-id "$DELETE_MARKER_ID"
+# Replaced file, up to 5 GB. URL-encode special characters in --copy-source.
+aws s3api copy-object --bucket "$BUCKET" --key "$KEY" \
+  --copy-source "$BUCKET/$KEY?versionId=$VERSION_ID"
+# Replaced file over 5 GB: download the version and upload it again.
+aws s3api get-object --bucket "$BUCKET" --key "$KEY" --version-id "$VERSION_ID" ./recovered
+aws s3 cp ./recovered "s3://$BUCKET/$KEY"
+
+# Google Cloud Storage. Once the rule has removed the version, find it with
+# `ls --soft-deleted` and bring it back with `gcloud storage restore`.
+gcloud storage ls --all-versions "gs://$BUCKET/$KEY"
+gcloud storage cp "gs://$BUCKET/$KEY#$GENERATION" "gs://$BUCKET/$KEY"
+
+# Azure Blob. Undelete returns the soft-deleted versions; copy the one you need
+# the same day, before the policy moves it back.
+az storage blob undelete --account-name "$ACCOUNT" --container-name "$CONTAINER" --name "$KEY"
+az storage blob list --account-name "$ACCOUNT" --container-name "$CONTAINER" --prefix "$KEY" --include v
+az storage blob copy start --account-name "$ACCOUNT" \
+  --destination-container "$CONTAINER" --destination-blob "$KEY" \
+  --source-uri "https://$ACCOUNT.blob.core.windows.net/$CONTAINER/$KEY?versionid=$VERSION_ID&$READ_SAS"
+```
+
+Don't bring back files that were deleted on purpose or had a secret removed.
+
+#### Remove old copies now
+
+A [secret scrub](secrets.md#removing-secrets-from-stored-history) or an urgent deletion removes the current file but
+leaves its old versions. Rotate an exposed credential first; that is what makes
+the copies harmless. Then remove every old version of the file, but not its
+current version if the file still exists:
+
+- **Amazon S3 and MinIO:** delete each old version by its version ID. That is
+  permanent.
+- **Google Cloud Storage:** a deleted version goes to the bucket's soft delete.
+  Set the bucket's soft-delete duration to zero, wait at least 30 seconds,
+  delete each old generation, then restore the duration. A copy that is already
+  soft-deleted can't be removed early; it goes when its own time runs out.
+- **Azure Blob:** a deleted version goes to blob soft delete, for the whole
+  window if you set one. Disable the management policy's rule and wait 24 hours
+  for any current run to stop, or that run permanently deletes old versions of
+  other files too. Undelete the blob if its versions are already soft-deleted,
+  turn blob soft delete off, delete each old version by its version ID, then
+  turn both settings back on. Don't apply Terraform until you finish: it turns
+  them back on. Accounts that allow permanent delete can remove soft-deleted
+  versions directly instead.
+
+Then list the file's versions again, including soft-deleted ones, to confirm
+what is left.
+
+While soft delete is off, anything else that removes an old version removes it
+for good. The Azure module puts both settings back at its next apply. On Google
+Cloud, and on storage you manage yourself, restore them by hand: the Google Cloud
+module doesn't manage soft delete, so its plan won't show that it is off.
 
 ### Archived chats need object storage
 

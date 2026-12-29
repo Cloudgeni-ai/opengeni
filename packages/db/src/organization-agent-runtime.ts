@@ -22,9 +22,6 @@ import {
 } from "./database";
 import { parseOrgAgentRunsOnTarget, type OrgAgentRunsOnTarget } from "./organization-agent-compute";
 
-/** The transaction setting that makes organization agents visible (migration 1505). */
-export const ORG_AGENTS_VISIBILITY_SETTING = "opengeni.org_agents_v1";
-
 /** Run `fn` with organization agents visible in this transaction, then restore the setting. */
 export async function withOrgAgentsVisible<T>(tx: Database, fn: () => Promise<T>): Promise<T> {
   const [prior] = await rawRows<{ value: string }>(

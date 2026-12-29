@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ClaimedMemorySlackPublication } from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
-import { SlackBotProviderError } from "../src/integrations/slack-bot";
+import { SlackBotProviderError } from "../src/integrations/slack-bot/api";
 import {
   formatMemorySlackPublicationMessage,
   memorySlackDestinationDrift,

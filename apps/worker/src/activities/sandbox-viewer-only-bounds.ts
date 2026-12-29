@@ -38,7 +38,7 @@ import { errorMessage } from "@opengeni/contracts/values";
 import {
   recordSandboxViewerOnlyDrain,
   type SandboxViewerOnlyDrainReason,
-} from "../observability-metrics";
+} from "../observability-metrics/sandbox-drains";
 import type { ControlActivityServices as ActivityServices } from "./types";
 
 export type ViewerOnlyDrainDecision = {

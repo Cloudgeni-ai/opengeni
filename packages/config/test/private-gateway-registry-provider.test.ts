@@ -106,7 +106,7 @@ describe("a registry provider on a private address at boot", () => {
   test("the documented example boots, and its models can be the whole catalog", () => {
     const beside = production({ OPENGENI_MODEL_PROVIDERS_JSON: DOCUMENTED_PROVIDERS_JSON });
     expect(
-      configuredModels(beside.settings, beside.source)
+      configuredModels(beside.settings)
         .filter((model) => model.providerId === "litellm")
         .map((model) => [model.id, model.upstreamModelId, model.api]),
     ).toEqual([
@@ -114,11 +114,9 @@ describe("a registry provider on a private address at boot", () => {
       ["litellm/claude-sonnet", "claude-sonnet", "chat"],
     ]);
     // The built-in OpenAI models stay listed until the allowlist names only gateway models.
-    expect(
-      configuredModels(beside.settings, beside.source).some(
-        (model) => model.providerId === "openai",
-      ),
-    ).toBe(true);
+    expect(configuredModels(beside.settings).some((model) => model.providerId === "openai")).toBe(
+      true,
+    );
 
     // Gateway only: no OpenAI key, default and allowlist name gateway models.
     const only = production({
@@ -127,9 +125,7 @@ describe("a registry provider on a private address at boot", () => {
       OPENGENI_OPENAI_ALLOWED_MODELS: "litellm/gpt-4o,litellm/claude-sonnet",
     });
     expect(only.settings.openaiApiKey).toBeUndefined();
-    expect(
-      configuredModels(only.settings, only.source).map((model) => [model.id, model.providerId]),
-    ).toEqual([
+    expect(configuredModels(only.settings).map((model) => [model.id, model.providerId])).toEqual([
       ["litellm/gpt-4o", "litellm"],
       ["litellm/claude-sonnet", "litellm"],
     ]);

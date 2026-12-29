@@ -11,6 +11,8 @@ import type {
 import { type OpenGeniText } from "@opengeni/react/messages";
 import {
   resolveSecretSaveTo,
+  secretNewVaultDescriptionText,
+  secretNewVaultProblemText,
   secretSaveToChangeText,
   type SecretSaveToChange,
 } from "@opengeni/react/timeline-model";
@@ -285,6 +287,10 @@ export type SecretFieldMessages = {
   /** The site line: "Your login for example.com" (`login`) or "For example.com". */
   forSite: (site: string, login: boolean) => string;
   vaultHint: (vault: string) => string;
+  /** Only me, when the person chose a connected vault for new secrets. */
+  newVaultDescription: (vault: string) => string;
+  /** Why that vault can't take the answer now, shown before anything is typed. */
+  newVaultProblem: (vault: Parameters<typeof secretNewVaultProblemText>[1]) => string;
   show: string;
   hide: string;
   generate: string;
@@ -315,6 +321,8 @@ export const defaultSecretFieldMessages = (t: OpenGeniText): SecretFieldMessages
       ? t("native.timeline.secretFieldModel.yourLoginForSite", { site })
       : t("native.timeline.secretFieldModel.forSite", { site }),
   vaultHint: (vault) => t("native.timeline.secretFieldModel.savesToTheVaultVault", { vault }),
+  newVaultDescription: (vault) => secretNewVaultDescriptionText(t, vault),
+  newVaultProblem: (vault) => secretNewVaultProblemText(t, vault),
   show: t("native.timeline.secretFieldModel.showSecret"),
   hide: t("native.timeline.secretFieldModel.hideSecret"),
   generate: t("native.timeline.secretFieldModel.generate"),

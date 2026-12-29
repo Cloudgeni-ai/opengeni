@@ -168,33 +168,33 @@ spec:
             - name: OPENGENI_ARTIFACT_MATERIALIZER_HTTP_PORT
               value: {{ $materializer.containerPort | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_BATCH_SIZE
-              value: {{ $materializer.batchSize | quote }}
+              value: {{ $materializer.batchSize | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_CONCURRENCY
-              value: {{ $materializer.concurrency | quote }}
+              value: {{ $materializer.concurrency | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_LEASE_MS
-              value: {{ $materializer.leaseMs | quote }}
+              value: {{ $materializer.leaseMs | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_RENEW_MS
-              value: {{ $materializer.renewMs | quote }}
+              value: {{ $materializer.renewMs | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_POLL_MS
-              value: {{ $materializer.pollMs | quote }}
+              value: {{ $materializer.pollMs | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_MAX_ATTEMPTS
-              value: {{ $materializer.maxAttempts | quote }}
+              value: {{ $materializer.maxAttempts | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_MEMORY_BYTES
-              value: {{ $materializer.childMemoryBytes | quote }}
+              value: {{ $materializer.childMemoryBytes | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_CPU_MS
-              value: {{ $materializer.childCpuMs | quote }}
+              value: {{ $materializer.childCpuMs | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_OPEN_FILES
-              value: {{ $materializer.childOpenFiles | quote }}
+              value: {{ $materializer.childOpenFiles | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_PROCESSES
-              value: {{ $materializer.childProcesses | quote }}
+              value: {{ $materializer.childProcesses | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_FILE_BYTES
-              value: {{ $materializer.childFileBytes | quote }}
+              value: {{ $materializer.childFileBytes | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_WALL_MS
-              value: {{ $materializer.wallMs | quote }}
+              value: {{ $materializer.wallMs | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_MAX_SOURCE_BYTES
-              value: {{ $materializer.maxSourceBytes | quote }}
+              value: {{ $materializer.maxSourceBytes | int64 | quote }}
             - name: OPENGENI_ARTIFACT_MATERIALIZER_MAX_OUTPUT_BYTES
-              value: {{ $materializer.maxOutputBytes | quote }}
+              value: {{ $materializer.maxOutputBytes | int64 | quote }}
             {{- if or .Values.garage.enabled .Values.minio.enabled }}
             {{- include "opengeni.generatedRuntimeEnv" (dict "root" . "objectStorageEndpoint" (include "opengeni.objectStorageInternalEndpoint" .) "includeDatabaseUrl" false) | nindent 12 }}
             {{- end }}

@@ -6,6 +6,7 @@ import type {
 } from "@opengeni/contracts";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import {
+  defaultModelTranscription,
   formatClock,
   formatDuration,
   groupTranscriptTurns,
@@ -26,6 +27,7 @@ import {
   unrecordedMarkText,
   useRecording,
   useRecordingImages,
+  useRecordingsClient,
   useRecordingModels,
   useRecordingPeople,
   useTranscript,
@@ -57,6 +59,7 @@ import {
 } from "../timeline";
 import { useTextFieldSelectionColors } from "../timeline/theme";
 import { NativeImageViewer } from "../timeline/image-viewer";
+import { pictureId } from "../timeline/picture-store";
 import { LabelText } from "../timeline/label-text";
 import { WholeWordText } from "../timeline/whole-word-text";
 import {
@@ -113,6 +116,12 @@ export type UseMeetingViewOptions = {
    * when unknown.
    */
   voiceRecognition?: boolean;
+  /**
+   * Whether the screen names transcription models and their providers. False
+   * hides them from the person reading it: the transcript shows its date and
+   * language, and Transcribe again uses the default model. Default: true.
+   */
+  showTranscriptionModels?: boolean;
 };
 
 export type MeetingView = {
@@ -156,6 +165,7 @@ export function useMeetingView({
   bottomInset = 0,
   viewer,
   voiceRecognition,
+  showTranscriptionModels = true,
 }: UseMeetingViewOptions): MeetingView {
   const msg = useOpenGeniText();
   const theme = useNativeTimelineTheme();
@@ -219,25 +229,39 @@ export function useMeetingView({
     [recording, meetingImages.images, phonePhotos],
   );
   const imageLabel = useMeetingImageLabel();
+  const { client: meetings, workspaceId: meetingWorkspace } = useRecordingsClient(scope);
+  const meetingId = recording?.id;
   const viewerImages = useMemo(
-    () => meetingViewerImages(imageEntries, imageLabel),
-    [imageEntries, imageLabel],
+    () =>
+      meetingViewerImages(imageEntries, {
+        label: imageLabel,
+        pictureId: (imageId) => pictureId(meetings, meetingWorkspace, imageId),
+        readImages: async () =>
+          meetingId && meetings.listRecordingImages
+            ? (await meetings.listRecordingImages(meetingWorkspace, meetingId)).images
+            : [],
+      }),
+    [imageEntries, imageLabel, meetingId, meetingWorkspace, meetings],
   );
-  const [viewing, setViewing] = useState<number | null>(null);
-  const openImage = (entry: MeetingViewImage): (() => void) | null => {
-    const url = entry.kind === "image" ? entry.image.url : entry.photo.uri;
-    if (!url) return null;
-    const index = viewerImages.findIndex((image) => image.url === url);
-    return index < 0 ? null : () => setViewing(index);
+  const [viewing, setViewing] = useState<string | null>(null);
+  const imageRow = (entry: MeetingViewImage) => {
+    const id = pictureId(
+      meetings,
+      meetingWorkspace,
+      entry.kind === "image" ? entry.image.id : entry.photo.imageId,
+    );
+    return (
+      <MeetingImageRow
+        key={entry.kind === "image" ? `image-${entry.image.id}` : `photo-${entry.photo.imageId}`}
+        entry={entry}
+        label={imageLabel(entry)}
+        pictureId={id}
+        onOpen={() => setViewing(id)}
+        onRetry={recorder?.retryPhoto?.bind(recorder)}
+        onRemove={recorder?.removePhoto?.bind(recorder)}
+      />
+    );
   };
-  const imageRow = (entry: MeetingViewImage) => (
-    <MeetingImageRow
-      key={entry.kind === "image" ? `image-${entry.image.id}` : `photo-${entry.photo.imageId}`}
-      entry={entry}
-      label={imageLabel(entry)}
-      onOpen={openImage(entry)}
-    />
-  );
   // No turn runs across a stretch without audio or a picture's moment, so its
   // line or picture sits between them.
   const turns = useMemo(
@@ -445,7 +469,12 @@ export function useMeetingView({
             text: msg("meetings.detailPage.transcribe"),
             onPress: () =>
               void meeting
-                .rerun()
+                // Without the model an earlier transcript was asked for with, the default runs.
+                .rerun(
+                  showTranscriptionModels
+                    ? undefined
+                    : defaultModelTranscription(recording?.transcription),
+                )
                 .catch(() =>
                   Alert.alert(msg("meetings.detailPage.couldnTStartTranscribing"), tryAgain),
                 ),
@@ -454,9 +483,16 @@ export function useMeetingView({
       );
     }
     if (id === "delete") {
+      // Only the photos the question told about are removed with the meeting.
+      const removePhoto = recorder?.removePhoto?.bind(recorder);
+      const unsentPhotos = removePhoto
+        ? (phonePhotos ?? []).filter((photo) => photo.recordingId === recordingId)
+        : [];
       Alert.alert(
         msg("meetings.deleteDialog.deleteMeeting"),
-        msg("meetings.deleteDialog.thisDeletesTheAudioEvery"),
+        unsentPhotos.length > 0
+          ? msg("native.meetings.meetingView.deletesTheAudioAndUnsentPhotos")
+          : msg("meetings.deleteDialog.thisDeletesTheAudioEvery"),
         [
           { text: msg("meetings.recorderPanel.cancel"), style: "cancel" },
           {
@@ -465,7 +501,10 @@ export function useMeetingView({
             onPress: () => {
               void meeting
                 .remove()
-                .then(() => onDeleted?.())
+                .then(() => {
+                  for (const photo of unsentPhotos) removePhoto?.(photo.imageId);
+                  onDeleted?.();
+                })
                 .catch(() =>
                   Alert.alert(msg("meetings.deleteDialog.couldnTDeleteThisMeeting"), tryAgain),
                 );
@@ -522,7 +561,10 @@ export function useMeetingView({
             {details ? <View style={{ marginTop: 10 }}>{details}</View> : null}
             {(here === "recording" || here === "paused") && recorder ? (
               <View style={{ marginTop: 16 }}>
-                <LiveRecorderCard recorder={recorder} />
+                <LiveRecorderCard
+                  recorder={recorder}
+                  showTranscriptionModels={showTranscriptionModels}
+                />
               </View>
             ) : phase?.kind === "uploading" && !transcribingHere ? (
               <PhaseNote
@@ -545,6 +587,8 @@ export function useMeetingView({
                         pinned: models.pinned,
                       }
                     : null,
+                  true,
+                  showTranscriptionModels,
                 )}
               />
             ) : phase?.kind === "no_transcript" ? (
@@ -558,6 +602,7 @@ export function useMeetingView({
                 <TranscriptFacts
                   recording={recording}
                   modelName={modelName}
+                  showModel={showTranscriptionModels}
                   speakers={transcript.speakers}
                   onSpeaker={(label) => setSheet({ kind: "speaker", label })}
                 />
@@ -667,7 +712,10 @@ export function useMeetingView({
       ) : null}
       <NativeImageViewer
         images={viewerImages}
-        index={viewing ?? 0}
+        index={Math.max(
+          0,
+          viewerImages.findIndex((image) => image.id === viewing),
+        )}
         visible={viewing !== null}
         onClose={() => setViewing(null)}
       />
@@ -736,10 +784,11 @@ function PhaseNote(props: { text: string; spinning?: boolean; tone?: "danger" })
   );
 }
 
-/* The model and languages, and the speakers as chips: tap one to name it. */
+/* The model (or its date, where models are hidden) and languages, and the speakers as chips: tap one to name it. */
 function TranscriptFacts(props: {
   recording: Recording;
   modelName: string | null;
+  showModel: boolean;
   speakers: RecordingSpeaker[];
   onSpeaker: (label: string) => void;
 }) {
@@ -750,7 +799,7 @@ function TranscriptFacts(props: {
   return (
     <View style={{ marginTop: 20, gap: 10 }}>
       <Text style={{ ...fontStyle(theme), fontSize: 13, color: c["fg-subtle"] }}>
-        {versionSummary(version, props.modelName, msg.locale, msg).join(" · ")}
+        {versionSummary(version, props.modelName, msg.locale, msg, props.showModel).join(" · ")}
       </Text>
       {props.speakers.length > 0 ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>

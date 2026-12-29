@@ -19,7 +19,11 @@ if (command === "pg_dump") {
 } else if (command === "pg_dumpall") {
   process.stdout.write("CREATE ROLE test;\n");
 } else if (command === "psql") {
-  console.log(failure === "nonempty-target" ? "4" : "0");
+  const sql = args.join(" ");
+  if (sql.includes("pg_indexes_size"))
+    console.log(`public.events\t1000\t2000\t300\npublic.history\t400\t0\t50`);
+  else if (sql.includes("pg_database_size")) console.log("123456");
+  else console.log(failure === "nonempty-target" ? "4" : "0");
 } else if (command === "pg_restore") {
   const data = await input();
   if (failure === "parse" && args.includes("--file=/dev/null")) process.exit(1);

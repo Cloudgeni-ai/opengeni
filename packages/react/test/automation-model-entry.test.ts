@@ -15,7 +15,7 @@ const packageRoot = join(import.meta.dir, "..");
 function importSpecifiersOf(source: string): string[] {
   const specifiers: string[] = [];
   const pattern =
-    /(?:import|export)\b[^;]*?from\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g;
+    /(?:import|export)\b[^;"'`]*?from\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(source)) !== null) {
     const specifier = match[1] ?? match[2];

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+import { moduleSource } from "../../../../testing/src/module-source";
 import { readFileSync } from "node:fs";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
@@ -72,7 +73,7 @@ test("six always-visible suggestions emit only editable prompt text on explicit 
 });
 
 test("route keeps a host's suggestions above the composer and uses the ordinary draft/send boundary", () => {
-  const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
+  const route = moduleSource("packages/react/src/app/routes/sessions-index.tsx");
   // Recent chats sit above the composer; a host's own suggestions go with the
   // notices, right above the message.
   expect(route).toContain("<NewChatLayout");
@@ -93,7 +94,7 @@ test("route keeps a host's suggestions above the composer and uses the ordinary 
 });
 
 test("Opengeni's own Home shows no suggestions; only a host's own starters appear", () => {
-  const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
+  const route = moduleSource("packages/react/src/app/routes/sessions-index.tsx");
   const starters = route.indexOf("<NewSessionStarters");
   expect(starters).toBeGreaterThan(-1);
   // The one place suggestions render is gated on a host supplying its own.
@@ -104,8 +105,8 @@ test("Opengeni's own Home shows no suggestions; only a host's own starters appea
 });
 
 test("who can see a chat: an icon above the composer on Home, the header chip in an open chat", () => {
-  const home = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
-  const chat = readFileSync(new URL("../routes/session.tsx", import.meta.url), "utf8");
+  const home = moduleSource("packages/react/src/app/routes/sessions-index.tsx");
+  const chat = moduleSource("packages/react/src/app/routes/session.tsx");
   const header = readFileSync(new URL("./rail/session-route-header.tsx", import.meta.url), "utf8");
   const slot = readFileSync(new URL("./rail/session-access-slot.tsx", import.meta.url), "utf8");
   // Home: the icon-only privacy button sits in the quiet row with Project.
@@ -118,7 +119,7 @@ test("who can see a chat: an icon above the composer on Home, the header chip in
 });
 
 test("without the chat list, the new-chat page shows no recent chats or project picker", () => {
-  const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
+  const route = moduleSource("packages/react/src/app/routes/sessions-index.tsx");
   expect(route).toContain('const chatList = useSessionUiFeature("chatList");');
   expect(route).toMatch(
     /chats=\{\s*chatList \? \(\s*<RecentSessions workspaceId=\{workspaceId\}[^>]*\/>\s*\) : null\s*\}/,
@@ -129,7 +130,7 @@ test("without the chat list, the new-chat page shows no recent chats or project 
 });
 
 test("the new-chat page's Add credits button follows the host presentation and addCredits switch", () => {
-  const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
+  const route = moduleSource("packages/react/src/app/routes/sessions-index.tsx");
   expect(route).toContain('const addCredits = useSessionUiFeature("addCredits");');
   expect(route).toContain("const showPurchasePrompts = useShowPurchasePrompts();");
   expect(route).toMatch(

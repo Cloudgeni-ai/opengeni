@@ -674,7 +674,7 @@ test("a built library answers Collections without walking members", async () => 
           });
         const plans = notices.map((n) => JSON.parse(n.slice(n.indexOf("plan:\n") + 6)));
         const main = plans.find((p) =>
-          p["Query Text"].includes("WITH candidate_rows AS MATERIALIZED"),
+          p["Query Text"].includes("candidate_rows AS MATERIALIZED ("),
         );
         expect(main).toBeDefined();
         const nodes: Record<string, unknown>[] = [];
@@ -697,9 +697,13 @@ test("a built library answers Collections without walking members", async () => 
       expect(fast!.walked).toBe(0);
       expect(walked!.walked).toBeGreaterThanOrEqual(324);
       // Relative budgets: ordering costs about what the unordered read costs,
-      // and clearly less than walking the members.
+      // and what it adds is clearly less than what walking the members adds.
+      // Only the added part is compared: the rest of the statement is the same
+      // in all three reads, and its size depends on the plan it gets.
       expect(fast!.buffers).toBeLessThanOrEqual(unordered!.buffers * 1.3);
-      expect(fast!.buffers).toBeLessThan(walked!.buffers * 0.75);
+      expect(fast!.buffers - unordered!.buffers).toBeLessThan(
+        (walked!.buffers - unordered!.buffers) / 2,
+      );
     }
   } finally {
     await instrument.end();
@@ -978,9 +982,7 @@ test("maintenance and reads stay keyed for an organization new to the table stat
   const top = (text: string) => plans.find((p) => p["Query Text"].trimStart().startsWith(text));
   const rebuild = top("SELECT knowledge_collection_activity_rebuild");
   const write = maintenance(plans, "UPDATE knowledge_entries SET archived=true WHERE id=");
-  const reads = plans.filter((p) =>
-    p["Query Text"].includes("WITH candidate_rows AS MATERIALIZED"),
-  );
+  const reads = plans.filter((p) => p["Query Text"].includes("candidate_rows AS MATERIALIZED ("));
   expect(rebuild).toBeTruthy();
   // Three pages ordered by activity, then the same three pages unordered.
   expect(reads).toHaveLength(6);

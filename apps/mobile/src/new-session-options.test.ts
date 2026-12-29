@@ -15,17 +15,25 @@ mock.module("react/jsx-runtime", () => JsxRuntime);
 const { act } = React;
 let defaultVisibility = "private";
 let capabilitiesFail = false;
+let machines: unknown[] = [];
+let workspaceSettings: Record<string, unknown> = {};
 const client = {
   getSessionTenancyCreateCapabilities: async () => {
     if (capabilitiesFail) throw new Error("unavailable");
     return { canCreatePrivate, defaultVisibility };
   },
   listGitHubRepositories: async () => ({ repositories: [] }),
-  listMachines: async () => ({ machines: [] }),
+  listMachines: async () => ({ machines }),
   listChannels: async () => [],
   listCapabilities: async () => ({ items: [] }),
 };
-mock.module("@/account", () => ({ useAccount: () => ({ client }) }));
+mock.module("@/account", () => ({
+  useAccount: () => ({
+    client,
+    config: { defaultSandboxBackend: "modal" },
+    workspace: { id: "machines-workspace", settings: workspaceSettings },
+  }),
+}));
 mock.module("@/native-menu", () => ({ NativeMenu: () => null }));
 mock.module("@/web-links", () => ({ openOnWeb: () => {}, webPaths: {} }));
 mock.module("expo-haptics", () => ({}));
@@ -40,7 +48,8 @@ mock.module("@opengeni/react-native/timeline", () => ({
   Icon: () => null,
   useNativeTimelineTheme: () => ({}),
 }));
-const { useNewSessionOptions } = await import("./new-session-options");
+const { runsOnMenuAction, useNewSessionOptions } = await import("./new-session-options");
+const { createOpenGeniText } = await import("@opengeni/react/messages");
 registerDom();
 
 test("privacy label, restored draft and create request agree with the server default", async () => {
@@ -92,6 +101,122 @@ test("a failed privacy capability read never widens a private server default", a
     expect(view.result.current.request().visibility).toBeUndefined();
   } finally {
     capabilitiesFail = false;
+    await view.unmount();
+  }
+});
+
+const fleetMachine = (sandboxId: string, name: string, state: string) => ({
+  sandboxId,
+  enrollmentId: `enrollment-${sandboxId}`,
+  scope: "user",
+  name,
+  kind: "selfhosted",
+  state,
+  isSessionGroup: false,
+  os: "linux",
+  hasDisplay: false,
+  allowScreenControl: false,
+});
+
+test("an offline default machine holds Send until the person picks a managed sandbox or another machine", async () => {
+  const t = createOpenGeniText();
+  machines = [
+    fleetMachine("11111111-1111-4111-8111-111111111111", "headless-box", "display_unavailable"),
+    fleetMachine("22222222-2222-4222-8222-222222222222", "laptop", "offline"),
+  ];
+  workspaceSettings = {
+    defaultExecutionTarget: {
+      kind: "machine",
+      targetSandboxId: "22222222-2222-4222-8222-222222222222",
+    },
+  };
+  const view = await renderHook(() => useNewSessionOptions("machines-workspace"), undefined);
+  try {
+    await flush();
+    const options = () => view.result.current;
+    // The menu starts on the default machine, as the web composer does.
+    expect(options().runsOn).toEqual({
+      kind: "machine",
+      sandboxId: "22222222-2222-4222-8222-222222222222",
+    });
+    expect(runsOnMenuAction(t, options())).toMatchObject({
+      title: "Runs on · laptop",
+      subactions: [
+        { id: "runs-on:managed", title: "Managed sandbox", state: "off" },
+        {
+          id: "runs-on:11111111-1111-4111-8111-111111111111",
+          title: "headless-box",
+          state: "off",
+          attributes: { disabled: false },
+        },
+        {
+          id: "runs-on:22222222-2222-4222-8222-222222222222",
+          title: "laptop · Offline",
+          state: "on",
+          attributes: { disabled: true },
+        },
+      ],
+    });
+    expect(options().runsOnAttention).toBe(
+      "laptop is offline. Reconnect it, or choose another place to run this chat.",
+    );
+    // Nothing chosen yet: the server applies the same default.
+    expect(options().request().targetSandboxId).toBeUndefined();
+    expect(options().request().sandboxBackend).toBeUndefined();
+
+    // Managed sandbox is an explicit choice that overrides the default machine.
+    await act(async () => options().setRunsOn({ kind: "managed" }));
+    expect(options().runsOnAttention).toBeNull();
+    expect(options().request().sandboxBackend).toBe("modal");
+    expect(options().request().targetSandboxId).toBeUndefined();
+    expect(options().choices.runsOn).toEqual({ kind: "managed" });
+    expect(runsOnMenuAction(t, options())?.title).toBe("Runs on · Managed sandbox");
+
+    // A machine without a desktop session still runs chats.
+    await act(async () =>
+      options().setRunsOn({ kind: "machine", sandboxId: "11111111-1111-4111-8111-111111111111" }),
+    );
+    expect(options().runsOnAttention).toBeNull();
+    expect(options().request().targetSandboxId).toBe("11111111-1111-4111-8111-111111111111");
+    expect(options().request().sandboxBackend).toBeUndefined();
+  } finally {
+    machines = [];
+    workspaceSettings = {};
+    await view.unmount();
+  }
+});
+
+test("the person's own default machine comes before the workspace default", async () => {
+  machines = [
+    fleetMachine("11111111-1111-4111-8111-111111111111", "headless-box", "display_unavailable"),
+    fleetMachine("22222222-2222-4222-8222-222222222222", "laptop", "offline"),
+  ];
+  workspaceSettings = {
+    defaultExecutionTarget: {
+      kind: "machine",
+      targetSandboxId: "22222222-2222-4222-8222-222222222222",
+    },
+  };
+  const view = await renderHook(() => useNewSessionOptions("machines-workspace"), undefined);
+  try {
+    await flush();
+    await act(async () =>
+      view.result.current.setMemberDefault({
+        kind: "machine",
+        targetSandboxId: "11111111-1111-4111-8111-111111111111",
+      }),
+    );
+    expect(view.result.current.runsOn).toEqual({
+      kind: "machine",
+      sandboxId: "11111111-1111-4111-8111-111111111111",
+    });
+    expect(view.result.current.runsOnAttention).toBeNull();
+    // A restored draft that chose the managed sandbox keeps it.
+    await act(async () => view.result.current.apply({ runsOn: { kind: "managed" } }));
+    expect(view.result.current.request().sandboxBackend).toBe("modal");
+  } finally {
+    machines = [];
+    workspaceSettings = {};
     await view.unmount();
   }
 });

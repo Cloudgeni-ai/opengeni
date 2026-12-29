@@ -16,7 +16,6 @@ import {
   createConnection,
   createDb,
   getSlackBotUserLink,
-  getSlackUserLinkAccessRequestForSubject,
   grantWorkspaceAccess,
   namedSubjectIsActiveOrganizationMember,
   slackUserLinkConfirmationVia,
@@ -702,13 +701,15 @@ describe("Slack user-link access migration and lifecycle", () => {
     if (!available) return;
     const fixture = await preparedFixture("cancel");
     const other = await workspace("other-tenant");
-    expect(
-      await getSlackUserLinkAccessRequestForSubject(db, {
+    await expect(
+      requestSlackUserLinkWorkspaceAccess(db, {
         workspaceId: other.workspaceId,
         requestId: fixture.prepared.id,
-        subjectId: fixture.subjectId,
+        actorSubjectId: fixture.subjectId,
+        expectedVersion: fixture.prepared.version,
+        idempotencyKey: randomUUID(),
       }),
-    ).toBeNull();
+    ).rejects.toMatchObject({ code: "not_found" });
 
     const cancelled = await cancelSlackUserLinkAccessRequest(db, {
       workspaceId: fixture.target.workspaceId,
@@ -731,12 +732,17 @@ describe("Slack user-link access migration and lifecycle", () => {
     expect(link).toBeNull();
 
     const expiredFixture = await preparedFixture("expired");
-    const expired = await getSlackUserLinkAccessRequestForSubject(
+    const expired = await prepareSlackUserLinkAccessRequest(
       db,
       {
-        workspaceId: expiredFixture.target.workspaceId,
-        requestId: expiredFixture.prepared.id,
+        ...expiredFixture.target,
+        tokenDigest: digest(expiredFixture.token),
+        connectionId: expiredFixture.connection.id,
+        slackTeamId: "T_expired",
+        slackUserId: "U_expired",
         subjectId: expiredFixture.subjectId,
+        subjectLabel: "expired@example.test",
+        expiresAt: expiredFixture.expiresAt,
       },
       new Date(expiredFixture.expiresAt.getTime() + 1),
     );
@@ -781,13 +787,9 @@ describe("Slack user-link access migration and lifecycle", () => {
       select count(*)::int as count from workspace_memberships
       where workspace_id = ${fixture.target.workspaceId} and subject_id = ${fixture.subjectId}`;
     expect(membership?.count).toBe(0);
-    expect(
-      await getSlackUserLinkAccessRequestForSubject(db, {
-        workspaceId: fixture.target.workspaceId,
-        requestId: pending.id,
-        subjectId: fixture.subjectId,
-      }),
-    ).toMatchObject({ status: "pending", version: 2 });
+    const [unchanged] = await admin<{ status: string; version: number }[]>`
+      select status, version from slack_user_link_access_requests where id = ${pending.id}`;
+    expect(unchanged).toEqual({ status: "pending", version: 2 });
   });
 
   test("concurrent approvals for one Slack identity choose one subject and roll the loser back", async () => {

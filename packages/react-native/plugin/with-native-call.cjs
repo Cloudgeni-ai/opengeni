@@ -23,6 +23,10 @@
 //   WebRTC: silence while a call rings, Apple's voice processing once it is
 //   answered, so a call can connect before the person picks up without the
 //   microphone opening. Needs react-native-webrtc.
+// - Optionally (`call.recordCalls`), recording calls for the chat's agent
+//   (docs/recordings.md): on Android the module then gives WebRTC its audio
+//   device with a samples callback at launch. The app also passes
+//   `recordCalls` to NativeAgentCallProvider; without both nothing is recorded.
 const fs = require("node:fs");
 const path = require("node:path");
 const {
@@ -37,6 +41,7 @@ const { SWIFT_FILE, intentsSource, pluginFeatures, resolveOptions } = require(".
 const { withRecording } = require("./with-recording.cjs");
 const { withAudioImport } = require("./with-audio-import.cjs");
 const {
+  withAndroidCallRecording,
   withAndroidSystemCall,
   resolveAndroidMessagingService,
 } = require("./with-android-call.cjs");
@@ -137,6 +142,7 @@ function withNativeCall(config, props) {
   if (options.call.androidSystemCall === true) {
     config = withAndroidSystemCall(config, { messagingService: androidMessagingService });
   }
+  config = withAndroidCallRecording(config, options.call.recordCalls === true);
   return config;
 }
 

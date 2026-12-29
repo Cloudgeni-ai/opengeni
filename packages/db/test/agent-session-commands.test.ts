@@ -25,6 +25,7 @@ import {
   getSession,
   getSessionTurn,
   hasPendingSteerForTurn,
+  readRunningTurnSignals,
   listOutstandingSessionSystemUpdates,
   listSessionSystemUpdatesForTurn,
   listSessionEventPage,
@@ -1915,6 +1916,13 @@ describe("attempt-fenced Agent session commands", () => {
         turnId: first.turnId,
       }),
     ).toBe(true);
+    expect(
+      await readRunningTurnSignals(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId!,
+        attemptIds: [targetAttemptId],
+      }),
+    ).toEqual([{ attemptId: targetAttemptId, ended: false, mayHaveSteer: true }]);
     expect(await queuedOrder()).toEqual(beforeOrder);
     const internalClaimInput = {
       sessionId: target.id,

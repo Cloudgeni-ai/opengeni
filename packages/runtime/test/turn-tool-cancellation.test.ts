@@ -18,22 +18,20 @@ import { join } from "node:path";
 import {
   cancellableShellCommand,
   cancellableSynchronousShellCommand,
-  createTurnToolCancellationController,
   isTurnShellMarkerPath,
   processGroupStopCommand,
   PROCESS_GROUP_STOP_EXIT,
   TURN_SCOPED_STEER_GRACE_MS,
-} from "../src/sandbox/turn-tool-cancellation";
+} from "../src/sandbox/turn-tool-cancellation/shell-scripts";
+import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 import {
   nextDurableOpId,
   notifyDurableOpOwnershipTransferStarted,
   notifyDurableOpOwnershipTransferred,
 } from "../src/sandbox/op-correlation";
 import { parseExecResponseBanner } from "../src/sandbox/exec-banner";
-import {
-  RoutingMutationOutcomeUnknownError,
-  RoutingSandboxSession,
-} from "../src/sandbox/routing/routing-session";
+import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session/errors";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
 import { createSandboxClientForBackend } from "../src/index";
 import { testSettings } from "@opengeni/testing/settings";
 import {

@@ -18,7 +18,7 @@ import {
 import { userContentSignedGetUrlOptions } from "./http/user-content";
 import { declareSiteToolsForEveryViewer } from "./site-tool-routing";
 import { freezeSiteAssets } from "./site-assets";
-import { freezeAppServerBundle, requireAppServerPublishable } from "./app-server/service";
+import { freezeAppServerBundle, requireAppServerPublishable } from "./app-server/publish";
 type Storage = NonNullable<ObjectStorageDependency>;
 export const MAX_SITE_SOURCE_BYTES = 64 * 1024 * 1024;
 

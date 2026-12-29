@@ -8,7 +8,6 @@ export const NOT_AN_ENGINEER_PRESET: PersonaPreset = {
   group: "Your work",
   icon: "briefcase",
   agents: [],
-  setup: null,
   apps: [{ key: "work-summary", label: "Work summary", icon: "file-text" }],
   connections: ["Slack", "Google Drive", "Gmail", "Google Calendar"],
   rail: {

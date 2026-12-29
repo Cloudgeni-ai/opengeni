@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  assertSlackPrivateTaskRecipient,
-  slackFileSharedToThread,
-  slackFileUploadUrl,
-} from "../src/integrations/slack-bot";
+import { assertSlackPrivateTaskRecipient } from "../src/integrations/slack-bot/projections";
+import { slackFileSharedToThread, slackFileUploadUrl } from "../src/integrations/slack-bot/files";
 import {
   runSlackFileUpload,
   SlackFileUploadClaimLostError,
@@ -18,6 +15,7 @@ function fixture(phase: SlackFileUploadPhase = "pending", id: string | null = nu
   let shared = true;
   let rejectCheckpoint: SlackFileUploadPhase | null = null;
   let completeFailure = false;
+  let refusal: string | null = null;
   const provider: SlackFileUploadProvider = {
     async allocateFileUpload() {
       events.push("allocate");
@@ -27,6 +25,8 @@ function fixture(phase: SlackFileUploadPhase = "pending", id: string | null = nu
       events.push("transfer");
     },
     async completeFileUpload(input) {
+      if (refusal) throw new Error(refusal);
+      await input.beforeSend();
       events.push(`complete:${input.fileId}`);
       if (completeFailure) throw new Error("provider response interrupted");
     },
@@ -70,6 +70,9 @@ function fixture(phase: SlackFileUploadPhase = "pending", id: string | null = nu
     },
     failCompletion: () => {
       completeFailure = true;
+    },
+    refuse: (value: string | null) => {
+      refusal = value;
     },
   };
 }
@@ -137,6 +140,19 @@ describe("durable Slack file delivery flow", () => {
     f.reject("completing");
     await expect(runSlackFileUpload(f.input)).rejects.toBeInstanceOf(SlackFileUploadClaimLostError);
     expect(f.events).toEqual(["checkpoint:completing"]);
+  });
+
+  test("a send refused before it starts stays retryable under the same operation", async () => {
+    const f = fixture();
+    f.refuse("slack_connect_unsupported");
+    await expect(runSlackFileUpload(f.input)).rejects.toThrow("slack_connect_unsupported");
+    expect(f.state).toEqual({ phase: "uploaded", slackFileId: "FNEW" });
+    expect(f.events.some((event) => event.startsWith("complete:"))).toBe(false);
+
+    f.refuse(null);
+    f.events.length = 0;
+    expect(await runSlackFileUpload(f.input)).toEqual({ slackFileId: "FNEW", replayed: false });
+    expect(f.events).toEqual(["checkpoint:completing", "complete:FNEW", "checkpoint:completed"]);
   });
 
   test("an incomplete transfer may replace only the unshared allocated file", async () => {

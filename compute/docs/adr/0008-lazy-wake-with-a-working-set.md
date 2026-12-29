@@ -1,6 +1,7 @@
 # 8. Wake from object storage lazily, working set first
 
-Status: Accepted, 2026-10-16. Built.
+Status: Accepted, 2026-10-16. Built. Amended 2026-12-23: a disk fetched
+over its image writes only the blocks that differ.
 
 ## Context
 
@@ -16,8 +17,17 @@ guest's first-touched pages are scattered across most of its chunks.
   stores them, in that order, as one *pack*. A remote wake fetches the pack
   first, then the rest in the background. Packs hold only pages whose chunks
   match the canonical image, so a bad pack can never become guest memory.
-- The disk is fetched over the host's base image, so only differing chunks
-  move.
+- The disk is fetched over the image it was created from, a sandbox image
+  or the host's base image, which is held until the fetch ends. It starts
+  as a clone of that image, so the two share every block. Only chunks that
+  differ are downloaded, and of those only the 4 KiB blocks that differ are
+  written: a guest that changed one block of a chunk costs the host one
+  block, not 256 KiB. A block to write into is made a hole first, because
+  XFS sets aside 128 KiB for each write into a shared extent, however
+  small. A block of zeros stays a hole.
+- A wake never waits for an image the host does not have: its disk is then
+  downloaded and written whole. Each fetch logs what it downloaded, wrote
+  and shares with the image, and why it had no image to start from.
 - The pager runs as its own process per VM while memory is still loading, and
   exits when the memory is complete. A restarted agent reconnects to it; if
   the pager dies, the VM is ended and the sandbox recovers as

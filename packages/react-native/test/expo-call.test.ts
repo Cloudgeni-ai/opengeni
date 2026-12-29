@@ -20,7 +20,14 @@ const androidModule: Record<string, unknown> = {
   },
 };
 
-mock.module("react-native", () => ({ Platform: { OS: "android" } }));
+const headlessTasks = new Map<string, () => () => Promise<void>>();
+mock.module("react-native", () => ({
+  AppRegistry: {
+    registerHeadlessTask: (key: string, provider: () => () => Promise<void>) =>
+      void headlessTasks.set(key, provider),
+  },
+  Platform: { OS: "android" },
+}));
 mock.module("expo-modules-core", () => ({
   requireOptionalNativeModule: (name: string) => (name === "OpenGeniCall" ? androidModule : null),
 }));
@@ -28,6 +35,17 @@ mock.module("expo-modules-core", () => ({
 const { createExpoCallAdapter } = await import("../src/realtime/expo-call");
 
 describe("Expo call adapter on Android", () => {
+  test("registers the task that keeps timers running while a call is in the background", async () => {
+    createExpoCallAdapter();
+    createExpoCallAdapter();
+    expect([...headlessTasks.keys()]).toEqual(["OpenGeniBackgroundTimers"]);
+    // The native side finishes the task; it must not end by itself.
+    const task = headlessTasks.get("OpenGeniBackgroundTimers")!()();
+    const ended = await Promise.race([task.then(() => true), Bun.sleep(5).then(() => false)]);
+    expect(ended).toBe(false);
+    calls.length = 0;
+  });
+
   test("sets up call audio without claiming a system call or agent calls", async () => {
     const adapter = createExpoCallAdapter();
     expect(adapter).not.toBeNull();

@@ -93,6 +93,7 @@ fn capacity(free_memory_mib: u64, sandboxes: u32, rng: &mut Rng) -> Capacity {
         free_cpu_millis: 1_000_000,
         vcpus_awake: 0,
         free_disk_mib: 2_000_000,
+        checkpoint_disk_mib: 0,
         ready,
         sandboxes,
     }

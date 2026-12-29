@@ -6,6 +6,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* End to end through the real app and PostgreSQL: a person signs in, an agent
    signs in to the organization MCP server, the person chooses its access, and
@@ -65,6 +66,7 @@ describe("organization MCP server end to end", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Maja Berg", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const signin = await app.request("/v1/auth/sign-in/email", {
       method: "POST",

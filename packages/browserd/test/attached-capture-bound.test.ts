@@ -1,11 +1,8 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import {
-  AttachedChromeCdpConnection,
-  AttachedChromeRunner,
-  createAttachedChromeDriver,
-  type AttachedBrowserBridgeTransport,
-} from "../src/attached-cdp";
+import { AttachedChromeCdpConnection, AttachedChromeRunner } from "../src/attached-cdp";
+import { createAttachedChromeDriver } from "../src/attached-cdp/launch";
+import { type AttachedBrowserBridgeTransport } from "../src/attached-cdp/bridge";
 import { AttachedBrowserBridgeError } from "../src/attached-bridge";
 
 // A 1×1 PNG.

@@ -25,6 +25,7 @@ import {
   workbookCopyScope,
 } from "../office-workbook-files";
 import { officeWorkbookRelayFor } from "../routes/office-workbooks";
+import { markToolRefusal } from "./tool-refusal";
 
 export const EXCEL_RUN_MAX_CODE_CHARS = 200_000;
 export const EXCEL_RUN_MAX_FILES = 5;
@@ -61,6 +62,9 @@ function textResult(value: unknown, isError = false): ToolResult {
   const text = typeof value === "string" ? value : JSON.stringify(value);
   return { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) };
 }
+
+/** The call can't run as asked, or no such workbook is open; nothing was run. */
+const refusal = (text: string): ToolResult => markToolRefusal(textResult(text, true));
 
 function listed(workbooks: OfficeWorkbook[]): string {
   return workbooks.map((each) => `"${each.name}" (id ${each.id}, ${each.app})`).join("; ");
@@ -164,6 +168,36 @@ export async function excelAddinSetup(
   };
 }
 
+const excelRunInput = {
+  code: z
+    .string()
+    .min(1)
+    .max(EXCEL_RUN_MAX_CODE_CHARS)
+    .optional()
+    .describe(
+      "Body of an async function (context, Excel, console, files). Use await context.sync().",
+    ),
+  workbook: z
+    .string()
+    .trim()
+    .max(300)
+    .optional()
+    .describe("Workbook id or name. Omit when only one workbook is open."),
+  files: z
+    .array(z.string().uuid())
+    .min(1)
+    .max(EXCEL_RUN_MAX_FILES)
+    .optional()
+    .describe("artifactIds of chat files to hand to the code as `files`."),
+  saveCopyAs: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("File name for a copy of the workbook saved to this chat after the code runs."),
+};
+
 export function registerExcelTools(input: {
   server: McpServer;
   deps: ApiRouteDeps;
@@ -178,44 +212,16 @@ export function registerExcelTools(input: {
     "excel_run",
     {
       description: excelRunDescription(input.cardTool),
-      inputSchema: {
-        code: z
-          .string()
-          .min(1)
-          .max(EXCEL_RUN_MAX_CODE_CHARS)
-          .optional()
-          .describe(
-            "Body of an async function (context, Excel, console, files). Use await context.sync().",
-          ),
-        workbook: z
-          .string()
-          .trim()
-          .max(300)
-          .optional()
-          .describe("Workbook id or name. Omit when only one workbook is open."),
-        files: z
-          .array(z.string().uuid())
-          .min(1)
-          .max(EXCEL_RUN_MAX_FILES)
-          .optional()
-          .describe("artifactIds of chat files to hand to the code as `files`."),
-        saveCopyAs: z
-          .string()
-          .trim()
-          .min(1)
-          .max(200)
-          .optional()
-          .describe("File name for a copy of the workbook saved to this chat after the code runs."),
-      },
+      inputSchema: excelRunInput,
     },
     async ({ code, workbook: wanted, files: fileIds, saveCopyAs }) => {
       await authorize();
-      if (!code && !saveCopyAs) return textResult("Pass `code`, `saveCopyAs`, or both.", true);
+      if (!code && !saveCopyAs) return refusal("Pass `code`, `saveCopyAs`, or both.");
       const owner = await workbookOwner(deps, grant, sessionId);
       const relay = officeWorkbookRelayFor(deps);
       const addin = excelAddin(deps.settings);
       const chosen = chooseWorkbook(await relay.list(owner), wanted, addin);
-      if ("error" in chosen) return textResult(chosen.error, true);
+      if ("error" in chosen) return refusal(chosen.error);
       const { workbook } = chosen;
       const extras: OfficeRunExtras = {};
       try {
@@ -227,7 +233,7 @@ export function registerExcelTools(input: {
           };
         }
       } catch (error) {
-        if (error instanceof OfficeWorkbookFileError) return textResult(error.message, true);
+        if (error instanceof OfficeWorkbookFileError) return refusal(error.message);
         throw error;
       }
       const outcome = await relay.run(

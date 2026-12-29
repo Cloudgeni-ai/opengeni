@@ -50,7 +50,9 @@ export function encodeDocumentProjectionCommands(snapshot: SerializedDocument): 
   const command = (write: () => void): void => {
     commandCount += 1;
     if (commandCount > DOCUMENT_COMMAND_MAX_COUNT) {
-      throw new RangeError("Document projection exceeds the native command-count limit");
+      throw new RangeError(
+        `a document can have at most ${DOCUMENT_COMMAND_MAX_COUNT} paragraphs, tables and other items`,
+      );
     }
     write();
   };
@@ -314,7 +316,9 @@ export function encodePresentationProjectionCommands(
   const command = (write: () => void): void => {
     commandCount += 1;
     if (commandCount > PRESENTATION_COMMAND_MAX_COUNT) {
-      throw new RangeError("Presentation projection exceeds the native command-count limit");
+      throw new RangeError(
+        `a presentation can have at most ${PRESENTATION_COMMAND_MAX_COUNT} slides, shapes and other items`,
+      );
     }
     write();
   };

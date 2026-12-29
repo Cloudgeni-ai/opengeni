@@ -20,6 +20,7 @@ import {
   claimSessionWorkForAttempt,
   decryptEnvironmentValue,
   getConnectionMetadata,
+  linkProviderVault,
   transitionConnectionState,
   type DbClient,
 } from "@opengeni/db";
@@ -224,10 +225,14 @@ describe("generic external vault connection lifecycle", () => {
       connectionId,
       subjectId: "person-a",
       provider: "external",
-      factory: async ({ credentials }) => ({
-        credentials: credentials as StoredVaultProviderCredentials,
-        provider: { ...createFakeVaultProvider(), id: "external" },
-      }),
+      factory: async ({ credentials, connectionVersion }) => {
+        // What the provider keeps its refusals under.
+        expect(connectionVersion).toBe(before.connection.version);
+        return {
+          credentials: credentials as StoredVaultProviderCredentials,
+          provider: { ...createFakeVaultProvider(), id: "external" },
+        };
+      },
     });
     for (const failure of ["provider_unavailable", null] as const) {
       f.failExternal(failure);
@@ -266,6 +271,82 @@ describe("generic external vault connection lifecycle", () => {
     await expect(
       inFlight.listVaults({ connectionId, budget: createProviderCallBudget(10) }),
     ).rejects.toMatchObject({ code: "provider_conflict" });
+  }, 30_000);
+
+  test("connecting again with the same credentials is a new version for every process", async () => {
+    if (!shared) return;
+    const native = await scope();
+    const f = fixture();
+    const installed = await f.request(
+      native,
+      "/vault-providers/connections",
+      "POST",
+      installBody(),
+    );
+    const { connectionId } = (await installed.json()) as { connectionId: string };
+    const load = () =>
+      loadExternalVaultConnection(client.db, settings, {
+        workspaceId: native.workspaceId,
+        connectionId,
+        subjectId: "person-a",
+        provider: "external",
+      });
+    const before = await load();
+    const again = await f.request(
+      native,
+      `/vault-providers/connections/${connectionId}/credentials`,
+      "PUT",
+      { credentials: installBody().credentials },
+    );
+    expect(again.status).toBe(200);
+    const after = await load();
+    expect(after.connection.version).toBeGreaterThan(before.connection.version);
+    expect(after.credentials).toEqual(before.credentials);
+    expect(after.pendingCredentials).toBeNull();
+    // Refused by the provider: nothing was connected again.
+    f.failExternal("provider_unavailable");
+    await f.request(native, `/vault-providers/connections/${connectionId}/credentials`, "PUT", {
+      credentials: installBody().credentials,
+    });
+    expect((await load()).connection.version).toBe(after.connection.version);
+  }, 30_000);
+
+  test("disconnecting deletes the linked vaults in the order a write locks them", async () => {
+    if (!shared) return;
+    const native = await scope();
+    const f = fixture();
+    const installed = await f.request(
+      native,
+      "/vault-providers/connections",
+      "POST",
+      installBody(),
+    );
+    const { connectionId } = (await installed.json()) as { connectionId: string };
+    const ids: string[] = [];
+    for (let index = 0; index < 6; index += 1) {
+      const vault = await linkProviderVault(
+        client.db,
+        { kind: "subject", ...native, subjectId: "person-a" },
+        {
+          ownerKind: "workspace",
+          name: `Linked ${index}`,
+          source: "external",
+          providerConnectionId: connectionId,
+          providerVaultRef: `remote-${index}`,
+          mode: "read_only",
+        },
+      );
+      ids.push(vault.id);
+    }
+    // Names that sort the other way round.
+    for (const [index, id] of ids.toSorted().entries())
+      await shared.admin`update vaults set name = ${`Vault ${9 - index}`} where id = ${id}`;
+    const response = await f.request(
+      native,
+      `/vault-providers/connections/${connectionId}`,
+      "DELETE",
+    );
+    expect(await response.json()).toEqual({ unlinkedVaultIds: ids.toSorted() });
   }, 30_000);
 
   test("an initial setup refused before binding credentials revokes its reservation", async () => {

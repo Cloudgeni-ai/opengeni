@@ -215,11 +215,6 @@ export const AgentModel = /* @__PURE__ */ defineSchema(() =>
 );
 export type AgentModel = z.infer<typeof AgentModel>;
 
-/** Shared with its workspace, and maybe beyond: anything but Only me. */
-export function agentVisibilityIsShared(visibility: AgentVisibility): boolean {
-  return visibility !== "private";
-}
-
 /** What an agent was made from. Display and support only; grants nothing. */
 export const AgentOrigin = /* @__PURE__ */ defineSchema(() =>
   z.enum(["app", "slack", "bot_template", "slack_agent"]),
@@ -652,8 +647,6 @@ export const CreateAgentRequest = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type CreateAgentRequest = z.input<typeof CreateAgentRequest>;
-export type ParsedCreateAgentRequest = z.output<typeof CreateAgentRequest>;
-
 /** Changes only what it names, at the version the reader last saw. */
 export const UpdateAgentRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -685,8 +678,6 @@ export const UpdateAgentRequest = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type UpdateAgentRequest = z.input<typeof UpdateAgentRequest>;
-export type ParsedUpdateAgentRequest = z.output<typeof UpdateAgentRequest>;
-
 export const DeleteAgentResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({ deleted: z.boolean() }),
 );

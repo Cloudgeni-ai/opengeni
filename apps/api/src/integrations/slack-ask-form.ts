@@ -24,8 +24,6 @@ export const SLACK_ASK_REQUEST_MAX_CHARS = 3_000;
 const SLACK_ASK_AGENT_OPTIONS_MAX = 99;
 const SLACK_ASK_MESSAGE_PREVIEW_CHARS = 1_500;
 
-export type SlackAskSource = "command" | "home" | "shortcut";
-
 /** What the form remembers about where it was opened. */
 export const SlackAskMetadata = z
   .object({

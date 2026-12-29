@@ -1,5 +1,26 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ComponentType,
+  type ReactNode,
+} from "react";
+import {
+  AccessibilityInfo,
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+} from "react-native";
+import {
+  realtimeBusyRetryText,
+  useRealtimeBusySecondsLeft,
+  type VideoTileArea,
+} from "@opengeni/react/session-realtime";
 import { Icon, type NativeIconName } from "../timeline/icon";
 import { ThinkingOrb } from "../timeline/thinking-orb";
 import {
@@ -10,6 +31,8 @@ import {
   useTextLayoutKey,
 } from "../timeline/theme";
 import type { NativeRealtimeCall } from "./native-call";
+import type { NativeVideoViewProps } from "./native-realtime";
+import { NativeCallVideoTile } from "./call-video-tile";
 import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
 import { LabelText } from "../timeline/label-text";
 
@@ -24,12 +47,30 @@ export type OpenGeniNativeCallLabels = {
   mute: string;
   unmute: string;
   speaker: string;
+  /** Shares the camera with the voice model, on models that take live video. */
+  camera: string;
+  /** The live self-view of the shared camera. */
+  cameraPreview: string;
+  /** The self-view's X: stops sharing the camera. */
+  stopCamera: string;
+  /** Switches between the back and front camera. */
+  switchCamera: string;
+  /** Sharing the camera was refused; the call goes on by voice. */
+  cameraNotAllowed: string;
+  /** The person asked the voice to be quiet, so it is muted. */
+  voiceQuiet: string;
+  /** Hears that voice again. */
+  voiceQuietTurnOn: string;
   end: string;
   minimize: string;
   /** Closes a failed call's screen. */
   close: string;
   /** Opens the app's settings, where the person allows the microphone. */
   openSettings: string;
+  /** The call is recorded so the chat's agent can hear or see parts of it later. */
+  recording: string;
+  /** The recording's uploads keep failing; parts of the call may be missing from it. */
+  recordingInterrupted: string;
 };
 
 export const DEFAULT_OPENGENI_NATIVE_CALL_LABELS = (t: OpenGeniText): OpenGeniNativeCallLabels => ({
@@ -42,11 +83,40 @@ export const DEFAULT_OPENGENI_NATIVE_CALL_LABELS = (t: OpenGeniText): OpenGeniNa
   mute: t("native.realtime.callView.mute"),
   unmute: t("native.realtime.callView.unmute"),
   speaker: t("native.realtime.callView.speaker"),
+  camera: t("native.realtime.callView.camera"),
+  cameraPreview: t("native.realtime.callView.cameraPreview"),
+  stopCamera: t("native.realtime.callView.stopCamera"),
+  switchCamera: t("native.realtime.callView.switchCamera"),
+  cameraNotAllowed: t("native.realtime.callView.cameraNotAllowed"),
+  voiceQuiet: t("realtime.realtimeControl.voiceQuiet"),
+  voiceQuietTurnOn: t("realtime.realtimeControl.voiceQuietTurnOn"),
   end: t("native.realtime.callView.end"),
   minimize: t("native.realtime.callView.backToChat"),
   close: t("native.realtime.callView.close"),
   openSettings: t("native.realtime.callView.openSettings"),
+  recording: t("native.realtime.callView.recording"),
+  recordingInterrupted: t("native.realtime.callView.recordingInterrupted"),
 });
+
+/**
+ * What a call says while a busy voice service makes it wait: the reason with
+ * about how long is left (`shown`), and without it (`spoken`), the same words
+ * through every wait and try. `lines` puts what the call does on a line of its
+ * own, so nothing moves when the time runs out. Null when none does.
+ */
+export function useNativeCallBusyText(
+  call: NativeRealtimeCall,
+): { shown: string; spoken: string; lines: string } | null {
+  const t = useOpenGeniText();
+  const retryAt = call.busy?.retryAt ?? null;
+  const busyRetry = call.busy ? { reconnecting: call.phase === "reconnecting", retryAt } : null;
+  const left = useRealtimeBusySecondsLeft(busyRetry);
+  const spoken = realtimeBusyRetryText(t, { busyRetry });
+  if (spoken === null) return null;
+  const shown = realtimeBusyRetryText(t, { busyRetry }, left) ?? spoken;
+  const reason = t("realtime.busyRetry.busy");
+  return { spoken, shown, lines: shown.replace(`${reason} `, () => `${reason}\n`) };
+}
 
 export function formatNativeCallDuration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
@@ -72,16 +142,16 @@ export function useNativeCallDuration(call: NativeRealtimeCall): number | null {
 }
 
 /**
- * A round call control with its label. At ordinary text sizes the label sits
- * under the button, in a row of three; at accessibility sizes each control is
- * its own row with the label beside the button, where the label has the width
- * to wrap between words instead of breaking inside one.
+ * A round call control with its label under it, in one row at the bottom of
+ * the screen. The label grows like a bar's. At accessibility text sizes the
+ * columns share the whole width, so that words stay whole.
  */
 function CallButton({
   icon,
   label,
   onPress,
   large,
+  crowded = false,
   selected = false,
   destructive = false,
   disabled = false,
@@ -90,6 +160,8 @@ function CallButton({
   label: string;
   onPress: () => void;
   large: boolean;
+  /** Four in the row: the labels have no room to grow. */
+  crowded?: boolean;
   selected?: boolean;
   destructive?: boolean;
   disabled?: boolean;
@@ -104,39 +176,8 @@ function CallButton({
     styles.button,
     { backgroundColor: background, opacity: disabled ? 0.4 : pressed ? 0.75 : 1 },
   ];
-  if (large) {
-    // The whole row is the control, so the label is part of its touch target.
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        accessibilityState={{ selected, disabled }}
-        disabled={disabled}
-        onPress={onPress}
-        style={styles.buttonRow}
-      >
-        {({ pressed }) => (
-          <>
-            <View style={circle(pressed)}>
-              <Icon name={icon} size={26} color={foreground} />
-            </View>
-            <Text
-              maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
-              style={[
-                styles.buttonRowLabel,
-                fontStyle(theme, 500),
-                { color: colors.fg, opacity: disabled ? 0.4 : 1 },
-              ]}
-            >
-              {label}
-            </Text>
-          </>
-        )}
-      </Pressable>
-    );
-  }
   return (
-    <View style={styles.buttonColumn}>
+    <View style={[styles.buttonColumn, large && styles.buttonColumnLarge]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -149,7 +190,7 @@ function CallButton({
       </Pressable>
       {/* A label under a fixed-width button grows like a bar's, so its words stay whole. */}
       <Text
-        maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+        maxFontSizeMultiplier={crowded ? 1 : BAR_MAX_FONT_SCALE}
         style={[styles.buttonLabel, fontStyle(theme, 500), { color: colors["fg-muted"] }]}
       >
         {label}
@@ -167,8 +208,14 @@ function CallButton({
  * Close (`onClose`, else `onMinimize`), and Open Settings when the microphone
  * was not allowed (`onOpenSettings`, else the system's settings for the app).
  *
- * At accessibility text sizes the screen scrolls and its controls become rows,
- * so large text stacks instead of overlapping.
+ * At accessibility text sizes the texts scroll above the controls, which stay
+ * in view: hanging up never needs a scroll. A muted voice or a failure is said
+ * first there, before the title.
+ *
+ * While the camera is shared, a live self-view floats in a corner above the
+ * controls (drawn by `VideoView`, for example the WebRTC adapter's), with the
+ * orb still in view: drag it to another corner, X stops sharing, and its
+ * other button switches cameras.
  */
 export function OpenGeniNativeCallView({
   call,
@@ -178,6 +225,7 @@ export function OpenGeniNativeCallView({
   onClose,
   onOpenSettings,
   labels: labelOverrides,
+  VideoView,
 }: {
   call: NativeRealtimeCall;
   title: string;
@@ -188,26 +236,47 @@ export function OpenGeniNativeCallView({
   /** Open where the person allows the microphone; defaults to the app's system settings. */
   onOpenSettings?: (() => void) | undefined;
   labels?: Partial<OpenGeniNativeCallLabels> | undefined;
+  /** Draws the shared camera in the self-view (`NativeWebRtcAdapter.VideoView`). */
+  VideoView?: ComponentType<NativeVideoViewProps> | undefined;
 }) {
   const t = useOpenGeniText();
+  // Where the self-view may float: below the header, above the controls.
+  const [screenWidth, setScreenWidth] = useState(0);
+  const [headerBottom, setHeaderBottom] = useState(0);
+  const [controlsTop, setControlsTop] = useState(0);
   const theme = useNativeTimelineTheme();
   const { colors } = theme;
   const labels = { ...DEFAULT_OPENGENI_NATIVE_CALL_LABELS(t), ...labelOverrides };
   const duration = useNativeCallDuration(call);
   const layout = useTextLayoutKey();
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const large = layout === "accessibility";
   const failed = call.phase === "failed";
-  const status = failed
-    ? labels.failed
-    : call.phase === "connecting" || call.phase === "idle"
-      ? labels.connecting
-      : call.phase === "reconnecting"
-        ? labels.reconnecting
-        : call.phase === "ending"
-          ? labels.ending
-          : call.muted
-            ? labels.muted
-            : labels.live;
+  const busy = useNativeCallBusyText(call);
+  // Said once here, not by the live region below, which would repeat it each
+  // time the time left changes.
+  const busySpoken = busy?.spoken;
+  useEffect(() => {
+    if (busySpoken) AccessibilityInfo.announceForAccessibility(busySpoken);
+  }, [busySpoken]);
+  const voiceQuiet = call.voiceQuiet === true;
+  // Silence must be explained to those who can't see the line, too.
+  useEffect(() => {
+    if (voiceQuiet) AccessibilityInfo.announceForAccessibility(labels.voiceQuiet);
+  }, [voiceQuiet, labels.voiceQuiet]);
+  const status = busy
+    ? busy.lines
+    : failed
+      ? labels.failed
+      : call.phase === "connecting" || call.phase === "idle"
+        ? labels.connecting
+        : call.phase === "reconnecting"
+          ? labels.reconnecting
+          : call.phase === "ending"
+            ? labels.ending
+            : call.muted
+              ? labels.muted
+              : labels.live;
   const orbState =
     call.phase === "active"
       ? call.muted
@@ -223,11 +292,13 @@ export function OpenGeniNativeCallView({
       ? (onOpenSettings ?? (() => void Linking.openSettings().catch(() => undefined)))
       : null;
 
-  const details = (
+  const tileArea: VideoTileArea | null =
+    screenWidth > 0 && controlsTop > headerBottom
+      ? { x: 0, y: headerBottom, width: screenWidth, height: controlsTop - headerBottom }
+      : null;
+
+  const heading = (
     <>
-      <View style={styles.orb}>
-        <ThinkingOrb state={orbState} size={64} displaySize={large ? 96 : 176} speed={0.7} />
-      </View>
       <LabelText
         style={[styles.title, fontStyle(theme, 600), { color: colors.fg }]}
         lines={2}
@@ -241,35 +312,135 @@ export function OpenGeniNativeCallView({
           {subtitle}
         </LabelText>
       ) : null}
-      <Text
-        testID="opengeni-call-status"
-        style={[styles.status, fontStyle(theme, 500), { color: colors["fg-muted"] }]}
-        accessibilityLiveRegion="polite"
-      >
-        {duration !== null && !call.muted
-          ? `${status} · ${formatNativeCallDuration(duration)}`
-          : status}
-      </Text>
-      {call.error ? (
-        <Text
-          testID="opengeni-call-error"
-          accessibilityRole="alert"
-          style={[styles.error, fontStyle(theme, 400), { color: colors.danger }]}
-        >
-          {call.error}
-        </Text>
-      ) : call.notice && call.phase === "active" ? (
-        <Text
-          testID="opengeni-call-notice"
-          accessibilityRole="alert"
-          style={[styles.error, fontStyle(theme, 500), { color: colors["status-waiting"] }]}
-        >
-          {call.notice}
-        </Text>
-      ) : null}
     </>
   );
+  const statusLine = (
+    <Text
+      testID="opengeni-call-status"
+      style={[
+        styles.status,
+        fontStyle(theme, 500),
+        { color: busy ? colors["status-waiting"] : colors["fg-muted"] },
+      ]}
+      accessibilityLiveRegion={busy ? "none" : "polite"}
+    >
+      {duration !== null && !call.muted
+        ? `${status} · ${formatNativeCallDuration(duration)}`
+        : status}
+    </Text>
+  );
+  const quietLine = voiceQuiet ? (
+    <View testID="opengeni-call-voice-quiet" style={styles.voiceQuiet}>
+      <Text style={[styles.voiceQuietText, fontStyle(theme, 500), { color: colors.fg }]}>
+        {labels.voiceQuiet}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={labels.voiceQuietTurnOn}
+        onPress={() => call.hearVoiceAgain?.()}
+        style={({ pressed }) => [
+          styles.voiceQuietButton,
+          { backgroundColor: colors.fg, opacity: pressed ? 0.85 : 1 },
+        ]}
+      >
+        <Text style={[styles.voiceQuietText, fontStyle(theme, 600), { color: colors.bg }]}>
+          {labels.voiceQuietTurnOn}
+        </Text>
+      </Pressable>
+    </View>
+  ) : null;
+  const recordingLine =
+    call.recording && live ? (
+      // Quiet while it records; said in the waiting colour when interrupted.
+      <View
+        testID="opengeni-call-recording"
+        accessible
+        accessibilityLabel={
+          call.recording === "interrupted" ? labels.recordingInterrupted : labels.recording
+        }
+        style={styles.recording}
+      >
+        <View
+          style={[
+            styles.recordingDot,
+            {
+              backgroundColor:
+                call.recording === "interrupted" ? colors["status-waiting"] : colors.danger,
+            },
+          ]}
+        />
+        <Text
+          style={[
+            styles.recordingLabel,
+            fontStyle(theme, 500),
+            {
+              color:
+                call.recording === "interrupted" ? colors["status-waiting"] : colors["fg-muted"],
+            },
+          ]}
+        >
+          {call.recording === "interrupted" ? labels.recordingInterrupted : labels.recording}
+        </Text>
+      </View>
+    ) : null;
+  const message = call.error ? (
+    <Text
+      testID="opengeni-call-error"
+      accessibilityRole="alert"
+      style={[styles.error, fontStyle(theme, 400), { color: colors.danger }]}
+    >
+      {call.error}
+    </Text>
+  ) : call.notice && call.phase === "active" ? (
+    <Text
+      testID="opengeni-call-notice"
+      accessibilityRole="alert"
+      style={[styles.error, fontStyle(theme, 500), { color: colors["status-waiting"] }]}
+    >
+      {call.notice}
+    </Text>
+  ) : call.camera?.denied && live ? (
+    <Text
+      testID="opengeni-call-camera-denied"
+      accessibilityRole="alert"
+      style={[styles.error, fontStyle(theme, 500), { color: colors["status-waiting"] }]}
+    >
+      {labels.cameraNotAllowed}
+    </Text>
+  ) : null;
 
+  // Large text leaves little in view above the controls, so what needs the
+  // person comes first there, before the title: a muted voice with its button,
+  // or why the call failed.
+  const attention = quietLine !== null || message !== null;
+  useEffect(() => {
+    if (large && attention) scroll.current?.scrollTo({ y: 0, animated: false });
+  }, [large, attention]);
+  const details =
+    large && attention ? (
+      <>
+        {quietLine}
+        {message ? statusLine : null}
+        {message}
+        {heading}
+        {message ? null : statusLine}
+        {recordingLine}
+      </>
+    ) : (
+      <>
+        <View style={styles.orb}>
+          <ThinkingOrb state={orbState} size={64} displaySize={large ? 96 : 176} speed={0.7} />
+        </View>
+        {heading}
+        {statusLine}
+        {quietLine}
+        {recordingLine}
+        {message}
+      </>
+    );
+
+  // The camera makes four.
+  const crowded = large && call.camera?.available === true && call.setCamera !== undefined;
   const controls: ReactNode = failed ? (
     <>
       {openSettings ? (
@@ -288,6 +459,7 @@ export function OpenGeniNativeCallView({
         icon={call.muted ? "mic-off" : "mic"}
         label={call.muted ? labels.unmute : labels.mute}
         large={large}
+        crowded={crowded}
         selected={call.muted}
         disabled={!live}
         onPress={() => call.setMuted(!call.muted)}
@@ -296,14 +468,27 @@ export function OpenGeniNativeCallView({
         icon="volume-2"
         label={labels.speaker}
         large={large}
+        crowded={crowded}
         selected={call.speaker}
         disabled={!live}
         onPress={() => call.setSpeaker(!call.speaker)}
       />
+      {call.camera?.available && call.setCamera ? (
+        <CallButton
+          icon="video"
+          label={labels.camera}
+          large={large}
+          crowded={crowded}
+          selected={call.camera.on}
+          disabled={!live}
+          onPress={() => void call.setCamera?.(!call.camera?.on).catch(() => undefined)}
+        />
+      ) : null}
       <CallButton
         icon="phone-off"
         label={labels.end}
         large={large}
+        crowded={crowded}
         destructive
         disabled={call.phase === "idle" || call.phase === "ending"}
         onPress={() => void call.end()}
@@ -312,8 +497,21 @@ export function OpenGeniNativeCallView({
   );
 
   return (
-    <View style={[styles.screen, { backgroundColor: colors.canvas }]} testID="opengeni-call">
-      <View style={styles.header}>
+    <View
+      style={[styles.screen, { backgroundColor: colors.canvas }]}
+      testID="opengeni-call"
+      onLayout={(event: LayoutChangeEvent) => {
+        setScreenWidth(event.nativeEvent.layout.width);
+      }}
+    >
+      <View
+        style={styles.header}
+        testID="opengeni-call-header"
+        onLayout={(event: LayoutChangeEvent) => {
+          const { y, height } = event.nativeEvent.layout;
+          setHeaderBottom(y + height);
+        }}
+      >
         {onMinimize ? (
           <Pressable
             accessibilityRole="button"
@@ -327,27 +525,47 @@ export function OpenGeniNativeCallView({
         ) : null}
       </View>
       {large ? (
-        // Large text stacks: the call scrolls as one column, controls last.
-        // Keyed by the text layout so crossing into it lays out afresh.
+        // Large text scrolls above the controls. Keyed by the text layout so
+        // crossing into it lays out afresh.
         <ScrollView
           key={layout}
+          ref={scroll}
           testID="opengeni-call-scroll"
           style={styles.scroll}
           contentContainerStyle={styles.scrollContent}
+          // Shows for a moment that there is more to read.
+          onContentSizeChange={() => scroll.current?.flashScrollIndicators()}
         >
           <View style={styles.centerLarge}>{details}</View>
-          <View style={styles.controlsLarge} testID="opengeni-call-controls">
-            {controls}
-          </View>
         </ScrollView>
       ) : (
-        <>
-          <View style={styles.center}>{details}</View>
-          <View style={styles.controls} testID="opengeni-call-controls">
-            {controls}
-          </View>
-        </>
+        <View style={styles.center}>{details}</View>
       )}
+      <View
+        style={styles.controls}
+        testID="opengeni-call-controls"
+        onLayout={(event: LayoutChangeEvent) => setControlsTop(event.nativeEvent.layout.y)}
+      >
+        {controls}
+      </View>
+      {call.camera?.on && live && tileArea ? (
+        <NativeCallVideoTile
+          track={call.camera.track}
+          facing={call.camera.facing}
+          area={tileArea}
+          VideoView={VideoView}
+          labels={{
+            preview: labels.cameraPreview,
+            stop: labels.stopCamera,
+            flip: labels.switchCamera,
+          }}
+          // Exactly what the camera button does when on.
+          onStop={() => void call.setCamera?.(false).catch(() => undefined)}
+          onFlip={
+            call.flipCamera ? () => void call.flipCamera?.().catch(() => undefined) : undefined
+          }
+        />
+      ) : null}
     </View>
   );
 }
@@ -358,7 +576,7 @@ const styles = StyleSheet.create({
   minimize: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   center: { flex: 1, alignItems: "center", justifyContent: "center", gap: 10 },
   scroll: { flex: 1 },
-  scrollContent: { flexGrow: 1, justifyContent: "center", gap: 32 },
+  scrollContent: { flexGrow: 1, justifyContent: "center", paddingBottom: 16 },
   centerLarge: { alignItems: "stretch", gap: 10 },
   orb: { alignItems: "center" },
   title: { fontSize: 26, lineHeight: 32, textAlign: "center", marginTop: 28 },
@@ -371,10 +589,33 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
   error: { fontSize: 15, lineHeight: 20, textAlign: "center", marginTop: 8 },
-  controls: { flexDirection: "row", justifyContent: "space-evenly", alignItems: "flex-start" },
-  controlsLarge: { gap: 16 },
-  buttonColumn: { alignItems: "center", gap: 8, width: 88 },
-  buttonRow: { flexDirection: "row", alignItems: "center", gap: 16, minHeight: 72 },
+  voiceQuiet: { alignItems: "center", gap: 10, marginTop: 8 },
+  voiceQuietText: { fontSize: 17, lineHeight: 22, textAlign: "center" },
+  voiceQuietButton: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 22,
+    paddingVertical: 8,
+    borderRadius: 22,
+  },
+  recording: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  recordingDot: { width: 6, height: 6, borderRadius: 3 },
+  recordingLabel: { fontSize: 13, lineHeight: 16 },
+  controls: {
+    flexDirection: "row",
+    justifyContent: "space-evenly",
+    alignItems: "flex-start",
+    paddingTop: 12,
+  },
+  // Columns may narrow (never below their 72 pt button) so a fourth control,
+  // the camera, still fits a 375 pt wide phone.
+  buttonColumn: { alignItems: "center", gap: 8, width: 88, flexShrink: 1, minWidth: 72 },
+  buttonColumnLarge: { width: "auto", flexGrow: 1, flexBasis: 0 },
   button: {
     width: 72,
     height: 72,
@@ -382,6 +623,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  buttonLabel: { fontSize: 13, lineHeight: 16 },
-  buttonRowLabel: { flex: 1, fontSize: 17, lineHeight: 22 },
+  buttonLabel: { fontSize: 13, lineHeight: 16, textAlign: "center" },
 });

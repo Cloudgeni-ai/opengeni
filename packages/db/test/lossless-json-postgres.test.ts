@@ -297,7 +297,7 @@ describe("lossless canonical JSON PostgreSQL boundary", () => {
       JSON.stringify(historyItem),
     );
     const [rawHistory] = await shared.admin<Array<{ type: string | null }>>`
-      select item ->> 'type' as type from session_history_items
+      select item_ordered ->> 'type' as type from session_history_items
       where workspace_id = ${workspaceId} and session_id = ${session.id} and position = 1`;
     expect(rawHistory).toEqual({ type: "message" });
     const pagedHistory = await getActiveSessionHistoryItemsPaged(
@@ -414,11 +414,15 @@ describe("lossless canonical JSON PostgreSQL boundary", () => {
 
     const settled = await withWorkspaceRls(app.db, workspaceId, (db) =>
       db.transaction(async (tx) => {
-        const [lockedSession] = await tx
-          .select({ lastSequence: schema.sessions.lastSequence })
+        await tx
+          .select({ id: schema.sessions.id })
           .from(schema.sessions)
           .where(eq(schema.sessions.id, session.id))
           .for("update");
+        const [lockedSession] = await tx
+          .select({ lastSequence: schema.sessionEventCursors.lastSequence })
+          .from(schema.sessionEventCursors)
+          .where(eq(schema.sessionEventCursors.sessionId, session.id));
         const result = await closePendingSessionToolCallsInTransaction(tx as unknown as Database, {
           accountId: grant.accountId,
           workspaceId,
@@ -428,10 +432,6 @@ describe("lossless canonical JSON PostgreSQL boundary", () => {
           sequence: lockedSession!.lastSequence,
           now: new Date(),
         });
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: result.sequence })
-          .where(eq(schema.sessions.id, session.id));
         return result;
       }),
     );

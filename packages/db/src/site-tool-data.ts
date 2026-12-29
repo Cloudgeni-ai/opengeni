@@ -23,6 +23,16 @@ export const siteToolDataTarget = (kind: "collection" | "sql", name?: string): s
   kind === "sql" ? "sql" : `collection:${name}`;
 
 /**
+ * Rolling deploys only. Migration 2088's triggers keep one such row for each
+ * collection or database whose audience is members, so a release before
+ * audiences (which reads only these rows) holds it to members who may use
+ * vault secrets: stricter than members, never looser. A reset doesn't remove
+ * it while the target is members-only. This release enforces the audience
+ * itself and ignores these rows (`listSiteToolDataSources`).
+ */
+export const SITE_DATA_MEMBERS_MARKER = { connector: "vault", route: "members" } as const;
+
+/**
  * A reset removes only marks made at least this long before it: a write
  * that marked its target just before a reset may still land after it, so
  * such a mark stays. Writers mark right before each write (a sync before
@@ -66,6 +76,123 @@ export async function markSiteToolData(
           ${onConflict}`,
       );
   });
+}
+
+/**
+ * What became of one target in `markMembersSiteToolData`: marked, not
+ * members-only (left unmarked), or gone.
+ */
+export type SiteToolDataMarkOutcome = "marked" | "broadened" | "missing";
+
+/**
+ * Lock a target's row (its collection, or the app's SQL database for `sql`)
+ * and read its audience: null while none was chosen. With `claimUnset`, a
+ * target whose audience was never chosen is made members-only under that
+ * lock: shared-account data goes there, as the previous release restricted
+ * a shared sync's target (its reads and writes then needed a member who may
+ * use the connector). An explicit `app` is never changed.
+ */
+async function lockTargetAudience(
+  tx: Database,
+  scope: Scope,
+  siteId: string,
+  target: string,
+  claimUnset: boolean,
+): Promise<"members" | "app" | "unset" | "missing"> {
+  const collection = target.startsWith("collection:") ? target.slice("collection:".length) : null;
+  if (target !== "sql" && collection === null) return "missing";
+  const [row] = await rawRows<{ audience: string | null }>(
+    tx,
+    collection === null
+      ? sql`select audience from site_sql_databases
+          where workspace_id = ${scope.workspaceId} and site_id = ${siteId}
+          for update`
+      : sql`select audience from site_data_collections
+          where workspace_id = ${scope.workspaceId} and site_id = ${siteId}
+            and name = ${collection}
+          for update`,
+  );
+  if (!row) return "missing";
+  if (row.audience === "members") return "members";
+  if (row.audience !== null) return "app";
+  if (!claimUnset) return "unset";
+  // The row's own trigger (migration 2088) adds the previous release's marker.
+  await rawRows(
+    tx,
+    collection === null
+      ? sql`update site_sql_databases set audience = 'members', updated_at = now()
+          where workspace_id = ${scope.workspaceId} and site_id = ${siteId}
+          returning site_id`
+      : sql`update site_data_collections set audience = 'members', updated_at = now()
+          where workspace_id = ${scope.workspaceId} and site_id = ${siteId}
+            and name = ${collection}
+          returning id`,
+  );
+  return "members";
+}
+
+/**
+ * Mark only those of `sources`' targets that are members-only, each under
+ * its collection's or database's row lock, the lock a manager's audience
+ * change takes too: the audience checked is the one the mark is written
+ * against, and no widening can land in between. An `app` target can't hold
+ * shared-account data (such writes into it are refused, and a members
+ * target is widened only while it is empty), so it is left unmarked:
+ * marking it would narrow it again (migration 2088's trigger) after a
+ * manager widened it on purpose. Callers decide what a target that isn't
+ * members-only means: kept data needs no mark, a write is refused.
+ * `restart` as in `markSiteToolData`. `claimUnset` (a write) first makes a
+ * target whose audience was never chosen members-only, under the same lock. Lock order: the target row, then its
+ * marks (an audience change takes the app's usage lock, then the target
+ * row, then only the members marker, which these sources never are).
+ */
+export async function markMembersSiteToolData(
+  db: Database,
+  scope: Scope,
+  siteId: string,
+  sources: readonly SiteToolDataSource[],
+  options: { restart?: boolean; claimUnset?: boolean } = {},
+): Promise<Map<string, SiteToolDataMarkOutcome>> {
+  const outcomes = new Map<string, SiteToolDataMarkOutcome>();
+  if (sources.length === 0) return outcomes;
+  const onConflict = options.restart
+    ? sql`on conflict (workspace_id, site_id, target, connector, route)
+            do update set created_at = now(),
+              shared = site_tool_data_sources.shared or excluded.shared`
+    : sql`on conflict (workspace_id, site_id, target, connector, route)
+            do update set shared = site_tool_data_sources.shared or excluded.shared`;
+  const targets = [...new Set(sources.map((source) => source.target))].sort();
+  await withRlsContext(db, scope, async (tx) => {
+    for (const target of targets) {
+      const audience = await lockTargetAudience(
+        tx,
+        scope,
+        siteId,
+        target,
+        options.claimUnset === true,
+      );
+      if (audience === "missing") {
+        outcomes.set(target, "missing");
+        continue;
+      }
+      if (audience !== "members") {
+        outcomes.set(target, "broadened");
+        continue;
+      }
+      for (const source of sources)
+        if (source.target === target)
+          await rawRows(
+            tx,
+            sql`insert into site_tool_data_sources
+                (account_id, workspace_id, site_id, target, connector, route, shared)
+              values (${scope.accountId}, ${scope.workspaceId}, ${siteId}, ${source.target},
+                ${source.connector.slice(0, 256)}, ${source.route.slice(0, 256)}, ${source.shared})
+              ${onConflict}`,
+          );
+      outcomes.set(target, "marked");
+    }
+  });
+  return outcomes;
 }
 
 /** A manager reset a target's data: its earlier marks no longer count. */
@@ -113,6 +240,8 @@ export async function listSiteToolDataSources(
       tx,
       sql`select target, connector, route, shared from site_tool_data_sources
         where workspace_id = ${scope.workspaceId} and site_id = ${siteId}
+          and not (connector = ${SITE_DATA_MEMBERS_MARKER.connector}
+            and route = ${SITE_DATA_MEMBERS_MARKER.route})
         limit 2000`,
     ),
     resets: await rawRows<{ target: string; reset_at: Date | string }>(

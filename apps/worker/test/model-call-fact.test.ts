@@ -8,10 +8,10 @@ import { normalizeModelCallUsage } from "@opengeni/runtime";
 
 import {
   emitModelCallUsage,
-  recordAuthoritativeModelCallFact,
   recordModelUsageAndDebitCredits,
-  sanitizedModelUsageInput,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/settlement";
+import { recordAuthoritativeModelCallFact } from "../src/activities/agent-turn/model-usage/metrics";
+import { sanitizedModelUsageInput } from "../src/activities/agent-turn/model-usage";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 // Fake databases have no per-task usage limit state.
 useNoSessionUsageLimitForFakeDatabases();

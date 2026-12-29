@@ -23,10 +23,8 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { CLAUDE_OAUTH_TOKEN_URL, type Settings } from "@opengeni/config";
 import { sql } from "drizzle-orm";
 import * as productionRegistry from "../src/subscription-core-providers";
-import {
-  subscriptionCoreClaudeProvider,
-  type SubscriptionCoreClaudeCredential,
-} from "../src/subscription-core-claude-adapter";
+import { subscriptionCoreClaudeProvider } from "../src/subscription-core-claude-adapter";
+import { type SubscriptionCoreClaudeCredential } from "../src/subscription-core-claude-quota";
 import { encryptEnvironmentValue } from "../src/environment-crypto";
 import { installNetworkDenialGuard } from "./fixtures/subscription-core-fake-api-key";
 

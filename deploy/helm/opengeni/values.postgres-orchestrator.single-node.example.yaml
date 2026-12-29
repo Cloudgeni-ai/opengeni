@@ -35,9 +35,10 @@ config:
 
 # The orchestrator keeps its coordination rows in the application database.
 # Measured (docs/deployment.md, "Postgres sizing and autovacuum"): about 17
-# statements and 6.4 KB of WAL per turn; API 2, control worker 10 and turn
+# statements and 6.4 KB of WAL per turn; API 3, control worker 10 and turn
 # worker 5 connections each after startup (pools grow to their maxima: API 32,
-# workers 10 per pool, plus one LISTEN connection per process); parked
+# workers 10 per pool, plus one LISTEN connection per process and one API
+# readiness connection); parked
 # sessions cost nothing; default autovacuum kept up at 500 active sessions.
 # Size max_connections for the pool maxima of every pod plus headroom (the
 # chart's Postgres otherwise keeps the image default of 100), for example:

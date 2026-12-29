@@ -167,6 +167,7 @@ function call(service: ReturnType<typeof replica>["service"], scope: Scope, requ
     workspaceId: scope.workspaceId,
     subjectId: scope.subjectId,
     model: "scripted-model",
+    tenantLabel: "tenant-a/summary",
     request: { messages: [{ role: "user", content: "hi" }] } as never,
     requestId,
   });
@@ -235,6 +236,29 @@ test("a fenced receipt blocks the task on another replica until the owner fills 
   });
 });
 
+test("a chat call keeps the label in the billing receipt and out of the model request", async () => {
+  const scope = await fixture();
+  const provider = offlineModel();
+  await call(replica().service, scope, "labeled");
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(provider.mock.calls[0]![1]).not.toHaveProperty("tenantLabel");
+  const events = await opengeniDb.listUsageEvents(client.db, scope);
+  expect(events.filter((row) => row.modelCall)).toMatchObject([
+    {
+      sourceResourceId: "model_call:labeled",
+      tenantLabel: "tenant-a/summary",
+      quantity: 0,
+      modelCall: {
+        kind: "chat",
+        model: "scripted-model",
+        inputTokens: 1000,
+        providerCostMicros: 1000,
+      },
+    },
+  ]);
+  expect(await state(scope)).toMatchObject({ usedMicros: 1000, pricedCalls: 1 });
+});
+
 test("a marker whose owning process died is disclosed as unpriced by maintenance, then the task continues", async () => {
   const scope = await fixture();
   const provider = offlineModel();
@@ -273,6 +297,39 @@ test("a provider error releases the marker on the real database", async () => {
   expect(await markers(scope)).toEqual([
     { source_id: "model_call:reset-2", status: "priced", fenced: false },
   ]);
+});
+
+test("an answer that says it failed settles the usage it reported, once", async () => {
+  const scope = await fixture();
+  const provider = offlineModel();
+  const { service } = replica();
+  const usage = { usage: { inputTokens: 1_000, outputTokens: 0, totalTokens: 1_000 } };
+  provider.mockImplementationOnce(async () => {
+    throw new runtimeModelCall.SingleModelCallFailedAnswerError({ code: 502 }, usage as never);
+  });
+  const failed = await call(service, scope, "failed-1").catch((error: unknown) => error);
+  expect(failed).toMatchObject({ status: 502, code: "provider_error" });
+  expect(await markers(scope)).toEqual([
+    { source_id: "model_call:failed-1", status: "priced", fenced: false },
+  ]);
+  expect(await state(scope)).toMatchObject({ usedMicros: 1_000, pricedCalls: 1 });
+
+  // Without usage it settles like any answer that reported none.
+  const states: unknown[] = [];
+  for (const outcome of ["answers", "fails"]) {
+    const other = await fixture();
+    provider.mockImplementationOnce(async () => {
+      if (outcome === "answers") return { text: "answer", finishReason: "stop", usage: null };
+      throw new runtimeModelCall.SingleModelCallFailedAnswerError(undefined, null);
+    });
+    await call(service, other, `no-usage-${outcome}`).catch(() => undefined);
+    const { usedMicros, pricedCalls, unpricedCalls, coverage } = (await state(other)) as Record<
+      string,
+      unknown
+    >;
+    states.push({ usedMicros, pricedCalls, unpricedCalls, coverage });
+  }
+  expect(states[1]).toEqual(states[0]);
 });
 
 // Re-review (marker leak): every exit after admission opens the marker and

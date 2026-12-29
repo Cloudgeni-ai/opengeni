@@ -20,6 +20,20 @@ export function workspaceDefaultMachine(
 }
 
 /**
+ * The placement a fresh new chat starts on, as the server applies it: the
+ * person's own default ("Your default machine", which the new-session draft
+ * names only while it is usable) before the workspace default. Null means
+ * neither is set, so the deployment's own default applies. The native apps
+ * read it through `@opengeni/react/runs-on-model`.
+ */
+export function newChatDefaultMachine(
+  memberTarget: WorkspaceDefaultMachine | null | undefined,
+  settings: Record<string, unknown> | undefined,
+): WorkspaceDefaultMachine | null {
+  return memberTarget ?? workspaceDefaultMachine(settings);
+}
+
+/**
  * Fresh composer defaults precede remembered project choices; saved drafts stay
  * explicit. The person's own default ("Your default machine", sent only when
  * usable) comes before the workspace default.
@@ -34,7 +48,7 @@ export function initialWorkspaceMachineCompute(input: {
   fallback: import("./session-create").SessionDraft["compute"];
   backend: import("@opengeni/sdk").SandboxBackend | undefined;
 }): import("./session-create").SessionDraft["compute"] {
-  const target = input.memberTarget ?? workspaceDefaultMachine(input.settings);
+  const target = newChatDefaultMachine(input.memberTarget, input.settings);
   if (
     !target ||
     input.options.targetSandboxId ||

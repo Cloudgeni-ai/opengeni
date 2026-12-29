@@ -121,8 +121,11 @@ export function ComposerMenuRowsSkeleton({
   rows?: number | undefined;
   /** Announced to screen readers ("Loading connectors"). */
   label: string;
-  /** `row`: 32px menu rows; `tile`: 56px rows with a tile and a second line. */
-  size?: "row" | "tile" | undefined;
+  /**
+   * `row`: 32px menu rows; `connector`: the connector list's rows, taller on
+   * touch; `tile`: 56px rows with a tile and a second line.
+   */
+  size?: "row" | "connector" | "tile" | undefined;
 }) {
   return (
     <div role="status" aria-label={label} className="flex flex-col">
@@ -131,14 +134,23 @@ export function ComposerMenuRowsSkeleton({
           key={index}
           aria-hidden="true"
           className={cn(
-            "flex items-center gap-3 px-2.5",
-            size === "tile" ? "min-h-14 py-1.5" : "h-8",
+            "flex items-center px-2.5",
+            size === "connector" ? "gap-2.5" : "gap-3",
+            size === "tile"
+              ? "min-h-14 py-1.5"
+              : size === "connector"
+                ? "h-9 pointer-coarse:h-11"
+                : "h-8",
           )}
         >
           <span
             className={cn(
               "shrink-0 animate-og-skeleton bg-og-surface-2",
-              size === "tile" ? "size-8 rounded-og-lg" : "size-4 rounded-og-md",
+              size === "tile"
+                ? "size-8 rounded-og-lg"
+                : size === "connector"
+                  ? "size-5 rounded-[5px]"
+                  : "size-4 rounded-og-md",
             )}
           />
           <span className="flex min-w-0 flex-1 flex-col gap-1.5">

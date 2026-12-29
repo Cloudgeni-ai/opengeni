@@ -4,9 +4,6 @@ import { continueAuthorizeUrl } from "@/routes/connect-agent";
 
 import {
   developerSearch,
-  isConnectedAgentsLocation,
-  isDeveloperSubPage,
-  isServiceAccountsLocation,
   parseAgentParam,
   parseDeveloperView,
   parseServiceAccountParam,
@@ -23,10 +20,6 @@ describe("Developer sub-pages for connected agents", () => {
       agent: agent.toLowerCase(),
     });
     expect(developerSearch({ view: "connect-agent", agent })).toEqual({ view: "connect-agent" });
-    expect(isDeveloperSubPage({ agent })).toBe(true);
-    expect(isConnectedAgentsLocation({ view: "connect-agent" })).toBe(true);
-    expect(isConnectedAgentsLocation({ agent })).toBe(true);
-    expect(isConnectedAgentsLocation({ view: "new-webhook" })).toBe(false);
   });
 });
 
@@ -36,10 +29,6 @@ describe("Developer sub-pages for service accounts", () => {
     expect(parseServiceAccountParam(agent)).toBe(agent.toLowerCase());
     expect(parseServiceAccountParam("../x")).toBeUndefined();
     expect(developerSearch({ serviceAccount: agent })).toEqual({ serviceAccount: agent });
-    expect(isDeveloperSubPage({ serviceAccount: agent })).toBe(true);
-    expect(isServiceAccountsLocation({ view: "new-service-account" })).toBe(true);
-    expect(isServiceAccountsLocation({ serviceAccount: agent })).toBe(true);
-    expect(isServiceAccountsLocation({ agent })).toBe(false);
   });
 });
 

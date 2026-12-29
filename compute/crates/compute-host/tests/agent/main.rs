@@ -20,7 +20,9 @@ use compute_host::protocol::{
     HostStatus, Id, LevelName, PriorityName, Reply, Request, SandboxConfig, SandboxStatus,
     SleepConfig,
 };
-use compute_host::{BusyRule, Handle, HostAgent, HostConfig, NoStore, PagerConfig, Store, serve};
+use compute_host::{
+    BusyRule, CommandAsks, Handle, HostAgent, HostConfig, NoStore, PagerConfig, Store, serve,
+};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::sync::watch;
@@ -30,13 +32,18 @@ use tokio::time::{Instant, sleep};
 mod admission;
 mod capture;
 mod checkpoint;
+mod checkpoint_gives_way;
+mod commands;
 mod disk_lengths;
 mod disk_reading;
 mod disk_relief;
+mod first_files;
 mod fleet;
+mod going_down;
 mod grow_disk;
 mod images;
 mod kernel;
+mod leaving;
 mod link;
 mod memory;
 mod observe;
@@ -115,6 +122,9 @@ struct World {
     another_kind: AtomicBool,
     resumes: AtomicUsize,
     adopted: AtomicUsize,
+    /// While set, a lost VM's logs are never read to the end, as on a host
+    /// whose disk does not answer.
+    unreadable_logs: AtomicBool,
     /// While set, every resume is refused before the guest runs.
     refuse_resumes: AtomicBool,
     /// While set, every boot fails as a launch does that could not prove
@@ -196,6 +206,12 @@ struct World {
     /// What the VMs may still take together, as an engine that limits
     /// what they hold together reports it; `None` for no such limit.
     memory_room: Mutex<Option<u64>>,
+    /// What `memory_wall` answers.
+    memory_wall: Mutex<Option<compute_engine::MemoryWall>>,
+    /// How often `memory_room` was read, once a sample, and `memory_wall`.
+    memory_reads: [AtomicUsize; 2],
+    /// The VM named first and the reserve of every `drop_kept_cache`.
+    kept_cache_drops: Mutex<Vec<(String, u64)>>,
     /// Each VM started: its name and the memory limit it started under.
     started_limits: Mutex<Vec<(String, Option<u64>)>>,
     /// Each VM started: its name and the processor weight it started at.
@@ -224,6 +240,17 @@ struct World {
     /// While set, a guest asked to write its disks out does not say it
     /// did, as one that cannot.
     syncs_refused: AtomicBool,
+    /// While set, a guest asked how many commands its agent runs never
+    /// answers, as one wedged.
+    running_unanswered: AtomicBool,
+    /// While set, a guest asked how many commands keep it awake never
+    /// answers, as one whose helper hangs.
+    activity_unanswered: AtomicBool,
+    /// While set, a guest asked so ends the connection without a word, as
+    /// one of an earlier release that does not know the question.
+    activity_unknown: AtomicBool,
+    /// Times guests were asked so.
+    activity_asks: AtomicUsize,
     /// While set, a paused VM's guest takes no connection, as with a real
     /// VMM, whose guest's processors do not run while it is paused.
     paused_take_nothing: AtomicBool,
@@ -345,6 +372,10 @@ struct Work {
     /// Commands started through the guest's helper still running, which
     /// keep it awake whatever they do.
     commands: u32,
+    /// Commands its agent runs that write nothing and use next to no
+    /// processor, which do not keep it awake: what it says when asked
+    /// `running` as its sandbox pauses.
+    running: u32,
     /// Until when the guest takes no connection, as one far behind on a
     /// busy host.
     stalled_until: Option<Instant>,
@@ -575,6 +606,18 @@ async fn guest(listener: UnixListener, state: GuestState) {
                         continue;
                     }
                 }
+                if line == "running" && state.world.running_unanswered.load(Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                if line == "activity" {
+                    state.world.activity_asks.fetch_add(1, Ordering::SeqCst);
+                    if state.world.activity_unanswered.load(Ordering::SeqCst) {
+                        std::future::pending::<()>().await;
+                    }
+                    if state.world.activity_unknown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                }
                 let Some(reply) = state.answer(&line, &mut flood) else {
                     break;
                 };
@@ -741,6 +784,18 @@ impl GuestState {
                 "ok".into()
             }
             ("activity", _) => format!("commands {}", work.lock().unwrap().commands),
+            // A silent command its agent runs, such as a long test run that
+            // prints nothing, which counts for nothing toward staying awake.
+            ("run-silent-command", _) => {
+                work.lock().unwrap().running += 1;
+                "ok".into()
+            }
+            ("end-silent-command", _) => {
+                let mut work = work.lock().unwrap();
+                work.running = work.running.saturating_sub(1);
+                "ok".into()
+            }
+            ("running", _) => format!("running {}", work.lock().unwrap().running),
             // As a guest asked to free memory for the host answers, or one
             // older than that, which does not know the line.
             ("shrink", _) => {
@@ -1121,7 +1176,23 @@ impl Engine for Fake {
     }
 
     fn memory_room(&self) -> Result<Option<u64>, EngineError> {
+        self.world.memory_reads[0].fetch_add(1, Ordering::Relaxed);
         Ok(*self.world.memory_room.lock().unwrap())
+    }
+
+    fn memory_wall(&self) -> Result<Option<compute_engine::MemoryWall>, EngineError> {
+        self.world.memory_reads[1].fetch_add(1, Ordering::Relaxed);
+        Ok(*self.world.memory_wall.lock().unwrap())
+    }
+
+    fn drop_kept_cache(&self, first: &FakeVm, reserve: u64) {
+        let mut drops = self.world.kept_cache_drops.lock().unwrap();
+        drops.push((first.name.clone(), reserve));
+        // It is gone at once.
+        if let Some(wall) = self.world.memory_wall.lock().unwrap().as_mut() {
+            wall.room += wall.kept_cache;
+            wall.kept_cache = 0;
+        }
     }
 
     fn memory_stats(&self, _: &FakeVm) -> Result<MemoryStats, EngineError> {
@@ -1265,11 +1336,18 @@ impl Engine for Fake {
     /// What a real VM's logs would say, naming the VM, read once it is
     /// lost.
     fn last_words(&self, vm: &FakeVm) -> impl Future<Output = LastWords> + Send + 'static {
-        std::future::ready(LastWords {
+        let words = LastWords {
             guest: format!("{}: Kernel panic - not syncing", vm.name),
             vmm: "Vmm is stopping.".into(),
             pager: String::new(),
-        })
+        };
+        let unreadable = self.world.unreadable_logs.load(Ordering::SeqCst);
+        async move {
+            if unreadable {
+                std::future::pending::<()>().await;
+            }
+            words
+        }
     }
 
     fn io_bytes(&self, vm: &FakeVm) -> Result<u64, EngineError> {
@@ -1362,9 +1440,18 @@ impl Lab {
             disk_reading: None,
             stream_idle: HostConfig::STREAM_IDLE,
             hand_off_unwakeable: HostConfig::HAND_OFF_UNWAKEABLE,
+            leaving_unwakeable: HostConfig::LEAVING_UNWAKEABLE,
+            leaves_within: HostConfig::LEAVES_WITHIN,
             guest_ports: Vec::new(),
             restore_notice_port: None,
             guest_checks: compute_host::GuestChecks::DEFAULT,
+            // As often as a lab's readings ask for.
+            command_asks: CommandAsks {
+                every: Duration::from_millis(100),
+                quiet: Duration::from_millis(50),
+                answer: Duration::from_secs(1),
+                misses: 5,
+            },
             first_uid: 1 << 30,
             network: None,
             busy: Some(BusyRule {
@@ -1430,7 +1517,10 @@ impl Lab {
             world: Arc::clone(&world),
             delays,
         };
-        let (handle, _agent) = HostAgent::start(config, engine, store).await.unwrap();
+        // Boxed: the agent's configuration is large, and so every lab's
+        // future would be.
+        let started = Box::pin(HostAgent::start(config, engine, store));
+        let (handle, _agent) = started.await.unwrap();
         let api = handle.clone();
         let socket = root.join("host.sock");
         let _ = std::fs::remove_file(&socket);

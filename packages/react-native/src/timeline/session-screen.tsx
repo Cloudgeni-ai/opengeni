@@ -11,6 +11,7 @@ import {
   ConversationSendProvider,
   useSessionStart,
   useSessionStartupTimeline,
+  type ComposerStopConfirmation,
   type PendingPrompt,
   type AgentMessageItem,
   type AuthNeededItem,
@@ -19,6 +20,7 @@ import {
 } from "@opengeni/react/session";
 import { formatClock } from "@opengeni/react/recordings";
 import { machineDisplayName } from "@opengeni/react/sandbox-label-model";
+import { accessNeededWording, useUnsentToolReviews } from "@opengeni/react/approval-review-model";
 import { resolveAgentSignals, type AgentSignals } from "@opengeni/react/session-agents-model";
 import {
   Component,
@@ -40,13 +42,14 @@ import {
   View,
   type TextInput,
 } from "react-native";
-import { annotationHasNote } from "@opengeni/react/timeline-model";
+import { annotationHasNote, secretAnswerRefusalText } from "@opengeni/react/timeline-model";
 import {
   defaultChatComposerMessages,
   type ChatComposerMessages,
 } from "@opengeni/react/composer-messages";
 import { Icon } from "./icon";
 import { withAlpha } from "./primitives";
+import { useAnswerNotUsedAlert } from "../answer-not-used-alert";
 import type { OpenGeniNativeSessionController } from "../use-native-session";
 import type { NativeFileAttachmentsResult } from "../attachments";
 import {
@@ -59,13 +62,11 @@ import { useLiquidGlass } from "./scroll-edge";
 import { KeyboardLiftColumn, useNativeKeyboardFrame } from "./keyboard-frame";
 import { TurnFeedbackButtons, useTurnRatings, type TurnFeedbackTarget } from "./feedback";
 import { Button } from "./controls";
-import {
-  ApprovalStrip,
-  HumanInputCard,
-  useApprovalStripCollapse,
-  type ApprovalStripProps,
-  type HumanInputCardProps,
-} from "./decisions";
+import { allowMoreAccess } from "./allow-more-access";
+import { ApprovalStrip } from "./decisions";
+import { HumanInputCard, type HumanInputCardProps } from "./decisions/question-card";
+import { useApprovalStripCollapse } from "./decisions/strip-parts";
+import { type ApprovalStripProps } from "./decisions/messages";
 import { NativeMessageAttachments } from "./message-attachments";
 import { QueueDock } from "./queue-dock";
 import {
@@ -74,7 +75,7 @@ import {
   type AnnotationReveal,
   type NativeAnnotationLike,
 } from "./annotations";
-import { SessionCommandsList, SessionSignals } from "./session-signals";
+import { SessionCommandsList, SessionSignals, type SessionWaitingCards } from "./session-signals";
 import type {
   ClientModel,
   OpenGeniClient,
@@ -82,7 +83,9 @@ import type {
   ChatSession as Session,
   SessionBackgroundCommand,
 } from "@opengeni/sdk";
-import { MessageTimeline, type NativeMessageTimelineProps } from "./message-timeline";
+import { createToolPicturesRenderer } from "./tool-pictures";
+import { MessageTimeline } from "./message-timeline";
+import { type NativeMessageTimelineProps } from "./message-timeline/types";
 import { useNativeInChatConnect, type NativeInChatConnectOptions } from "./in-chat-connect";
 import {
   personalMachineUseIntent,
@@ -101,6 +104,9 @@ import {
   touchTargetSlop,
   TEXT_CONTROL_SLOP,
 } from "./touch-target";
+
+/** One empty list, so the strip can say what happened with nothing waiting. */
+const NO_APPROVALS: ApprovalStripProps["approvals"] = [];
 
 /* ----------------------------------------------------------------------------
    The web session page body at phone width: timeline (with the question card
@@ -123,6 +129,7 @@ export interface NativeSessionScreenProps extends Omit<
           SessionComposerProps,
           | "renderLeading"
           | "options"
+          | "optionsPending"
           | "header"
           | "placeholder"
           | "onAttach"
@@ -161,6 +168,13 @@ export interface NativeSessionScreenProps extends Omit<
    * shows). See `ApprovalStrip`'s `allowApproveAll`.
    */
   allowApproveAll?: ApprovalStripProps["allowApproveAll"];
+  /** See `ApprovalStrip`'s `standingApproval`. */
+  standingApproval?: ApprovalStripProps["standingApproval"];
+  /**
+   * Set `"here"` so an action whose account lacks access also says that it goes
+   * ahead once the provider allows it. See `ApprovalStrip`'s `accessAllowedIn`.
+   */
+  accessAllowedIn?: ApprovalStripProps["accessAllowedIn"];
   /** Reads the commands panel (the full client; omit to hide command details). */
   client?: ChatClient<OpenGeniClient> | undefined;
   /**
@@ -185,6 +199,12 @@ export interface NativeSessionScreenProps extends Omit<
    * questions always show.
    */
   agentSignals?: AgentSignals | undefined;
+  /**
+   * What waits for the person in this chat and the chats below it, for a host
+   * that has decision cards: a chip leads the row above the composer. Nothing
+   * shows without it, or while `count` is 0.
+   */
+  waitingCards?: SessionWaitingCards | null | undefined;
   /** Translations for the strings the native surfaces draw (merged over any provider above). */
   timelineMessages?: Partial<NativeTimelineMessages> | undefined;
   /**
@@ -220,10 +240,13 @@ export function NativeSessionScreen({
   loadReview,
   showArgumentsWhileLoading,
   allowApproveAll,
+  standingApproval,
+  accessAllowedIn,
   client,
   inChatConnect,
   models,
   agentSignals,
+  waitingCards,
   timelineMessages,
   renderComposer,
   renderMessageActions: hostMessageActions,
@@ -264,10 +287,13 @@ export function NativeSessionScreen({
                 loadReview={loadReview}
                 showArgumentsWhileLoading={showArgumentsWhileLoading}
                 allowApproveAll={allowApproveAll}
+                standingApproval={standingApproval}
+                accessAllowedIn={accessAllowedIn}
                 client={client}
                 inChatConnect={inChatConnect}
                 models={models}
                 agentSignals={agentSignals}
+                waitingCards={waitingCards}
                 renderComposer={renderComposer}
                 renderMessageActions={hostMessageActions}
                 {...timelineProps}
@@ -336,10 +362,13 @@ function SessionScreenBody({
   loadReview,
   showArgumentsWhileLoading,
   allowApproveAll,
+  standingApproval,
+  accessAllowedIn,
   client,
   inChatConnect,
   models,
   agentSignals,
+  waitingCards,
   renderComposer,
   renderMessageActions: hostMessageActions,
   ...timelineProps
@@ -393,6 +422,17 @@ function SessionScreenBody({
     composer.clearAnnotationReviewTarget?.();
   }, [composer]);
   const [queuedReview, setQueuedReview] = useState<readonly NativeAnnotationLike[] | null>(null);
+  const renderToolPictures = useMemo(
+    () =>
+      client
+        ? createToolPicturesRenderer({
+            client,
+            workspaceId: controller.workspaceId,
+            sessionId: controller.sessionId,
+          })
+        : undefined,
+    [client, controller.workspaceId, controller.sessionId],
+  );
   // Alert the timeline to a send; its followOwnSend prop controls the jump.
   const [followLatestSignal, setFollowLatestSignal] = useState(0);
   const followLatest = useCallback(() => setFollowLatestSignal((value) => value + 1), []);
@@ -458,6 +498,25 @@ function SessionScreenBody({
     chat: machineChat,
     onChatMoved: chatMoved,
   });
+  // Approving an action whose account lacks access asks its provider first, in
+  // the sign-in browser; without one, the card only says the access is missing.
+  const allowsAccess = Boolean(client && inChatConnect);
+  const allowAccess = useCallback<NonNullable<ApprovalStripProps["onAllowAccess"]>>(
+    async (access, _approval, signal) => {
+      await allowMoreAccess({
+        t,
+        client: client!,
+        workspaceId: reviewWorkspaceId,
+        connectionId: access.connectionId,
+        scopes: access.scopes,
+        consent: accessNeededWording(t, access).consent,
+        options: inChatConnect!,
+        signal,
+      });
+      return true;
+    },
+    [client, inChatConnect, reviewWorkspaceId, t],
+  );
   const hostAuthNeeded = timelineProps.renderAuthNeeded;
   const renderAuthNeeded = useCallback(
     (item: AuthNeededItem) => hostAuthNeeded?.(item) ?? stockAuthNeeded?.(item),
@@ -465,9 +524,21 @@ function SessionScreenBody({
   );
   const status = controller.sessionStatus;
   const paused = queue.effectiveControl?.state === "paused";
+  // Known without a layout, so the composer makes the card's room at once.
+  const approvalsShown = approvals.length > 0 && approvalsDecidable(status);
+  const unsentShown = useUnsentToolReviews({ scope: controller.sessionId }).length > 0;
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";
+  useAnswerNotUsedAlert(humanInput);
   const busy =
     composer.sending || composer.pausing || composer.resuming || composer.stopping === true;
+  // A Stop waiting for confirmation has nothing left to ask once the work
+  // ends, and a call that goes live takes the row back from it.
+  const cancelStopConfirmation = composer.cancelStopConfirmation;
+  const stopConfirmationWaiting = composer.stopConfirmation != null;
+  const callLive = composerSlots?.call?.live === true;
+  useEffect(() => {
+    if (stopConfirmationWaiting && (!controller.runActive || callLive)) cancelStopConfirmation?.();
+  }, [stopConfirmationWaiting, controller.runActive, callLive, cancelStopConfirmation]);
   const { ratings, rate } = useTurnRatings(feedback);
   const failed = controller.connectionState === "error";
   useAutoRecover(
@@ -479,8 +550,9 @@ function SessionScreenBody({
   // Goal, agents and commands float over the conversation's bottom edge,
   // beside its jump buttons, instead of taking a row above the composer.
   const sessionSignals =
-    signals.goal || signals.agents || signals.commands ? (
+    waitingCards || signals.goal || signals.agents || signals.commands ? (
       <SessionSignals
+        waitingCards={waitingCards}
         goal={signals.goal ? controller.goal : null}
         agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
         commandsCount={
@@ -540,6 +612,7 @@ function SessionScreenBody({
           onDraftAnnotationSelect={composer.requestAnnotationReview}
           annotationRevealRef={annotationReveal}
           followLatestSignal={followLatestSignal}
+          renderToolPictures={renderToolPictures}
           {...timelineProps}
           onReaderScrollStart={() => {
             timelineProps.onReaderScrollStart?.();
@@ -609,13 +682,19 @@ function SessionScreenBody({
                 <HumanInputCard
                   requests={humanInput.requests}
                   respondingRequestId={humanInput.respondingRequestId}
-                  error={humanInput.mutationError?.message}
+                  error={
+                    secretAnswerRefusalText(humanInput.mutationError) ??
+                    humanInput.mutationError?.message
+                  }
                   messages={humanInputMessages}
                   renderMarkdown={timelineProps.renderMarkdown}
                   loadSkillReview={skillReviews}
-                  onSubmit={(requestId, response) =>
-                    humanInput.respond(requestId, response).then(() => undefined)
-                  }
+                  onSubmit={async (requestId, response) => {
+                    // A failed send resolves null. Reject so the card keeps what
+                    // was typed (including a secret) for a retry.
+                    if (!(await humanInput.respond(requestId, response)))
+                      throw new Error(t("sessionConversation.yourAnswerWasnTSent"));
+                  }}
                 />
               ) : null}
               {trailing}
@@ -624,6 +703,7 @@ function SessionScreenBody({
         />
         {(renderComposer ?? renderSharedComposer)({
           floating: true,
+          aboveVisible: approvalsShown || unsentShown,
           // The timeline draws the scroll-edge fade under its floating controls.
           scrollEdge: false,
           // The lifted room already clears the keyboard.
@@ -668,6 +748,7 @@ function SessionScreenBody({
           onPasteImages: (files) => void attachments.addFiles(files),
           renderLeading: composerSlots?.renderLeading,
           options: composerSlots?.options,
+          optionsPending: composerSlots?.optionsPending,
           placeholder: composerSlots?.placeholder,
           bottomInset: bottomInset,
           keyboardBottomOffset: keyboardBottomOffset,
@@ -675,7 +756,15 @@ function SessionScreenBody({
           messages: composerSlots?.messages,
           voice: composerSlots?.voice,
           call: composerSlots?.call,
-          below: composer.draftConflict ? (
+          below: composer.stopConfirmation ? (
+            <StopConfirmStrip
+              confirmation={composer.stopConfirmation}
+              messages={composerSlots?.messages}
+              stopping={composer.stopping === true}
+              onCancel={() => composer.cancelStopConfirmation?.()}
+              onConfirm={() => void composer.confirmStop?.()}
+            />
+          ) : composer.draftConflict ? (
             <DraftConflictStrip
               messages={composerSlots?.messages}
               onResolve={(choice) => void composer.resolveDraftConflict(choice)}
@@ -741,21 +830,35 @@ function SessionScreenBody({
                 onReviewAnnotations={setQueuedReview}
               />
               {/* The pause's other approvals stay up while a decision resumes the turn. */}
-              {approvals.length > 0 && approvalsDecidable(status) ? (
+              {approvalsShown || unsentShown ? (
                 <ApprovalStrip
-                  approvals={approvals}
+                  unsentEditsScope={controller.sessionId}
+                  onCopy={timelineProps.onCopy}
+                  approvals={approvalsShown ? approvals : NO_APPROVALS}
                   collapsed={approvalsFolded}
                   onCollapsedChange={setApprovalsFolded}
                   messages={approvalMessages}
                   loadReview={approvalReviews}
                   showArgumentsWhileLoading={showArgumentsWhileLoading}
                   allowApproveAll={allowApproveAll}
-                  onDecide={(id, decision, answer) =>
-                    (decision === "approve"
-                      ? control.approve(id, undefined, answer)
-                      : control.reject(id)
-                    ).then(() => undefined)
-                  }
+                  standingApproval={standingApproval}
+                  onAllowAccess={allowsAccess ? allowAccess : undefined}
+                  accessAllowedIn={accessAllowedIn}
+                  onApproveEdited={async (id, edits) => {
+                    const given = await control.approve(id, undefined, undefined, {
+                      throwOnError: true,
+                      edits,
+                    });
+                    return given === null ? false : undefined;
+                  }}
+                  onDecide={async (id, decision, answer) => {
+                    // A refusal rejects, so its card says why and waits again.
+                    const options = { throwOnError: true };
+                    const given = await (decision === "approve"
+                      ? control.approve(id, undefined, answer, options)
+                      : control.reject(id, undefined, options));
+                    return given === null ? false : undefined;
+                  }}
                 />
               ) : null}
             </>
@@ -1463,6 +1566,63 @@ function DraftConflictStrip(props: {
           {messages.keepMine}
         </Text>
       </Pressable>
+    </View>
+  );
+}
+
+/**
+ * Asked when Stop would also end working agents or running commands: says
+ * what it would end, with Cancel (keep them) and Stop (end everything).
+ * Nothing has stopped while it shows.
+ */
+function StopConfirmStrip(props: {
+  confirmation: ComposerStopConfirmation;
+  messages?: Partial<ChatComposerMessages> | undefined;
+  stopping: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const theme = useNativeTimelineTheme();
+  const t = useOpenGeniText();
+  const c = theme.colors;
+  const messages = { ...defaultChatComposerMessages(t), ...props.messages };
+  const description = messages.stopConfirmDescription?.(props.confirmation) ?? "";
+  return (
+    <View
+      accessibilityRole="alert"
+      accessibilityLabel={messages.stopConfirmLabel}
+      testID="stop-confirm"
+      style={{
+        flexDirection: "row",
+        flexWrap: "wrap",
+        alignItems: "center",
+        gap: 8,
+        paddingHorizontal: 16,
+        paddingTop: 12,
+      }}
+    >
+      <Text
+        style={{
+          ...fontStyle(theme),
+          fontSize: theme.size.sm,
+          color: c.fg,
+          flexGrow: 1,
+          flexShrink: 1,
+          flexBasis: 180,
+        }}
+      >
+        {description}
+      </Text>
+      <View style={{ flexDirection: "row", gap: 8, marginLeft: "auto" }}>
+        <Button label={messages.cancel} onPress={props.onCancel} />
+        <Button
+          label={messages.stopConfirmAction ?? messages.stopAriaLabel}
+          variant="destructive"
+          disabled={props.stopping}
+          busy={props.stopping}
+          onPress={props.onConfirm}
+        />
+      </View>
     </View>
   );
 }

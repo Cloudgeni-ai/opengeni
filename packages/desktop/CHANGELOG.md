@@ -1,5 +1,99 @@
 # @opengeni/desktop
 
+## 6.61.1
+
+### Patch Changes
+
+- @opengeni/agent-host@6.61.1
+- @opengeni/sdk@6.61.1
+
+## 6.61.0
+
+### Patch Changes
+
+- Updated dependencies [b6c33b5]
+- Updated dependencies [6058c5a]
+- Updated dependencies [e0a076c]
+- Updated dependencies [9409a8e]
+- Updated dependencies [c82720a]
+  - @opengeni/sdk@6.61.0
+  - @opengeni/agent-host@6.61.0
+
+## 6.60.0
+
+### Patch Changes
+
+- Updated dependencies [fce46ac]
+- Updated dependencies [2d6cc67]
+- Updated dependencies [7686dd4]
+  - @opengeni/sdk@6.60.0
+  - @opengeni/agent-host@6.60.0
+
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/agent-host@6.59.1
+- @opengeni/sdk@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/sdk@6.59.0
+  - @opengeni/agent-host@6.59.0
+
+## 6.58.0
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [9719678]
+- Updated dependencies [6ff4131]
+  - @opengeni/sdk@6.58.0
+  - @opengeni/agent-host@6.58.0
+
+## 6.57.0
+
+### Minor Changes
+
+- 944b52e: Desktop meeting cards wait for the person. The "Join and start recording" reminder now stays until 15 minutes after the meeting starts (or until it ends, if sooner) instead of 5, and its line keeps time ("Started 4 min ago"), growing the card if the line wraps. It is no longer lost when the active account switches and back, or when the previous call's "Meeting over?" question briefly takes its place; it comes back once that question is answered, unless a call has taken the microphone again. While it waits it follows the calendar: Join opens the meeting's current link, and a renamed meeting's card shows the new name. The card asks the system to keep it out of screen shares (some macOS capture apps still show it), and names a private meeting only "Private meeting". `listUpcomingMeetings` lists meetings that started up to 15 minutes ago (was 5), and with `complete: false` says which calendars couldn't be read in time (`unread`, matching each meeting's new `source`), so a moved meeting's old entry from a calendar that was read goes, even with two accounts on one service; a desktop app reading an older server still loses the card 5 minutes in, as before.
+
+  The app no longer asks "Meeting over?" from the calendar alone while the call still holds the microphone: it asks only once the calendar meeting has ended and nobody else has been heard on the computer's audio for 15 minutes (`QUIET_CALL_MS`), and takes the question back if someone is heard again. That silence is read through the new `MeetingDetection` option `audioQuietSince`: an app embedding `@opengeni/desktop` that doesn't pass it (or records no computer audio) never gets this calendar question. Asking when the call app lets go of the microphone, and the automatic stop after 10 minutes unanswered, are unchanged.
+
+- c019bfa: The meeting screen picker works in any Electron app that shows Opengeni's meetings, not only in the Opengeni desktop shell. `@opengeni/desktop/screen-picker` has `createScreenPicker()` and `handleScreenPickerIpc()` for the main process, and `exposeScreenPicker()` from `@opengeni/desktop/preload/screen-picker` defines `window.opengeniScreenPicker` in the preload. `getDesktopScreenPicker()` in `@opengeni/sdk/desktop-bridge` finds it, and the picker can now ask for Screen Recording and say when it changes on its own. The Opengeni desktop shell uses the same handler.
+- 88dcf8c: Pick a window or screen to add to a meeting. In a desktop app built on the Opengeni desktop kit, Add image on the live recorder and on a recording meeting's page opens a list of the windows and screens on the computer, each with a small picture; clicking one adds a screenshot of it at that moment. The app's own window stays where it is, so a window behind it can be picked too, and Choose a file still adds a picture from the computer. On macOS a picked window carries its app, title, text and a browser's page address, as the screenshot shortcut's capture does. The desktop bridge gains the `screenPicker` capability, with `screenPicker.sources()` and `screenPicker.capture(id)`.
+
+### Patch Changes
+
+- 447ee93: The screen picker now treats every window of the app as its own, including a main window built from a `BaseWindow` with `WebContentsView`s. Before, only `BrowserWindow`s were left out of the window list and stepped aside, so in such an app a whole-screen picture showed the app's window with the open picker.
+
+  Taking a picture also asks the system once more when it gives the picked screen or window no picture (which can happen while it is still busy listing windows), instead of at once saying the source has gone, and every failed picture is logged with its kind and how long it took.
+
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8f2b2bb]
+- Updated dependencies [944b52e]
+- Updated dependencies [c019bfa]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [3535671]
+- Updated dependencies [88dcf8c]
+- Updated dependencies [308f03b]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [65b1206]
+- Updated dependencies [408194d]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [4e641c5]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [f051e3b]
+  - @opengeni/sdk@6.57.0
+  - @opengeni/agent-host@6.57.0
+
 ## 6.56.1
 
 ### Patch Changes

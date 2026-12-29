@@ -7,27 +7,28 @@ import {
   type Database,
   type WorkspaceDeletionCleanupClaim,
 } from "@opengeni/db";
-import type { ApiRouteDeps } from "@opengeni/core";
+import { deleteKnowledgeFileText, type ApiRouteDeps } from "@opengeni/core";
 import type { Observability } from "@opengeni/observability";
 import { startWakeablePump } from "./queue-wake-pump";
-import { dropSiteSqlDatabases } from "./site-sql/service";
+import { dropSiteSqlDatabases } from "./site-sql/manage";
 
 /**
  * Removes a deleted workspace's objects outside Postgres (docs/site-data.md,
  * "Workspace deletion"): its Site SQL databases in Durable Objects and its
- * stored app package and Site Data files. The deletion transaction records
- * them in `workspace_deletion_cleanup_outbox`, claimed for the request that
- * deleted the workspace, which removes them right after the commit; a pump
- * retries what failed or was not reached.
+ * stored files. The deletion transaction records them in
+ * `workspace_deletion_cleanup_outbox`. The request that deleted the workspace
+ * removes the ones it claimed (Site SQL, app package and Site Data files) right
+ * after the commit; a pump removes the rest and retries what failed. The pump
+ * also removes the stored copy of a file a person deleted from Artifacts.
  */
 
 type WorkspaceDeletionCleanupDependencies = {
   db: Database;
   settings?: ApiRouteDeps["settings"] | undefined;
-  objectStorage?: Pick<
-    NonNullable<ApiRouteDeps["objectStorage"]>,
-    "bucket" | "deleteObject"
-  > | null;
+  objectStorage?:
+    | (Pick<NonNullable<ApiRouteDeps["objectStorage"]>, "bucket" | "deleteObject"> &
+        Partial<Pick<NonNullable<ApiRouteDeps["objectStorage"]>, "getObjectBytes">>)
+    | null;
   observability?: Pick<Observability, "info" | "warn" | "error"> | undefined;
   /** How long one stored-file removal may take (tests shorten it). */
   objectDeleteTimeoutMs?: number | undefined;
@@ -182,7 +183,11 @@ async function removeObjects(
       try {
         // Idempotent: a missing object counts as removed. A removal that does
         // not answer in time has failed: its row waits out a backoff.
-        await within(storage.deleteObject(claim.targetKey), timeoutMs, limits.signal);
+        const remove = async () => {
+          await deleteKnowledgeFileText(storage, claim.targetKey);
+          await storage.deleteObject(claim.targetKey);
+        };
+        await within(remove(), timeoutMs, limits.signal);
         outcome.removed.push(claim.id);
       } catch (error) {
         // Abandoned at shutdown: untried as far as the row is concerned.
@@ -259,7 +264,7 @@ export async function processWorkspaceDeletionCleanupClaims(
       const attempts = new Map(group.map((claim) => [claim.id, claim.attemptCount]));
       for (const failure of outcome.failed)
         onRetryAt?.(Date.now() + retryMs(attempts.get(failure.id) ?? 1));
-      deps.observability?.warn("A deleted workspace's objects will be removed later", {
+      deps.observability?.warn("Deleted stored objects will be removed later", {
         workspaceId: first.workspaceId,
         failed: outcome.failed.length,
         firstError: outcome.failed[0]!.error,

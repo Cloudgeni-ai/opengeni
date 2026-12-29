@@ -1,6 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, createReadStream } from "node:fs";
-import { chmod, copyFile, link, lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  link,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  rm,
+  statfs,
+} from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   BrowserDownload,
@@ -13,9 +24,14 @@ import {
 import { Database } from "bun:sqlite";
 import { openSqliteFile } from "./sqlite-file";
 
-const DEFAULT_MAX_FILE_BYTES = 5 * 1024 * 1024 * 1024;
-const DEFAULT_MAX_SESSION_BYTES = 10 * 1024 * 1024 * 1024;
 const DEFAULT_MAX_EXPORT_ENTRIES = 10_000;
+/** A download stops when the disk could not hold the rest of it plus this
+ * much, so a full disk fails one download clearly instead of the browser and
+ * everything else on the machine. There is no other size limit. */
+const DISK_RESERVE_BYTES = 64 * 1024 * 1024;
+/** Free disk space is checked at most this often per download. */
+const DISK_CHECK_INTERVAL_MS = 1_000;
+export const DOWNLOAD_DISK_FULL = "download_disk_full";
 const GUID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/u;
 
 type DownloadRow = {
@@ -69,7 +85,7 @@ export type BrowserDownloadProgressEvent = {
 };
 
 export type BrowserDownloadProgressResult = {
-  cancelReason: "download_quota_exceeded" | null;
+  cancelReason: typeof DOWNLOAD_DISK_FULL | null;
 };
 
 /** A file's identity on its file system: device and inode. */
@@ -89,14 +105,15 @@ type Observation = {
  * renames a later download over an earlier file of the same name, and file
  * systems differ in which names are the same. So until every download that
  * could have done that before the bytes were kept has settled without a
- * conflict, or shown it was still receiving data, they may be another
+ * conflict, or shown it had not renamed its file yet, they may be another
  * download's. */
 type HeldCompletion = {
   fileName: string | null;
   sizeBytes: number;
   sha256: string;
-  /** Those downloads, known once the event barrier has passed. */
-  waitFor: Set<string> | null;
+  /** Those downloads, known once the event barrier has passed, each with how
+   * often Chromium has reported all its bytes received since then. */
+  waitFor: Map<string, number> | null;
 };
 
 export type BrowserDownloadStoreOptions = {
@@ -105,9 +122,9 @@ export type BrowserDownloadStoreOptions = {
   controllerGeneration: string;
   now?: () => Date;
   createId?: () => string;
-  maxFileBytes?: number;
-  maxSessionBytes?: number;
   maxExportEntries?: number;
+  /** Free bytes on the disk holding `path`; null when unknown. */
+  freeDiskBytes?: (path: string) => Promise<number | null>;
 };
 
 export type CompletedBrowserDownloadFile = {
@@ -133,15 +150,21 @@ export class BrowserDownloadStore {
   private readonly controllerGeneration: string;
   private readonly now: () => Date;
   private readonly createId: () => string;
-  private readonly maxFileBytes: number;
-  private readonly maxSessionBytes: number;
   private readonly maxExportEntries: number;
+  private readonly freeDiskBytes: (path: string) => Promise<number | null>;
+  private readonly diskCheckedAt = new Map<string, number>();
   private readonly database: Database;
   private readonly held = new Map<string, HeldCompletion>();
   private readonly observations = new Map<string, Observation>();
   /** Rejected downloads whose cancellation Chromium did not confirm: they
    * may still finish and rename a file until Chromium reports them. */
   private readonly unconfirmed = new Set<string>();
+  /** The byte counts Chromium last reported for each download that may still
+   * finish. */
+  private readonly reported = new Map<
+    string,
+    { receivedBytes: number; totalBytes: number | null }
+  >();
   private observationSequence = 0;
   /** For each running download, the last observation made before Chromium
    * announced it. A download announced after another's finish was observed
@@ -155,6 +178,8 @@ export class BrowserDownloadStore {
       downloadId: string;
       target: string;
       done: Promise<BrowserDownloadExportReceiptValue>;
+      /** Bytes the upload has sent so far (a resent part counts again). */
+      progress: { bytes: number };
     }
   >();
   private closed = false;
@@ -167,17 +192,7 @@ export class BrowserDownloadStore {
     this.controllerGeneration = requireGeneration(options.controllerGeneration);
     this.now = options.now ?? (() => new Date());
     this.createId = options.createId ?? randomUUID;
-    this.maxFileBytes = positiveSafeInteger(
-      options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
-      "maxFileBytes",
-    );
-    this.maxSessionBytes = positiveSafeInteger(
-      options.maxSessionBytes ?? DEFAULT_MAX_SESSION_BYTES,
-      "maxSessionBytes",
-    );
-    if (this.maxSessionBytes < this.maxFileBytes) {
-      throw new Error("maxSessionBytes must be at least maxFileBytes");
-    }
+    this.freeDiskBytes = options.freeDiskBytes ?? freeDiskBytes;
     this.maxExportEntries = positiveSafeInteger(
       options.maxExportEntries ?? DEFAULT_MAX_EXPORT_ENTRIES,
       "maxExportEntries",
@@ -298,6 +313,15 @@ export class BrowserDownloadStore {
       const totalBytes =
         event.totalBytes === null ? null : nonnegativeSafeInteger(event.totalBytes, "totalBytes");
       const row = this.requireRowByGuid(guid);
+      if (
+        event.state === "inProgress" &&
+        !this.observations.has(guid) &&
+        (row.status === "in_progress" || this.unconfirmed.has(guid))
+      ) {
+        this.reported.set(guid, { receivedBytes, totalBytes });
+        this.releaseHeldFrom(guid);
+        await this.resolveHeld();
+      }
       if (row.status !== "in_progress") {
         // A cancellation request can race a final Chromium write. Once this
         // resource settled as anything other than completed, no late event may
@@ -319,37 +343,34 @@ export class BrowserDownloadStore {
         }
         return { cancelReason: null };
       }
-      if (receivedBytes < row.received_bytes) {
-        throw new Error("download byte progress moved backwards");
-      }
+      // The count can go down. Chromium starts a transfer that broke off again
+      // from nothing, and reports none of its bytes when it gives up on one.
       // A held completion's bytes are already kept; Chromium has nothing more.
       if (this.held.has(guid)) return { cancelReason: null };
-      const projectedBytes = this.otherActiveBytes(guid) + receivedBytes;
       if (
-        receivedBytes > this.maxFileBytes ||
-        (totalBytes !== null && totalBytes > this.maxFileBytes) ||
-        projectedBytes > this.maxSessionBytes
+        event.state === "inProgress" &&
+        (await this.diskCannotHold(guid, receivedBytes, totalBytes))
       ) {
-        // Chromium cannot cancel a download it already completed, so its
-        // saved file is removed here; the caller then rejects the download.
-        if (event.state === "completed") {
-          const fileName = event.filePath
-            ? downloadedFileName(this.filesDirectory, event.filePath)
-            : null;
-          await this.observeChromiumFile(row, fileName);
-          await this.discardFiles(
-            row.guid,
-            fileName,
-            this.observations.get(row.guid)?.identity ?? null,
-            event.eventBarrier ?? null,
-          );
-        }
-        return { cancelReason: "download_quota_exceeded" };
+        return { cancelReason: DOWNLOAD_DISK_FULL };
       }
       if (event.state === "canceled") {
         this.observe(row, null, false);
+        // Chromium cancels a download whose disk filled up itself; say so.
+        // Measure before the partial file goes, since removing it frees the
+        // very space that ran out.
+        const free = await this.freeDiskBytes(this.filesDirectory);
         await this.removePhysicalFiles(guid);
-        this.settle(guid, "cancelled", receivedBytes, totalBytes, null, null);
+        // How far it came, when Chromium has already dropped the bytes.
+        const [received, total] =
+          receivedBytes < row.received_bytes
+            ? [row.received_bytes, row.total_bytes]
+            : [receivedBytes, totalBytes];
+        if (free !== null && free < DISK_RESERVE_BYTES) {
+          this.settle(guid, "failed", received, total, null, DOWNLOAD_DISK_FULL);
+        } else {
+          this.settle(guid, "cancelled", received, total, null, null);
+        }
+        this.diskCheckedAt.delete(guid);
         await this.resolveHeld();
         return { cancelReason: null };
       }
@@ -377,12 +398,6 @@ export class BrowserDownloadStore {
               WHERE guid = ? AND status = 'in_progress'`,
           )
           .run(receivedBytes, totalBytes, guid);
-      }
-      // Chromium sets both counts to the final size once all data is saved,
-      // before it renames the file; an unknown total is reported as 0.
-      if (totalBytes !== null && totalBytes > 0 ? receivedBytes < totalBytes : receivedBytes > 0) {
-        this.clearStillReceiving(guid);
-        await this.resolveHeld();
       }
       return { cancelReason: null };
     });
@@ -425,6 +440,7 @@ export class BrowserDownloadStore {
       this.held.clear();
       this.observations.clear();
       this.unconfirmed.clear();
+      this.reported.clear();
       this.announcedAfter.clear();
       for (const row of rows) {
         await this.removePhysicalFiles(row.guid);
@@ -491,10 +507,11 @@ export class BrowserDownloadStore {
       path: string,
       authority: BrowserDownloadExportRequestValue["upload"],
       expected: { sizeBytes: number; sha256: string },
+      options: { onProgress: (bytes: number) => void },
     ) => Promise<void>,
   ): Promise<BrowserDownloadExportReceiptValue> {
     const request = BrowserDownloadExportRequest.parse(requestInput);
-    const target = new URL(request.upload.url);
+    const target = new URL(uploadTargetUrl(request.upload));
     target.search = "";
     const current = this.exportsInFlight.get(request.operationId);
     if (current) {
@@ -505,6 +522,7 @@ export class BrowserDownloadStore {
       }
       return current.done;
     }
+    const progress = { bytes: 0 };
     const done = this.enqueueExport(async () => {
       const existing = this.exportRow(request.operationId);
       if (existing?.state === "completed") {
@@ -537,10 +555,12 @@ export class BrowserDownloadStore {
           );
       }
 
-      await upload(completed.path, request.upload, {
-        sizeBytes: completed.download.receivedBytes,
-        sha256,
-      });
+      await upload(
+        completed.path,
+        request.upload,
+        { sizeBytes: completed.download.receivedBytes, sha256 },
+        { onProgress: (bytes) => (progress.bytes += bytes) },
+      );
       const verified = await this.completedFile(request.downloadId);
       if (
         verified.download.receivedBytes !== completed.download.receivedBytes ||
@@ -573,6 +593,7 @@ export class BrowserDownloadStore {
       downloadId: request.downloadId,
       target: target.toString(),
       done,
+      progress,
     });
     // A caller may stop waiting. Keep the transfer joinable until it settles,
     // consume its rejection, and allow a later request to renew failed authority.
@@ -581,6 +602,11 @@ export class BrowserDownloadStore {
       () => this.exportsInFlight.delete(request.operationId),
     );
     return done;
+  }
+
+  /** Bytes an export still in flight has sent, or null when none is. */
+  exportProgress(operationId: string): number | null {
+    return this.exportsInFlight.get(operationId)?.progress.bytes ?? null;
   }
 
   /** Wait only for this request window; the export continues and a
@@ -674,6 +700,33 @@ export class BrowserDownloadStore {
     }
   }
 
+  /** Whether the disk could no longer hold the rest of this download (its
+   * remaining bytes when Chromium knows the total) plus a small reserve.
+   * Checked at most once a second per download. */
+  private async diskCannotHold(
+    guid: string,
+    receivedBytes: number,
+    totalBytes: number | null,
+  ): Promise<boolean> {
+    const now = Date.now();
+    if (now - (this.diskCheckedAt.get(guid) ?? 0) < DISK_CHECK_INTERVAL_MS) return false;
+    this.diskCheckedAt.set(guid, now);
+    const free = await this.freeDiskBytes(this.filesDirectory);
+    if (free === null) return false;
+    const remaining = totalBytes === null ? 0 : Math.max(0, totalBytes - receivedBytes);
+    // Other downloads still running will write the rest of their bytes to
+    // the same disk.
+    const others =
+      this.database
+        .query<{ remaining: number | null }, [string]>(
+          `SELECT SUM(MAX(0, total_bytes - received_bytes)) AS remaining
+             FROM browser_downloads
+            WHERE status = 'in_progress' AND total_bytes IS NOT NULL AND guid <> ?`,
+        )
+        .get(guid)?.remaining ?? 0;
+    return free < remaining + others + DISK_RESERVE_BYTES;
+  }
+
   private async complete(
     row: DownloadRow,
     eventReceivedBytes: number,
@@ -695,21 +748,6 @@ export class BrowserDownloadStore {
       await exactRegularFile(saved);
       observation = this.observe(row, await keepFile(saved, path), false);
       const sizeBytes = (await exactRegularFile(path)).size;
-      if (
-        sizeBytes > this.maxFileBytes ||
-        this.otherActiveBytes(row.guid) + sizeBytes > this.maxSessionBytes
-      ) {
-        await this.discardFiles(row.guid, fileName, observation.identity, eventBarrier);
-        this.settle(
-          row.guid,
-          "failed",
-          Math.max(eventReceivedBytes, sizeBytes),
-          eventTotalBytes ?? sizeBytes,
-          null,
-          "download_quota_exceeded",
-        );
-        return;
-      }
       // The bytes Chromium reports writing are this download's; a file of
       // any other size is another download's that replaced it before it
       // could be kept, so Chromium's file stays for that download.
@@ -756,7 +794,7 @@ export class BrowserDownloadStore {
           .then((ordered) => this.enqueue(() => this.awaitPeers(guid, ordered)))
           .catch(() => undefined);
       }
-    } catch {
+    } catch (error) {
       if (observation) observation.conflict = true;
       else this.observe(row, null, true);
       await this.discardFiles(row.guid, fileName, observation?.identity ?? null, eventBarrier);
@@ -766,7 +804,7 @@ export class BrowserDownloadStore {
         eventReceivedBytes,
         eventTotalBytes,
         null,
-        "download_integrity_failed",
+        isDiskFull(error) ? DOWNLOAD_DISK_FULL : "download_integrity_failed",
       );
     }
   }
@@ -799,26 +837,11 @@ export class BrowserDownloadStore {
       await rm(path, { force: true });
       await copyRegularFile(personFilePath, path);
       const sizeBytes = (await exactRegularFile(path)).size;
-      if (
-        sizeBytes > this.maxFileBytes ||
-        this.otherActiveBytes(row.guid) + sizeBytes > this.maxSessionBytes
-      ) {
-        await this.removePhysicalFiles(row.guid);
-        this.settle(
-          row.guid,
-          "failed",
-          Math.max(eventReceivedBytes, sizeBytes),
-          eventTotalBytes ?? sizeBytes,
-          null,
-          "download_quota_exceeded",
-        );
-        return;
-      }
       if (sizeBytes !== eventReceivedBytes) throw new Error("download size differs");
       const sha256 = await sha256File(path);
       if (process.platform !== "win32") await chmod(path, 0o400);
       this.settle(row.guid, "completed", sizeBytes, sizeBytes, sha256, null);
-    } catch {
+    } catch (error) {
       await this.removePhysicalFiles(row.guid);
       this.settle(
         row.guid,
@@ -826,7 +849,7 @@ export class BrowserDownloadStore {
         eventReceivedBytes,
         eventTotalBytes,
         null,
-        "download_integrity_failed",
+        isDiskFull(error) ? DOWNLOAD_DISK_FULL : "download_integrity_failed",
       );
     }
   }
@@ -845,6 +868,7 @@ export class BrowserDownloadStore {
     const existing = this.observations.get(row.guid);
     if (existing) return existing;
     this.unconfirmed.delete(row.guid);
+    this.reported.delete(row.guid);
     const observation: Observation = {
       sequence: ++this.observationSequence,
       identity,
@@ -881,39 +905,66 @@ export class BrowserDownloadStore {
     else this.observe(row, `${facts.dev}:${facts.ino}`, false);
   }
 
-  /** After the event barrier: wait for the same-name downloads that were
-   * still running when this one finished, or finished after it. One that
+  /** After the event barrier: wait for the downloads that may have renamed
+   * their file after this one's and before its bytes were kept. One that
    * finished before it renamed its file before this one's, so it cannot
-   * have replaced this one's bytes. */
+   * have replaced this one's bytes; one still receiving data had not renamed
+   * it yet. */
   private async awaitPeers(guid: string, ordered: boolean): Promise<void> {
     const completion = this.held.get(guid);
     const own = this.observations.get(guid);
     if (!completion || !own) return;
     if (!ordered) own.conflict = true;
-    const waitFor = new Set<string>();
+    const waitFor = new Map<string, number>();
     // Any download may be saved as the same file: file systems differ in
     // which names they treat as one, so names prove nothing. Wait for every
-    // download that may still rename a file (running and not yet observed,
-    // or rejected without a confirmed cancellation) and for every one
-    // observed after this one.
+    // download that may have renamed a file by now (running and not yet
+    // observed, or rejected without a confirmed cancellation) and for every
+    // one observed after this one.
     for (const { guid: peer } of this.database
       .query<{ guid: string }, [string]>(
         "SELECT guid FROM browser_downloads WHERE guid <> ? AND status = 'in_progress'",
       )
       .all(guid))
-      if (!this.observations.has(peer)) waitFor.add(peer);
-    for (const peer of this.unconfirmed) if (peer !== guid) waitFor.add(peer);
+      if (!this.observations.has(peer) && this.reportedAllSaved(peer, completion.sizeBytes))
+        waitFor.set(peer, 0);
+    for (const peer of this.unconfirmed)
+      if (peer !== guid && this.reportedAllSaved(peer, completion.sizeBytes)) waitFor.set(peer, 0);
     for (const [peer, observation] of this.observations)
-      if (peer !== guid && observation.sequence > own.sequence) waitFor.add(peer);
+      if (peer !== guid && observation.sequence > own.sequence) waitFor.set(peer, 0);
     completion.waitFor = waitFor;
     await this.resolveHeld();
   }
 
-  /** A download Chromium reports still receiving data after this one's
-   * event barrier had not renamed its file when this one's was kept: it
-   * renames only once all its data is saved. */
-  private clearStillReceiving(guid: string): void {
-    for (const completion of this.held.values()) completion.waitFor?.delete(guid);
+  /** Whether Chromium's last report leaves open that this download has saved
+   * a complete file of `sizeBytes`. Chromium sets both counts to the final
+   * size and reports them before it renames the file, so after the event
+   * barrier any other last report, or none, proves the file was not renamed
+   * when the held bytes were kept. A download of another size cannot have
+   * replaced them unnoticed, since a completion checks its size. */
+  private reportedAllSaved(guid: string, sizeBytes: number): boolean {
+    const report = this.reported.get(guid);
+    return (
+      report !== undefined &&
+      report.receivedBytes === sizeBytes &&
+      (report.totalBytes === null || report.totalBytes === report.receivedBytes)
+    );
+  }
+
+  /** Stop holding completions for a running download whose newest report
+   * shows that it had not renamed its file when their bytes were kept.
+   * Reports that reach the store after the event barrier were made after that.
+   * Chromium reports a download at most once between renaming its file and
+   * finishing, so one that has all its bytes but goes on being reported is
+   * still waiting for its connection to end. */
+  private releaseHeldFrom(guid: string): void {
+    for (const completion of this.held.values()) {
+      const reports = completion.waitFor?.get(guid);
+      if (reports === undefined) continue;
+      if (reports > 0 || !this.reportedAllSaved(guid, completion.sizeBytes))
+        completion.waitFor?.delete(guid);
+      else completion.waitFor?.set(guid, reports + 1);
+    }
   }
 
   /** Settle held completions whose peers have settled. A conflict in a
@@ -931,7 +982,7 @@ export class BrowserDownloadStore {
           changed = true;
           continue;
         }
-        const peers = [...(completion.waitFor ?? [])];
+        const peers = [...(completion.waitFor?.keys() ?? [])];
         if (own.conflict || peers.some((peer) => this.observations.get(peer)?.conflict)) {
           own.conflict = true;
           this.held.delete(guid);
@@ -1019,17 +1070,6 @@ export class BrowserDownloadStore {
         requireFailureCode(failureCode),
         guid,
       );
-  }
-
-  private otherActiveBytes(guid: string): number {
-    const row = this.database
-      .query<{ bytes: number }, [string]>(
-        `SELECT COALESCE(SUM(received_bytes), 0) AS bytes
-           FROM browser_downloads
-          WHERE guid <> ? AND status IN ('in_progress', 'completed')`,
-      )
-      .get(guid);
-    return nonnegativeSafeInteger(row?.bytes ?? 0, "download session bytes");
   }
 
   private exportRow(operationId: string): DownloadExportRow | null {
@@ -1413,4 +1453,25 @@ function downloadedFileName(filesDirectory: string, reportedPath: string): strin
   if (dirname(path) !== filesDirectory || !name || name === "." || name === "..") return null;
   if (name.length > 1_024 || /[\u0000-\u001f\u007f]/u.test(name)) return null;
   return name;
+}
+
+/** The object an upload writes, for binding an export to it: the single PUT's
+ * URL, or the first part's (every part addresses the same object). */
+export function uploadTargetUrl(upload: BrowserDownloadExportRequestValue["upload"]): string {
+  return "url" in upload ? upload.url : upload.parts[0]!.url;
+}
+
+/** Free bytes on the disk that holds `path`, for an unprivileged writer. */
+async function freeDiskBytes(path: string): Promise<number | null> {
+  try {
+    const facts = await statfs(path);
+    return Number(facts.bavail) * Number(facts.bsize);
+  } catch {
+    return null;
+  }
+}
+
+function isDiskFull(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "ENOSPC" || code === "EDQUOT";
 }

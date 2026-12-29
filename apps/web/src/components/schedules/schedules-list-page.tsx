@@ -9,6 +9,7 @@ import { Link } from "@tanstack/react-router";
 import {
   LayoutTemplateIcon,
   LockIcon,
+  PlugIcon,
   PlusIcon,
   RadioTowerIcon,
   SparklesIcon,
@@ -34,6 +35,7 @@ import { MoreMenu } from "@opengeni/react/ui/page-actions";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Switch } from "@opengeni/react/ui/switch";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { markScheduledTaskAttentionSeen } from "@/components/rail/use-scheduled-task-attention";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { isPersonalWorkspace } from "@opengeni/react/app/lib/managed-self-context";
@@ -158,10 +160,16 @@ const COLUMNS: RowListColumn[] = [
 export function SchedulesListPage({
   workspaceId,
   targetSessionId,
+  capabilitiesTabs,
 }: {
   workspaceId: string;
   /** Show only the automations that post into this chat (from the chat header). */
   targetSessionId?: string;
+  /**
+   * Shown as the Automations tab of Capabilities (the full console): the
+   * Capabilities header with these tabs, and the list's own actions.
+   */
+  capabilitiesTabs?: ReactNode;
 }) {
   const { client, accessContext, workspaces, managedSelfContext } = useAppContext();
   // In a personal workspace everything is only yours: no chip needs to say so.
@@ -372,13 +380,16 @@ export function SchedulesListPage({
   return (
     <>
       <PageHeader
-        icon={<ZapIcon />}
-        title="Automations"
+        icon={capabilitiesTabs ? <PlugIcon /> : <ZapIcon />}
+        title={capabilitiesTabs ? "Capabilities" : "Automations"}
         description={
-          eventTriggers
-            ? "Agent work that runs on a schedule or when something happens."
-            : "Recurring agent work in this workspace."
+          capabilitiesTabs
+            ? "What your agents can use and know"
+            : eventTriggers
+              ? "Agent work that runs on a schedule or when something happens."
+              : "Recurring agent work in this workspace."
         }
+        tabs={capabilitiesTabs}
         actions={
           canCreate || eventTriggers ? (
             <>
@@ -459,17 +470,7 @@ export function SchedulesListPage({
             align="center"
             title="Couldn't load automations"
             details={loadError ? [{ label: "Error", value: loadError.message }] : undefined}
-            action={
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void refresh()}
-                className="pointer-coarse:h-11"
-              >
-                Try again
-              </Button>
-            }
+            action={<RetryButton onRetry={() => refresh()} />}
           >
             Check your connection, then try again. Your automations keep running either way.
           </ErrorMessage>

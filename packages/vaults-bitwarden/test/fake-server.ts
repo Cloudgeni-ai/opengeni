@@ -60,6 +60,8 @@ export class FakeBitwarden {
   archiveFeature = true;
   /** The account has premium (Vaultwarden gives every account premium). */
   premium = true;
+  /** The server answers `/accounts/revision-date`. */
+  tellsRevision = true;
   /** Overrides what `/api/config` names as the API and identity hosts. */
   environment: Json | null = null;
   /** An invited but unconfirmed member has no organization key yet. */
@@ -297,6 +299,9 @@ export class FakeBitwarden {
     if (!this.tokens.has(auth.replace(/^Bearer /, ""))) return json(401, {});
 
     if (method === "GET" && path === "/api/accounts/profile") return json(200, this.profile());
+    if (method === "GET" && path === "/api/accounts/revision-date") {
+      return this.tellsRevision ? json(200, this.clock) : json(404, {});
+    }
     if (method === "GET" && path === "/api/sync") {
       // As Bitwarden and Vaultwarden: SSH keys only for clients from 2024.12.0.
       const showSshKeys = clientVersion !== null && atLeast(clientVersion, [2024, 12, 0]);

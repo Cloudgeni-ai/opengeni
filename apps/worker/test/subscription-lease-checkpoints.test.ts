@@ -4,7 +4,7 @@ import {
   createTurnCredentialLeases,
   type TurnCredentialLeaseDeps,
 } from "../src/activities/agent-turn/credential-leases";
-import { recordCompletedModelCallBeforeOwnershipFences } from "../src/activities/agent-turn/model-usage";
+import { recordCompletedModelCallBeforeOwnershipFences } from "../src/activities/agent-turn/model-usage/settlement";
 import { assertCodexDispatchAdmission } from "../src/activities/agent-turn/codex-credit-policy";
 
 // SuperGrok's legacy scoped lease was deleted (M4 X4); it holds only the core

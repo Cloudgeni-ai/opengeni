@@ -99,6 +99,9 @@ export function createWorkerServiceLifecycle(input: {
   onReady?: () => void;
   onDrainStarted?: () => void;
   cleanupContainmentRequested?: () => boolean;
+  /** Absolute budget from drain, including time already spent in the poller. */
+  processExitDeadlineMs?: number;
+  terminateWorker?: () => void;
   /** Resolves once every in-flight activity is a contained finalizer. The SDK
    * cannot finish such a run: the native worker stays referenced by the
    * activity poll until those activities complete, so its finalization would
@@ -111,6 +114,30 @@ export function createWorkerServiceLifecycle(input: {
   let runPromise: Promise<void> | undefined;
   let resourcesClosed: Promise<void> | undefined;
   let drainStartedAt: number | undefined;
+  // Both engines can finish polling while activity JavaScript is still
+  // checkpointing. Only use the remainder of the original host deadline.
+  const pending = () => {
+    if (input.role !== "turn" || !input.worker.inFlightActivities) return false;
+    try {
+      return input.worker.inFlightActivities() !== 0;
+    } catch {
+      return true;
+    }
+  };
+  const finishCancellation = async () => {
+    if (!pending()) return;
+    const deadline = (drainStartedAt ?? now()) + (input.processExitDeadlineMs ?? 0);
+    while (pending()) {
+      const remaining = deadline - now();
+      if (remaining <= 0) {
+        // Standalone exits here without taking connections away from writers.
+        // The independent process timer also covers a hung poller or close.
+        input.terminateWorker?.();
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(50, remaining)));
+    }
+  };
   // Shutdown phase markers. Each says how long after the drain request the
   // phase ended, so a slow rollout shows whether Temporal (natural drain,
   // checkpoint, force stop) or resource teardown held the process.
@@ -160,6 +187,12 @@ export function createWorkerServiceLifecycle(input: {
           } else {
             await run;
           }
+          if (outcome === "stopped" && pending()) {
+            throw new WorkerForceStoppedError(
+              input.cleanupContainmentRequested?.() ? "cleanup_containment" : "shutdown_deadline",
+              new Error("Turn drain incomplete"),
+            );
+          }
           state = "stopped";
           if (outcome === "contained") {
             shutdownPhase(
@@ -176,7 +209,8 @@ export function createWorkerServiceLifecycle(input: {
           state = "failed";
           const forceStopReason = input.cleanupContainmentRequested?.()
             ? "cleanup_containment"
-            : error instanceof Error && error.name === "GracefulShutdownPeriodExpiredError"
+            : error instanceof WorkerForceStoppedError ||
+                (error instanceof Error && error.name === "GracefulShutdownPeriodExpiredError")
               ? "shutdown_deadline"
               : null;
           shutdownPhase(
@@ -185,6 +219,8 @@ export function createWorkerServiceLifecycle(input: {
             // JavaScript may continue; the host must exit the process.
             forceStopReason ? "force_stopped" : "failed",
           );
+          await finishCancellation();
+          if (error instanceof WorkerForceStoppedError) throw error;
           if (forceStopReason) throw new WorkerForceStoppedError(forceStopReason, error);
           throw error;
         } finally {

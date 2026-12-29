@@ -1,0 +1,111 @@
+# Optional highly available overlay for the upstream NATS chart (reviewed with
+# chart 2.14.4, https://nats-io.github.io/k8s/helm/charts). Apply it last,
+# after official-nats.values.yaml, any auth-callout values and
+# official-nats.production.values.yaml. Nothing applies it by default: one
+# server stays the default for small and self-hosted installs.
+#
+# One server means every node drain or upgrade restarts NATS, and every
+# client waits about a minute for it to come back. Three servers on three
+# nodes let a drain move one server at a time while clients reconnect to the
+# other two.
+#
+# Requirements:
+#  - at least three schedulable nodes (the anti-affinity below is hard);
+#  - the route certificate from official-nats.ha.route-tls.yaml (cert-manager)
+#    applied and Ready before this overlay:
+#      kubectl -n opengeni-platform wait --for=condition=Ready \
+#        certificate/opengeni-nats-route-tls --timeout=2m
+#    Routes use mutual TLS: a server joins the
+#    cluster only with a certificate from that CA, so nothing else that can
+#    reach port 6222 can join and read or publish traffic. The route rule in
+#    opengeni-platform-networkpolicies.yaml adds defence in depth where the
+#    CNI enforces NetworkPolicy;
+#  - on deployments whose machines connect from outside the cluster, set the
+#    websocket advertise address to the public websocket host, for example
+#      --set-string config.websocket.merge.advertise=nats.example.com:443
+#    Otherwise servers tell websocket clients their internal pod addresses;
+#  - Opengeni API and workers from a release that detects cluster route
+#    changes. Core NATS drops messages across a broken route between servers
+#    without disconnecting anyone; the servers announce each route change to
+#    their clients, and Opengeni catches up from Postgres on it
+#    (opengeni_nats_recoveries_total{cause="route_change"}). Return NATS to
+#    one server before rolling the app back past that release. Only routes
+#    are watched, not leafnode or gateway links.
+#  - OPENGENI_NATS_CLUSTER_SIZE=3 on the API and workers (app chart value
+#    config.OPENGENI_NATS_CLUSTER_SIZE: "3"), so every process notices a
+#    missing route, including one that starts while it is missing. Roll it
+#    out before step 1; an unclustered server ignores it.
+#
+# Turn it on in two steps (docs/deployment.md, "Clustered NATS"): first with
+# --set config.cluster.replicas=1, which restarts the one server once, as in
+# a node drain today; then immediately without, which adds two servers
+# without a restart (between the steps the one server is evictable).
+# Turn it off with --reset-values and the value files without this one, or
+# helm rollback to the revision before step 1: --reuse-values would keep
+# these values. That restarts NATS once.
+config:
+  cluster:
+    enabled: true
+    replicas: 3
+    # Advertise peers to clients. Servers then tell clients when a route to a
+    # peer is lost or restored, which is how Opengeni notices a broken route.
+    noAdvertise: false
+    merge:
+      # One route connection per peer instead of a pool: losing any route then
+      # changes the peer list clients see. With a pool, one lost pooled
+      # connection drops its share of messages and announces nothing.
+      pool_size: -1
+      # Notice a silently broken route within about 40 seconds, not the
+      # default 2 minutes per ping.
+      ping_interval: 10s
+      ping_max: 3
+    tls:
+      enabled: true
+      # Issued by official-nats.ha.route-tls.yaml; its ca.crt is the route CA.
+      secretName: opengeni-nats-route-tls
+      merge:
+        # Require and verify a peer certificate on every route, both ways.
+        verify: true
+        ca_file: /etc/nats-certs/cluster/ca.crt
+  merge:
+    # Advertise one client address per server, the pod IP, so the number of
+    # servers clients see is the number of servers (by default a server
+    # advertises every address it has, two on dual-stack nodes). The brackets
+    # parse for IPv4 and IPv6 alike.
+    client_advertise: << $NATS_CLIENT_ADVERTISE >>
+container:
+  env:
+    # Sorted before NATS_CLIENT_ADVERTISE, which refers to it.
+    NATS_ADVERTISE_IP:
+      valueFrom:
+        fieldRef:
+          fieldPath: status.podIP
+    # 4222 is the client port; change it with config.nats.port.
+    NATS_CLIENT_ADVERTISE: '"[$(NATS_ADVERTISE_IP)]:4222"'
+# Auth callout needs no change: every server carries the same auth-callout
+# configuration, and each callout request names the server that asked.
+# Websocket clients reach any server through the same ingress. The Opengeni
+# agent ignores the server addresses NATS advertises and always dials its
+# configured URL; set the websocket advertise address above for older agents.
+
+# One server down at a time for voluntary disruptions such as node drains.
+podDisruptionBudget:
+  enabled: true
+
+podTemplate:
+  merge:
+    metadata:
+      annotations:
+        # Replaces the single-server overlay's "false": with three servers and
+        # the budget above, the autoscaler may move one server at a time.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+    spec:
+      affinity:
+        podAntiAffinity:
+          # Never two servers on one node, so one node drain moves at most one.
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  $tplYaml: |
+                    {{ include "nats.selectorLabels" $ }}

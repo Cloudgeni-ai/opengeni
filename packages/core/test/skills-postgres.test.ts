@@ -38,16 +38,6 @@ import {
   withWorkspaceRls,
   withWorkspaceSubjectRls,
   supersedePreferenceRegistry,
-  upsertKnowledgeProvider,
-  upsertKnowledgeSource,
-  appendKnowledgeSourceAclVersion,
-  upsertKnowledgeSourceObject,
-  appendKnowledgeDocumentVersion,
-  upsertKnowledgeEntity,
-  upsertKnowledgeFact,
-  appendKnowledgeClaim,
-  appendKnowledgeClaimEvidence,
-  createKnowledgeChangeProposal,
   type Database,
 } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
@@ -66,6 +56,14 @@ import {
   saveSkill,
 } from "../src/domain/skills";
 import { serializeHumanInputRequests } from "../../runtime/src/run-events";
+import {
+  advanceKnowledgeObjectVersion,
+  advanceKnowledgeSourceAcl,
+  insertKnowledgeChangeProposal,
+  insertKnowledgeClaimWithEvidence,
+  insertKnowledgeSource,
+  insertKnowledgeSourceObject,
+} from "../../db/test/helpers/scoped-knowledge-rows";
 
 let shared: SharedTestDatabase | null = null;
 let adminClient: DbClient | null = null;
@@ -129,97 +127,39 @@ async function seedOrgScopedCompanyBrainReceipt(
   },
 ) {
   const scope = { kind: "organization" as const, workspaceId: null, subjectId: null };
-  const actor = {
-    kind: "human" as const,
-    subjectId: input.actorSubjectId,
-    initiatingHumanSubjectId: input.actorSubjectId,
+  const context = {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    actor: {
+      kind: "human" as const,
+      subjectId: input.actorSubjectId,
+      initiatingHumanSubjectId: input.actorSubjectId,
+    },
   };
-  const ctx = { accountId: input.accountId, workspaceId: input.workspaceId, actor };
   const label = `receipt-${crypto.randomUUID()}`;
-  const provider = await upsertKnowledgeProvider(db, {
-    ...ctx,
-    scope,
-    operationId: crypto.randomUUID(),
-    providerKey: label,
-    externalTenantId: label,
-  });
-  const source = await upsertKnowledgeSource(db, {
-    ...ctx,
-    scope,
-    operationId: crypto.randomUUID(),
-    providerId: provider.id,
-    externalSourceId: label,
-    sourceKind: "test",
-  });
-  const acl = await appendKnowledgeSourceAclVersion(db, {
-    ...ctx,
-    operationId: crypto.randomUUID(),
-    sourceId: source.id,
+  const { source } = await insertKnowledgeSource(db, context, { label, scope });
+  const acl = await advanceKnowledgeSourceAcl(db, context, {
+    operationId: `${label}-acl`,
+    source,
     audience: scope,
-    expectedSourceLifecycleGeneration: source.lifecycleGeneration,
     expectedAclGeneration: 0,
-    aclVersion: "v1",
-    agentAccess: true,
-    reasonCode: "receipt-fixture",
   });
-  const object = await upsertKnowledgeSourceObject(db, {
-    ...ctx,
-    operationId: crypto.randomUUID(),
-    sourceId: source.id,
-    externalObjectId: label,
-  });
-  const contentHash = createHash("sha256").update(label).digest("hex");
-  const version = await appendKnowledgeDocumentVersion(db, {
-    ...ctx,
-    operationId: crypto.randomUUID(),
-    objectId: object.id,
-    expectedSourceLifecycleGeneration: source.lifecycleGeneration,
-    expectedObjectLifecycleGeneration: object.lifecycleGeneration,
+  const object = await insertKnowledgeSourceObject(db, context, { label, source });
+  const version = await advanceKnowledgeObjectVersion(db, context, {
+    operationId: `${label}-version`,
+    object,
+    acl,
     expectedVersionGeneration: 0,
-    externalVersionId: "v1",
-    contentSha256: contentHash,
-    ingestionKey: `${label}-ingestion`,
-    aclVersionId: acl.id,
-    aclGeneration: acl.generation,
-    reasonCode: "receipt-fixture",
   });
-  const entity = await upsertKnowledgeEntity(db, {
-    ...ctx,
+  const { claim, evidence } = await insertKnowledgeClaimWithEvidence(db, context, {
+    label,
     scope,
-    operationId: crypto.randomUUID(),
-    entityType: "ways-of-working",
-    normalizedKey: label,
-    displayName: "Company-brain receipt fixture",
+    version,
   });
-  const fact = await upsertKnowledgeFact(db, {
-    ...ctx,
-    operationId: crypto.randomUUID(),
-    subjectEntityId: entity.id,
-    predicateKey: "ways.company-brain-receipt",
-    object: { kind: "text", value: "Historical company-brain preference proposal" },
-  });
-  const claim = await appendKnowledgeClaim(db, {
-    ...ctx,
-    operationId: crypto.randomUUID(),
-    factId: fact.id,
-    origin: "inferred",
-    confidenceBps: 9000,
-    effectiveAt: new Date(Date.now() - 1000).toISOString(),
-    extractionMethod: "test",
-  });
-  const evidence = await appendKnowledgeClaimEvidence(db, {
-    ...ctx,
-    operationId: crypto.randomUUID(),
-    claimId: claim.id,
-    documentVersionId: version.id,
-    polarity: "supports",
-    contentHash,
-  });
-  const proposal = await createKnowledgeChangeProposal(db, {
-    ...ctx,
-    operationId: crypto.randomUUID(),
-    claimId: claim.id,
-    evidenceId: evidence.id,
+  const proposal = await insertKnowledgeChangeProposal(db, context, {
+    label,
+    claim,
+    evidence,
     targetKind: "preference",
     targetScope: "organization",
     targetKey: "legacy-company-brain",
@@ -234,7 +174,7 @@ async function seedOrgScopedCompanyBrainReceipt(
       preference_id, revision_id, creation_event_id, session_id, turn_id, attempt_id,
       execution_generation, actor_subject_id, initiating_human_subject_id)
     VALUES (
-      ${receiptId}, ${input.accountId}, ${input.workspaceId}, ${crypto.randomUUID()}, ${contentHash},
+      ${receiptId}, ${input.accountId}, ${input.workspaceId}, ${crypto.randomUUID()}, ${version.contentSha256},
       ${proposal.id}, ${input.preferenceId}, ${input.revisionId}, ${event.id},
       ${input.sessionId}, ${input.turnId}, ${input.attemptId}, 1,
       ${input.actorSubjectId}, ${input.actorSubjectId})`;
@@ -2649,6 +2589,65 @@ describe("one chat Skill confirmation", () => {
     const after =
       await shared.admin`SELECT id,questions,response FROM session_human_input_requests WHERE session_id=${f.agent.actor.sessionId} ORDER BY id`;
     expect(after).toEqual(before);
+  });
+
+  test("confirming an organization Skill change in chat needs a current owner or admin", async () => {
+    if (!client || !shared) return;
+    const f = await fixture("suggest");
+    const subjectId = f.human.actor.subjectId;
+    const [own] = await shared.admin<{ id: string }[]>`
+      insert into workspaces (account_id, name) values (${f.context.accountId}, 'Own') returning id`;
+    await shared.admin`insert into organization_memberships
+      (account_id, subject_id, role, status, personal_workspace_id)
+      values (${f.context.accountId}, ${subjectId}, 'owner', 'active', ${own!.id})`;
+    const saved = await saveSkill(client.db, {
+      ...f.input,
+      ...f.human,
+      operationId: crypto.randomUUID(),
+      scope: "organization",
+    });
+    const pending = await saveSkill(client.db, {
+      ...f.input,
+      ...f.agent,
+      operationId: crypto.randomUUID(),
+      skillId: saved.skillId,
+      expectedRevisionId: saved.revisionId,
+      files: [{ path: "SKILL.md", content: skillMarkdown("Changed by an agent") }],
+    });
+    expect(pending.outcome).toBe("pending");
+    const requestId = await answeredSkillInput(f, pending.skillReview!);
+    const confirm = () =>
+      confirmSkillHumanResponse(client!.db, { ...f.context, subjectId, requestId });
+    const setRole = (role: string) => shared!.admin`update organization_memberships
+      set role = ${role} where account_id = ${f.context.accountId} and subject_id = ${subjectId}`;
+    await setRole("member");
+    await expect(confirm()).rejects.toMatchObject({ code: "forbidden" });
+    expect((await readSkill(client.db, f.context, saved.skillId))?.activeRevisionId).toBe(
+      saved.revisionId,
+    );
+    await setRole("admin");
+    expect(await confirm()).toMatchObject({ outcome: "applied" });
+    expect((await readSkill(client.db, f.context, saved.skillId))?.activeRevisionId).toBe(
+      pending.revisionId,
+    );
+
+    // Someone no longer owner or admin can still answer "Don't save".
+    const next = await saveSkill(client.db, {
+      ...f.input,
+      ...f.agent,
+      operationId: crypto.randomUUID(),
+      skillId: saved.skillId,
+      expectedRevisionId: pending.revisionId,
+      files: [{ path: "SKILL.md", content: skillMarkdown("Changed again by an agent") }],
+    });
+    const declined = await answeredSkillInput(f, next.skillReview!, ["skip"]);
+    await setRole("member");
+    expect(
+      await confirmSkillHumanResponse(client.db, { ...f.context, subjectId, requestId: declined }),
+    ).toMatchObject({ decision: "rejected" });
+    expect((await readSkill(client.db, f.context, saved.skillId))?.activeRevisionId).toBe(
+      pending.revisionId,
+    );
   });
 
   test("in a Personal workspace the owner confirms their chat's workspace Skill removal in chat", async () => {

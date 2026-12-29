@@ -38,7 +38,7 @@ import { requestValidationError } from "../http/request-body";
 import {
   requireOrganizationSubscriptionAdministrator,
   requireOrganizationSubscriptionMutationOrigin,
-} from "./codex";
+} from "./codex/authority";
 
 const Uuid = z.string().uuid();
 

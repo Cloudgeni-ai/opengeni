@@ -1,4 +1,5 @@
 import { useContext, useMemo, type ReactNode } from "react";
+import { ErrorMessageContext, type ErrorMessageFormatter } from "../lib/error-message-context";
 import { MessagesContext, type MessagesContextValue } from "./context";
 import { englishMessages } from "./en";
 import { singleSendText } from "./single-send";
@@ -214,17 +215,25 @@ export type OpenGeniMessagesProviderProps = {
    * (`{product}`). Default "Opengeni", or the name an outer provider set.
    */
   productName?: string | undefined;
+  /**
+   * Your wording for errors the components show: receives the original error and the
+   * default copy (already in this catalog's words) and returns the text to show, or
+   * nothing to keep the default. Without it, an outer provider's `formatError` applies.
+   */
+  formatError?: ErrorMessageFormatter | undefined;
   children?: ReactNode;
 };
 
 /**
- * Supplies text and locale to every Opengeni component below it. `OpenGeniProvider`
- * accepts the same `locale` and `messages`; use this one for components rendered outside it.
+ * Supplies text, locale and error wording to every Opengeni component and hook below it.
+ * `OpenGeniProvider` accepts the same `locale`, `messages` and `formatError`; use this one
+ * for components and hooks rendered outside it.
  */
 export function OpenGeniMessagesProvider({
   locale,
   messages,
   productName,
+  formatError,
   children,
 }: OpenGeniMessagesProviderProps) {
   const outer = useContext(MessagesContext) ?? ENGLISH;
@@ -239,7 +248,12 @@ export function OpenGeniMessagesProvider({
       productName: resolvedProduct,
     };
   }, [locale, messages, productName, outer]);
-  return <MessagesContext.Provider value={value}>{children}</MessagesContext.Provider>;
+  const text = <MessagesContext.Provider value={value}>{children}</MessagesContext.Provider>;
+  return formatError ? (
+    <ErrorMessageContext.Provider value={formatError}>{text}</ErrorMessageContext.Provider>
+  ) : (
+    text
+  );
 }
 
 /** The translation function of the nearest messages provider (English without one). */

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import type { ScheduledTask } from "@opengeni/react/app/types";
+import type { ScheduledTask, ScheduledTaskScheduleSpec } from "@opengeni/react/app/types";
 import { formStateFromScheduledTask } from "@/lib/scheduled-tasks";
 import {
   selectedConnectionAccounts,
@@ -84,6 +84,26 @@ describe("schedule cadence", () => {
       minute: 0,
       daysOfWeek: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
     });
+  });
+
+  test("an edit that leaves the time alone keeps the stored schedule", () => {
+    const calendar = { type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 5 } as const;
+    const schedules: ScheduledTaskScheduleSpec[] = [
+      { type: "once", runAt: "2026-10-01T07:30:00.000Z", timeZone: "Europe/Oslo" },
+      { type: "interval", everySeconds: 1_800 },
+      calendar,
+      { ...calendar, daysOfWeek: ["MONDAY", "WEDNESDAY", "FRIDAY"] },
+    ];
+    for (const schedule of schedules) {
+      expect(specFromCadence(cadenceOfSchedule(schedule)!, NOW)).toEqual(schedule);
+    }
+    // The days are kept as a set, in week order.
+    expect(
+      specFromCadence(
+        cadenceOfSchedule({ ...calendar, daysOfWeek: ["FRIDAY", "MONDAY", "WEDNESDAY"] })!,
+        NOW,
+      ),
+    ).toEqual({ ...calendar, daysOfWeek: ["MONDAY", "WEDNESDAY", "FRIDAY"] });
   });
 
   test("describes stored specs in words, including 30-day intervals and on-demand", () => {
@@ -333,6 +353,37 @@ describe("schedule requests", () => {
     );
     expect(moved.runMode).toBe("new_session_per_run");
     expect(moved.overlapPolicy).toBeUndefined();
+  });
+
+  test("Interrupt is sent only where runs steer a chat, and only when it changed", () => {
+    const chat: ScheduleDraft = {
+      ...base(),
+      runMode: "existing_session",
+      targetSessionId: "chat",
+      steersAnyTurn: true,
+    };
+    const options = { now: NOW, learningScope: "workspace" as const };
+    expect(createRequestFromDraft(chat, options)).toMatchObject({ steersAnyTurn: true });
+    for (const draft of [
+      { ...chat, steersAnyTurn: false },
+      { ...chat, overlapPolicy: "skip" as const },
+      { ...chat, runMode: "new_session_per_run" as const, targetSessionId: "" },
+    ])
+      expect(createRequestFromDraft(draft, options)).not.toHaveProperty("steersAnyTurn");
+    const stored = task({
+      runMode: "existing_session",
+      targetSessionId: "chat",
+      overlapPolicy: "steer",
+      steersAnyTurn: true,
+    });
+    const change = (draft: ScheduleDraft) =>
+      updateRequestFromDraft(stored, chat, draft, { now: NOW });
+    expect(change({ ...chat, name: "Renamed" })).not.toHaveProperty("steersAnyTurn");
+    expect(change({ ...chat, steersAnyTurn: false }).steersAnyTurn).toBe(false);
+    expect(change({ ...chat, overlapPolicy: "skip" })).toMatchObject({
+      overlapPolicy: "skip",
+      steersAnyTurn: false,
+    });
   });
 
   test("a change of agent is sent: with the config, or as a patch for an existing chat", () => {

@@ -7,17 +7,17 @@
  * harness without charging every production process for both dependency trees.
  */
 import { createDocumentServices } from "@opengeni/documents";
+import { speakerMemory } from "./activities/recording-memory";
 import { createProductionAgentRuntime, summarizeForCompaction } from "@opengeni/runtime";
 import { createControlActivities, createControlActivitiesFromServices } from "./activities-control";
 import { createTurnActivities, createTurnActivitiesFromServices } from "./activities-turn";
 import { createSharedActivityServices } from "./activity-services";
 import type { ActivityDependencies, ActivityServices } from "./activities/types";
-import { runtimeMetricsHooksForObservability } from "./observability-metrics";
+import { runtimeMetricsHooksForObservability } from "./observability-metrics/runtime-hooks";
 
 export type {
   ActivityDependencies,
   ActivityServices,
-  ControlActivityDependencies,
   ControlActivityServices,
   DispatchScheduledTaskRunInput,
   DispatchScheduledTaskRunResult,
@@ -27,7 +27,6 @@ export type {
   MaybeContinueGoalInput,
   MaybeContinueGoalResult,
   CodexCapacityWaitRef,
-  XaiCapacityWaitRef,
   GetCodexCapacityWaitInput,
   ReconcileCodexCapacityWaitInput,
   ReconcileCodexCapacityWaitResult,
@@ -46,7 +45,6 @@ export type {
   VideoGenerationTerminalStatus,
   SessionAttemptQuiescenceProof,
   SharedActivityServices,
-  TurnActivityDependencies,
   TurnActivityServices,
 } from "./activities/types";
 export { createControlActivities, createTurnActivities };
@@ -71,9 +69,12 @@ export function createActivityTestHarness(dependencies: ActivityDependencies = {
             throw new Error("Test host must provide requestWorkerDrain for stalled cleanup");
           }),
         turnFinalizationTimeoutMs: dependencies.turnFinalizationTimeoutMs,
+        turnClaimStallMs: dependencies.turnClaimStallMs,
         summarizeContextForCompaction:
           dependencies.summarizeContextForCompaction ?? summarizeForCompaction,
-        documentServices: dependencies.documentServices ?? createDocumentServices(common.settings),
+        documentServices:
+          dependencies.documentServices ??
+          createDocumentServices(common.settings, {}, { memory: speakerMemory }),
       };
     })();
     return await servicesPromise;
@@ -134,9 +135,14 @@ export const maintainSandboxLeaseSweep = defaultControlActivities.maintainSandbo
 export const reapSandboxLeases = defaultControlActivities.reapSandboxLeases;
 export const reapExpiredFileUploads = defaultControlActivities.reapExpiredFileUploads;
 export const deleteTransientObjects = defaultControlActivities.deleteTransientObjects;
+export const readKnowledgeFile = defaultControlActivities.readKnowledgeFile;
 export const advanceAccountDeletion = defaultControlActivities.advanceAccountDeletion;
 export const maintainSessionStorage = defaultControlActivities.maintainSessionStorage;
 export const archiveIdleSessions = defaultControlActivities.archiveIdleSessions;
+export const storeCodeCallAnswers = defaultControlActivities.storeCodeCallAnswers;
+export const storeTechnicalEvents = defaultControlActivities.storeTechnicalEvents;
+export const storeOldModelHistory = defaultControlActivities.storeOldModelHistory;
+export const storeOldToolCalls = defaultControlActivities.storeOldToolCalls;
 export const stopArchivedSessionWork = defaultControlActivities.stopArchivedSessionWork;
 export const storeArchivedSession = defaultControlActivities.storeArchivedSession;
 export const restoreArchivedSessions = defaultControlActivities.restoreArchivedSessions;
@@ -163,6 +169,7 @@ export const reconcileRecentModelCallFacts = defaultControlActivities.reconcileR
 export const recordRecentTurnTimingProfiles =
   defaultControlActivities.recordRecentTurnTimingProfiles;
 export const sweepUnusedNangoConnections = defaultControlActivities.sweepUnusedNangoConnections;
+export const settleEndedRigVerifications = defaultControlActivities.settleEndedRigVerifications;
 export const beginOrgAgentPublishMove = defaultControlActivities.beginOrgAgentPublishMove;
 export const moveOrgAgentChatsBatch = defaultControlActivities.moveOrgAgentChatsBatch;
 export const finishOrgAgentPublishMove = defaultControlActivities.finishOrgAgentPublishMove;

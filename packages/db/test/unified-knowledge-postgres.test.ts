@@ -8,11 +8,10 @@ import {
   type AccessGrantAuthorization,
   type SessionWorkflowClient,
 } from "@opengeni/core";
-import { parseDocumentBytes, type DocumentServices } from "@opengeni/documents";
+import { LiteParseDocumentParser, type DocumentServices } from "@opengeni/documents";
 import type { ObjectStorage } from "@opengeni/storage";
 import { knowledgeContractPdf } from "./fixtures/knowledge-pdf";
-import { afterAll, beforeAll, describe, expect, test as bunTest } from "bun:test";
-import { quarantineTest } from "@opengeni/testing/quarantine";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   createDb,
@@ -28,6 +27,8 @@ import {
   updateFileReach,
   withSessionRlsActorContext,
   withRlsContext,
+  claimKnowledgeDocumentPreparation,
+  completeKnowledgeDocumentPreparation,
   KnowledgeEntryIdRequiredError,
   KnowledgeEntryIdTakenError,
   knowledgeEntryIdForOperation,
@@ -62,9 +63,6 @@ import {
   promoteTaskNoteToKnowledge,
   type KnowledgeContext,
 } from "../src/knowledge-entries";
-
-// Tests listed in packages/testing/quarantine.json still run but do not fail the lane.
-const test = quarantineTest(bunTest, import.meta.path, { deadlineMs: 100_000 });
 
 let shared: SharedTestDatabase | null = null;
 let client: ReturnType<typeof createDb>;
@@ -1338,6 +1336,99 @@ describe("unified Knowledge storage", () => {
     expect(await getKnowledgeOriginalFile(client.db, stranger, source.receipt.entryId)).toBeNull();
   });
 
+  test("a file read only through its chat never becomes or backs a Knowledge source", async () => {
+    const f = await fixture();
+    const own = await attempt(f);
+    const other = await attempt(f);
+    const insertFile = async (readThroughSessionId: string | null) => {
+      const id = crypto.randomUUID();
+      await shared!
+        .admin`INSERT INTO files(id,account_id,workspace_id,status,filename,safe_filename,
+          content_type,size_bytes,sha256,bucket,object_key,read_through_session_id)
+        VALUES(${id},${f.accountId},${f.workspaceId},'ready','frame.jpg','frame.jpg','image/jpeg',4,
+          ${"e".repeat(64)},'test',${`workspaces/${f.workspaceId}/files/${id}/retained/recording-frame.jpg`},
+          ${readThroughSessionId})`;
+      return id;
+    };
+    // A recording excerpt kept with one chat: preparing it as a source
+    // fails from that chat and from any other.
+    const excerpt = await insertFile(own.session.id);
+    for (const { agent } of [own, other]) {
+      await fails(inspectKnowledgeFilePreparation(client.db, agent, excerpt), "42501");
+      await fails(
+        completeKnowledgeFilePreparation(client.db, agent, {
+          fileId: excerpt,
+          title: "Frame",
+          content: "A frame of the call",
+        }),
+        "42501",
+      );
+    }
+    // A source naming such a file (here one marked after it was kept) is
+    // not visible: neither its entry nor its original file is read.
+    const fileId = await insertFile(null);
+    const source = await completeKnowledgeFilePreparation(client.db, own.agent, {
+      fileId,
+      title: "Frame",
+      content: "A frame of the call",
+    });
+    if (source.status !== "retained") throw new Error("Expected retained source");
+    const entryId = source.receipt.entryId;
+    expect((await getKnowledgeEntry(client.db, f.human, entryId))?.revision.entry.content).toBe(
+      "A frame of the call",
+    );
+    expect((await getKnowledgeOriginalFile(client.db, f.human, entryId))?.id).toBe(fileId);
+    // The mark is written only when a file is created; the database refuses
+    // to change it later, so the fixture sets it past the triggers.
+    await shared!.admin.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE files SET read_through_session_id=${own.session.id} WHERE id=${fileId}`;
+    });
+    expect(await getKnowledgeEntry(client.db, f.human, entryId)).toBeNull();
+    expect(await getKnowledgeOriginalFile(client.db, f.human, entryId)).toBeNull();
+    expect(await getKnowledgeOriginalFile(client.db, other.agent, entryId)).toBeNull();
+  });
+
+  test("a document closed to agents leaves their Knowledge at once and stays with its people", async () => {
+    const f = await fixture();
+    const { agent } = await attempt(f);
+    const [fileId, baseId, documentId] = [0, 1, 2].map(() => crypto.randomUUID());
+    await shared!
+      .admin`INSERT INTO files(id,account_id,workspace_id,status,filename,safe_filename,content_type,size_bytes,bucket,object_key)
+      VALUES(${fileId!},${f.accountId},${f.workspaceId},'ready','Acme.txt','Acme.txt','text/plain',100,'test',${fileId!})`;
+    await shared!
+      .admin`INSERT INTO document_bases(id,account_id,workspace_id,name) VALUES(${baseId!},${f.accountId},${f.workspaceId},'Contracts')`;
+    await shared!
+      .admin`INSERT INTO documents(id,account_id,workspace_id,origin_workspace_id,base_id,file_id,status,title,
+      authority_kind,authority_workspace_id,created_by) VALUES(${documentId!},${f.accountId},${f.workspaceId},${f.workspaceId},
+      ${baseId!},${fileId!},'indexing','Acme contract','workspace',${f.workspaceId},${f.subjectId})`;
+    const identity = {
+      accountId: f.accountId,
+      workspaceId: f.workspaceId,
+      documentId: documentId!,
+      fileId: fileId!,
+    };
+    const claim = await claimKnowledgeDocumentPreparation(client.db, identity);
+    if (claim.status !== "prepare") throw new Error("Expected preparation");
+    await completeKnowledgeDocumentPreparation(client.db, {
+      ...identity,
+      leaseId: claim.leaseId,
+      title: "Acme contract",
+      content: "revokemarker renewal terms",
+      sourceVersion: "a".repeat(64),
+    });
+    const found = async (context: KnowledgeContext) => {
+      const { entries } = await listKnowledgeEntries(client.db, context, { query: "revokemarker" });
+      const opened = await getKnowledgeEntry(client.db, context, claim.entryId);
+      return { listed: entries.map((entry) => entry.id), opened: opened?.id ?? null };
+    };
+    const visible = { listed: [claim.entryId], opened: claim.entryId };
+    expect(await found(agent)).toEqual(visible);
+    expect(await found(f.human)).toEqual(visible);
+    await shared!.admin`UPDATE documents SET agent_access=false WHERE id=${documentId!}`;
+    expect(await found(agent)).toEqual({ listed: [], opened: null });
+    expect(await found(f.human)).toEqual(visible);
+  });
   test("tree roots page independently of nested members and preserve scope and archive visibility", async () => {
     const f = await fixture();
     const create = (
@@ -2523,7 +2614,12 @@ describe("unified Knowledge storage", () => {
         },
       } as ObjectStorage,
       getDocumentServices: () =>
-        ({ parser: { name: "real-pdf-parser", parse: parseDocumentBytes } }) as DocumentServices,
+        ({
+          parser: {
+            name: "real-pdf-parser",
+            parse: (content, file) => new LiteParseDocumentParser().parse(content, file),
+          },
+        }) as DocumentServices,
     };
     const prepared = await prepareKnowledgeFile(deps, agent, fileId);
     if (prepared.status !== "retained") throw new Error("Expected a retained source");

@@ -40,6 +40,7 @@ import {
   resolveCatalogSettings,
   resolveWorkspaceCatalogSettings,
   recordSessionUsageLimitEvent,
+  recordUnreportedModelCall,
   requireSessionUsageLimitAllows,
   type SessionUsageLimitMetricsSink,
   sessionUsageLimitRefusalFromError,
@@ -87,6 +88,8 @@ import {
   normalizeModelCallUsage,
   runEmbeddingsCall,
   runSingleModelCall,
+  AnthropicSchemaEnforcementError,
+  SingleModelCallFailedAnswerError,
   SingleModelCallProviderError,
   SingleModelCallUnsupportedError,
   type SingleModelCallResult,
@@ -94,6 +97,10 @@ import {
 import { withBedrockCaller } from "@opengeni/runtime/bedrock";
 import { XaiSubscriptionReloginRequired } from "@opengeni/xai-subscription";
 import { PendingUsageSettlements } from "./pending-usage-settlements";
+import {
+  recordMissingFinishReason,
+  type ModelCallAnswerMetricsSink,
+} from "./missing-finish-reason-metric";
 import {
   bedrockCallerForGrant,
   billingOriginForAccessGrant,
@@ -111,6 +118,8 @@ export type ModelCallServiceDeps = {
   log?: (message: string, attributes: Record<string, string | number | boolean>) => void;
   /** Content-free task usage-limit counters (closed-set labels). */
   usageLimitMetrics?: SessionUsageLimitMetricsSink | null;
+  /** Content-free counter of answers without a finish reason (closed-set labels). */
+  answerMetrics?: ModelCallAnswerMetricsSink | null;
   /** Retained task usage receipts awaiting DB-only recovery (tests inject one). */
   pendingUsageSettlements?: PendingUsageSettlements;
   /** The embeddings provider transport (tests inject one). */
@@ -176,6 +185,27 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
     return { selection, catalogSettings: resolved.catalogSettings };
   }
 
+  /** The public error of a failed provider request, logged when it is not the caller's. */
+  function failedCall(
+    error: unknown,
+    mapError: (error: unknown) => unknown,
+    input: { requestId: string },
+    model: ConfiguredModel,
+  ): unknown {
+    const mapped = mapError(error);
+    if (mapped instanceof ModelCallError && mapped.status >= 500) {
+      // Names and statuses only: provider messages can echo prompt content.
+      deps.log?.("Model call failed", {
+        requestId: input.requestId,
+        model: model.id,
+        code: mapped.code ?? "unknown",
+        errorName: error instanceof Error ? error.name : typeof error,
+        providerStatus: providerStatus(error) ?? 0,
+      });
+    }
+    return mapped;
+  }
+
   /**
    * One metered provider request, the same for every endpoint: admission
    * against the caller's funding, a live agent attempt's task usage limit
@@ -197,8 +227,8 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         } | null;
       }>;
       mapError: (error: unknown) => unknown;
-      /** Stateless caller provenance recorded with the usage. */
-      provenance?: Pick<ModelUsageSettlementInput, "initiator" | "initiatorContext">;
+      kind: "chat" | "embedding";
+      tenantLabel: string | undefined;
     },
   ): Promise<{ value: T; creditsChargedMicros: number | null }> {
     const chargesOpenGeniCredits = model.billing.metering === "opengeni_credits";
@@ -311,18 +341,7 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
     } catch (error) {
       // No response, so no reported usage to record for this call.
       await releaseMarker();
-      const mapped = hooks.mapError(error);
-      if (mapped instanceof ModelCallError && mapped.status >= 500) {
-        // Names and statuses only: provider messages can echo prompt content.
-        deps.log?.("Model call failed", {
-          requestId: input.requestId,
-          model: model.id,
-          code: mapped.code ?? "unknown",
-          errorName: error instanceof Error ? error.name : typeof error,
-          providerStatus: providerStatus(error) ?? 0,
-        });
-      }
-      throw mapped;
+      throw failedCall(error, hooks.mapError, input, model);
     }
     const { usage, residency: servedResidency } = dispatched;
     // Settlement failure must not discard a completed answer. Every write
@@ -339,28 +358,36 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
     // plus any bring-your-own-key platform fee. Unknown (null) without a
     // usage report or when settlement failed, never a false 0.
     let creditsChargedMicros: number | null = null;
+    const attribution = {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      model: model.id,
+      sourceId,
+      statelessKind: hooks.kind,
+      initiator: {
+        kind:
+          input.grant.principalKind === "api_key" || input.grant.principalKind === "service"
+            ? ("service" as const)
+            : ("subject" as const),
+        subjectId: input.subjectId,
+      },
+      initiatorContext: {
+        modelCallId: input.requestId,
+        model: model.id,
+        ...(hooks.tenantLabel !== undefined ? { tenantLabel: hooks.tenantLabel } : {}),
+      },
+      ...(servedResidency ? { processingResidency: servedResidency } : {}),
+    } satisfies Partial<ModelUsageSettlementInput>;
     if (usage) {
       await withCreditDebitAttribution(creditDebitAttributionForGrant(input.grant), () =>
         // Execution settings carry the workspace catalog the price resolves from.
         settleModelUsage(settings, deps.db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          ...(hooks.provenance?.initiator
-            ? {
-                initiator: hooks.provenance.initiator,
-                ...(hooks.provenance.initiatorContext
-                  ? { initiatorContext: hooks.provenance.initiatorContext }
-                  : {}),
-              }
-            : {}),
-          model: model.id,
+          ...attribution,
           chargesOpenGeniCredits,
           countsTowardTokenCap,
           creditPolicyRevision: admission.creditPolicyRevision,
           ...(usage.gatewayBilling ? { gatewayBilling: usage.gatewayBilling } : {}),
           normalizedUsage: usage.normalizedUsage,
-          sourceId,
-          ...(servedResidency ? { processingResidency: servedResidency } : {}),
           ...(usageLimitSessionId ? { usageLimitSessionId } : {}),
           usageLimitMetrics: deps.usageLimitMetrics ?? null,
           // A failed task-usage receipt never suppresses the credit
@@ -423,6 +450,11 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         logSettlementFailure(error);
       });
     }
+    if (!usage) {
+      // Count a completed response even if it had no usage frame. Never run
+      // pricing, a fallback platform fee or a second task receipt for it.
+      await recordUnreportedModelCall(deps.db, attribution).catch(logSettlementFailure);
+    }
     const owed = owedReceipt as HeldSessionUsageReceipt | null;
     if (owed) {
       // Whatever the failure class, this task's known usage is still owed.
@@ -481,6 +513,8 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         ...(input.signal ? { signal: input.signal } : {}),
       };
       const { value: result, creditsChargedMicros } = await metered(input, model, {
+        kind: "chat",
+        tenantLabel: input.tenantLabel,
         prepare: async () => {
           const settings = await settingsWithModelProviderCredentials(deps.db, {
             accountId: input.accountId,
@@ -510,15 +544,22 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
                   provider: binding.provider,
                   modelId: binding.modelId,
                   residency: inferenceResidencyRequirement(settings),
+                  ...(binding.claudeProfile ? { claudeProfile: binding.claudeProfile } : {}),
                 },
                 request,
                 input.onTextDelta ? { onTextDelta: input.onTextDelta } : {},
               );
             });
-          const value =
+          // An answer that says it failed is still metered: the usage the
+          // provider reported with it settles like any other answer's.
+          const value = await (
             subscription === "codex"
-              ? await withCodexOperation(deps, settings, input, model, execute)
-              : await execute();
+              ? withCodexOperation(deps, settings, input, model, execute)
+              : execute()
+          ).catch((error: unknown) => {
+            if (error instanceof SingleModelCallFailedAnswerError) return error;
+            throw error;
+          });
           const usage = value.usage;
           return {
             value,
@@ -533,6 +574,15 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         },
         mapError: publicModelCallError,
       });
+      if (result instanceof SingleModelCallFailedAnswerError) {
+        throw failedCall(result, publicModelCallError, input, model);
+      }
+      if (result.finishReasonMissing) {
+        recordMissingFinishReason(deps.answerMetrics, {
+          stream: input.onTextDelta !== undefined,
+          text: result.text.length > 0,
+        });
+      }
       return { model: model.id, result, creditsChargedMicros } satisfies ModelCallOutput;
     },
 
@@ -604,8 +654,9 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         }).allowed
       )
         throw modelNotFound(modelId);
-      const tenantLabel = input.request.tenantLabel;
       const { value: result } = await metered(input, model, {
+        kind: "embedding",
+        tenantLabel: input.request.tenantLabel,
         prepare: async () => settings,
         dispatch: async (prepared) => {
           const value = await withInferenceResidency(prepared, () =>
@@ -640,20 +691,6 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
           };
         },
         mapError: publicEmbeddingsError,
-        provenance: {
-          initiator: {
-            kind:
-              input.grant.principalKind === "api_key" || input.grant.principalKind === "service"
-                ? "service"
-                : "subject",
-            subjectId: input.subjectId,
-          },
-          initiatorContext: {
-            modelCallId: input.requestId,
-            model: model.id,
-            ...(tenantLabel !== undefined ? { tenantLabel } : {}),
-          },
-        },
       });
       return { model: model.id, body: result.body };
     },
@@ -977,12 +1014,24 @@ export function publicModelCallError(error: unknown): unknown {
   if (error instanceof ClaudeSubscriptionReconnectRequired) {
     return subscriptionReconnectRequired("Claude");
   }
-  if (error instanceof SingleModelCallProviderError) {
+  // A failed answer that names a status maps like the same HTTP failure below.
+  if (
+    error instanceof SingleModelCallProviderError &&
+    !(error instanceof SingleModelCallFailedAnswerError)
+  ) {
     return new ModelCallError({
       status: 502,
       type: "api_error",
       code: "provider_error",
       message: providerMessage(error) || "The model request failed.",
+    });
+  }
+  if (error instanceof AnthropicSchemaEnforcementError) {
+    return new ModelCallError({
+      status: 502,
+      type: "api_error",
+      code: "schema_enforcement_failed",
+      message: "The model could not produce output that matches the requested schema.",
     });
   }
   const status = providerStatus(error);

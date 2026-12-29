@@ -63,6 +63,9 @@ async function fixtureRepo(): Promise<{ root: string; upstream: string }> {
   await mkdir(join(root, "packages/db/drizzle"), { recursive: true });
   await mkdir(join(root, "packages/db/test"), { recursive: true });
   await mkdir(join(root, "docs"), { recursive: true });
+  // Like the real repository: renumbering formats touched files with `bun fmt`,
+  // which reads the oxfmt config (oxfmt defaults, printWidth 100).
+  await writeFile(join(root, ".oxfmtrc.json"), "{}\n");
   await writeFile(
     join(root, "packages/db/drizzle/0001_first.sql"),
     "-- deployment-mode: rolling\nselect 1;\n",

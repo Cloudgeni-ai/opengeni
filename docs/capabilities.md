@@ -469,14 +469,141 @@ form: every curated Definition today is oauth2-only and already reviewed
 (Official), so starting or adding an account is a single click that redirects
 straight to the provider's own consent screen - that screen is the disclosure,
 not a local step. `apps/web/src/components/capabilities/use-api-integration-accounts.tsx`
-mints and preserves the exact instance key across a failed-start retry, owns
-the OAuth return path (`apiIntegrationOAuthReturnPath`/`pendingApiIntegrationOAuth`,
-matched by `definitionId` in the URL so one shared effect handles every
-provider's return regardless of how many rows are on screen), and performs
-callback preview/install for that exact instance before folding it into its
-provider row's Connected accounts block. A local step exists only for an
+mints and preserves the exact instance key across a failed-start retry; the API
+finishes the installation in the OAuth callback, and the account then shows in
+its provider row's Connected accounts block. A local step exists only for an
 *uncurated* Connector whose `oauth2` is not yet reviewed: one line naming the
 domain, rendered by the shared `quick-connect-dialog.tsx` described above.
+
+#### Custom API sign-in
+
+A custom API (one created from an OpenAPI document or GraphQL endpoint) can
+also let each member sign in with their own account instead of pasting a
+token. A workspace administrator (`capabilities:manage`) sets up one OAuth 2.0
+authorization-code app per API provider domain in `custom_api_oauth_apps`
+(migration 2076, FORCE RLS): the authorization URL, token URL, client ID,
+client secret, token-endpoint client authentication
+(`client_secret_post`, `client_secret_basic`, or `none` for a public client),
+the scopes to ask for, and whether to send the RFC 8707 `resource` parameter
+(off by default). The secret is encrypted with the deployment's environments
+key and is write-only: responses carry only `hasClientSecret`, an edit that
+omits it keeps the stored one for the same client ID, and a new client ID
+needs a new secret. Saving or removing an app is an admin act that asks a
+browser administrator to confirm with a passkey where the deployment requires
+it (admin step-up). Edits and removals compare the version the administrator
+read; a removed app stays as a tombstone without its secret, so a version read
+before the removal never matches an app set up again later. Saving refuses HTTP outside local and test deployments,
+IP literals in private ranges, and local host names unless the deployment
+allows private network targets (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`
+or its host list); a public name that resolves to a private address is refused
+again when the token request is made. Provider domains of built-in
+integrations are reserved. The organization's integration policy must allow
+custom APIs.
+
+A member then starts a signed PKCE sign-in for that domain with an explicit
+ownership (an omitted ownership on a new Connection is a 422), and only an
+authenticated human may own a personal Connection. The start stamps the signed
+`personalOwnerVerified` claim and binds the browser; the callback, shared with
+curated definitions at `/v1/integrations/provider-oauth/callback`, re-checks
+the start's owner through `requireConnectOwnerAuthority` before the code is
+used and again before the Connection is written, consumes single-use state,
+and refuses a start whose app changed in between (`client_unavailable`),
+checking again with the app row locked `FOR SHARE` in the transaction that
+writes the Connection, so an edit or removal during the token exchange voids
+the sign-in. The result is an ordinary encrypted `oauth2` Connection
+(`metadata.credentialRole: "custom_api_oauth"`) bound to the app
+(`oauth_client` source `custom_api_app` with the app's `generation`,
+docs/remote-mcp-credentials.md, "Which client a refresh uses") without a copy
+of its secret, and with the token URL only in that binding (the credential's
+`token_endpoint` is the non-URL `opengeni:custom-api-app`), so a release that
+predates the binding never attempts its refresh (see there). Refresh uses the
+existing token broker with the app's current
+client, the scopes the server granted at sign-in (`refresh_scope`: the token
+response's `scope`, or the requested scopes when it omits one, as RFC 6749
+section 5.1 reads; it wins over the API document's declared scopes on the
+install's reference and never asks for more than was granted) and, when
+enabled, its `resource`. A reconnect whose token response carries no new
+refresh token keeps the earlier one only for the same app generation, client
+ID and token URL, the same ID-token account, a Connection still `active` (a
+broker that stopped it after a definitive `invalid_grant` holds a refused
+token), an earlier `refresh_scope`
+that covers every scope granted now (RFC 6749 section 6 refuses a refresh that
+asks for more), and the same `resource` sent on refresh (RFC 8707 section 2.2
+lets a server limit a refresh to the resources first granted); otherwise the Connection is saved without one, and the callback
+returns `renewal=unavailable` so the web app tells the member they will sign in
+again when the access token expires. A new sign-in to an account the same
+owner already connected (same ID-token account) continues on that Connection as
+a reconnect, under the same rules, instead of adding a second one, but only
+when the new grant keeps every scope that Connection holds (an install may need
+them); a narrower grant leaves it untouched and fails with `narrower_grant`,
+and a grant that would leave a renewable Connection without a refresh token
+fails with `renewal_not_granted`. Only an explicit reconnect may narrow it or
+drop its renewal. Such
+Connections carry the live-account identity key, so the owner holds at most one
+per verified account. Scope values split on spaces only, at
+sign-in, in the app form and on refresh, since RFC 6749 section 3.3 allows a
+comma inside a scope name. HTTP Basic client authentication
+form-encodes the client ID and secret first (RFC 6749 section 2.3.1). Only
+this flow writes the `custom_api_oauth` role: the generic connection APIs
+refuse it on create and refuse to change such a Connection other than a
+rename, so a reconnect always goes through the sign-in and its same-account
+check. When the token response includes an ID token, its
+tenant and object ids (or issuer and subject) label the account and guard a
+reconnect against a different account (`account_mismatch`); they are never
+authority. The Connection is then chosen for an install as any other, and a
+personal one runs only through the turn's frozen delegation snapshot. Install
+still requires every OAuth scope the API document declares among the
+Connection's granted scopes (the token response's `scope`, or the requested
+scopes when it omits one), so the app's scopes should name them the way the
+sign-in server reports them.
+
+Rotating an app's secret reaches every existing Connection at its next
+refresh, without a new sign-in. Removing the app, or changing its client ID or
+token URL, stops new sign-ins and makes every existing Connection's next
+refresh fail closed before any request: the Connection moves to needs-reauth
+and the member signs in again once an app is set up. Setting an app up again
+after a removal gives it a new `generation`, so even the same client and token
+URL never revive a sign-in made with the removed app. An access token already
+issued keeps working until it expires.
+
+This is per-member authorization-code sign-in with refresh, not an on-behalf-of
+token exchange (such as Microsoft Entra ID's OBO flow): each member consents in
+a browser once, and Opengeni never exchanges a member's Opengeni sign-in for an
+API token.
+
+In the web app, the **Connect custom API** dialog's authentication step offers
+**Sign in** when the API declares OAuth (or before it can be read, a bearer
+token) and its domain has an app, beside the paste-a-token fields. Sign-in
+opens in a separate window and the dialog picks up the Connection that exact
+sign-in created (the window reports its own attempt's result on a same-origin
+`BroadcastChannel`, so another member's sign-in to the same API never counts,
+and a window that cross-origin isolation severed from its opener still
+reports), keeping its preview and tool choices. The dialog waits until the
+result arrives, the member cancels, or ten minutes pass. An administrator sets up or changes the app from
+the same step.
+
+- `GET /v1/workspaces/:workspaceId/integrations/custom-oauth-apps` (`workspace:read`)
+- `PUT /v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain` (`capabilities:manage`; `expectedVersion` to edit)
+- `DELETE /v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain?expectedVersion=` (`capabilities:manage`)
+- `POST /v1/workspaces/:workspaceId/integrations/custom-oauth/start` (`connections:write`)
+
+Example: an API protected by Microsoft Entra ID.
+
+1. In the Entra admin center, register an application for Opengeni (single
+   tenant is enough). Under **Authentication**, add a **Web** redirect URI equal
+   to the `redirectUri` the list endpoint returns (also shown in the dialog):
+   `<OPENGENI_PUBLIC_BASE_URL>/v1/integrations/provider-oauth/callback`.
+2. Under **Certificates & secrets**, create a client secret.
+3. Under **API permissions**, add the API's delegated permission, for example
+   `api://<api-application-id>/access_as_user`, and grant admin consent if the
+   tenant requires it.
+4. In Opengeni, set up sign-in for the API's domain with the authorization URL
+   `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/authorize`, the
+   token URL `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token`,
+   the client ID and secret, `client_secret_post`, and the scopes
+   `api://<api-application-id>/access_as_user offline_access openid profile`.
+   Leave the `resource` parameter off: the v2 endpoints take the API from the
+   scope, and a `resource` that disagrees with it is refused.
 
 The normalized rows store the protocol-compiled revision, tools, Integration
 and API Facets, Facet installations, and owners under FORCE RLS. They are the

@@ -1,5 +1,5 @@
-import type { SubscriptionQuotaBlock } from "./quota";
-import type { CacheFacts, ModelId, ModelTier, ProviderId, SubscriptionQuota } from "./types";
+import type { QuotaLimitsCleared, SubscriptionQuotaBlock } from "./quota";
+import type { ModelId, ModelTier, ProviderId, SubscriptionQuota } from "./types";
 
 /**
  * The prompt-cache lifetime a provider adapter declares (SUB-PROV-01,
@@ -63,93 +63,12 @@ export type ProviderErrorOutcome =
   | { kind: "transient" }
   | { kind: "fatal" };
 
-/** An encrypted credential as stored; the core never decrypts it. */
-export type EncryptedCredential = {
-  credentialEncrypted: string;
-  credentialFormat: string;
-  expiresAt: number | null;
-};
-
 /** Identity a sign-in reports for the connection row. */
 export type ConnectionIdentity = {
   providerAccountId: string;
   accountEmail: string | null;
   planType: string | null;
 };
-
-export type SignInResult = { credential: EncryptedCredential; identity: ConnectionIdentity };
-
-/** Items in conversation history that only their own provider accepts. */
-export type ProviderHistoryItemKind =
-  | "encrypted_reasoning"
-  | "thinking_signature"
-  | "provider_tool"
-  | "remote_compaction";
-
-/**
- * What a provider can accept from history written while another provider
- * served the session (design 4, SUB-FAIL-08).
- */
-export type HistoryCompatibility = {
-  /** Provider-specific item kinds to drop from a request copy for this provider. */
-  dropFromOtherProviders: readonly ProviderHistoryItemKind[];
-};
-
-/**
- * The adapter surface every model connection implements, including API-key
- * connectors (SUB-PROV-04). `Transport` is the provider's request-local
- * authorization handle; `ProviderError` is whatever the transport throws.
- */
-export interface ModelConnectionAdapter<Transport = unknown, ProviderError = unknown> {
-  readonly provider: ProviderId;
-  readonly capabilities: ProviderCapabilities;
-  /** Request-local authorization and wire normalization for one selected connection. */
-  transport(input: { connectionId: string; credential: EncryptedCredential }): Promise<Transport>;
-  /** Models the connection's plan can serve, including provider-observed exclusions. */
-  entitledModels(input: {
-    planType: string | null;
-    excludedModelIds: readonly ModelId[];
-  }): readonly ModelId[] | null;
-  /** Null when the error is not a provider outcome (for example a programming error). */
-  classifyError(error: ProviderError): ProviderErrorOutcome | null;
-  cacheFacts(input: { modelId: ModelId }): CacheFacts;
-  historyCompatibility(): HistoryCompatibility;
-  /**
-   * Optional out-of-turn quota probe (a provider usage endpoint), decoded by
-   * the subscription adapter's `decodeQuota`.
-   */
-  fetchUsage?(transport: Transport): Promise<unknown>;
-  /** Optional live model catalog of the connection, cached per refresh generation. */
-  liveModels?(transport: Transport): Promise<readonly ModelId[]>;
-}
-
-/**
- * The full adapter of a signed-in subscription (SUB-PROV-01): sign-in,
- * refresh, quota decoding, plus the shared connection surface.
- */
-export interface SubscriptionProviderAdapter<
-  Transport = unknown,
-  ProviderError = unknown,
-  SignInInput = unknown,
-  UsageResponse = unknown,
-> extends ModelConnectionAdapter<Transport, ProviderError> {
-  /** OAuth, device code or setup token; returns an encrypted secret and identity. */
-  signIn(input: SignInInput): Promise<SignInResult>;
-  /**
-   * Token refresh, called only under the core's single per-connection lock.
-   * The core increments `refresh_generation` for every successful refresh.
-   */
-  refresh(input: {
-    connectionId: string;
-    credential: EncryptedCredential;
-  }): Promise<EncryptedCredential>;
-  /** Usage responses or headers decoded into the shared quota model. */
-  decodeQuota(input: {
-    response: UsageResponse;
-    observedAt: number;
-    refreshGeneration: number;
-  }): Omit<SubscriptionQuota, "revision">;
-}
 
 /**
  * How a provider's credential is obtained and kept valid. `oauth` renews
@@ -315,6 +234,21 @@ export interface SubscriptionCoreAdapter<Credential = unknown> {
    */
   usageReadEndsClaimedBlock?(response: unknown): (block: SubscriptionQuotaBlock) => boolean;
   /**
+   * When one `fetchUsage` response was requested. A reading requested before
+   * the provider cleared limits (`quotaLimitsClearedAt`) describes the state
+   * before that, however late it arrives, and is not merged. Absent or null:
+   * unknown, so the reading is merged by when it was received.
+   */
+  usageReadRequestedAt?(response: unknown): number | null;
+  /**
+   * For a reading made right after a limit reset claim reached the provider: the
+   * limits the provider itself says are not spent, as of the request. Used
+   * only then (`afterLimitReset`), because an answer may leave a cleared
+   * window out, which says nothing in an ordinary reading. Null: it says
+   * nothing about them.
+   */
+  usageReadLimitsCleared?(response: unknown): QuotaLimitsCleared | null;
+  /**
    * The provider's usage-endpoint readings are complete: each reports every
    * window that limits the connection, so a stored exhausted window that a
    * newer reading omits has ended and is dropped. Absent or false: a
@@ -356,14 +290,42 @@ export type CredentialRefresher<Credential> = {
   readonly windowMs: number;
   /** Refresh after this long when the expiry is unknown. */
   readonly fallbackMs: number;
-  /** Call the provider and return the rotated credential. */
-  rotate(credential: Credential): Promise<RotatedCredential<Credential>>;
+  /**
+   * Call the provider and return the rotated credential. Every request goes
+   * through `fetchWithinRotation(send, call)`.
+   */
+  rotate(credential: Credential, call?: RotationCall): Promise<RotatedCredential<Credential>>;
   /**
    * The needs-relogin message when `error` is a permanent refusal of the
    * credential (revoked or expired refresh token), else null.
    */
   reloginMessage(error: unknown): string | null;
 };
+
+/** The limits of the refresh lease a rotation runs under. */
+export type RotationCall = {
+  /** Aborts at the lease's deadline: after it, another process may send the same token. */
+  signal: AbortSignal;
+  /** Throws once that deadline has passed, also if the process was frozen meanwhile. */
+  beforeSend: () => void;
+};
+
+/**
+ * `send` that keeps to the rotation's deadline: checked right before each
+ * request, so a process that was frozen never sends a token another one may
+ * have rotated, and a request under way ends with it.
+ */
+export function fetchWithinRotation<Url, Fetched>(
+  send: (url: Url, init: RequestInit) => Promise<Fetched>,
+  call: RotationCall | undefined,
+): (url: Url, init?: RequestInit) => Promise<Fetched> {
+  return async (url, init = {}) => {
+    if (!call) return await send(url, init);
+    call.beforeSend();
+    const signal = init.signal ? AbortSignal.any([init.signal, call.signal]) : call.signal;
+    return await send(url, { ...init, signal });
+  };
+}
 
 export type RotatedCredential<Credential> = {
   credential: Credential;

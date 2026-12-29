@@ -106,6 +106,3 @@ export type SessionLoopHost<T extends SessionWorkflowTypes = SessionWorkflowType
     fields?: Record<string, string | number | boolean | null | undefined>,
   ): void;
 };
-
-/** A session workflow: runs until the session closes or the host stops it. */
-export type SessionWorkflow = (host: SessionLoopHost) => Promise<void>;

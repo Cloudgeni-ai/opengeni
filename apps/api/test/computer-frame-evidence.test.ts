@@ -33,7 +33,7 @@ import {
   captureModelComputerFrame,
   computerScreenshotResponse,
   validateComputerFrameForApi,
-} from "../src/routes/computer-sessions";
+} from "../src/routes/computer-sessions/frames";
 
 const workspaceId = "00000000-0000-4000-8000-000000000001";
 const sourceSessionId = "00000000-0000-4000-8000-000000000002";

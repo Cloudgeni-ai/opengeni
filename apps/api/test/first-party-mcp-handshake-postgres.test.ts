@@ -105,7 +105,11 @@ function mcpRequest(url: string, body: unknown, authorization?: string): Request
 }
 
 async function fixture(
-  options: { pooled?: boolean; sessionAuthorization?: SessionAuthorizationPort } = {},
+  options: {
+    pooled?: boolean;
+    sessionAuthorization?: SessionAuthorizationPort;
+    metadata?: Record<string, unknown>;
+  } = {},
 ) {
   const settings = testSettings({
     productAccessMode: "managed",
@@ -130,7 +134,7 @@ async function fixture(
     initialMessage: "handshake",
     resources: [],
     tools: [],
-    metadata: {},
+    metadata: options.metadata ?? {},
     model: settings.openaiModel,
     reasoningEffort: "medium",
     latencyMode: "standard",
@@ -320,6 +324,117 @@ describe("first-party MCP tool listing", () => {
     expect(decisions).toEqual(["session.first_party_mcp.call"]);
     expect(listed.status).toBe(404);
     expect(JSON.stringify(listed.body)).not.toContain('"tools"');
+  });
+
+  test("only a ready-made agent's setup chat lists and runs its plan tool", async () => {
+    const toolNames = (body: Record<string, unknown> | null) =>
+      (body!.result as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name);
+    const savePlan = {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "agent_setup_plan_save", arguments: { plan: "  Triage new issues.  " } },
+    };
+    const choice = { when: { kind: "manual" }, tools: [] };
+
+    const setup = await fixture({
+      metadata: { agentSetup: { v: 1, templateKey: "triage", choice } },
+    });
+    const setupAuth = await setup.bearer();
+    const setupTools = toolNames((await setup.post(listTools, setupAuth)).body);
+    expect(setupTools).toContain("agent_setup_plan_save");
+    const saved = await setup.post(savePlan, setupAuth);
+    expect(saved.status).toBe(200);
+    const result = saved.body!.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(result.isError ?? false, JSON.stringify(result)).toBe(false);
+    expect(JSON.parse(result.content[0]!.text)).toEqual({
+      plan: "Triage new issues.",
+      revision: 1,
+    });
+    const [row] = await shared.admin<{ plan: string }[]>`
+      select metadata -> 'agentSetup' ->> 'plan' as plan from sessions where id = ${setup.sessionId}`;
+    expect(row?.plan).toBe("Triage new issues.");
+
+    for (const metadata of [{}, { agentSetup: { v: 1, describe: "An agent", choice } }]) {
+      const other = await fixture({ metadata });
+      const otherAuth = await other.bearer();
+      const listed = toolNames((await other.post(listTools, otherAuth)).body);
+      expect(listed).not.toContain("agent_setup_plan_save");
+      // Everything else is the same as in the setup chat.
+      expect(setupTools.filter((name) => name !== "agent_setup_plan_save")).toEqual(listed);
+      const refused = await other.post(savePlan, otherAuth);
+      expect(JSON.stringify(refused.body)).not.toContain('"revision"');
+      expect((refused.body!.result as { isError?: boolean } | undefined)?.isError ?? true).toBe(
+        true,
+      );
+    }
+  });
+});
+
+describe("tasks between chats", () => {
+  test("only a workspace that turned them on lists and runs the tools", async () => {
+    const { bearer, post, grant, sessionId } = await fixture();
+    const without = await bearer();
+    // As the worker of a chat that had them signs it; the workspace may have turned them off since.
+    const authorization = await bearer({
+      firstPartyMcpTools: [...DEFAULT_FIRST_PARTY_MCP_TOOLS, "task_set", "task_read"],
+    });
+    const tools = async (auth: string) =>
+      (
+        (await post(listTools, auth)).body!.result as {
+          tools: Array<{ name: string; inputSchema: unknown }>;
+        }
+      ).tools;
+    const call = async (name: string, args: Record<string, unknown>, _meta = {}) => {
+      const { body } = await post(
+        { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name, arguments: args, _meta } },
+        authorization,
+      );
+      return body!.result as { isError?: boolean; content: Array<{ text: string }> } | undefined;
+    };
+    const rows = async () =>
+      (
+        await shared.admin<{ title: string; owner: string }[]>`
+          select title, owner_session_id as owner from agent_tasks
+          where workspace_id = ${grant.workspaceId} order by number`
+      ).map(({ title, owner }) => ({ title, owner }));
+    const mine = { tasks: [{ title: "Mine" }] };
+
+    const off = await tools(authorization);
+    // Off, no tool and no schema tells of them.
+    expect(JSON.stringify(off)).not.toMatch(/task_set|task_read/);
+    expect(off).toEqual(await tools(without));
+    expect((await call("task_set", mine))?.isError ?? true).toBe(true);
+    expect(await rows()).toEqual([]);
+
+    await shared.admin`update workspaces set settings = settings || '{"agentTasksEnabled": true}'
+      where id = ${grant.workspaceId}`;
+    const on = await tools(authorization);
+    const others = (list: typeof on) =>
+      list.filter(({ name }) => !["task_set", "task_read", "session_create"].includes(name));
+    expect(others(on)).toEqual(others(off));
+    const [startOn, startOff] = [on, off].map((list) =>
+      list.find(({ name }) => name === "session_create"),
+    );
+    // With them, a chat can be started on a task instead of a first message, and that is all.
+    const { task, ...sameFields } = startOn!.inputSchema.properties as Record<string, unknown>;
+    expect(task).toBeDefined();
+    const { properties, required, ...schemaOff } = startOff!.inputSchema;
+    expect(required).toEqual(["initialMessage"]);
+    expect(startOn).toEqual({
+      ...startOff!,
+      inputSchema: { ...schemaOff, properties: expect.anything() },
+    } as never);
+    expect(sameFields).toEqual(properties as never);
+    expect(on.length).toBe(off.length + 2);
+    expect(await tools(without)).toEqual(off);
+    const meta = { opengeniOperationId: crypto.randomUUID() };
+    const made = await call("task_set", mine, meta);
+    expect(made?.isError ?? false, JSON.stringify(made)).toBe(false);
+    // Sent again, it gets the same answer and makes no other.
+    expect(await call("task_set", mine, meta)).toEqual(made);
+    expect(await rows()).toEqual([{ title: "Mine", owner: sessionId }]);
+    expect((await call("task_read", {}))?.content[0]!.text).toBe("#1 Mine. Open, yours.");
   });
 });
 

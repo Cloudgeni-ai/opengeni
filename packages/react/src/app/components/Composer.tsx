@@ -7,18 +7,18 @@ import {
   type UseFileAttachmentsResult,
 } from "../../hooks/use-file-attachments";
 import type { ChatComposerMessages } from "../../components/composer";
-import type { ComposerState } from "../../hooks/use-composer";
+import type { ComposerState } from "../../hooks/use-composer/types";
 import type { SlashCommandContext } from "../../hooks/use-slash-commands";
 import type { ComposerQueuedRecall } from "../../hooks/use-queued-prompt-recall";
-import { resolveWorkspaceVoiceInputEnabled } from "@opengeni/sdk/browser";
 import type { EffectiveSessionControl } from "@opengeni/sdk";
-import { useRef, type ComponentProps, type ReactNode } from "react";
-import { useAppContext, type AppContextValue } from "../app-context";
+import { useRef, type ReactNode } from "react";
+import { useAppContext } from "../app-context";
 import { useAppShotTarget } from "./desktop/app-shots";
 import { MessageContextPills } from "./message-context-pills";
 import { ComposerUsageNotice } from "./usage/usage-entry";
-import { inferenceFeatureRestriction } from "../../inference-region";
-import { t } from "../lib/console-text";
+import { composerTranscription } from "../lib/composer-transcription";
+
+export { composerTranscription };
 
 export function useDraftAttachments(
   workspaceId: string,
@@ -31,37 +31,10 @@ export function useDraftAttachments(
   return useFileAttachments({ workspaceId, scope, draftKey: "new-chat", pasteUploadsReady });
 }
 
-/**
- * The composer's mic for this workspace. EU-only without an EU speech-to-text
- * route: the mic stays, switched off, and says "Not supported in EU". Voice
- * input not available here: no mic.
- */
-export function composerTranscription(
-  context: Pick<AppContextValue, "client" | "clientConfig" | "workspaces">,
-  workspaceId: string,
-): ComponentProps<typeof ChatComposer>["transcription"] {
-  const restricted = inferenceFeatureRestriction(t, context.clientConfig, "voice_input");
-  if (restricted) {
-    return {
-      client: null,
-      workspaceId,
-      capability: null,
-      workspaceEnabled: false,
-      messages: { unavailable: restricted },
-    };
-  }
-  if (!context.clientConfig.voiceInput?.available) return undefined;
-  const workspace = context.workspaces.find((candidate) => candidate.id === workspaceId);
-  return {
-    client: context.client,
-    workspaceId,
-    capability: context.clientConfig.voiceInput,
-    workspaceEnabled: resolveWorkspaceVoiceInputEnabled(workspace?.settings) ?? true,
-  };
-}
-
 export function ConsoleComposer(props: {
   workspaceId: string;
+  /** The open chat, if any: dictations are taken into it (see `useVoiceInput`). */
+  sessionId?: string | undefined;
   composer: ComposerState;
   attachments: UseFileAttachmentsResult;
   effectiveControl?: EffectiveSessionControl | null | undefined;
@@ -93,6 +66,8 @@ export function ConsoleComposer(props: {
   messages?: Partial<ChatComposerMessages> | undefined;
   /** Soft-hide dictate while realtime voice is active. */
   transcriptionSuppressed?: boolean | undefined;
+  /** A voice call is live or reconnecting: Stop is hidden until it ends. */
+  callActive?: boolean | undefined;
   /** Re-read the near/at-limit usage line when this changes (for example the session status). */
   usageRefreshKey?: unknown | undefined;
   /** Up in an empty composer pulls the latest waiting prompt back for editing. */
@@ -101,7 +76,7 @@ export function ConsoleComposer(props: {
   running?: boolean | undefined;
 }) {
   const context = useAppContext();
-  const transcription = composerTranscription(context, props.workspaceId);
+  const transcription = composerTranscription(context, props.workspaceId, props.sessionId);
   // In the desktop app, the app-shot shortcut attaches the captured window here.
   const regionRef = useRef<HTMLDivElement>(null);
   useAppShotTarget(props.fileUploadsEnabled ? props.attachments : null, regionRef);
@@ -141,6 +116,7 @@ export function ConsoleComposer(props: {
         idleAction={props.idleAction}
         actionsEnd={props.actionsEnd}
         transcriptionSuppressed={props.transcriptionSuppressed === true}
+        callActive={props.callActive === true}
         {...(transcription ? { transcription } : {})}
       />
     </div>

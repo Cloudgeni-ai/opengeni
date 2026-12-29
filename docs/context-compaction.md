@@ -74,16 +74,17 @@ for OpenAI, Azure, registry providers, and portable-locked Codex sessions.
 
 The implementation lives in:
 
-- `packages/runtime/src/context-compaction.ts`: thresholds, portable rebuild,
-  remote v2 retain/rebuild helpers, and the typed compaction signal.
-- `packages/runtime/src/prepared-compaction-request.ts`: retains the actual prepared request prefix at the model dispatch boundary. Responses and Claude pre-turn/operator and mid-turn compaction stop there before ordinary inference; no prefix is rebuilt from the original Agent. A missing prepared request fails closed. Remote v2 preserves all prepared model settings; portable Responses preserves the prepared tools and instructions while applying its summary-specific output limit and provider safety settings; Claude preserves every cache-relevant field (see below).
+- `packages/runtime/src/compaction/`: thresholds (`decision.ts`), portable
+  rebuild (`replacement.ts`), remote v2 retain/rebuild helpers (`remote-v2.ts`),
+  and the typed compaction signal (`errors.ts`).
+- `packages/runtime/src/prepared-compaction-request.ts`: retains the actual prepared request prefix at the model dispatch boundary. Pre-turn/operator and mid-turn portable compaction on every wire API (Responses, Claude and Chat Completions) stops there before ordinary inference; no prefix is rebuilt from the original Agent. A missing prepared request fails closed. Remote v2 preserves all prepared model settings; portable Responses preserves the prepared tools and instructions while applying its summary-specific output limit and provider safety settings; Claude and Chat Completions preserve every cache-relevant field (see below).
 - `apps/worker/src/activities/run-input.ts`: operator compaction loads canonical history through ordinary input preparation without a synthetic message or required update batch.
-- `packages/runtime/src/index.ts`: portable summarizer + `requestRemoteCompactionV2`.
+- `packages/runtime/src/compaction/remote-compaction.ts`: portable summarizer + `requestRemoteCompactionV2`.
 - `apps/worker/src/activities/context-compaction.ts`: mode branch, summarizer
   bounded remote overflow retry, remote fail-closed path, fenced durable replacement.
 - `apps/worker/src/activities/agent-turn/compaction-prep.ts`: pre-call and same-turn recovery;
   Codex ALS beta/turn-metadata headers for remote v2.
-- `packages/db/src/index.ts`: the atomic history replacement and token signal.
+- `packages/db/src/sessions/context-compaction.ts`: the atomic history replacement and token signal.
 
 ## Token limits
 
@@ -296,22 +297,54 @@ nothing.
 See Anthropic's [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking).
 
 Both the preflight refusal and a real HTTP 413 before a response stream use the
-same worker-owned recovery. The worker checkpoints the largest complete earlier
-prefix that fits both the summary's token budget and at most half the rejected
-body's bytes (also capped at 24 MB). Fitting uses the same serializer and image
-projection as dispatch, without making inference calls. The complete remaining
-suffix stays verbatim, including unread images and paired tool calls/results;
-cuts never separate signed reasoning from its assistant/tool batch. The durable
-replacement appends that suffix after the checkpoint. Historical tool actions
-are not executed again, and neither a queue entry nor a new turn is created.
+same worker-owned recovery. It rebuilds the request from the durable history
+after each step, in this order:
 
-The exact turn-attempt fence claims one size-recovery allowance in logical-turn
-metadata before requesting the summary. It survives worker restart, attempt
-replacement, and successful checkpointing. A second size refusal is terminal,
-not another automatic summary or replay. An irreducible prefix, empty/failed
+1. **Older images become notes.** Images fill such a request, not text. The rule
+   a turn applies to older tool-result images at its start
+   (`omitOlderHistoryImages`) is applied now, with the same note, and every image
+   of the newest step stays, because the model hasn't seen those results yet.
+   When that rule leaves out no more than the refused request did (fewer than
+   five older images, for example), every older image goes. No text is given up
+   and no summary is requested.
+2. **A newest step too large on its own** keeps its first images and sends a
+   note instead of the ones that don't fit. The note says only that the request
+   was too large, and for `view_image` and `recording_frames` which call shows
+   them. This comes before a checkpoint only for the preflight, whose
+   limit is known, and only when the images of that step alone exceed it.
+3. **A checkpoint** follows when no older image is left to swap. The worker checkpoints
+   the largest complete earlier prefix that fits the summary's token budget and
+   its byte limit: the full 24 MB after the preflight, at most half the rejected
+   body after a real 413, whose limit is unknown. Fitting uses the same
+   serializer and image projection as dispatch, without making inference calls.
+   The complete remaining suffix stays verbatim, including unread images and
+   paired tool calls/results; cuts never separate signed reasoning from its
+   assistant/tool batch. The durable replacement appends that suffix after the
+   checkpoint.
+4. **If the checkpoint is refused, fails or can't be repeated**, unread images of
+   the newest step become notes as in step 2, for a 413 as well.
+
+Historical tool actions are not executed again, and neither a queue entry nor a
+new turn is created.
+
+Notes are stored on the rows (`session_history_items.image_note`: `older` or
+`too_large`) under the exact turn-attempt fence. The stored item keeps its
+image. Every later request, also after a restart or on another worker, reads the
+same rows, so the prefix changes once per swap and only grows after it. A
+checkpoint that keeps a step, a fork, and an archived chat that is restored
+carry the notes with the rows. A note is never taken back, also when a turn's
+own rule would show the image, so a recovery that repeats always ends. A tool
+result with several images is noted whole, so an image already left out never
+comes back. A release from before the column ignores it and sends the images.
+
+A turn can make room as often as it needs, but a new size checkpoint requires a
+model response since the last one. The fence keeps that position in logical-turn
+metadata before requesting the summary, so it survives worker restart, attempt
+replacement and successful checkpointing. When nothing can make room and the
+model has not answered since, the turn ends with
+`anthropic_request_size_recovery_exhausted`. An irreducible prefix, empty/failed
 summary, non-shrinking replacement, cancellation, or stale attempt cannot replace
-active history. Explicit subsequent input or compaction can create a new attempt
-at the task; no automatic retry promises that irreducibly large new input fits.
+active history.
 Portable Claude compaction also uses exact-byte prefix fitting when its normal
 checkpoint would otherwise be too large. Other provider protocols are unchanged.
 
@@ -382,12 +415,36 @@ The compaction model receives:
    If the model still calls a tool, one retry sets `tool_choice:none` (tools
    and instructions stay cached); a reply with a tool call never becomes the
    checkpoint.
-   Chat providers still use a tool-less transcript request and composed
-   instructions because their protocol differs;
+   A Claude checkpoint is streamed like an ordinary request and then collected,
+   so the same limits on silence apply and none on its length. Asked for in one
+   piece, a summary sends nothing until it is finished, and the runtime's
+   `fetch` gives up on a request after five silent minutes.
+   Chat Completions providers (Gemini through Antigravity, workspace and
+   organization endpoints and the other chat routes) do the same through the
+   route's own chat model: the checkpoint is the prepared request with the
+   withheld history, so the system message, tool declarations, reasoning
+   setting, tool choice and every history message serialize exactly as the
+   ordinary request did (for Gemini: the same `systemInstruction` holding only
+   the fixed leading instruction, the same `functionDeclarations`, no
+   `toolConfig`, and the same `contents`, thought signatures and native
+   function responses included). The settings are the ordinary request's,
+   output cap included: everything but the messages (Gemini: the contents) is
+   the body the chat's last request sent. Some chat routes derive a thinking
+   budget from `max_tokens` or share it between thinking and the answer, so a
+   different cap would miss the cache or end the summary early. The checkpoint
+   prompt and the same text-only instruction are appended as two user
+   messages. A tool call gets the same single retry with `tool_choice:none`
+   (Gemini: a `NONE` function-calling config). Only a `stop` finish is a
+   summary (`length`, `content_filter` and any other finish leave history
+   unchanged). Only a turn without a registry route keeps the standalone
+   tool-less transcript request with composed instructions;
 4. no provider-side context-management policy.
 
 Portable checkpoint output is capped at 20,000 tokens or one quarter of the
-model's configured context window, whichever is smaller. The input fitting
+model's configured context window, whichever is smaller. A Chat Completions
+checkpoint on the prepared prefix does not send that cap (it keeps the ordinary
+request's own); its stored summary is held to the cap instead, cut from the
+middle with the usual truncation marker. The input fitting
 budget reserves that same amount, and the retained user/system-message budget
 has the same cap. A Chat completion whose finish reason is
 not `stop` cannot replace active history, even if it contains partial text.
@@ -552,8 +609,8 @@ measured prompt of the same model in the session. The previous prompt and
 the first prompt used as the shared-prefix baseline must have a positive input
 token count. Interrupted calls with zero or unknown input keep their own
 observations but do not reset either comparison. Classes: `idle_gap`, `context_replaced`,
-`tools_changed`, `system_changed`, `release_changed`, `history_rewritten` (with
-the first diverging checkpoint), `thinking_dropped`, `account_changed`,
+`account_changed`, `tools_changed`, `system_changed`, `release_changed`,
+`history_rewritten` (with the first diverging checkpoint), `thinking_dropped`,
 `unobserved`, `shared_prefix_only` or `unexplained`. The worker checks them in that order. Time comes
 first: more than 5 minutes after the previous call (the cache lifetime Opengeni
 requests by default) the prefix may have expired anyway, so no request change
@@ -569,7 +626,10 @@ that keeps the context items the session restores ahead of its summary, and
 most of the length, shows only through the summary digest. On Claude a
 compacted history's leading system items join the system prompt, so the system
 digest changes with it; that costs nothing beyond the replaced history and is
-not `system_changed`. Each fingerprint records the deployment revision that built the
+not `system_changed`. `account_changed` means another connection served the
+previous call. It is checked before the request's own changes because another
+account never holds that call's cache, and moving to it can itself change the
+request: it cannot read what the previous account signed. Each fingerprint records the deployment revision that built the
 request, so a tools or system change between two deployments is
 `release_changed` (a release that edits model-facing text costs each live
 session one cold prefix) and the same change within one deployment is
@@ -579,7 +639,7 @@ deployment.
 `thinking_dropped` needs Claude to drop more signed thinking than it dropped
 for the previous call: a long conversation can drop the same old blocks on
 every request, which leaves the prompt unchanged, so a steady drop count falls
-through to the account, idle-gap or unexplained class. `unobserved` means
+through to the unexplained class. `unobserved` means
 either call has no request fingerprint. `shared_prefix_only` means a nonzero
 cache read did not exceed the first measured prompt's cache read.
 `unexplained` means none of these checks identified the cause. Matching
@@ -596,7 +656,13 @@ of any other class points to a prompt-cache bug. The chart alerts on them:
 deployment, five or more in a day for a model), `OpenGeniPromptCacheHistoryRewriteLossHigh`
 (history rewrites and newly dropped thinking above 2% of cached tokens over
 6h) and `OpenGeniPromptCacheDiagnosticsBlind` (most of a provider's misses
-`unobserved`). A cache hit ratio cannot see a defect that rewrites each
+`unobserved`). `opengeni_subscription_account_changes_total{provider,reason,cache}`
+counts every call another subscription account served than the previous call of
+the same model in the chat, whether or not it missed the cache: `reason` is why
+the chat's binding moved, and `cache` is `warm` when the previous call was at
+most 5 minutes earlier, so the change gave up a cache that was still valid. The
+worker logs each one as "subscription account changed since previous model
+call". A cache hit ratio cannot see a defect that rewrites each
 session's prefix once, because the median call stays warm.
 
 `packages/runtime/test/prompt-cache-prefix-stability.test.ts` asserts the
@@ -612,13 +678,15 @@ checkpoint from a remote model's full transcript combines multiple former
 histories, so it uses one bounded newest-first allocation for that new
 checkpoint without updating the archived rows.
 
-Responses providers use the Agents SDK's structured Responses conversion, so
-tool calls/results remain real protocol items on the wire. Chat providers use a
-request-local transcript adapter because Chat Completions has a different item
-protocol. It projects only record types the Chat converter cannot express,
-preserves their readable historical facts, and never mutates canonical history.
-The Chat transcript is text-only: historical image pixels are unavailable to
-that summarizer. Recent user images and references to omitted attachments are
+Responses and Chat Completions providers use the Agents SDK's structured
+conversion (through the route's own model and history projection on Chat), so
+tool calls/results remain real protocol items on the wire and historical images
+reach the summarizer exactly as the ordinary request sent them. The standalone
+request of a turn without a registry route uses a request-local transcript
+adapter instead. It projects only record types the Chat converter cannot
+express, preserves their readable historical facts, and never mutates canonical
+history. That transcript is text-only: historical image pixels are unavailable
+to that summarizer. Recent user images and references to omitted attachments are
 retained by the replacement-history policy, but their visual meaning is not
 inferred during the checkpoint.
 Historical `tool_search` calls and outputs are not rerun, compared with the
@@ -642,7 +710,7 @@ copy, preserving recent detail. If that remains too large, it removes whole
 oldest user-delimited work units and re-sanitizes the suffix so no tool result,
 call, or reasoning fragment is orphaned. The temporary history copy is kept
 beneath the effective input ceiling and raw window minus requested summary.
-For a prepared Responses call, Opengeni reserves the estimated instruction and
+For a prepared call on any wire API, Opengeni reserves the estimated instruction and
 tool-schema tokens before fitting history. If the provider still reports context
 overflow, it refits history to 40% of the remaining target and sends one final
 request. The provider may still count differently; on another overflow, active
@@ -840,7 +908,9 @@ output cap (`max_tokens`, or `max_output_tokens` on the Responses API), since
 such endpoints often reject a cap above their own model's limit. A summary
 produced by that retry is then held to the cap it would have had, cut from the
 middle with the usual truncation marker, so it fits exactly as a capped summary
-would. Other providers are not retried this way. Only the provider call itself
+would. Other providers are not retried this way, and neither is a Chat
+Completions checkpoint on the prepared prefix, which sends no compaction cap of
+its own. Only the provider call itself
 is retried or classified as a provider failure: an error from recording the
 summary's usage (a lost credential lease, a database error) propagates
 unchanged to its own recovery.
@@ -854,8 +924,9 @@ fitting the summary request. A summary that was produced is never thrown away
 for a trim. The trimmed checkpoint is rebuilt exactly like
 a summarized one (platform context, the newest requests with shortened copies
 of their replies, attachment catalog), but a fixed model-visible note
-(`TRIMMED_CONTEXT_NOTICE` in `packages/runtime/src/context-compaction.ts`)
-takes the summary's place. The note carries forward the newest earlier
+(`TRIMMED_CONTEXT_NOTICE` in `packages/runtime/src/compaction/constants.ts`)
+takes the summary's place. After a request-size refusal it also keeps the
+newest step, whose tool results the model hasn't seen. The note carries forward the newest earlier
 checkpoint's summary (bounded), the tools the current turn has called so far,
 and the current turn's latest assistant text (bounded). It is marked like a
 summary, so a later compaction reads it as one. No other model is called, so
@@ -987,10 +1058,14 @@ same logical turn after replacement. While idle, the request creates one
 born-running `source="compaction"` maintenance execution on the existing turn
 ledger. That execution is not conversational work and is never a prompt-queue
 row; it exists to own model allocation, attempt fencing, recovery, and
-settlement. Portable `/compact` still skips prepareTools/sandbox. `remote_v2`
-`/compact` prepares tools and builds the agent first so the compact request
-reuses the ordinary tools→instructions cache prefix, then settles without
-inference. A Steer accepted while that standalone maintenance attempt is live
+settlement. Only a turn without a registry route skips prepareTools/sandbox for
+portable `/compact`. Every other `/compact` (portable on Responses, Claude and
+Chat Completions, and `remote_v2`) prepares tools and builds the agent first so
+the compact request reuses the ordinary tools→instructions cache prefix, then
+settles without inference. Like an ordinary turn, that preparation records the
+turn's current context items (governance, skill catalog) in history before the
+checkpoint, so they stay ahead of the summary in the replacement history.
+A Steer accepted while that standalone maintenance attempt is live
 does not interrupt it; maintenance records its terminal compaction result and
 completes normally, then the already-admitted Steer is the next runnable work.
 

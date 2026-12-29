@@ -36,7 +36,8 @@ import {
   SLACK_ASK_REQUEST_BLOCK_ID,
   type SlackAskMetadata,
 } from "./slack-ask-form";
-import { createOpenGeniSlackBotInteractionClient, SlackBotProviderError } from "./slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "./slack-bot/create-client";
+import { SlackBotProviderError } from "./slack-bot/api";
 
 const SLACK_ASK_BOT_SUBJECT_ID = "service:slack-interaction";
 /** Inbox text is bounded at 12,000 bytes. */

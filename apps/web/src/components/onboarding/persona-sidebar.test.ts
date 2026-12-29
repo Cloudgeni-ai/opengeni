@@ -4,7 +4,6 @@ import type { SidebarLayoutResponse, UpdateSidebarLayoutRequest } from "@opengen
 import { SIDEBAR_NAV_ENTRIES } from "@opengeni/contracts";
 
 import { applyPersonaSidebar, PERSONA_PRESETS, personaSidebarGroup } from "./persona-sidebar";
-import { guidedSetupByKey } from "../get-started/guided-setups";
 
 function templateKeys(folder: string, suffix: string): string[] {
   const dir = new URL(`../../../../../packages/core/src/${folder}/`, import.meta.url);
@@ -37,14 +36,14 @@ function fakeClient(initial: SidebarLayoutResponse) {
 }
 
 describe("persona first run", () => {
-  test("an engineer gets an Engineering group: PR reviews, two agents, Work summary and Connect", () => {
+  test("an engineer gets an Engineering group: the three featured agents' setups, Work summary and Connect", () => {
     const group = personaSidebarGroup("cloud", { origin: "https://app.example", workspaceId: "w" });
     expect(group).toMatchObject({ type: "group", label: "Engineering" });
     const items = group && group.type === "group" ? (group.items ?? []) : [];
     expect(items.map((item) => (item.type === "link" ? item.url : null))).toEqual([
-      "https://app.example/workspaces/w/get-started?setup=pr-reviews",
-      "https://app.example/workspaces/w/agents/ready-made/bug-fixer",
-      "https://app.example/workspaces/w/agents/ready-made/dependency-updater",
+      "https://app.example/workspaces/w/agents/setup?template=pr-reviewer",
+      "https://app.example/workspaces/w/agents/setup?template=optimizer",
+      "https://app.example/workspaces/w/agents/setup?template=incident-responder",
       "https://app.example/workspaces/w/enable?app=work-summary",
       "https://app.example/workspaces/w/plugins",
     ]);
@@ -63,13 +62,12 @@ describe("persona first run", () => {
     ).toBeNull();
   });
 
-  test("every suggested ready-made and setup exists", () => {
+  test("every suggested ready-made exists", () => {
     const agents = templateKeys("agent-templates", ".agent.json");
     const apps = templateKeys("app-templates", ".app.json");
     for (const preset of Object.values(PERSONA_PRESETS)) {
       for (const agent of preset.agents) expect(agents).toContain(agent.key);
       for (const app of preset.apps) expect(apps).toContain(app.key);
-      if (preset.setup) expect(guidedSetupByKey(preset.setup.key)).not.toBeNull();
     }
   });
 

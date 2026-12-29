@@ -506,6 +506,8 @@ export type WorkspaceActivityFact = {
   automationId: string | null;
   automationRunId: string | null;
   chainDepth: number;
+  /** A credential limited to selected workspaces caused it; absent when none did. */
+  limitedCredential?: boolean;
   data: Record<string, unknown>;
   chatTitle: string | null;
   automationName: string | null;
@@ -593,6 +595,7 @@ export function workspaceActivityEvent(
       ...forYou,
     }),
     chainDepth: fact.chainDepth,
+    ...(fact.limitedCredential ? { limitedCredential: true } : {}),
   };
 }
 
@@ -634,6 +637,7 @@ function appActivityEvent(
       ...(fact.automationRunId ? { automationRunId: fact.automationRunId } : {}),
     }),
     chainDepth: fact.chainDepth,
+    ...(fact.limitedCredential ? { limitedCredential: true } : {}),
   };
 }
 
@@ -675,6 +679,7 @@ function activityFact(entry: unknown): WorkspaceActivityFact | null {
     automationId: nullableText(fact.automationId),
     automationRunId: nullableText(fact.automationRunId),
     chainDepth: depth,
+    ...(fact.limitedCredential === true ? { limitedCredential: true } : {}),
     data,
     chatTitle: nullableText(fact.chatTitle),
     automationName: nullableText(fact.automationName),

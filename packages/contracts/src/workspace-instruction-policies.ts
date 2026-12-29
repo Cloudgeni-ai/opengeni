@@ -224,12 +224,11 @@ export const WorkspaceInstructionPolicySnapshot = /* @__PURE__ */ defineSchema((
 );
 export type WorkspaceInstructionPolicySnapshot = z.infer<typeof WorkspaceInstructionPolicySnapshot>;
 
-export const ResolvedWorkspaceInstructionPolicySnapshotEntry =
-  /* @__PURE__ */ defineSchema(() =>
-    WorkspaceInstructionPolicySnapshotEntry.extend({
-      content: primitives.nonEmptyString.max(WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS),
-    }),
-  );
+export const ResolvedWorkspaceInstructionPolicySnapshotEntry = /* @__PURE__ */ defineSchema(() =>
+  WorkspaceInstructionPolicySnapshotEntry.extend({
+    content: primitives.nonEmptyString.max(WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS),
+  }),
+);
 export type ResolvedWorkspaceInstructionPolicySnapshotEntry = z.infer<
   typeof ResolvedWorkspaceInstructionPolicySnapshotEntry
 >;

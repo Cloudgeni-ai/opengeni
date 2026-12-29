@@ -54,20 +54,27 @@ function opengeniHost() {
   };
 }
 
-for (const spelling of ["localhost", "localhost.", "LocalHost.."]) {
-  test(`a remote MCP server on Opengeni's own host (${spelling}) names the calling workspace`, async () => {
+// Compare both spellings through the real transport, but keep the double dot
+// on the configured side: it is not a resolvable DNS name. calling-workspace.test.ts
+// also verifies the double dot on the request side before DNS.
+for (const [configured, remoteHost] of [
+  ["localhost", "localhost"],
+  ["localhost", "localhost."],
+  ["LocalHost..", "localhost"],
+] as const) {
+  test(`a remote MCP server on Opengeni's own host (${configured} → ${remoteHost}) names the calling workspace`, async () => {
     const host = opengeniHost();
     try {
       const settings = testSettings({
         sandboxBackend: "none",
         delegationSecret: secret,
-        publicBaseUrl: `http://localhost:${host.port}`,
+        publicBaseUrl: `http://${configured}:${host.port}`,
         opengeniMcpUrl: `http://127.0.0.1:${host.port}/v1/workspaces/{workspaceId}/mcp`,
         opengeniMcpInternalUrl: `http://127.0.0.1:${host.port}/v1/workspaces/{workspaceId}/mcp`,
         mcpServers: [
           {
             id: "remote-opengeni",
-            url: `http://${spelling}:${host.port}/v1/mcp`,
+            url: `http://${remoteHost}:${host.port}/v1/mcp`,
             cacheToolsList: false,
           },
           {

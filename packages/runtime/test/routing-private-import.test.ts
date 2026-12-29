@@ -11,6 +11,11 @@ import {
 } from "../src/sandbox";
 import type { SynchronousCommandPage } from "../src/sandbox/synchronous-command";
 import { synchronousNativeOutputFixture } from "./synchronous-output-fixture";
+import {
+  WorkspaceTransferJobs,
+  workspaceTransferStagedPath,
+  workspaceTransferStep,
+} from "./support/workspace-transfer-fake";
 
 const csv = Buffer.from('record,total\r\n"Generated ""entry"" ø",9.75\r\n', "utf8");
 const sha256 = createHash("sha256").update(csv).digest("hex");
@@ -39,6 +44,9 @@ class StreamingBackend implements RoutableBackendSession {
   #transfers = new Map<number, string>();
   #configs = new Map<string, string>();
   #files = new Map<string, Buffer>();
+  readonly jobs = new WorkspaceTransferJobs();
+  /** Which request each launched job carries: its poll names only the job. */
+  #jobSources = new Map<string, WorkspaceFileImportRequest>();
   #pages = new Map<unknown, SynchronousCommandPage>();
   #transferOutputs = new Map<number, ReturnType<typeof synchronousNativeOutputFixture>>();
 
@@ -128,16 +136,33 @@ class StreamingBackend implements RoutableBackendSession {
       if (this.#configs.delete(path)) this.cleaned.push(path);
       return this.output({ stdout: "", stderr: "", exitCode: 0 }, "", 0);
     }
-    const marker = input.cmd.match(/__OPENGENI_WORKSPACE_IMPORT_[0-9a-f]+_OK__/u)?.[0];
-    const source = this.requests.find((item) => input.cmd.includes(item.destinationPath));
-    const config = [...this.#configs].find(([path]) => input.cmd.includes(path))?.[1];
-    if (!marker || !source || !config) throw new Error("expected staged workspace import");
-    expect(config).toContain(source.source.url);
-    expect(input.cmd).toContain(source.sha256);
-    expect(input.cmd).toContain(String(source.sizeBytes));
-    const replayed = this.#files.has(source.destinationPath);
-    if (!replayed) this.#files.set(source.destinationPath, Buffer.from(csv));
-    const stdout = `${marker}\t${replayed ? "replayed" : "created"}`;
+    const step = workspaceTransferStep(input.cmd);
+    const source =
+      step?.step === "poll"
+        ? this.#jobSources.get(step.frame)
+        : this.requests.find((item) => input.cmd.includes(item.destinationPath));
+    if (step?.step === "launch") {
+      // The launch moves the staged authority into its job, which drops it
+      // when the transfer ends.
+      const staged = workspaceTransferStagedPath(input.cmd);
+      const config = staged === null ? undefined : this.#configs.get(staged);
+      if (!source || staged === null || config === undefined) {
+        throw new Error("expected staged workspace import");
+      }
+      expect(config).toContain(source.source.url);
+      expect(input.cmd).toContain(source.sha256);
+      expect(input.cmd).toContain(String(source.sizeBytes));
+      this.#configs.delete(staged);
+      this.cleaned.push(staged);
+      this.#jobSources.set(step.frame, source);
+    }
+    const stdout = this.jobs.answer(input.cmd, {
+      targetExists: () => !!source && this.#files.has(source.destinationPath),
+      place: () => {
+        if (source) this.#files.set(source.destinationPath, Buffer.from(csv));
+      },
+    });
+    if (stdout === null) throw new Error("expected workspace transfer step");
     return this.output({ stdout, stderr: "", exitCode: 0 }, stdout, 0);
   }
 
@@ -203,7 +228,7 @@ function fixture(
 function expectPrivateAuthority(backend: StreamingBackend) {
   expect(backend.cleaned).toEqual(backend.staged.map((item) => item.path));
   for (const staged of backend.staged) {
-    expect(staged.path).toStartWith("/tmp/opengeni-private/workspace-imports/");
+    expect(staged.path).toStartWith("/tmp/opengeni-private/workspace-transfers/staged-");
     for (const { cmd } of backend.commands) {
       expect(cmd).not.toContain("synthetic-authority");
       expect(cmd).not.toContain(Buffer.from(staged.content).toString("base64"));

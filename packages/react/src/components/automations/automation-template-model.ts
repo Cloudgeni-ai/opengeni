@@ -378,18 +378,16 @@ export function automationDraftFromTemplate(
     maxRunsPerHour: template.maxRunsPerHour ?? DEFAULT_EVENT_RUNS_PER_HOUR,
     ...(template.runPerSubject !== undefined ? { runPerSubject: template.runPerSubject } : {}),
     ...(template.quietSeconds !== undefined ? { quietSeconds: template.quietSeconds } : {}),
-    triggers: template.triggers.map(
-      (trigger): EventTriggerDraft => ({
-        ...eventTriggerDraftFrom({
-          sourceId: "",
-          eventTypes: trigger.eventTypes,
-          conditions: trigger.conditions ?? [],
-          includeOwnEvents: trigger.includeOwnEvents ?? false,
-          arguments: trigger.arguments ?? null,
-        }),
-        templateSource: trigger.source,
+    triggers: template.triggers.map((trigger): EventTriggerDraft => ({
+      ...eventTriggerDraftFrom({
+        sourceId: "",
+        eventTypes: trigger.eventTypes,
+        conditions: trigger.conditions ?? [],
+        includeOwnEvents: trigger.includeOwnEvents ?? false,
+        arguments: trigger.arguments ?? null,
       }),
-    ),
+      templateSource: trigger.source,
+    })),
   };
   return {
     instructions: template.instructions,

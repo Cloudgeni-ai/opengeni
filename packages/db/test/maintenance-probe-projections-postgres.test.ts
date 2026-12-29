@@ -9,9 +9,9 @@ import {
   MAINTENANCE_PROBE_SOURCES,
   MAINTENANCE_PRIVATE_TABLES,
   MAINTENANCE_PROBE_OWNER_ROUTINES,
-  inspectRuntimeDatabasePosture,
-  evaluateRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+} from "../src/runtime-posture/maintenance-probes";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 
 let shared: RestrictedRuntimeTestDatabase;
 beforeAll(async () => {

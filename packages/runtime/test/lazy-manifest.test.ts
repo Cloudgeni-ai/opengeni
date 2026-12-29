@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { RunContext } from "@openai/agents";
+import { ErrorCode } from "@opengeni/agent-proto";
 import {
   dir,
   file,
@@ -14,6 +15,7 @@ import {
 } from "../src/lazy-manifest";
 import { workspaceSkills } from "../src/workspace-skills";
 import { RoutingSandboxSession, type RoutableBackendSession } from "../src/sandbox";
+import { agentErrorToControlError } from "../src/sandbox/selfhosted/control-rpc";
 import { UnixLocalSandboxClient } from "@openai/agents/sandbox/local";
 import { mkdir, symlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -167,6 +169,54 @@ describe("lazy logical manifest handoff", () => {
     };
     await recordLazyMaterializedDirectories(session, target);
     expect(session.state.manifest).toBe(replacement);
+  });
+
+  test("a not-found listing leaves the entries to SDK materialization instead of failing setup", async () => {
+    // The exact answer an older machine agent gives when another chat on the
+    // same box removes Git's lock file between its directory read and stat.
+    const vanished = agentErrorToControlError({
+      code: ErrorCode.ERROR_CODE_NOT_FOUND,
+      message: "stat /workspace/.gitconfig.lock: No such file or directory (os error 2)",
+      detail: {},
+    });
+    const enoent = Object.assign(new Error("ENOENT: no such file or directory"), {
+      code: "ENOENT",
+    });
+    for (const failure of [vanished, enoent]) {
+      const target = new Manifest({ entries: { "repos/repo": dir() } });
+      const session = backend();
+      const original = session.state.manifest;
+      session.listDir = async () => {
+        throw failure;
+      };
+      await recordLazyMaterializedDirectories(session, target);
+      expect(session.state.manifest).toBe(original);
+    }
+    // A miss below the root stops the walk the same way.
+    const session = backend();
+    const original = session.state.manifest;
+    const listDir = session.listDir!;
+    session.listDir = async (args) => {
+      if (args.path !== "/workspace") throw vanished;
+      return listDir(args);
+    };
+    await recordLazyMaterializedDirectories(
+      session,
+      new Manifest({ entries: { "repos/repo": dir() } }),
+    );
+    expect(session.state.manifest).toBe(original);
+    // Any other agent error still fails, as before.
+    const os = agentErrorToControlError({
+      code: ErrorCode.ERROR_CODE_OS,
+      message: "readdir /workspace: Permission denied (os error 13)",
+      detail: {},
+    });
+    session.listDir = async () => {
+      throw os;
+    };
+    await expect(
+      recordLazyMaterializedDirectories(session, new Manifest({ entries: { repo: dir() } })),
+    ).rejects.toBe(os);
   });
 
   for (const synchronize of [false, true]) {

@@ -19,11 +19,13 @@ import { and, asc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import type { Database, SessionActivityDatabase } from "./database";
 import { LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import { flushSessionRealtimeTranscriptTailInTransaction } from "./session-realtime-context";
+import { evaluateSessionControl } from "./session-control/effective-control";
 import {
-  evaluateSessionControl,
   lockSessionEventWriteRows,
-  registerSessionWorkflowWakeInTransaction,
-} from "./session-control";
+  type SequencedSessionRow,
+  selectSequencedSessionRows,
+} from "./session-control/write-lock";
+import { registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
 import {
   loadPendingRealtimeToolApprovalsInTransaction,
   mirrorSessionRealtimeContextInTransaction,
@@ -34,6 +36,7 @@ import {
 import { claimAnsweredAgentCallForRealtimeInTransaction } from "./agent-calls";
 import { endSessionRealtimePreparationsInTransaction } from "./session-realtime-preparation";
 import * as schema from "./schema";
+import type { TurnAppActionGrant } from "./session-admin-access";
 
 export { sessionRealtimeIsActiveInTransaction } from "./session-realtime-state";
 
@@ -70,7 +73,7 @@ export class SessionRealtimeConflictError extends Error {
 }
 
 type RealtimeRow = typeof schema.sessionRealtimeModes.$inferSelect;
-type SessionRow = typeof schema.sessions.$inferSelect;
+type SessionRow = SequencedSessionRow;
 
 export type BeginSessionRealtimeInput = {
   accountId: string;
@@ -86,6 +89,8 @@ export type BeginSessionRealtimeInput = {
   mcpAccountBindings?: McpConnectionAccountBinding[] | null;
   /** The voice owner's account intent, carried by the turns this lease admits. */
   connectionAccountIntent?: ConnectionAccountIntent | null;
+  /** The caller uses a credential limited to selected workspaces. */
+  limitedCredential?: boolean | undefined;
   now?: Date;
   leaseMs?: number;
 };
@@ -106,18 +111,74 @@ export type RenewSessionRealtimeInput = {
    * inside the remaining lease, and an ignoring client lapses on its own.
    */
   extendLease?: boolean;
+  /**
+   * Whether the owner reports sharing live video now. The server stamps each
+   * change with its own time; omitted keeps the record unchanged.
+   */
+  videoActive?: boolean | undefined;
 };
+
+/** Most video intervals one realtime mode records; older ones merge, never drop. */
+export const SESSION_REALTIME_MAX_VIDEO_INTERVALS = 64;
+
+/**
+ * The video record after one owner report, in server time. Turning video on
+ * opens an interval unless one is open; turning it off closes the open one.
+ * Past the limit the two oldest intervals merge, so video time is never lost
+ * from the bill (it can only grow).
+ */
+export function nextSessionRealtimeVideoIntervals(
+  current: readonly schema.SessionRealtimeVideoInterval[] | null,
+  videoActive: boolean | undefined,
+  now: Date,
+): schema.SessionRealtimeVideoInterval[] | null {
+  if (videoActive === undefined) return current ? [...current] : null;
+  const intervals = [...(current ?? [])];
+  const last = intervals.at(-1);
+  const open = last !== undefined && last.to === null;
+  if (videoActive) {
+    if (open) return intervals;
+    intervals.push({ from: now.toISOString(), to: null });
+    while (intervals.length > SESSION_REALTIME_MAX_VIDEO_INTERVALS) {
+      const [first, second, ...rest] = intervals;
+      intervals.splice(0, intervals.length, { from: first!.from, to: second!.to }, ...rest);
+    }
+    return intervals;
+  }
+  if (!open) return current ? intervals : null;
+  intervals[intervals.length - 1] = { from: last.from, to: now.toISOString() };
+  return intervals;
+}
+
+function videoIntervalsChanged(
+  before: readonly schema.SessionRealtimeVideoInterval[] | null,
+  after: readonly schema.SessionRealtimeVideoInterval[] | null,
+): boolean {
+  return JSON.stringify(before ?? null) !== JSON.stringify(after ?? null);
+}
 
 export type EndSessionRealtimeInput = Omit<RenewSessionRealtimeInput, "leaseMs" | "extendLease"> & {
   reason: Extract<SessionRealtimeEndReason, "user_stop" | "browser_unload">;
   /** The ending person's own label (their email), so the flushed tail names its sender. */
   ownerSubjectLabel?: string | null | undefined;
+  /** What the ending person's request may do through app actions, for the flushed tail's turn. */
+  appActionGrant?: TurnAppActionGrant | null | undefined;
+  /** The ending request came from a credential limited to selected workspaces. */
+  limitedCredential?: boolean | undefined;
 };
 
 export type AssertSessionRealtimeOwnerInput = Omit<
   RenewSessionRealtimeInput,
   "leaseMs" | "extendLease"
 >;
+
+export type ReleaseSessionRealtimeConnectionInput = Omit<
+  AssertSessionRealtimeOwnerInput,
+  "expectedVersion"
+> & {
+  operationId: string;
+  connectionId: string;
+};
 
 export type SessionRealtimeMutationResult = {
   mode: SessionRealtimeMode;
@@ -221,12 +282,6 @@ async function appendRealtimeLifecycleEvent(
     })
     .returning();
   if (!event) throw new Error(`Failed to append ${type}`);
-  await db
-    .update(schema.sessions)
-    .set({ lastSequence: sequence, updatedAt: now })
-    .where(
-      and(eq(schema.sessions.workspaceId, session.workspaceId), eq(schema.sessions.id, session.id)),
-    );
   return event;
 }
 
@@ -294,7 +349,13 @@ async function endWithEvent(
   row: RealtimeRow,
   reason: SessionRealtimeEndReason,
   now: Date,
-  ownerSubjectLabel?: string | null,
+  owner: Pick<
+    EndSessionRealtimeInput,
+    "ownerSubjectLabel" | "appActionGrant" | "limitedCredential"
+  > & {
+    /** Without a request, whether the hand-off keeps the call's own access; default true. */
+    inheritAppActionGrant?: boolean;
+  } = {},
 ): Promise<{
   mode: SessionRealtimeMode;
   eventId: string;
@@ -331,17 +392,16 @@ async function endWithEvent(
     sessionId: session.id,
     realtimeId: ended.id,
     ownerSubjectId: ended.ownerSubjectId,
-    ownerSubjectLabel,
+    ownerSubjectLabel: owner.ownerSubjectLabel,
+    appActionGrant: owner.appActionGrant,
+    limitedCredential: owner.limitedCredential,
+    inheritAppActionGrant: owner.inheritAppActionGrant ?? true,
     now,
   });
   const workflowWakeRevision = await registerNormalModeWake(db, session, `realtime_${reason}`);
-  const [refreshedSession] = await db
-    .select()
-    .from(schema.sessions)
-    .where(
-      and(eq(schema.sessions.workspaceId, session.workspaceId), eq(schema.sessions.id, session.id)),
-    )
-    .limit(1);
+  const [refreshedSession] = await selectSequencedSessionRows(db, session.workspaceId, [
+    session.id,
+  ]);
   if (!refreshedSession) throw new Error("Realtime session disappeared while ending mode");
   return {
     mode: mapRealtimeMode(ended),
@@ -493,6 +553,7 @@ export async function beginSessionRealtimeInTransaction(
           lastHeartbeatAt: now,
           leaseExpiresAt: leaseExpiry(now, input.leaseMs),
           updatedAt: now,
+          ...(input.limitedCredential ? { limitedCredential: true } : {}),
         })
         .where(eq(schema.sessionRealtimeModes.id, operation.id))
         .returning();
@@ -562,6 +623,7 @@ export async function beginSessionRealtimeInTransaction(
       ),
       mcpAccountBindings: parseAcceptedMcpAccountBindings(input.mcpAccountBindings),
       connectionAccountIntent: parseConnectionAccountIntent(input.connectionAccountIntent),
+      ...(input.limitedCredential ? { limitedCredential: true } : {}),
       model: input.model,
       state: incomingCall ? "preparing" : "active",
       incomingCallId: input.incomingCall?.callId,
@@ -732,7 +794,7 @@ async function publishStartedRealtimeMode(
 
 async function loadOwnedRealtimeRow(
   db: Database,
-  input: RenewSessionRealtimeInput,
+  input: Omit<RenewSessionRealtimeInput, "expectedVersion">,
 ): Promise<RealtimeRow> {
   const [row] = await db
     .select()
@@ -796,6 +858,58 @@ export async function assertSessionRealtimeOwnerInTransaction(
   return mapRealtimeMode(row);
 }
 
+/**
+ * Close a replacement connection the owner dropped before using it, so it
+ * stops counting as open. The connection carrying the call is never closed
+ * here. The lease version is not checked: a heartbeat may be renewing the call
+ * at the same moment, and this changes nothing about the call itself.
+ */
+export async function releaseSessionRealtimeConnectionInTransaction(
+  db: Database,
+  input: ReleaseSessionRealtimeConnectionInput,
+): Promise<{ mode: SessionRealtimeMode; replay: boolean }> {
+  const now = input.now ?? new Date();
+  await lockRealtimeSession(db, input.workspaceId, input.sessionId);
+  const mode = mapRealtimeMode(await loadOwnedRealtimeRow(db, input));
+  const connections = schema.sessionRealtimeConnections;
+  const [connection] = await db
+    .select({ operationId: connections.operationId, state: connections.state })
+    .from(connections)
+    .where(
+      and(
+        eq(connections.workspaceId, input.workspaceId),
+        eq(connections.realtimeId, input.realtimeId),
+        eq(connections.id, input.connectionId),
+      ),
+    )
+    .for("update")
+    .limit(1);
+  if (!connection) {
+    throw new SessionRealtimeConflictError(
+      "REALTIME_CONNECTION_NOT_FOUND",
+      "Realtime connection claim not found",
+    );
+  }
+  if (connection.operationId !== input.operationId) {
+    throw new SessionRealtimeConflictError(
+      "REALTIME_CONNECTION_CHANGED",
+      "Realtime connection claim changed",
+    );
+  }
+  if (connection.state === "closed") return { mode, replay: true };
+  if (connection.state !== "ready") {
+    throw new SessionRealtimeConflictError(
+      "REALTIME_CONNECTION_STATE_CHANGED",
+      "Only an unused replacement connection can be released",
+    );
+  }
+  await db
+    .update(connections)
+    .set({ state: "closed", closedAt: now, updatedAt: now })
+    .where(eq(connections.id, input.connectionId));
+  return { mode, replay: false };
+}
+
 export async function renewSessionRealtimeInTransaction(
   db: SessionActivityDatabase,
   input: RenewSessionRealtimeInput,
@@ -846,6 +960,19 @@ export async function renewSessionRealtimeInTransaction(
     };
   }
   if (input.extendLease === false) {
+    // Out of credits, the call still runs until it drains: keep the video
+    // record current so those minutes are billed at the right rate.
+    const videoIntervals = nextSessionRealtimeVideoIntervals(
+      row.videoIntervals,
+      input.videoActive,
+      now,
+    );
+    if (videoIntervalsChanged(row.videoIntervals, videoIntervals)) {
+      await db
+        .update(schema.sessionRealtimeModes)
+        .set({ videoIntervals })
+        .where(eq(schema.sessionRealtimeModes.id, row.id));
+    }
     return {
       mode: mapRealtimeMode(row),
       replay: false,
@@ -861,6 +988,15 @@ export async function renewSessionRealtimeInTransaction(
       leaseExpiresAt: leaseExpiry(now, input.leaseMs),
       lastHeartbeatAt: now,
       updatedAt: now,
+      ...(input.videoActive === undefined
+        ? {}
+        : {
+            videoIntervals: nextSessionRealtimeVideoIntervals(
+              row.videoIntervals,
+              input.videoActive,
+              now,
+            ),
+          }),
     })
     .where(
       and(
@@ -926,7 +1062,7 @@ export async function endSessionRealtimeInTransaction(
       workflowWakeRevision: null,
     };
   }
-  const ended = await endWithEvent(db, session, row, reason, now, input.ownerSubjectLabel);
+  const ended = await endWithEvent(db, session, row, reason, now, input);
   return {
     mode: ended.mode,
     replay: false,
@@ -957,7 +1093,8 @@ export async function settleExpiredSessionRealtimeInTransaction(
 /**
  * End the chat's voice session because the chat became Only me: whoever
  * started it, its delegations and account bindings stop applying. An
- * already-expired lease ends as `lease_expired`, exactly as it would lazily.
+ * already-expired lease ends as `lease_expired`, exactly as it would lazily,
+ * but its hand-off gets no app-action access either.
  * Callers hold the session-event write locks.
  */
 export async function endSessionRealtimeForPrivateTransitionInTransaction(
@@ -979,6 +1116,7 @@ export async function endSessionRealtimeForPrivateTransitionInTransaction(
     row,
     row.leaseExpiresAt <= now ? "lease_expired" : "authority_revoked",
     now,
+    { inheritAppActionGrant: false },
   );
   return { eventId: ended.eventId, workflowWakeRevision: ended.workflowWakeRevision };
 }

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   CreateWorkspaceGatewayCustomModelRequest,
   DeleteWorkspaceGatewayCustomModelRequest,
+  SetCustomModelDefinitionRequest,
   WorkspaceGatewayCustomModel,
   WorkspaceGatewayCustomModelsResponse,
 } from "@opengeni/contracts";
@@ -13,10 +14,12 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
+  canonicalJson,
   createWorkspaceProviderCustomModel,
   deleteWorkspaceProviderCustomModel,
   listWorkspaceProviderCustomModels,
   replayWorkspaceProviderCustomModelCreate,
+  setWorkspaceProviderCustomModelDefinition,
   nestedPostgresSqlState,
   WorkspaceClaudeCustomModelLimitError,
   type WorkspaceProviderCustomModel,
@@ -24,15 +27,27 @@ import {
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { acceptedCustomModelDefinition } from "../custom-model-definitions";
 import { parseRequestBody, requestValidationError } from "../http/request-body";
 
 const Kind = z.enum(["anthropic", "claude_subscription"]);
+/** Every workspace custom model kind, for the definition setter. */
+const DefinableKind = z.enum([
+  "anthropic",
+  "claude_subscription",
+  "vercel_gateway",
+  "openrouter",
+  "opper",
+]);
 function requestHash(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 function modelJson(model: WorkspaceProviderCustomModel) {
+  const { definition, ...fields } = model;
   return WorkspaceGatewayCustomModel.parse({
-    ...model,
+    ...fields,
+    // Only a model with its own definition shows one.
+    ...(definition ? { definition } : {}),
     createdAt: model.createdAt.toISOString(),
     updatedAt: model.updatedAt.toISOString(),
   });
@@ -90,6 +105,12 @@ export function registerWorkspaceModelProviderRoutes(app: Hono, deps: ApiRouteDe
       action: "create",
       upstreamModelId: payload.upstreamModelId,
       label: payload.label ?? null,
+      // Present only with a definition, so every other request keeps its hash.
+      // Key order is free inside `capabilities`, so hash the definition
+      // canonically, as the organization route does.
+      ...(payload.definition === undefined
+        ? {}
+        : { definition: canonicalJson(payload.definition) }),
     });
     const replay = await replayWorkspaceProviderCustomModelCreate(deps.db, {
       ...input,
@@ -101,10 +122,24 @@ export function registerWorkspaceModelProviderRoutes(app: Hono, deps: ApiRouteDe
         message: "Custom model operation conflicts with current state",
       });
     if (replay.outcome === "success") return c.json(modelJson(replay.model), 201);
+    const { definition: requestedDefinition, ...fields } = payload;
+    const definition =
+      requestedDefinition === undefined
+        ? undefined
+        : acceptedCustomModelDefinition(
+            (await deps.resolveCatalogSettings()).settings,
+            {
+              scope: "workspace",
+              providerKind: input.providerKind,
+              upstreamModelId: payload.upstreamModelId,
+            },
+            requestedDefinition,
+          );
     try {
       const model = await createWorkspaceProviderCustomModel(deps.db, {
         ...input,
-        ...payload,
+        ...fields,
+        ...(definition ? { definition } : {}),
         label: payload.label ?? null,
         requestHash: hash,
         createdBySubjectId: input.subjectId,
@@ -150,5 +185,45 @@ export function registerWorkspaceModelProviderRoutes(app: Hono, deps: ApiRouteDe
     if (removed.outcome === "conflict")
       throw new HTTPException(409, { message: "Custom model changed; reload and retry" });
     return c.body(null, 204);
+  });
+  // Set (or with null, clear) a workspace custom model's own live definition:
+  // its limits, reasoning efforts, capabilities, Claude features and labels.
+  app.put(`${path}/:customModelId/definition`, async (c) => {
+    const parsedKind = DefinableKind.safeParse(c.req.param("providerKind"));
+    if (!parsedKind.success) throw new HTTPException(404, { message: "Model provider not found" });
+    const providerKind = parsedKind.data;
+    if (providerKind === "claude_subscription" && !deps.settings.claudeSubscriptionEnabled)
+      throw new HTTPException(404, { message: "Claude subscriptions are not enabled" });
+    const workspaceId = c.req.param("workspaceId")!;
+    const grant = await requireWorkspaceContributorGrant(c, deps, workspaceId);
+    c.header("cache-control", "private, no-store");
+    const id = z.string().uuid().safeParse(c.req.param("customModelId"));
+    if (!id.success) throw new HTTPException(422, { message: "Invalid custom model id" });
+    const payload = parseRequestBody(
+      SetCustomModelDefinitionRequest,
+      await c.req.json().catch(() => null),
+      { status: 422, message: "Invalid custom model definition" },
+    );
+    const owner = { accountId: grant.accountId, workspaceId, providerKind };
+    const current = (await listWorkspaceProviderCustomModels(deps.db, owner)).find(
+      (model) => model.id === id.data,
+    );
+    if (!current) throw new HTTPException(404, { message: "Custom model not found" });
+    const definition = acceptedCustomModelDefinition(
+      (await deps.resolveCatalogSettings()).settings,
+      { scope: "workspace", providerKind, upstreamModelId: current.upstreamModelId },
+      payload.definition,
+    );
+    const updated = await setWorkspaceProviderCustomModelDefinition(deps.db, {
+      ...owner,
+      customModelId: id.data,
+      expectedVersion: payload.expectedVersion,
+      definition,
+    });
+    if (updated.outcome === "not_found")
+      throw new HTTPException(404, { message: "Custom model not found" });
+    if (updated.outcome === "conflict")
+      throw new HTTPException(409, { message: "Custom model changed; reload and retry" });
+    return c.json(modelJson(updated.model));
   });
 }

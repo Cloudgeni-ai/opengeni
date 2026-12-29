@@ -219,6 +219,8 @@ export type AutoTopUpView = AutoTopUpValues & {
     | "cap_reached"
     | "processing";
   paymentMethod: { brand: string; last4: string } | null;
+  /** Why automatic top-up is off, when something other than a person turned it off. */
+  failureReason?: string | null;
 };
 
 function sameAutoTopUpView(a: AutoTopUpView, b: AutoTopUpView): boolean {
@@ -226,6 +228,7 @@ function sameAutoTopUpView(a: AutoTopUpView, b: AutoTopUpView): boolean {
     sameAutoTopUpValues(a, b) &&
     a.spentThisMonthMicros === b.spentThisMonthMicros &&
     a.status === b.status &&
+    (a.failureReason ?? null) === (b.failureReason ?? null) &&
     a.paymentMethod?.brand === b.paymentMethod?.brand &&
     a.paymentMethod?.last4 === b.paymentMethod?.last4
   );
@@ -393,7 +396,9 @@ export function AutoTopUpForm(props: {
         ? "The monthly limit is reached. Add credits manually or increase the limit."
         : saved.status === "processing"
           ? "A top-up is being processed. Turning this off won't cancel a payment already in progress."
-          : null;
+          : saved.status === "off"
+            ? (saved.failureReason ?? null)
+            : null;
   return (
     <Section
       title="Automatic top-up"

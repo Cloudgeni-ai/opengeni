@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 
+import { returnToSearch, type ReturnTo } from "@opengeni/react/app/lib/return-to";
 import { listSearchKey } from "@opengeni/react/app/lib/list-search";
 import { LineTabsLink, LineTabsNav } from "@opengeni/react/ui/line-tabs";
 import type { CapabilitiesSection } from "./capabilities-section";
@@ -7,7 +8,9 @@ import type { CapabilitiesSection } from "./capabilities-section";
 /**
  * The Capabilities page's tabs: connections, skills, and ready-made agents,
  * apps, skills and plugins to add. Each tab is its own address, so links,
- * Back and phones work.
+ * Back and phones work. In the full console Automations is a tab here too
+ * (`automationsUnderCapabilities`): its own page, `/automations`, under the
+ * same header.
  */
 const TAB_LABEL: Record<CapabilitiesSection, string> = {
   connections: "Connections",
@@ -30,13 +33,19 @@ export function SetupTabs({
   workspaceId,
   active,
   search,
+  returnTo,
+  automations = false,
 }: {
   workspaceId: string;
-  active: CapabilitiesSection;
+  active: CapabilitiesSection | "automations";
   /** The page's current search and Skills owner filter, kept when switching tabs. */
   search: { q: string; owner: string };
+  returnTo?: ReturnTo | undefined;
+  /** Adds the Automations tab, last. */
+  automations?: boolean;
 }) {
-  const kept: Record<string, string> = {
+  const kept = {
+    ...returnToSearch(returnTo),
     ...(search.q ? { q: search.q } : {}),
     ...(search.owner ? { owner: search.owner } : {}),
   };
@@ -53,6 +62,17 @@ export function SetupTabs({
           </Link>
         </LineTabsLink>
       ))}
+      {automations ? (
+        <LineTabsLink asChild active={active === "automations"}>
+          <Link
+            to="/workspaces/$workspaceId/automations"
+            params={{ workspaceId }}
+            search={returnToSearch(returnTo)}
+          >
+            Automations
+          </Link>
+        </LineTabsLink>
+      ) : null}
     </LineTabsNav>
   );
 }

@@ -1,16 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { ResponsesStreamingTerminalError } from "@opengeni/runtime";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { classifyCodexCredentialFailure } from "../src/activities/agent-turn/errors/codex-credentials";
 import {
-  agentRunFailurePayload,
-  classifyCodexCredentialFailure,
   classifyContextWindowOverflowError,
   classifyXaiProviderError,
   isTransientProviderError,
+  providerRetryAfterMs,
+} from "../src/activities/agent-turn/errors/provider-errors";
+import {
   providerRecoveryExhaustedFailure,
   providerRecoveryResult,
-  providerRetryAfterMs,
-  safeErrorDiagnostic,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-recovery";
+import { safeErrorDiagnostic } from "../src/activities/agent-turn/errors/diagnostics";
 
 describe("Responses terminal failure settlement", () => {
   test("recognized safety diagnostic vetoes server recovery and context compaction", () => {

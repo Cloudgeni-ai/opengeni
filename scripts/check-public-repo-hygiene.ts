@@ -70,18 +70,18 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
 > = {
   // Upstream affine matrix field names in the generated desktop schema.
   "packages/contracts/src/cua-desktop-tools.gen.json": {
-    bytes: 245_748,
-    sha256: "ac594a810383d3f5b83f7f4357881c2a72309aaf6e66458ee9c99de98fe70460",
+    bytes: 259_801,
+    sha256: "c8561945379b8528422156a110c16a5f5af7fbd6bb8bc45db119d2a7d73ba8dc",
     offsets: "all",
   },
   "packages/contracts/src/cua-desktop-tools.linux.gen.json": {
-    bytes: 246_549,
-    sha256: "64bb9016da22befeabde45d1df84c6347076165072f8c2773bd2a9e12a92bab0",
+    bytes: 257_466,
+    sha256: "fdd40bdcc49cc3116d6e029389c8fed960f350d88677e27c2057462203dff25d",
     offsets: "all",
   },
   "packages/contracts/src/cua-desktop-tools.windows.gen.json": {
-    bytes: 256_161,
-    sha256: "26bc43ab835ae0385791ac538c00e4e19ead1ec84ed0dbfa8cd04dc7215c299d",
+    bytes: 268_433,
+    sha256: "bdb87e7484c6fdfdddd542f84e46fe6a03cccf122ef14f43356e9d377f5a9da4",
     offsets: "all",
   },
   // Lucide's SVG path data for the bot avatar icons; its move-to commands look like labels.
@@ -112,8 +112,8 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
     offsets: "all",
   },
   "agent/vendor/async-nats/src/lib.rs": {
-    bytes: 63_354,
-    sha256: "f57fc545dc1573c820d1176660cf18c668c75eb4be1e7f232f8b0e13dc06b00d",
+    bytes: 63_766,
+    sha256: "05bfb0391395c3cced6a6343f2fffb01c4b79fc6d59909ed4d69dcf77b759c01",
     // Only the signed-byte field primitive, not a string or comment.
     offsets: [9_379],
   },
@@ -127,9 +127,9 @@ const REVIEWED_UPSTREAM_LICENSE_CONTACT_MATCHES: Record<
   { bytes: number; sha256: string; offsets: readonly number[] }
 > = {
   "packages/runtime/THIRD_PARTY_NOTICES": {
-    bytes: 158_973,
-    sha256: "54a7182675be3447e930b6618ba90d5aa77fc087db9f01396697ecfa1381b44b",
-    offsets: [89_475, 106_321, 107_207, 129_103, 158_251],
+    bytes: 158_971,
+    sha256: "24b64043ac0e7a1bd9e806cf779791136048eb60e8f088e56e8d1517f36ca15e",
+    offsets: [89_473, 106_319, 107_205, 129_101, 158_249],
   },
 };
 const RUST_SIGNED_BYTE_TYPE = ["i", "8"].join("");

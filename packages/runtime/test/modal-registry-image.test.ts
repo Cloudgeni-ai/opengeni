@@ -3,10 +3,10 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   __resetModalRegistryImageCacheForTest,
   ensureModalRegistryImage,
-  modalProvider,
   resolveModalImageSelector,
-  type ModalModuleLoader,
-} from "../src/sandbox/providers/modal";
+} from "../src/sandbox/providers/modal/registry-images";
+import { modalProvider } from "../src/sandbox/providers/modal";
+import { type ModalModuleLoader } from "../src/sandbox/providers/modal/module";
 
 const IMAGE_REF = "acr.example.com/cloudgeni-sandbox@sha256:abc";
 const IMAGE_ID = "im-1234567890123456789012";

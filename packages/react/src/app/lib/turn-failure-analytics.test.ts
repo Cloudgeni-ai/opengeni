@@ -22,6 +22,13 @@ describe("turn failure class", () => {
     expect(turnFailureClass({ ...base, reason: "The model `gpt-x` does not exist" })).toBe(
       "model_unavailable",
     );
+    expect(
+      turnFailureClass({
+        ...base,
+        reason: "This model connection is no longer available",
+        failureCode: "model_unavailable",
+      }),
+    ).toBe("model_unavailable");
     expect(turnFailureClass({ ...base, failureCode: "mcp_transport_timeout" })).toBe("mcp");
     expect(turnFailureClass({ ...base, failureCode: "context_compaction_failed" })).toBe(
       "context_limit",

@@ -268,6 +268,7 @@ Read the references the app needs with `skill_read`, for example
 | Invited or public, with data, tools or an embedded agent | `references/publish-to-web.md` |
 | Runs as the app: shared connections, API keys, server-side writes | `references/server-code.md` |
 | Moves to another workspace | `references/app-packages.md` |
+| Moves out of Opengeni into its own repository | `references/export-to-repository.md` |
 
 ## Show a visualization or app inside chat
 

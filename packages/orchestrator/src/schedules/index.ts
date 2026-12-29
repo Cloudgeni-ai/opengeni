@@ -10,6 +10,7 @@ export {
   ScheduledTaskHandoverPendingError,
   type ScheduledTaskSynchronizer,
 } from "./sync";
+export { ScheduledTaskScheduleSpecInvalidError } from "./calculator";
 export { startScheduledTaskHandoverSweep } from "./handover";
 export { createTemporalSchedulePort, type ScheduledTaskTemporalPort } from "./temporal-port";
 export { startScheduledTaskTick, type ScheduledTaskTickHandle } from "./tick";

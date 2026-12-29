@@ -7,7 +7,8 @@ import {
   discardBrowserCaches,
   sweepStoppedBrowserCaches,
 } from "../src/browser-cache";
-import { managedChromeArguments, managedProfileUseInventory } from "../src/runner";
+import { managedChromeArguments } from "../src/runner/chrome-arguments";
+import { managedProfileUseInventory } from "../src/runner/managed-processes";
 
 const linux = process.platform === "linux" ? test : test.skip;
 

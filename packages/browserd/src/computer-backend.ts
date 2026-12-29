@@ -91,6 +91,9 @@ export class ComputerBackendError extends Error {
   /** Optional structured facts about the failure, kept in the receipt's
    * error (for a batch, how many of its actions completed). */
   details: Record<string, string | number | boolean> | undefined = undefined;
+  /** The window as read after a dispatched action whose outcome is unknown,
+   * when the backend read it: the action's own window, or one it opened. */
+  observation: ComputerBackendObservation | undefined = undefined;
 
   constructor(
     readonly code: ComputerBackendErrorCode,
@@ -136,11 +139,16 @@ export interface ComputerBackend {
   /** A backend that can act on an element of another role than the one an
    * action's locator named reports each such action to `standIn`. A backend
    * whose delivery of a single click or key press was not confirmed (the
-   * app gives no sign it acted on raw input) calls `unconfirmed`. */
+   * app gives no sign it acted on raw input) calls `unconfirmed`. One that
+   * wrote a value or typed text its app is not known to have taken calls
+   * `uncommitted`: "not_committed" when the edit could not be ended or the app
+   * replaced the value when it ended, "unproven" when nothing but the field
+   * reading the value back shows the app took it. */
   dispatch(
     command: ComputerBackendActionCommand,
     standIn?: (standIn: ComputerBackendRoleStandIn) => void,
     unconfirmed?: () => void,
+    uncommitted?: (commit: "not_committed" | "unproven") => void,
   ): Promise<ComputerBackendObservation | null>;
   close(): Promise<void>;
 }

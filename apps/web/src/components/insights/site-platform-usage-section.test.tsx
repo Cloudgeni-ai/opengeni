@@ -121,6 +121,64 @@ test("credits mode shows what's included and charged, and an engaged brake expla
   await view.unmount();
 });
 
+test("app server code usage shows in its own row, not charged, with no allowance or overage", async () => {
+  const usage = platformUsage({
+    billingMode: "credits",
+    chargedMicros: 0,
+    meters: [
+      meter("requests", 250_000, 1_000_000),
+      meter("sql_rows_read", 12_000_000, 10_000_000),
+      meter("sql_rows_written", 4_000, 100_000),
+      meter("storage_bytes", 350_000_000, 1_000_000_000),
+    ],
+    recorded: [
+      { meter: "server_run_ms", used: 30 },
+      { meter: "server_host_calls", used: 2_000 },
+      { meter: "server_outbound_bytes", used: 250_000_000 },
+    ],
+  });
+  const view = await render(<module.SitePlatformUsageView usage={usage} />);
+  expect(tiles(view.container)).toEqual([
+    "Requests|250K|of 1M included",
+    "Rows read|12M|of 10M included · 2M over",
+    "Rows written|4K|of 100K included",
+    "Storage|350 MB|of 1 GB included",
+    "Server code time|30 ms|Not charged",
+    "Server code calls|2K|Not charged",
+    "Server code traffic|250 MB|Not charged",
+  ]);
+  const groups = [...view.container.querySelectorAll('[data-slot="stat-group"]')].map((group) =>
+    group.getAttribute("aria-label"),
+  );
+  expect(groups).toEqual(["App platform activity this month", "App server code this month"]);
+  await view.unmount();
+  // Shadow mode too; usage_only shows plain values as for every meter.
+  const shadow = await render(
+    <module.SitePlatformUsageView usage={{ ...usage, billingMode: "shadow" }} />,
+  );
+  expect(tiles(shadow.container).slice(4)).toEqual([
+    "Server code time|30 ms|Not charged",
+    "Server code calls|2K|Not charged",
+    "Server code traffic|250 MB|Not charged",
+  ]);
+  await shadow.unmount();
+  const plain = await render(
+    <module.SitePlatformUsageView usage={{ ...usage, billingMode: "usage_only" }} />,
+  );
+  expect(tiles(plain.container).slice(4)).toEqual([
+    "Server code time|30 ms",
+    "Server code calls|2K",
+    "Server code traffic|250 MB",
+  ]);
+  await plain.unmount();
+  // A server before `recorded` shows its meters only, as before.
+  const { recorded: _recorded, ...older } = usage;
+  const before = await render(<module.SitePlatformUsageView usage={older} />);
+  expect(tiles(before.container)).toHaveLength(4);
+  expect(before.container.querySelectorAll('[data-slot="stat-group"]')).toHaveLength(1);
+  await before.unmount();
+});
+
 test("shadow mode shows what would have been charged", async () => {
   const view = await render(
     <module.SitePlatformUsageView

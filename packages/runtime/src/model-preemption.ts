@@ -23,6 +23,7 @@ export function isModelPreempted(signal: AbortSignal | null | undefined): boolea
 
 const PREEMPTED = "opengeniPreempted";
 const CUT_OFF_TEXT = "opengeniCutOffText";
+const STREAM_STARTED = "opengeniStreamStarted";
 /** Bound on the cut-off text a preempted response reports for display. */
 const CUT_OFF_TEXT_MAX_CHARS = 16_000;
 /**
@@ -47,6 +48,17 @@ export function preemptedResponseCutOffText(event: unknown): string {
   if (!isPreemptedModelResponse(event)) return "";
   const text = (event as ResponseDone).response.providerData?.[CUT_OFF_TEXT];
   return typeof text === "string" ? text : "";
+}
+
+/**
+ * Whether the provider had started streaming the preempted request before
+ * the cut: it then bills the request although its response carries no
+ * usage. False when the Steer landed before the request reached the
+ * provider or before the provider answered it.
+ */
+export function preemptedResponseStreamStarted(event: unknown): boolean {
+  if (!isPreemptedModelResponse(event)) return false;
+  return (event as ResponseDone).response.providerData?.[STREAM_STARTED] === true;
 }
 
 /**
@@ -164,6 +176,8 @@ export async function* streamWithPreemption(
   const streamed = new Map<string, string>();
   let anonymousText = "";
   let terminal = false;
+  // Whether the provider answered before the cut (any event of its own).
+  let streamStarted = false;
   const cutOffText = (kept: readonly OutputItem[]): string => {
     const keptText = keptTexts(kept);
     let text = anonymousText;
@@ -184,7 +198,11 @@ export async function* streamWithPreemption(
       usage: event.response.usage,
     });
     const text = cutOffText(done.response.output);
-    if (text) done.response.providerData = { ...done.response.providerData, [CUT_OFF_TEXT]: text };
+    done.response.providerData = {
+      ...done.response.providerData,
+      ...(text ? { [CUT_OFF_TEXT]: text } : {}),
+      ...(streamStarted ? { [STREAM_STARTED]: true } : {}),
+    };
     return done;
   };
   // A preemption ends the request within the grace period even when the
@@ -215,6 +233,7 @@ export async function* streamWithPreemption(
         break;
       }
       const event = next.value;
+      if (!isPreemptedModelResponse(event)) streamStarted = true;
       if (event.type === "output_text_delta") {
         if (event.itemId)
           streamed.set(event.itemId, (streamed.get(event.itemId) ?? "") + event.delta);

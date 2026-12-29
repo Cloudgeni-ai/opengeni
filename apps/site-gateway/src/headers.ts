@@ -105,10 +105,7 @@ export function applySecurityHeaders(headers: Headers, options: SecurityOptions)
 
 /** The nonce for one response: 128 bits, base64. */
 export function newNonce(): string {
-  let binary = "";
-  for (const byte of crypto.getRandomValues(new Uint8Array(16)))
-    binary += String.fromCharCode(byte);
-  return btoa(binary);
+  return crypto.getRandomValues(new Uint8Array(16)).toBase64();
 }
 
 export type ErrorBody = {

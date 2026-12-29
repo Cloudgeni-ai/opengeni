@@ -3,13 +3,9 @@ import type { ErrorCode, Permission } from "@opengeni/contracts";
 import { requireAccessGrant, type ApiRouteDeps } from "@opengeni/core";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import {
-  AppServerError,
-  appServerRuns,
-  appServerStatus,
-  runAppServerAs,
-  type AppServerErrorCode,
-} from "../app-server/service";
+import { AppServerError, type AppServerErrorCode } from "../app-server/context";
+import { appServerRuns, appServerStatus } from "../app-server/run-history";
+import { runAppServerAs } from "../app-server/run";
 import { ApiHttpError } from "../http/api-error";
 
 const Id = z.string().uuid();

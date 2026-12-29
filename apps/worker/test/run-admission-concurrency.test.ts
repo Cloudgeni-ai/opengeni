@@ -11,7 +11,7 @@ import {
   SessionUsageLimitReachedError,
   TurnAdmissionRefusedError,
 } from "../src/activities/agent-turn/admission";
-import { isPostClaimDatabaseRecoveryCandidate } from "../src/activities/agent-turn/errors";
+import { isPostClaimDatabaseRecoveryCandidate } from "../src/activities/agent-turn/errors/database";
 import * as custody from "../src/activities/agent-turn/session-usage-custody";
 
 // The checks before each model request read concurrently, but the refusal
@@ -205,7 +205,7 @@ const precedence: Array<[string, Refusals, (error: unknown) => void]> = [
     { runs: true },
     (error) => {
       expect(error).toBeInstanceOf(TurnAdmissionRefusedError);
-      expect((error as Error).message).toBe("monthly agent run limit reached (1)");
+      expect((error as Error).message).toBe("Monthly agent run limit reached (1)");
     },
   ],
 ];
@@ -262,14 +262,12 @@ test("between calls, the reported refusal is wrapped as the same budget stop", a
         initiatingHumanSubjectId: null,
         modelId: "scripted-model",
         sessionId: run.sessionId,
-        serializedRunState: () => "state",
       }),
     );
     await run.releaseReversed();
     const error = (await result).error;
     expect(error).toBeInstanceOf(BudgetExhaustedError);
     expect(error).toMatchObject({
-      serializedRunState: "state",
       allowance: expect.objectContaining({ code: "allowance_exhausted" }),
       sessionUsageLimit: null,
     });
@@ -291,7 +289,6 @@ function betweenCalls(sessionId: string) {
       initiatingHumanSubjectId: null,
       modelId: "scripted-model",
       sessionId,
-      serializedRunState: () => "state",
     }),
   );
 }

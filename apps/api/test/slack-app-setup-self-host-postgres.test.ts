@@ -12,6 +12,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* A self-hosted (managed) install that opted in with
    OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED offers the admins who could
@@ -80,6 +81,7 @@ describe("creating a self-hosted install's Slack app (real PostgreSQL)", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name, email, password }),
       });
+      await settleDeferredManagedAuthEmails();
       await shared.admin`update auth_users set email_verified = true where email = ${email}`;
       const cookie = sessionCookie(
         await app.request("/v1/auth/sign-in/email", {

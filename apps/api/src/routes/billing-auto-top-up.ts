@@ -16,7 +16,7 @@ import {
 } from "@opengeni/db";
 import { StripeAutoTopUps } from "../billing-auto-top-up";
 import { parseRequestBody } from "../http/request-body";
-import { managedCookieHuman } from "./codex";
+import { managedCookieHuman } from "./codex/authority";
 import {
   billingReturnOrigins,
   checkoutReturnUrl,
@@ -24,7 +24,7 @@ import {
   requireSelectedAccount,
   stripeClient,
   stripeCustomerProvider,
-} from "./billing";
+} from "./billing-stripe";
 
 export function createBillingAutoTopUpService(
   deps: ApiRouteDeps,

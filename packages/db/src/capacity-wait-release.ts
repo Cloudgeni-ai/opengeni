@@ -6,12 +6,10 @@ import { capacityWaitNoticeWithdrawal, withoutCapacityWaitNotice } from "./capac
 import { clearCodexCapacityRecovery } from "./codex-capacity-recovery";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import { runnableQueuedTurnExists } from "./machine-owner-wait";
-import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth";
-import {
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  registerSessionWorkflowWakeInTransaction,
-} from "./session-control";
+import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth/interventions";
+import { evaluateSessionControl } from "./session-control/effective-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
+import { registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
 import { closePendingSessionToolCallsInTransaction } from "./session-tool-call-settlement";
 import { deleteSubscriptionCoreWaitersForTurns } from "./subscription-core/waiters";
 
@@ -216,7 +214,6 @@ export async function releaseCapacityWaitingTurnInTransaction(
       .set({
         status,
         activeTurnId: null,
-        lastSequence: closedTools.sequence + values.length,
         queueVersion: session.queueVersion + 1,
         updatedAt: now,
       })
@@ -317,7 +314,6 @@ export async function releaseCapacityWaitingTurnInTransaction(
     .set({
       status,
       activeTurnId: turn.id,
-      lastSequence: session.lastSequence + values.length,
       queueVersion: session.queueVersion + 1,
       updatedAt: now,
     })

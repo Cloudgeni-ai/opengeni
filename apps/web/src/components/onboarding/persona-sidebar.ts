@@ -5,9 +5,9 @@
  * everyone else's sidebar is unchanged, and the person can edit or reset
  * theirs as usual.
  *
- * The links open a ready-made agent's preview (Add leads to Enable), Enable
- * (components/enable) for a ready-made app, Get started for a setup, or
- * Connections, so nothing is added until the person turns it on.
+ * The links open a ready-made agent's guided setup (the one the Agents page
+ * opens), Enable (components/enable) for a ready-made app, or Connections, so
+ * nothing is added until the person turns it on.
  */
 import type {
   NewSidebarItem,
@@ -44,21 +44,12 @@ function listInWords(names: readonly string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-/** A preset's links in sidebar order: setup, agents, apps, then one Connect link. */
+/** A preset's links in sidebar order: agents, apps, then one Connect link. */
 export function presetSuggestions(preset: PersonaPreset): Suggestion[] {
   return [
-    ...(preset.setup
-      ? [
-          {
-            label: preset.setup.label,
-            path: `get-started?setup=${encodeURIComponent(preset.setup.key)}`,
-            icon: "git-pull-request",
-          },
-        ]
-      : []),
     ...preset.agents.map((agent) => ({
       label: agent.label,
-      path: `agents/ready-made/${encodeURIComponent(agent.key)}`,
+      path: `agents/setup?template=${encodeURIComponent(agent.key)}`,
       icon: agent.icon,
     })),
     ...preset.apps.map((app) => ({

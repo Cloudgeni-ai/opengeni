@@ -3,7 +3,7 @@ import * as contracts from "@opengeni/contracts";
 import { z } from "zod";
 import { ACTION_CATALOG } from "@opengeni/contracts/app-actions";
 import { ACTION_REQUEST_SCHEMAS } from "../src/mcp/action-schema-imports.gen";
-import { describeAction } from "../src/organization-mcp";
+import { describeAction } from "../src/organization-mcp/catalog-search";
 
 test("product decision inference adds no agent-facing organization action", () => {
   expect(ACTION_CATALOG.some((action) => action.path.endsWith("/decisions"))).toBe(false);

@@ -190,36 +190,32 @@ async function machines(client: AvailableHereClient, workspaceId: string) {
   const listed = await client.listMachines(workspaceId);
   return listed.machines
     .filter((machine) => !machine.isSessionGroup && machine.enrollmentId)
-    .map(
-      (machine): AvailableThing => ({
-        key: `machine:${machine.sandboxId}`,
-        kind: "machine",
-        owner: ownerOfScope(machine.scope),
-        name: machine.name,
-        state: MACHINE_STATES[machine.state] ?? null,
-        login: null,
-        count: null,
-        open: { page: "machines" },
-      }),
-    );
+    .map((machine): AvailableThing => ({
+      key: `machine:${machine.sandboxId}`,
+      kind: "machine",
+      owner: ownerOfScope(machine.scope),
+      name: machine.name,
+      state: MACHINE_STATES[machine.state] ?? null,
+      login: null,
+      count: null,
+      open: { page: "machines" },
+    }));
 }
 
 async function rigs(client: AvailableHereClient, workspaceId: string) {
   const listed = await client.listRigs(workspaceId);
   return listed
     .filter((rig) => rig.status === "active")
-    .map(
-      (rig): AvailableThing => ({
-        key: `rig:${rig.id}`,
-        kind: "rig",
-        owner: ownerOfScope(rig.scope),
-        name: rig.name,
-        state: null,
-        login: null,
-        count: null,
-        open: { page: "rig", rigId: rig.id },
-      }),
-    );
+    .map((rig): AvailableThing => ({
+      key: `rig:${rig.id}`,
+      kind: "rig",
+      owner: ownerOfScope(rig.scope),
+      name: rig.name,
+      state: null,
+      login: null,
+      count: null,
+      open: { page: "rig", rigId: rig.id },
+    }));
 }
 
 async function vaults(client: AvailableHereClient, workspaceId: string) {
@@ -277,18 +273,16 @@ async function skills(client: AvailableHereClient, workspaceId: string) {
     const owner = ownerOfScope(skill.scope);
     counts.set(owner, (counts.get(owner) ?? 0) + 1);
   }
-  return [...counts].map(
-    ([owner, count]): AvailableThing => ({
-      key: `skills:${owner}`,
-      kind: "skills",
-      owner,
-      name: "Skills",
-      state: null,
-      login: null,
-      count,
-      open: { page: "plugins", section: "skills" },
-    }),
-  );
+  return [...counts].map(([owner, count]): AvailableThing => ({
+    key: `skills:${owner}`,
+    kind: "skills",
+    owner,
+    name: "Skills",
+    state: null,
+    login: null,
+    count,
+    open: { page: "plugins", section: "skills" },
+  }));
 }
 
 const KNOWLEDGE_SCOPES = ["workspace", "organization", "personal"] as const;
@@ -311,18 +305,16 @@ async function knowledge(
   );
   return found
     .filter((scope): scope is KnowledgeScope => scope !== null)
-    .map(
-      (scope): AvailableThing => ({
-        key: `knowledge:${scope}`,
-        kind: "knowledge",
-        owner: ownerOfScope(scope),
-        name: "Knowledge",
-        state: null,
-        login: null,
-        count: null,
-        open: { page: "knowledge", scope },
-      }),
-    );
+    .map((scope): AvailableThing => ({
+      key: `knowledge:${scope}`,
+      kind: "knowledge",
+      owner: ownerOfScope(scope),
+      name: "Knowledge",
+      state: null,
+      login: null,
+      count: null,
+      open: { page: "knowledge", scope },
+    }));
 }
 
 /**

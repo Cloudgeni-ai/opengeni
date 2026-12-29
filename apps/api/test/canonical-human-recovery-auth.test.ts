@@ -12,6 +12,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 let shared: SharedTestDatabase;
 let client: DbClient;
@@ -77,6 +78,7 @@ describe("canonical human recovery through managed Better Auth", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Managed Recovery User", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(signup.status).toBeGreaterThanOrEqual(200);
     expect(signup.status).toBeLessThan(300);
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;

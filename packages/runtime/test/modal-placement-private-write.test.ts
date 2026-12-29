@@ -4,16 +4,16 @@ import { Manifest } from "@openai/agents/sandbox";
 import { UnixLocalSandboxClient } from "@openai/agents/sandbox/local";
 import { ModalSandboxSession } from "@openai/agents-extensions/sandbox/modal";
 import type { ModalRouterProviderCommand } from "@opengeni/contracts";
-import { SandboxChannelAService, type ChannelASession } from "../src/sandbox/channel-a";
-import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal";
+import { SandboxChannelAService } from "../src/sandbox/channel-a";
+import { type ChannelASession } from "../src/sandbox/channel-a/types";
+import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal/session-policy";
 import {
   installModalCommandSession,
   type installModalCommandSession as InstallModalCommandSession,
 } from "../src/sandbox/providers/modal-command-session";
-import {
-  RoutingSandboxSession,
-  type RoutingRetainedProcess,
-} from "../src/sandbox/routing/routing-session";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import { type RoutingRetainedProcess } from "../src/sandbox/routing/routing-session/types";
+import { WorkspaceTransferJobs } from "./support/workspace-transfer-fake";
 
 type Control = Parameters<typeof InstallModalCommandSession>[1];
 
@@ -22,8 +22,13 @@ const MARKER = "__OPENGENI_PLACEMENT_PRIVATE_WRITE_OK__";
 /** One native Modal process. The placement-private transfer reads its declared
  * base64 byte count from stdin, decodes it, then prints its marker; any other
  * internal command (cleanup) exits at once. */
-function nativeProcess(command: string[], staged: Map<string, string>) {
+function nativeProcess(
+  command: string[],
+  staged: Map<string, string>,
+  jobs: WorkspaceTransferJobs,
+) {
   const script = command.join(" ");
+  const output = jobs.answer(script);
   const transfer = script.match(
     /dd bs=1 count=(\d+) [\s\S]*base64 "\$decode_flag" < '[^']+' > '([^']+)'/u,
   );
@@ -48,6 +53,7 @@ function nativeProcess(command: string[], staged: Map<string, string>) {
       start(controller) {
         void done.then(() => {
           if (transfer) controller.enqueue(MARKER);
+          else if (output) controller.enqueue(output);
           controller.close();
         });
       },
@@ -66,7 +72,7 @@ function nativeProcess(command: string[], staged: Map<string, string>) {
 
 /** The pinned Modal SDK session with Opengeni's production Modal policy. It
  * has no native private-file write, so staging streams over the SDK's stdin. */
-function modalSession(control: Control) {
+function modalSession(control: Control, jobs = new WorkspaceTransferJobs()) {
   const staged = new Map<string, string>();
   const nativeCommands: string[] = [];
   const sdk = installOpenGeniModalSnapshotPolicy(
@@ -83,7 +89,7 @@ function modalSession(control: Control) {
         poll: async () => 0,
         exec: async (command: string[]) => {
           nativeCommands.push(command.join(" "));
-          return nativeProcess(command, staged);
+          return nativeProcess(command, staged, jobs);
         },
       },
       modal: { version: () => "0.9.0" },
@@ -143,6 +149,7 @@ test("a large sandbox file export stages its upload authority and uploads from a
   // to fail every time as "completion is pending or unknown".
   const starts: string[] = [];
   const commands = new Map<string, ModalRouterProviderCommand>();
+  const jobs = new WorkspaceTransferJobs();
   const control: Control = {
     start: async (args) => {
       starts.push(args.cmd);
@@ -161,7 +168,8 @@ test("a large sandbox file export stages its upload authority and uploads from a
       if (value.kind !== "modal-router-v1" || waitMs > 50_000)
         throw new Error("Invalid Modal output read bounds");
       const cmd = starts[Number(value.execId.slice("exec-".length)) - 1]!;
-      const ok = cmd.match(/__OPENGENI_WORKSPACE_EXPORT_[0-9a-f]+_OK__/u)![0];
+      const ok = jobs.answer(cmd);
+      if (ok === null) throw new Error("expected a workspace transfer step");
       const command = structuredClone(value);
       command.streams.stdout.byteOffset += Buffer.byteLength(ok);
       for (const stream of ["stdout", "stderr"] as const) {
@@ -178,7 +186,7 @@ test("a large sandbox file export stages its upload authority and uploads from a
     readProbe: forbidden,
     write: forbidden,
   };
-  const { sdk, staged, nativeCommands } = modalSession(control);
+  const { sdk, staged, nativeCommands } = modalSession(control, jobs);
   const backend = { session: sdk, sandboxId: "sb-private", kind: "modal", activeEpoch: 0 };
   let generation = 0;
   const settled: number[] = [];
@@ -211,6 +219,7 @@ test("a large sandbox file export stages its upload authority and uploads from a
       path: "renders/final.mp4",
       sizeBytes: 54_000_000,
       sha256,
+      fingerprint: "54000000 7 2026-01-01 2026-01-01",
       upload: {
         url: "https://storage.example.invalid/object?X-Amz-Signature=must-not-leak",
         requiredHeaders: { "content-type": "video/mp4" },
@@ -220,12 +229,17 @@ test("a large sandbox file export stages its upload authority and uploads from a
     expect(exported).toEqual({ path: "renders/final.mp4", sizeBytes: 54_000_000, sha256 });
     // The signed URL reached the box only as staged private file content.
     const [[stagedPath, stagedContent]] = [...staged];
-    expect(stagedPath).toStartWith("/tmp/opengeni-private/workspace-exports/");
+    expect(stagedPath).toStartWith("/tmp/opengeni-private/workspace-transfers/staged-");
     expect(stagedContent).toContain("must-not-leak");
     expect([...starts, ...nativeCommands].join("\n")).not.toContain("must-not-leak");
-    // One admitted upload, and the staged file is removed afterwards.
-    expect(starts).toHaveLength(1);
+    // The upload runs as a job: one admitted launch, its status read natively,
+    // and one admitted removal of the finished job; the staged file is removed
+    // afterwards.
+    expect(starts).toHaveLength(2);
     expect(starts[0]).toContain("--upload-file");
+    expect(starts[0]).toContain("_LAUNCHED__");
+    expect(starts[1]).toContain('rm -rf -- "$dir"');
+    expect(nativeCommands.some((cmd) => cmd.includes("_STATE__"))).toBeTrue();
     expect(nativeCommands.some((cmd) => cmd.includes(`rm -f '${stagedPath}'`))).toBeTrue();
   } finally {
     await sdk.close();

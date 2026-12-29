@@ -6,12 +6,10 @@ import type { ClientConfig } from "@opengeni/sdk";
 import { OpenGeniApiError, type OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 
 import { actRun, flush, registerDom, renderHook } from "../../test/render-hook";
-import {
-  createSlackLinkPrepareController,
-  GITHUB_STATUS_TOAST_ID,
-  useAppState,
-  type AppStateHost,
-} from "./app-state";
+import { createSlackLinkPrepareController } from "./app-state/slack-link";
+import { GITHUB_STATUS_TOAST_ID } from "./app-state/personal-github-toast";
+import { useAppState } from "./app-state";
+import { type AppStateHost } from "./app-state/types";
 import { configurePageAppHost } from "./lib/app-host";
 import { browserPage, type NavigationHost } from "./lib/navigation";
 

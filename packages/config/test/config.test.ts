@@ -280,6 +280,66 @@ describe("recording transcription settings", () => {
   });
 });
 
+describe("Knowledge indexing batch shape", () => {
+  test("defaults keep one pass working under a chunk rate", () => {
+    const settings = withEnv({}, () => getSettings());
+    expect(settings.knowledgeIndexJobsPerRound).toBe(4);
+    expect(settings.knowledgeIndexChunksPerRequest).toBe(32);
+    expect(settings.knowledgeIndexPassBudgetMs).toBe(180_000);
+    expect(settings.knowledgeIndexMaxChunksPerMinute).toBe(256);
+  });
+
+  test("accepts every bound, including the zero that turns a setting off", () => {
+    const lowest = withEnv(
+      {
+        OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND: "1",
+        OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST: "1",
+        OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS: "0",
+        OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE: "0",
+      },
+      () => getSettings(),
+    );
+    expect(lowest.knowledgeIndexJobsPerRound).toBe(1);
+    expect(lowest.knowledgeIndexChunksPerRequest).toBe(1);
+    expect(lowest.knowledgeIndexPassBudgetMs).toBe(0);
+    expect(lowest.knowledgeIndexMaxChunksPerMinute).toBe(0);
+    const highest = withEnv(
+      {
+        OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND: "20",
+        OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST: "64",
+        OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS: "240000",
+        OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE: "1000000",
+      },
+      () => getSettings(),
+    );
+    expect(highest.knowledgeIndexJobsPerRound).toBe(20);
+    expect(highest.knowledgeIndexChunksPerRequest).toBe(64);
+    expect(highest.knowledgeIndexPassBudgetMs).toBe(240_000);
+    expect(highest.knowledgeIndexMaxChunksPerMinute).toBe(1_000_000);
+  });
+
+  test("refuses a value the claim, the embedding request or the activity timeout cannot honor", () => {
+    for (const [name, value, range] of [
+      // The claim function takes at most 20 jobs.
+      ["OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND", "21", "1 to 20"],
+      ["OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND", "0", "1 to 20"],
+      // One append stores at most 64 chunks.
+      ["OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST", "65", "1 to 64"],
+      ["OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST", "0", "1 to 64"],
+      // The budget stays a minute inside the five-minute activity timeout.
+      ["OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS", "240001", "0 to 240000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS", "-1", "0 to 240000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE", "1000001", "0 to 1000000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE", "2.5", "0 to 1000000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND", "many", "1 to 20"],
+    ] as const) {
+      expect(() => withEnv({ [name]: value }, () => getSettings())).toThrow(
+        `${name} must be a whole number from ${range}`,
+      );
+    }
+  });
+});
+
 describe("optional resource credits and verified signup trial", () => {
   test("keeps every new charge and grant off by default", () => {
     const settings = withEnv({}, () => getSettings());
@@ -852,18 +912,6 @@ describe("Google Drive integration settings", () => {
       expect(Object.hasOwn(settings, key)).toBe(false);
   });
 
-  test("keeps Workspace Events wake hints default-off", () => {
-    expect(withEnv({}, () => getSettings()).googleDriveWorkspaceEventsEnabled).toBeUndefined();
-    expect(
-      withEnv({ OPENGENI_GOOGLE_DRIVE_WORKSPACE_EVENTS_ENABLED: "false" }, () => getSettings())
-        .googleDriveWorkspaceEventsEnabled,
-    ).toBe(false);
-    expect(
-      withEnv({ OPENGENI_GOOGLE_DRIVE_WORKSPACE_EVENTS_ENABLED: "true" }, () => getSettings())
-        .googleDriveWorkspaceEventsEnabled,
-    ).toBe(true);
-  });
-
   test("loads the split localhost browser and API origins", () => {
     const settings = withEnv(
       {
@@ -1208,6 +1256,12 @@ describe("personal GitHub OAuth settings", () => {
         () => getSettings(),
       ).githubPersonalAllRepositoriesEnabled,
     ).toBe(true);
+    expect(withEnv({}, () => getSettings()).githubPersonalPartialAccessEnabled).toBe(false);
+    expect(
+      withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED: "true" }, () =>
+        getSettings(),
+      ).githubPersonalPartialAccessEnabled,
+    ).toBe(true);
     expect(withEnv(enabled, () => getSettings())).toMatchObject({
       githubRestMcpEnabled: true,
       githubPersonalOauthEnabled: true,
@@ -1423,6 +1477,7 @@ describe("retired deployment switches", () => {
     ["OPENGENI_EXPERIMENT_CUT_POLLING", "experimentCutPolling"],
     ["OPENGENI_EXPERIMENT_OUTPUT_COST", "experimentOutputCost"],
     ["OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE", "experimentKnowledgeRetrievalGuidance"],
+    ["OPENGENI_GOOGLE_DRIVE_WORKSPACE_EVENTS_ENABLED", "googleDriveWorkspaceEventsEnabled"],
   ])(
     "%s is accepted and ignored for any value so existing deployments keep booting",
     (name, key) => {
@@ -1433,9 +1488,13 @@ describe("retired deployment switches", () => {
     },
   );
 
-  test("each retired name warns exactly once across repeated getSettings calls", () => {
+  test("each retired name warns exactly once; names past their notice period stay silent", () => {
     // A fresh process: the one-time warning state is per module instance.
     const names = retiredDeploymentSwitchNames();
+    const expired = [
+      "OPENGENI_ORGANIZATION_TENANCY_CANONICAL_ACTIVATION_ENABLED",
+      "OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED",
+    ];
     const script = [
       `const { getSettings } = await import(${JSON.stringify(fileURLToPath(new URL("../src/index.ts", import.meta.url)))});`,
       "const warnings = [];",
@@ -1448,7 +1507,7 @@ describe("retired deployment switches", () => {
       encoding: "utf8",
       env: {
         PATH: process.env.PATH ?? "/usr/bin:/bin",
-        ...Object.fromEntries(names.map((name) => [name, "true"])),
+        ...Object.fromEntries([...names, ...expired].map((name) => [name, "true"])),
       },
     });
     expect(result.status).toBe(0);
@@ -1459,6 +1518,7 @@ describe("retired deployment switches", () => {
       expect(warnings.filter((line) => line.includes(`${name} is retired`))).toHaveLength(1);
     }
     expect(warnings).toHaveLength(names.length);
+    for (const name of expired) expect(result.stdout + result.stderr).not.toContain(name);
   });
 
   test("no retired name is still used in app, package or script source", () => {
@@ -2001,6 +2061,25 @@ describe("sandbox preparation profiles", () => {
     expect(result).toBe("connected");
     expect(calls).toBe(3);
     expect(retries).toEqual(["NATS:1/4:0", "NATS:2/4:0"]);
+  });
+
+  test("reports a startup dependency that neither answers nor fails", async () => {
+    const waited: string[] = [];
+    let answer: (value: string) => void = () => {};
+    const connected = retryStartupDependency(
+      "NATS",
+      () => new Promise<string>((resolve) => (answer = resolve)),
+      {
+        waitingReportMs: 5,
+        onWaiting: ({ label }) => {
+          waited.push(label);
+          if (waited.length === 2) answer("connected");
+        },
+      },
+    );
+    expect(await connected).toBe("connected");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(waited).toEqual(["NATS", "NATS"]);
   });
 
   test("throws the final startup dependency error after all attempts fail", async () => {
@@ -4723,6 +4802,68 @@ test("existing pause-enabled sessions gain resume without changing unrelated sel
     "goal_pause",
     "goal_resume",
   ]);
+});
+
+test("a setup chat's own tool is never part of a selection or the picker", async () => {
+  const {
+    allowedFirstPartyMcpToolsForSession,
+    resolveFirstPartyMcpToolPolicy,
+    selectableFirstPartyMcpToolPolicy,
+  } = await import("../src/index");
+  const { FIRST_PARTY_MCP_TOOL_NAMES } = await import("@opengeni/contracts");
+  // Still within the deployment's ceiling, which admits it in a setup chat.
+  expect(resolveFirstPartyMcpToolPolicy({}).allowed).toContain("agent_setup_plan_save");
+  expect(selectableFirstPartyMcpToolPolicy({}).allowed).not.toContain("agent_setup_plan_save");
+  expect(allowedFirstPartyMcpToolsForSession({}, ["session_get", "agent_setup_plan_save"])).toEqual(
+    ["session_get"],
+  );
+  expect(allowedFirstPartyMcpToolsForSession({}, [...FIRST_PARTY_MCP_TOOL_NAMES])).not.toContain(
+    "agent_setup_plan_save",
+  );
+  expect(
+    selectableFirstPartyMcpToolPolicy({
+      defaultFirstPartyMcpTools: ["session_get", "agent_setup_plan_save"],
+    }).default,
+  ).toEqual(["session_get"]);
+});
+
+test("a chat has the tools of tasks where its workspace turned them on and it has goals", async () => {
+  const {
+    allowedFirstPartyMcpToolsForSession,
+    selectableFirstPartyMcpToolPolicy,
+    withAgentTaskTools,
+  } = await import("../src/index");
+  const { FIRST_PARTY_MCP_TOOL_NAMES } = await import("@opengeni/contracts");
+  const on = { agentTasksEnabled: true };
+  const [root, other] = [crypto.randomUUID(), crypto.randomUUID()];
+  const both = ["task_set", "task_read"];
+  // No selection holds them, also one that names them.
+  expect(selectableFirstPartyMcpToolPolicy({}).allowed).not.toEqual(expect.arrayContaining(both));
+  const everything = allowedFirstPartyMcpToolsForSession({}, [...FIRST_PARTY_MCP_TOOL_NAMES]);
+  expect(everything.filter((tool) => both.includes(tool))).toEqual([]);
+  expect(withAgentTaskTools({}, ["goal_set"], on, root)).toEqual([
+    "goal_set",
+    "task_set",
+    "task_read",
+  ]);
+  for (const off of [{}, null, { agentTasksEnabled: false }]) {
+    expect(withAgentTaskTools({}, everything, off, root)).toEqual(everything);
+  }
+  expect(withAgentTaskTools({}, ["session_get"], on, root)).toEqual(["session_get"]);
+  // With a list, only those top-level chats and what is under them. None is every chat.
+  const has = (agentTasksChats: string[] | null, enabled = true) =>
+    withAgentTaskTools({}, ["goal_set"], { agentTasksEnabled: enabled, agentTasksChats }, root)
+      .length > 1;
+  expect([has(null), has([other, root.toUpperCase()]), has([other]), has([])]).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ]);
+  expect(has([root], false)).toBe(false);
+  // The deployment's own limit holds.
+  const limited = { allowedFirstPartyMcpTools: ["goal_set" as const] };
+  expect(withAgentTaskTools(limited, ["goal_set"], on, root)).toEqual(["goal_set"]);
 });
 
 describe("managed auth email verification switch", () => {

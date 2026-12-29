@@ -12,6 +12,7 @@ members = [
     "crates/opengeni-agent-macos-ffi",
     "crates/opengeni-agent-windows-ffi",
     "crates/opengeni-agent-stream",
+    "crates/opengeni-agent-tls",
     "crates/opengeni-agent-update",
     "crates/opengeni-relay",
     "crates/opengeni-agent-harness",
@@ -23,7 +24,7 @@ members = [
 # we lean on clippy::pedantic at the workspace level and silence only the few
 # lints that fight generated code or add no value here.
 [workspace.package]
-version = "0.1.177"
+version = "0.1.184"
 edition = "2021"
 rust-version = "1.82"
 license = "Apache-2.0"
@@ -62,6 +63,10 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # client can name an expired or not-yet-valid certificate. No default features:
 # reqwest already selects the crypto provider.
 rustls = { version = "0.23.43", default-features = false, features = ["std"] }
+# The root certificates opengeni-agent-tls trusts: Mozilla's, compiled in, and
+# the system's own, read from its store.
+webpki-roots = "1"
+rustls-native-certs = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"

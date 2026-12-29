@@ -1,9 +1,5 @@
 import { expect } from "bun:test";
-import {
-  turnUsageFromPayload,
-  type SessionEvent,
-  type SessionEventType,
-} from "@opengeni/contracts";
+import { turnUsageFromPayload, type SessionEvent } from "@opengeni/contracts";
 
 const TERMINAL_TURN_EVENT_TYPES = new Set([
   "turn.completed",
@@ -39,10 +35,6 @@ export function expectContiguousSequences(events: SessionEvent[], start = 1): vo
   for (let index = 0; index < events.length; index += 1) {
     expect(events[index]!.sequence).toBe(start + index);
   }
-}
-
-export function expectEventTypes(events: SessionEvent[], types: SessionEventType[]): void {
-  expect(events.map((event) => event.type)).toEqual(types);
 }
 
 export function latestStatus(events: SessionEvent[]): string | null {

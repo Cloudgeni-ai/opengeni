@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { OrganizationIntegrationDeniedError } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
-import { assertDuplicatedBuiltInIntegrationAllowed } from "../src/integrations/oauth-client";
+import { assertDuplicatedBuiltInIntegrationAllowed } from "../src/integrations/oauth-client/reconnect";
 
 const scope = { accountId: "account", workspaceId: "workspace" };
 const GMAIL_MCP = "https://gmailmcp.googleapis.com/mcp/v1";

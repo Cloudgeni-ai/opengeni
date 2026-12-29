@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
-import { authorizationServerForgotClient } from "../src/integrations/oauth-client";
+import { authorizationServerForgotClient } from "../src/integrations/oauth-client/client-registration";
 
 // Answers recorded from real providers (2026-11-16): Supabase answers an
 // unknown client_id with HTTP 422 {"message":"Unrecognized client_id"} and a

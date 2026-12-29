@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { workspaceArchiveObjectKey } from "@opengeni/contracts";
 import type { ObjectStorage } from "@opengeni/storage";
 import {
-  collectWorkspaceArchiveObjectKeys,
   deleteWorkspaceArchiveObjectKeys,
   putTarWorkspaceArchiveObject,
   putVersion1TarArchiveOrInline,
@@ -119,7 +117,7 @@ describe("workspace archive object storage", () => {
     expect(result.workspaceArchive).toBeUndefined();
     expect(result.workspaceArchiveRef?.sha256).toBe(sha256);
   });
-  test("writes a tar object, collects current/prev keys, and deletes displaced keys", async () => {
+  test("writes a tar object and deletes displaced keys", async () => {
     const { objects, storage } = fakeStorage();
     const accountId = "11111111-1111-4111-8111-111111111111";
     const workspaceId = "22222222-2222-4222-8222-222222222222";
@@ -154,6 +152,9 @@ describe("workspace archive object storage", () => {
       sha256,
       bytes: bytes.length,
       backend: "s3-compatible",
+      // The fake's version token is the content digest; the ref records the
+      // digest of the version its readback proved.
+      versionTokenSha256: createHash("sha256").update(sha256).digest("hex"),
     });
     expect(objects.get(ref.key)).toEqual(bytes);
     const concurrent = await Promise.all(
@@ -170,21 +171,6 @@ describe("workspace archive object storage", () => {
     expect(new Set([ref.key, ...concurrent.map((value) => value.key)]).size).toBe(3);
     expect(objects.get(ref.key)).toEqual(bytes);
 
-    const keys = collectWorkspaceArchiveObjectKeys({
-      sessionState: {
-        workspaceArchiveRef: ref,
-        workspaceArchivePrevRef: {
-          ...ref,
-          key: workspaceArchiveObjectKey({
-            accountId,
-            workspaceId,
-            sandboxGroupId,
-            revision: `wa1:${capturedAt + 1}:${sha256}`,
-          }),
-        },
-      },
-    });
-    expect(keys.size).toBe(2);
     await deleteWorkspaceArchiveObjectKeys(storage, [ref.key]);
     expect(objects.has(ref.key)).toBe(false);
   });

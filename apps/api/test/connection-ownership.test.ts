@@ -129,11 +129,11 @@ describe("personal Connection owner principal", () => {
       // packages/core/src/access/index.ts — configuredSubject()
       "configured:key",
       "configured:some-operator-supplied-header",
-      // packages/runtime/src/index.ts — signFirstPartyDelegatedBearer default
+      // packages/runtime/src/mcp/request-auth.ts — signFirstPartyDelegatedBearer default
       "worker:first-party-mcp",
       // packages/runtime/src/sandbox/codemode-authority.ts
       `sandbox:${id("a")}`,
-      // apps/worker/src/activities/scheduled-tasks.ts
+      // apps/worker/src/activities/scheduled-tasks/
       `scheduled_task:${id("b")}`,
       // packages/db/src/session-queue-commands.ts
       `attempt:${id("c")}`,

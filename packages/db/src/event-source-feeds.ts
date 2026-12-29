@@ -5,7 +5,7 @@ import {
   recordEventDeliveryInTransaction,
   type RecordEventDeliveryInput,
   type RecordEventDeliveryResult,
-} from "./event-triggers";
+} from "./event-triggers/deliveries";
 import * as schema from "./schema";
 
 // Migration 0935. A source whose events Opengeni reads from the app's change
@@ -218,7 +218,8 @@ export async function finishEventSourceFeedStep(
               failingSince: sql`coalesce(${schema.eventSourceFeeds.failingSince}, now())`,
               lastError:
                 result.outcome.kind === "failure"
-                  ? result.outcome.error.slice(0, 500) || "The read failed"
+                  ? // PostgreSQL text can't hold NUL.
+                    result.outcome.error.replaceAll("\u0000", "").slice(0, 500) || "The read failed"
                   : null,
             }),
         updatedAt: sql`now()`,
@@ -325,22 +326,6 @@ export async function recordEventSourceFeedDelivery(
   );
 }
 
-/** A source's feed, for its owner's view of how reading it goes. */
-export async function getEventSourceFeed(
-  db: Database,
-  workspaceId: string,
-  sourceId: string,
-): Promise<EventSourceFeedRecord | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scoped) => {
-    const [row] = await scoped
-      .select()
-      .from(schema.eventSourceFeeds)
-      .where(feedIs(workspaceId, sourceId))
-      .limit(1);
-    return row ? mapFeed(row) : null;
-  });
-}
-
 /**
  * Where a "This workspace" read starts. Facts are stamped when they are
  * written, not when they commit, so a timestamp can't say what a reader has
@@ -389,6 +374,17 @@ function readPositionSql(
     ? sql` or (${writer} is null and ${stamp} > ${position.legacySince.toISOString()}::timestamptz)`
     : sql``;
   return sql`${since} and (${writer} >= ${position.afterXact}::bigint${legacy})`;
+}
+
+/**
+ * The id a fact is stored under once delivered, as text. The cast has to happen
+ * here and not in the comparison with `inbound_events.external_id`: under row
+ * security Postgres looks nothing up by an expression that calls a function it
+ * doesn't know to be leakproof, as this cast does, and then read every stored
+ * event for each new fact.
+ */
+function deliveredAsSql(id: ReturnType<typeof sql.raw>) {
+  return sql`(select ${id}::text as external_id offset 0) delivered`;
 }
 
 async function readFeedMark(tx: Database): Promise<{ readAt: Date; snapshotXmin: string }> {
@@ -483,6 +479,7 @@ export async function listWorkspaceRecordingEventsForSource(
           (event.visibility = 'workspace_shared'
             and coalesce(recording.visibility, event.visibility) = 'workspace_shared') as shared
         from recording_events event
+        cross join lateral ${deliveredAsSql(sql.raw("event.id"))}
         left join recordings recording
           on recording.workspace_id = event.workspace_id and recording.id = event.recording_id
         where event.workspace_id = ${input.workspaceId}
@@ -490,7 +487,7 @@ export async function listWorkspaceRecordingEventsForSource(
           and not exists (
             select 1 from inbound_events stored
             where stored.source_id = ${input.sourceId}::uuid and stored.stream_key = ''
-              and stored.external_id = event.id::text)
+              and stored.external_id = delivered.external_id)
         order by event.writer_xact_id nulls first, event.occurred_at, event.id
         limit ${limit}`,
     );
@@ -528,6 +525,8 @@ export type WorkspaceActivityEvent = {
   data: Record<string, unknown>;
   /** The chat's title, when the reader may see the chat and it has one. */
   chatTitle: string | null;
+  /** A credential limited to selected workspaces caused it (migration 2313). */
+  limitedCredential: boolean;
   /** The causing automation's name, when the reader may see it. */
   automationName: string | null;
   /** How the workspace names the person the turn ran for. */
@@ -581,6 +580,7 @@ export async function listWorkspaceActivityEventsForSource(
       automation_id: string | null;
       automation_run_id: string | null;
       chain_depth: number;
+      limited_credential: boolean | null;
       data: Record<string, unknown>;
       chat_title: string | null;
       automation_name: string | null;
@@ -594,7 +594,8 @@ export async function listWorkspaceActivityEventsForSource(
       tx,
       sql`select fact.id, fact.type, fact.occurred_at, fact.created_at, fact.session_id,
           fact.turn_id, fact.subject_id, fact.automation_id, fact.automation_run_id,
-          fact.chain_depth, fact.data, chat.title as chat_title, task.name as automation_name,
+          fact.chain_depth, fact.limited_credential, fact.data, chat.title as chat_title,
+          task.name as automation_name,
           member.subject_label, fact.site_id, app.title as app_title,
           fact.writer_xact_id::text as writer_xact_id,
           (extract(epoch from fact.created_at) * 1000000)::bigint::text as stamp_us,
@@ -612,6 +613,7 @@ export async function listWorkspaceActivityEventsForSource(
             else false
           end) as shared
         from workspace_activity_events fact
+        cross join lateral ${deliveredAsSql(sql.raw("fact.id"))}
         left join sessions chat
           on chat.workspace_id = fact.workspace_id and chat.id = fact.session_id
         left join scheduled_tasks task
@@ -625,7 +627,7 @@ export async function listWorkspaceActivityEventsForSource(
           and not exists (
             select 1 from inbound_events stored
             where stored.source_id = ${input.sourceId}::uuid and stored.stream_key = ''
-              and stored.external_id = fact.id::text)
+              and stored.external_id = delivered.external_id)
           -- Someone else's private Slack thread is theirs alone, as in chat history.
           and not exists (
             select 1 from slack_interactions private_slack
@@ -652,6 +654,7 @@ export async function listWorkspaceActivityEventsForSource(
         automationId: row.automation_id,
         automationRunId: row.automation_run_id,
         chainDepth: Number(row.chain_depth),
+        limitedCredential: row.limited_credential === true,
         data: row.data,
         chatTitle: row.chat_title,
         automationName: row.automation_name,

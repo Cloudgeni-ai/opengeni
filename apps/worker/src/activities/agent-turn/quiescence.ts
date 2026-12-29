@@ -8,14 +8,35 @@ import type {
   RunAgentTurnResult,
   SessionAttemptQuiescenceProof,
 } from "../types";
-import { type ResumedTurnSandbox, type WarmWorkspaceSnapshotPromise } from "../../sandbox-resume";
+import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
+import { type WarmWorkspaceSnapshotPromise } from "../../sandbox-resume/workspace-snapshot";
 import { SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS } from "@opengeni/config";
 import { type SessionEvent } from "@opengeni/contracts";
 import { sleep } from "./sandbox-provision";
 import { errorMessage } from "@opengeni/contracts/values";
 
+type TurnActivityStatus = RunAgentTurnResult["status"] | "unknown";
+
+/**
+ * Whether an attempt that ends with a status has settled, so that its turn is
+ * done or belongs to a later attempt. Typed over every status, so a new one
+ * must be decided here.
+ */
+const ATTEMPT_SETTLED: Record<TurnActivityStatus, boolean> = {
+  idle: true,
+  requires_action: true,
+  failed: true,
+  cancelled: true,
+  recovering: true,
+  waiting_capacity: true,
+  // Never owned a turn.
+  unclaimed: false,
+  // May still own its turn.
+  unknown: false,
+};
+
 export function shouldRunTurnEndWorkspacePersistence(input: {
-  activityStatus: RunAgentTurnResult["status"] | "unknown";
+  activityStatus: TurnActivityStatus;
   cancellationRequested: boolean;
   deadlineRotationRequested?: boolean;
 }): boolean {
@@ -228,6 +249,13 @@ export async function drainAttemptOwnedSandboxWriters(input: {
   codemodeTokenRenewal: Pick<CodemodeTokenRenewalController, "stop"> | null;
   runCredentialRenewal: Pick<RunCredentialRenewalController, "stop"> | null;
   onStage?: (stage: "tool_writers" | "credential_renewals") => void;
+  /** Runs once the attempt's tools are told to stop, before waiting for them.
+   * It must not write to the sandbox. */
+  onWritersCancelled?: () => Promise<void>;
+  /** Runs once the attempt's own processes have ended, before the renewals
+   * stop: a renewal can hold its stop for as long as the sandbox does not
+   * answer. It must not write to the sandbox, and must not throw. */
+  onToolWritersSettled?: () => Promise<void>;
 }): Promise<void> {
   input.onStage?.("tool_writers");
   if (input.toolCancellationFence) {
@@ -235,8 +263,10 @@ export async function drainAttemptOwnedSandboxWriters(input: {
     input.toolCancellationFence.cancel(
       input.cancellationReason ?? new Error("TURN_ATTEMPT_FENCED"),
     );
-    await input.toolCancellationFence.waitForQuiescence();
   }
+  await input.onWritersCancelled?.();
+  await input.toolCancellationFence?.waitForQuiescence();
+  await input.onToolWritersSettled?.();
   input.onStage?.("credential_renewals");
   await Promise.all(input.gitCredentialRenewals.map(async (renewal) => await renewal.stop()));
   await input.codemodeTokenRenewal?.stop();
@@ -411,14 +441,15 @@ export function requireAgentStreamFinalOutput(
 }
 
 /**
- * Terminal settlement closes the active attempt before turn finalization. The
+ * Every settlement (terminal, paused for a person, recovering, waiting for
+ * capacity) closes the active attempt before turn finalization. The
  * ordinary workspace admission therefore correctly returns `attempt_fenced`
  * for the final attempt-qualified credential deletion. Retry only that exact
  * settled-attempt case directly; every other fence/status and the direct
  * deletion itself remain fail-closed.
  */
 export async function clearAttemptCredentialsWithSettledFence(input: {
-  activityStatus: RunAgentTurnResult["status"] | "unknown";
+  activityStatus: TurnActivityStatus;
   runWorkspaceFencedClear: () => Promise<void>;
   clearExactAttempt: () => Promise<void>;
   onSettledAttemptFence: () => void;
@@ -437,7 +468,7 @@ export async function clearAttemptCredentialsWithSettledFence(input: {
  * attempt's generations and loses to a successor's).
  */
 export async function runAttemptCredentialWriteWithSettledFence<T>(input: {
-  activityStatus: RunAgentTurnResult["status"] | "unknown";
+  activityStatus: TurnActivityStatus;
   runWorkspaceFenced: () => Promise<T>;
   runExactAttempt: () => Promise<T>;
   onSettledAttemptFence: () => void;
@@ -449,9 +480,7 @@ export async function runAttemptCredentialWriteWithSettledFence<T>(input: {
       error instanceof Error &&
       error.name === "SandboxWorkspaceMutationFencedError" &&
       (error as Error & { code?: unknown }).code === "attempt_fenced" &&
-      (input.activityStatus === "idle" ||
-        input.activityStatus === "failed" ||
-        input.activityStatus === "cancelled");
+      ATTEMPT_SETTLED[input.activityStatus];
     if (!settledAttemptFence) throw error;
     input.onSettledAttemptFence();
     return await input.runExactAttempt();
@@ -460,7 +489,7 @@ export async function runAttemptCredentialWriteWithSettledFence<T>(input: {
 
 export function turnFinalizerCancellationSignal(
   temporalSignal: AbortSignal | undefined,
-  activityStatus: RunAgentTurnResult["status"] | "unknown",
+  activityStatus: TurnActivityStatus,
 ): AbortSignal | undefined {
   if (activityStatus !== "cancelled" || temporalSignal?.aborted) return temporalSignal;
   const fenced = new AbortController();

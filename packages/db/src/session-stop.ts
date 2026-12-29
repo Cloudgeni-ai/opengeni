@@ -6,33 +6,39 @@ import {
   type Database,
   type SessionActivityDatabase,
 } from "./database";
-import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth";
+import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth/interventions";
+import { capacityWaitNoticeWithdrawal } from "./capacity-wait-attention";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
-import { requestSessionBackgroundCommandCancellationsInTransaction } from "./session-background-commands";
+import { requestSessionBackgroundCommandCancellationsInTransaction } from "./session-background-commands/cancellation";
+import { visibleBackgroundCommand } from "./session-background-commands/commands";
+import { assertAgentCommandAuthorityInTransaction } from "./session-control/agent-authority";
 import {
-  assertAgentCommandAuthorityInTransaction,
   canonicalSessionCommandHash,
+  reserveSessionCommandReceipt,
+  updateSessionCommandReceiptResult,
+} from "./session-control/command-receipts";
+import {
   enqueueCancelledChildRequiresActionResolvedOutboxInTransaction,
-  evaluateSessionControl,
-  interruptDescendantAttempts,
   loadCancellationTurnIds,
   loadSessionSubtreeIds,
-  lockSessionEventWriteRows,
-  lockWorkspaceInferenceControl,
+} from "./session-control/cancellation";
+import { evaluateSessionControl } from "./session-control/effective-control";
+import { interruptDescendantAttempts } from "./session-control/interruptions";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
+import { lockWorkspaceInferenceControl } from "./session-control/workspace-lock";
+import {
   pendingSessionControlWorkflowWake,
   registerInterruptionWakes,
   registerSessionWorkflowWakeInTransaction,
-  reserveSessionCommandReceipt,
-  SessionControlInvariantError,
-  updateSessionCommandReceiptResult,
-  type SessionCommandActor,
-  type SessionControlMutationResult,
-} from "./session-control";
+} from "./session-control/wakes";
+import { SessionControlInvariantError } from "./session-control/errors";
+import { type SessionCommandActor } from "./session-control/types";
+import { type SessionControlMutationResult } from "./session-control/session-mutation";
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import { SESSION_GOAL_SUPPRESSION_CLEARED } from "./session-goal-pacing";
 import { SESSION_STOPPED_REASON } from "./session-input-hold";
-import { restoreQueuedPromptsToDraftInTransaction } from "./session-queue-commands";
+import { restoreQueuedPromptsToDraftInTransaction } from "./session-queue-commands/composer-draft";
 import {
   mirrorSessionRealtimeContextInTransaction,
   renderRealtimeHumanInputResponseContext,
@@ -42,6 +48,35 @@ import { deleteSubscriptionCoreWaitersForTurns } from "./subscription-core/waite
 
 /** The receipt action of a person's Stop; its interruptions name it. */
 export const SESSION_STOP_ACTION = "session.stop";
+
+/**
+ * A Stop asked to end only the chat's own reply (`expectOnlyReply`) would
+ * also end sub-chats or background commands, so it stopped nothing. The
+ * counts are read under the Stop's own locks; asking again without
+ * `expectOnlyReply` stops them all.
+ */
+export class StopNeedsConfirmationError extends Error {
+  readonly code = "stop_needs_confirmation";
+  constructor(
+    readonly subSessionCount: number,
+    readonly backgroundCommandCount: number,
+  ) {
+    const parts = [
+      ...(subSessionCount > 0
+        ? [`${subSessionCount} working sub-chat${subSessionCount === 1 ? "" : "s"}`]
+        : []),
+      ...(backgroundCommandCount > 0
+        ? [
+            `${backgroundCommandCount} running background command${backgroundCommandCount === 1 ? "" : "s"}`,
+          ]
+        : []),
+    ];
+    super(
+      `Stop would also end ${parts.join(" and ")}. Nothing was stopped; stop again without expectOnlyReply to end them too.`,
+    );
+    this.name = "StopNeedsConfirmationError";
+  }
+}
 
 /**
  * Puts another person's waiting messages back in their own composer. Drafts
@@ -82,7 +117,9 @@ async function restoreToAnotherPersonsDraft(
 }
 
 /** Pending machine input a Stop retires instead of holding: each one
- * continues the stopped work and would be stale on the next turn. */
+ * continues the stopped work and would be stale on the next turn. That a
+ * decision card closed by itself is no wait of the stopped work: the agent
+ * still has to hear it, so that one is held. */
 const STOP_RETIRED_UPDATE_KINDS = [
   "agent_steer_instruction",
   "goal_continuation",
@@ -100,6 +137,51 @@ const WORK_SESSION_STATUSES = new Set([
 type SessionEventInsertWithPayload = typeof schema.sessionEvents.$inferInsert & {
   payload: unknown;
 };
+
+/**
+ * What a Stop would end beyond the chat's own reply: sub-chats with work (a
+ * waiting or running turn, or an active goal that would continue) and
+ * running background commands anywhere in the chat's subtree.
+ */
+async function stopScopeBeyondReply(
+  db: SessionActivityDatabase,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    subtreeSessionIds: string[];
+    stoppableSessionIds: string[];
+    turnSessionIds: string[];
+  },
+): Promise<{ subSessionCount: number; backgroundCommandCount: number }> {
+  const descendants = input.stoppableSessionIds.filter((id) => id !== input.sessionId);
+  const working = new Set(input.turnSessionIds.filter((id) => id !== input.sessionId));
+  const idle = descendants.filter((id) => !working.has(id));
+  if (idle.length > 0) {
+    const goals = await db
+      .select({ sessionId: schema.sessionGoals.sessionId })
+      .from(schema.sessionGoals)
+      .where(
+        and(
+          eq(schema.sessionGoals.workspaceId, input.workspaceId),
+          inArray(schema.sessionGoals.sessionId, idle),
+          eq(schema.sessionGoals.status, "active"),
+        ),
+      );
+    for (const goal of goals) working.add(goal.sessionId);
+  }
+  const [commands] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(schema.sessionBackgroundCommands)
+    .where(
+      and(
+        eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
+        inArray(schema.sessionBackgroundCommands.sessionId, input.subtreeSessionIds),
+        eq(schema.sessionBackgroundCommands.state, "running"),
+        visibleBackgroundCommand,
+      ),
+    );
+  return { subSessionCount: working.size, backgroundCommandCount: Number(commands?.count ?? 0) };
+}
 
 /**
  * The person whose Stop sent these interruptions, when every terminal
@@ -180,6 +262,19 @@ export async function stopSessionWorkstreamInTransaction(
     actor: SessionCommandActor;
     operationKey: string;
     reason?: string | null;
+    /**
+     * End only the chat's own reply: when the Stop would also end a working
+     * sub-chat or a running background command, it stops nothing and throws
+     * `StopNeedsConfirmationError` with the counts.
+     */
+    expectOnlyReply?: boolean;
+    /**
+     * A newer scheduled run takes over from the stopped turns. Their "waiting
+     * for capacity" notices stay open for it (`withdrawReplacedRunWaitNotice`),
+     * and their `turn.cancelled` isn't marked as the running turn's end, which
+     * an API from before PR 9402 would announce as a stop in Slack.
+     */
+    replacedByNewerRun?: boolean;
     /** Request-scoped callers bound the control prefix wait. */
     controlLockTimeoutMs?: number;
   },
@@ -295,6 +390,20 @@ export async function stopSessionWorkstreamInTransaction(
       return turn && turn.activeAttemptId !== null ? [turn.id] : [];
     }),
   );
+  if (input.expectOnlyReply === true) {
+    const counts = await stopScopeBeyondReply(db, {
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      subtreeSessionIds: subtree.sessionIds,
+      stoppableSessionIds: [...stoppableIds],
+      turnSessionIds: turns.map((turn) => turn.sessionId),
+    });
+    // Thrown before anything is written: the transaction, receipt
+    // reservation included, rolls back.
+    if (counts.subSessionCount > 0 || counts.backgroundCommandCount > 0) {
+      throw new StopNeedsConfirmationError(counts.subSessionCount, counts.backgroundCommandCount);
+    }
+  }
 
   // Running responses: the worker settles each one as cancelled.
   const interruptionCount = await interruptDescendantAttempts(db, {
@@ -436,6 +545,7 @@ export async function stopSessionWorkstreamInTransaction(
         ),
         eq(schema.sessionSystemUpdates.state, "pending"),
         inArray(schema.sessionSystemUpdates.kind, [...STOP_RETIRED_UPDATE_KINDS]),
+        sql`${schema.sessionSystemUpdates.payload} -> 'decisionCard' is null`,
       ),
     )
     .returning({
@@ -592,10 +702,24 @@ export async function stopSessionWorkstreamInTransaction(
         type: "turn.cancelled",
         turnId: turn.id,
         turnGeneration: turn.executionGeneration,
-        ...association,
+        ...(input.replacedByNewerRun ? {} : association),
         payload: { reason: SESSION_STOPPED_REASON, operationId: reserved.receipt.id },
         occurredAt: now,
       });
+      // A stopped reply that waited for capacity will not be answered later.
+      const waitNotice = input.replacedByNewerRun
+        ? null
+        : capacityWaitNoticeWithdrawal(turn.metadata);
+      if (waitNotice) {
+        values.push({
+          accountId: session.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: session.id,
+          sequence: ++sequence,
+          ...waitNotice,
+          occurredAt: now,
+        });
+      }
     }
     const queueVersion = Number(session.queueVersion) + 1;
     for (const { turn, operation } of sessionWithdrawnQueued) {
@@ -708,7 +832,6 @@ export async function stopSessionWorkstreamInTransaction(
         // rebuild again while the chat is still `remote_v2`.
         compactRequested: false,
         compactRequestTrigger: null,
-        lastSequence: sequence,
         updatedAt: now,
       })
       .where(

@@ -1,6 +1,6 @@
 // Capability catalog helpers with no schema dependencies, so light clients such as the
 // native app can use them without loading the contracts index. The root re-exports them.
-import type { CapabilityCatalogItem } from "./index";
+import type { CapabilityCatalogItem } from "./capabilities/catalog";
 
 /**
  * Agents recommend a deployment's reviewed integration definition (Outlook

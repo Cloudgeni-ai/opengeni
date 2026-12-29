@@ -1,6 +1,7 @@
 import { and, eq, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { withRlsContext, type Database } from "./database";
 import * as schema from "./schema";
+import { fileReadableById } from "./file-read-authority";
 
 export type SlackFileUploadOperation = typeof schema.slackFileUploadOperations.$inferSelect;
 export type SlackFileUploadPhase = SlackFileUploadOperation["phase"];
@@ -163,6 +164,7 @@ async function validateSource(tx: Database, input: ClaimSlackFileUploadInput): P
         eq(schema.files.workspaceId, input.workspaceId),
         eq(schema.files.id, input.fileId),
         eq(schema.files.status, "ready"),
+        fileReadableById(),
       ),
     )
     .for("share")

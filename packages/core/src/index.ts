@@ -9,15 +9,20 @@ export {
   discoverCompatibleModelReasoning,
   organizationAzureEntraSetupToken,
   verifyDirectModelAccess,
-  verifyOrganizationAzureOpenAIDeployment,
   verifyOrganizationDirectModel,
   type DirectModelAccessCredential,
 } from "./domain/direct-model-provider";
 export * from "./domain/skills";
+export * from "./domain/decision-cards";
 export * from "./domain/mcp-account-bindings";
 export * from "./domain/mcp-streamable-http-client";
 export * from "./domain/mcp-account-routes";
 export * from "./domain/session-connection-accounts";
+export * from "./domain/codemode-answer-file";
+export * from "./domain/session-event-file";
+export * from "./domain/session-history-file";
+export * from "./domain/session-tool-call-file";
+export * from "./domain/stored-tool-calls";
 export * from "./domain/session-secret-redaction";
 export * from "./domain/session-secret-redaction-matchers";
 export * from "./domain/organization-integration-catalog";
@@ -113,8 +118,10 @@ export * from "./default-session-model";
 export * from "./sandbox/compute-plane";
 export * from "./sandbox/output-release";
 export * from "./sandbox/fleet";
+export { runOnToolResult } from "./sandbox/run-on-output";
 export * from "./sandbox/agent-background-commands";
 export * from "./sandbox/routing";
+export { waitingConnectionInstance } from "./sandbox/waiting-connection";
 export * from "./sandbox/runtime-settings";
 
 // Access layer (transport-neutral grant resolution + permission checks).
@@ -134,6 +141,7 @@ export * from "./billing/limits";
 export * from "./domain/browser-retained-downloads";
 export * from "./billing/agent-run-admission";
 export * from "./billing/model-usage-settlement";
+export * from "./billing/internal-embedding-usage";
 export * from "./billing/byok-platform-fee";
 export * from "./billing/model-call-admission";
 export * from "./model-call";
@@ -159,6 +167,7 @@ export * from "./domain/credential-profiles";
 export * from "./rigs";
 export * from "./domain/event-triggers";
 
+export { listOwnConnectionMetadata, turnOnOwnLoginHere } from "./domain/own-connection-metadata";
 export * from "./domain/personal-connection-delegations";
 export * from "./domain/personal-github-repository-access";
 export * from "./domain/personal-github-reader";
@@ -188,6 +197,7 @@ export {
 export * from "./domain/automation-templates";
 export * from "./domain/agent-model";
 export * from "./domain/agents";
+export * from "./domain/agent-setups";
 export * from "./agent-templates";
 export * from "./app-templates";
 export * from "./domain/ready-made-setup-readiness";
@@ -201,6 +211,7 @@ export * from "./domain/site-audience";
 export * from "./domain/project-audience";
 export * from "./domain/file-audience";
 export * from "./domain/sessions";
+export { resolveRealtimeDelegationAdmission } from "./domain/realtime-delegation-admission";
 export * from "./domain/message-named-repositories";
 export * from "./domain/session-links";
 export { UNATTENDED_REQUEST_GOAL } from "./domain/unattended-request-goal";
@@ -208,12 +219,8 @@ export * from "./domain/session-resource-removal";
 export * from "./domain/session-repository-attach";
 export * from "./domain/insights";
 export * from "./domain/insights-usage";
-export * from "./domain/memory-slack-publication";
-export * from "./domain/memory-slack-delivery";
 export * from "./domain/governed-learning-slack-publication";
 export * from "./domain/slack-publication-secret-safety";
-export * from "./domain/company-profile-durable-learning-adapter";
-export * from "./domain/company-profile-agent-admin";
 export * from "./domain/slack-bot";
 export * from "./domain/conversation-integrations";
 export * from "./domain/fiken";
@@ -228,6 +235,7 @@ export * from "./application/composer-submit";
 export * from "./application/session-commands";
 export * from "./application/site-session-cancellation";
 export * from "./application/archived-session-imports";
+export * from "./application/fork-stored-history";
 export * from "./application/session-tenancy";
 export * from "./application/organization-privacy";
 export * from "./application/session-share-links";
@@ -264,15 +272,32 @@ export {
   resolveTurnBillingOrigin,
   stampRequestBillingOrigin,
 } from "./billing-origin";
-export { turnAppActionGrant } from "./app-action-turn-grant";
+export {
+  actsWithAccessGivenByPerson,
+  resolveTurnAppActionGrant,
+  turnAppActionGrant,
+} from "./app-action-turn-grant";
 
 export {
   agentPrivateFileOwnerSubjectId,
+  agentPrivateFileScope,
   fileOwnerContextForAccess,
   fileOwnerContextForAgent,
   inProcessFileOwnerContext,
 } from "./domain/file-owner";
 
+export {
+  KnowledgeFileRefusedError,
+  KnowledgeFileRetryableError,
+} from "./domain/knowledge-file-errors";
+export {
+  deleteKnowledgeFileText,
+  KNOWLEDGE_FILE_PARSER_VERSION,
+  KNOWLEDGE_FILE_READ_ATTEMPTS,
+  KNOWLEDGE_FILE_READ_MS,
+  type KnowledgeFileReadInput,
+  runKnowledgeFileRead,
+} from "./domain/knowledge-file-reads";
 export { prepareKnowledgeFile } from "./domain/knowledge-files";
 export { prepareKnowledgeSave } from "./domain/knowledge-preparation";
 export {

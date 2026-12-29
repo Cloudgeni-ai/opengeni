@@ -5,7 +5,6 @@ import {
   admitVideoGenerationOperation,
   getGeneratedVideoArtifact,
   getVideoGenerationOperationSummary,
-  markVideoGenerationAccepted,
   markVideoGenerationProviderStarted,
   markVideoGenerationRetaining,
   markVideoGenerationSubmissionIntent,
@@ -41,6 +40,7 @@ import {
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
+import { markVideoGenerationAccepted } from "./helpers/media-rows";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let available = true;
@@ -531,7 +531,6 @@ describe("durable video generation operation", () => {
       accountId: grant.accountId,
       workspaceId: grant.workspaceId,
       operationId,
-      requestDigest,
     });
     const failed = await settleVideoGenerationFailure(client.db, {
       accountId: grant.accountId,
@@ -574,7 +573,6 @@ describe("durable video generation operation", () => {
       accountId: grant.accountId,
       workspaceId: grant.workspaceId,
       operationId: successfulOperationId,
-      requestDigest: successfulRequestDigest,
     });
     await markVideoGenerationSubmissionIntent(client.db, {
       accountId: grant.accountId,

@@ -775,8 +775,10 @@ export type OrchestratorWorkspaceLoopCandidate = {
  * One page, newest first, of the workspace's sessions whose loop may still
  * run on Temporal: not owned by Postgres, and either known to the fence
  * (a row), waiting on something (not idle, or an open input wait), or
- * updated in the last day (a post-turn hold). A loop this misses keeps
- * running on Temporal and moves at its next wake (the router).
+ * active in the last day (a post-turn hold). A session's activity lives on
+ * its event cursor row (1878); event appends do not touch the session row.
+ * A loop this misses keeps running on Temporal and moves at its next wake
+ * (the router).
  */
 export async function listOrchestratorWorkspaceLoopCandidates(
   db: Database,
@@ -803,13 +805,17 @@ export async function listOrchestratorWorkspaceLoopCandidates(
         coalesce(s.temporal_workflow_id, 'session-' || s.id::text) as workflow_id,
         s.created_at::text as created_at,
         o.handover_requested_at is not null as handover_requested,
-        s.updated_at::text || '/' || coalesce(o.temporal_seen_at::text, '') as activity
+        a.activity_at::text || '/' || coalesce(o.temporal_seen_at::text, '') as activity
       from sessions s
+      cross join lateral (
+        select coalesce((select c.activity_at from session_event_cursors c
+          where c.workspace_id = s.workspace_id and c.session_id = s.id), s.updated_at) as activity_at
+      ) a
       left join orchestrator_sessions o on o.session_id = s.id
       where s.workspace_id = ${input.workspaceId}::uuid ${before}
         and (o.backend is null or o.backend = 'temporal')
         and (o.session_id is not null or s.status not in ('idle', 'failed', 'cancelled')
-          or s.input_wait_until is not null or s.updated_at > now() - interval '1 day')
+          or s.input_wait_until is not null or a.activity_at > now() - interval '1 day')
       order by s.created_at desc, s.id desc
       limit ${input.limit}`,
     ),

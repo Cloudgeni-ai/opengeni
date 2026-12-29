@@ -99,33 +99,34 @@ export {
   SESSION_EVENT_BROWSER_PENDING_MAX_BYTES,
   SESSION_EVENT_BROWSER_PENDING_MAX_COUNT,
   boundBrowserSessionEventWindow,
-  useSessionEvents,
-} from "./hooks/use-session-events";
+} from "./hooks/use-session-events/browser-window";
+export { useSessionEvents } from "./hooks/use-session-events";
 export { createOlderHistoryLoadReceipt } from "./older-history";
+export type { BrowserSessionEventWindow } from "./hooks/use-session-events/browser-window";
 export type {
-  BrowserSessionEventWindow,
   SessionEventsConnectionState,
   UseSessionEventsOptions,
   UseSessionEventsResult,
-} from "./hooks/use-session-events";
+} from "./hooks/use-session-events/types";
 export type { OlderHistoryLoader, OlderHistoryLoadReceipt } from "./older-history";
+export { useComposer } from "./hooks/use-composer";
 export {
-  useComposer,
   composeSendInput,
   shouldSteerOnKey,
   shouldSubmitOnKey,
   FILE_ONLY_MESSAGE_TEXT,
-} from "./hooks/use-composer";
+} from "./hooks/use-composer/send-input";
 export type {
   ComposerBusySend,
   ComposerControllerState,
   ComposerPolicy,
-  InitialComposerDraft,
   ComposerSendExtras,
   ComposerSendOptions,
   ComposerState,
+  ComposerStopConfirmation,
   UseComposerOptions,
-} from "./hooks/use-composer";
+} from "./hooks/use-composer/types";
+export type { InitialComposerDraft } from "./hooks/use-composer/draft-shadow";
 export { ConversationSendProvider, useConversationSend } from "./lib/conversation-send";
 export type { ConversationSend } from "./lib/conversation-send";
 export {
@@ -233,20 +234,21 @@ export type {
 } from "./hooks/use-last-started-turn-policy";
 export { QueueSurface } from "./components/queue-surface";
 export type { QueueSurfaceProps } from "./components/queue-surface";
+export { SessionChrome } from "./components/session-chrome";
 export {
-  SessionChrome,
   sessionChromeGoalPillExplanation,
   sessionChromeGoalPillLabel,
   sessionChromeGoalPillState,
-} from "./components/session-chrome";
+} from "./components/session-chrome/goal-pill";
 export type {
   SessionChromeAgentsSignal,
   SessionChromeNeedsYou,
+  SessionChromeWaitingCards,
   SessionChromeProps,
   SessionChromeSignalId,
   SessionChromeSignalTone,
   SessionChromeWait,
-} from "./components/session-chrome";
+} from "./components/session-chrome/types";
 export { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/tooltip";
 export { OPEN_WORKSTREAM_CONTROL_EVENT } from "./workstream-control-event";
 export { useGoal, isGoalEvent } from "./hooks/use-goal";
@@ -464,10 +466,17 @@ export {
   approvalsFromRequiresAction,
   projectPendingApprovals,
 } from "./approvals";
-export type { PendingApproval } from "./approvals";
+export type { PendingApproval, StandingApproval } from "./approvals";
 export { ApprovalSurface, defaultApprovalSurfaceMessages } from "./components/approval-surface";
 export { ToolActionReviewCard, ToolActionReviewDetails } from "./components/tool-action-review";
 export type { ToolReviewDetailsLoader } from "./components/tool-action-review";
+export { useToolReviewParts } from "./components/tool-review-parts";
+export { UnsentToolReviewNotices } from "./components/tool-review-unsent";
+export type {
+  ToolReviewParts,
+  ToolReviewPartsAction,
+  ToolReviewPartsOptions,
+} from "./components/tool-review-parts";
 export type {
   ApprovalSurfaceMessages,
   ApprovalSurfaceProps,
@@ -763,10 +772,11 @@ export {
   modelVendor,
 } from "@opengeni/sdk/model-display";
 export type { ModelDisplayInput, ModelVendor } from "@opengeni/sdk/model-display";
-export { MessageTimeline, TimelineRow } from "./components/message-timeline";
+export { MessageTimeline } from "./components/message-timeline";
+export { TimelineRow } from "./components/message-timeline/row";
 export { GeneratedVideoPlayer } from "./components/generated-video-player";
 export type { GeneratedVideoPlayerProps } from "./components/generated-video-player";
-export type { MessageTimelineProps } from "./components/message-timeline";
+export type { MessageTimelineProps } from "./components/message-timeline/types";
 export type {
   AuthNeededRecoveryHandler,
   AuthNeededRecoveryOptions,
@@ -934,7 +944,6 @@ export { markClassicScrollbars } from "./lib/scrollbars";
 export {
   CREDIT_EXHAUSTION_MESSAGE,
   formatBytes,
-  formatClockTime,
   formatRelativeTime,
   humanizeFailureReason,
   presentFailure,
@@ -943,6 +952,7 @@ export {
   truncate,
   tryParseJson,
 } from "./lib/format";
+export { formatClockTime } from "./lib/clock-time";
 export {
   currentProviderRecovery,
   parseProviderRecovery,

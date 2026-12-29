@@ -15,7 +15,8 @@ import {
   teamsReplyPending,
 } from "@opengeni/db";
 import type { ApiRouteDeps } from "@opengeni/core";
-import { drainTeamsBotOnce, handleTeamsActivity } from "../src/integrations/teams-bot";
+import { drainTeamsBotOnce } from "../src/integrations/teams-bot/pump";
+import { handleTeamsActivity } from "../src/integrations/teams-bot/activity";
 import { verifyTeamsProof } from "../src/integrations/teams-protocol";
 import { DurableTeamsOnboardingBudget } from "../src/integrations/teams-onboarding-limit";
 import {

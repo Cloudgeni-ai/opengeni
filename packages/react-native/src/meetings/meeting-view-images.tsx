@@ -1,15 +1,17 @@
 /**
  * A meeting's images on the phone: one line per image at its moment (its
  * time, what it shows and the picture), opening full screen. Photos taken on
- * this phone show at once, marked as uploading until the meeting has them.
+ * this phone show at once, marked as uploading until the meeting has them,
+ * or as failed, to try again or remove, when the server refuses them.
  */
 import type { RecordingImage } from "@opengeni/contracts";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { formatClock, meetingImageCaption } from "@opengeni/react/recordings";
 import { useCallback } from "react";
-import { Image, Pressable, Text, View } from "react-native";
-import { fontStyle, Icon, useNativeTimelineTheme, withAlpha } from "../timeline";
+import { Alert, Image, Pressable, Text, View } from "react-native";
+import { Button, fontStyle, Icon, useNativeTimelineTheme, withAlpha } from "../timeline";
 import type { NativeViewerImage } from "../timeline/image-viewer";
+import { useKeptPicture } from "../timeline/picture-store";
 import type { PendingMeetingPhoto } from "./meeting-photo-queue";
 
 /** An image of the meeting, or a photo from this phone on its way to it. */
@@ -40,15 +42,39 @@ export function meetingViewImages(
   ].sort((a, b) => a.positionMilliseconds - b.positionMilliseconds);
 }
 
-/** What the full-screen viewer pages through: every image there is a picture of. */
+/** A photo keeps its id when the meeting gets it. */
+const imageIdOf = (entry: MeetingViewImage): string =>
+  entry.kind === "image" ? entry.image.id : entry.photo.imageId;
+
+/** An image's link is asked for again when it has less than this left. */
+const LINK_MARGIN_MS = 60_000;
+
+/**
+ * What the full-screen viewer pages through: every image of the meeting.
+ * `readImages` reads the meeting's images again, for a link that ran out.
+ */
 export function meetingViewerImages(
   entries: readonly MeetingViewImage[],
-  label: (entry: MeetingViewImage) => string,
-): NativeViewerImage[] {
-  return entries.flatMap((entry) => {
-    const url = entry.kind === "image" ? entry.image.url : entry.photo.uri;
-    return url ? [{ url, alt: label(entry) }] : [];
-  });
+  options: {
+    label: (entry: MeetingViewImage) => string;
+    pictureId: (imageId: string) => string;
+    readImages: () => Promise<readonly RecordingImage[]>;
+  },
+): (NativeViewerImage & { id: string })[] {
+  return entries.map((entry) => ({
+    url: (entry.kind === "image" ? entry.image.url : entry.photo.uri) ?? "",
+    alt: options.label(entry),
+    id: options.pictureId(imageIdOf(entry)),
+    link: async ({ refresh }) => {
+      if (entry.kind === "photo") return entry.photo.uri;
+      const { id, url, urlExpiresAt } = entry.image;
+      const left = urlExpiresAt ? Date.parse(urlExpiresAt) - Date.now() : Infinity;
+      if (url && !refresh && left > LINK_MARGIN_MS) return url;
+      const fresh = (await options.readImages()).find((image) => image.id === id)?.url;
+      if (!fresh) throw new Error("This image is no longer in the meeting.");
+      return fresh;
+    },
+  }));
 }
 
 export function useMeetingImageLabel(): (entry: MeetingViewImage) => string {
@@ -73,22 +99,51 @@ const MAX_HEIGHT = 220;
 
 export function MeetingImageRow({
   entry,
+  pictureId,
   label,
+  heading = formatClock(entry.positionMilliseconds),
   onOpen,
+  onRetry,
+  onRemove,
 }: {
   entry: MeetingViewImage;
+  /** What its picture is kept under on the phone. */
+  pictureId: string;
   label: string;
+  /** Above the picture; its time in the meeting by default. */
+  heading?: string;
   onOpen: (() => void) | null;
+  /** Send a failed photo again; without it that isn't offered. */
+  onRetry?: ((imageId: string) => void) | undefined;
+  /** Delete a failed photo from the phone; without it that isn't offered. */
+  onRemove?: ((imageId: string) => void) | undefined;
 }) {
   const msg = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const uploading = entry.kind === "photo";
-  const url = entry.kind === "image" ? entry.image.url : entry.photo.uri;
+  const failed = entry.kind === "photo" && entry.photo.failed ? entry.photo : null;
+  const uploading = entry.kind === "photo" && !failed;
+  const { url, onError } = useKeptPicture(
+    pictureId,
+    (entry.kind === "image" ? entry.image.url : entry.photo.uri) ?? undefined,
+  );
   const width = (entry.kind === "image" ? entry.image.width : entry.photo.width) ?? 4;
   const height = (entry.kind === "image" ? entry.image.height : entry.photo.height) ?? 3;
   const scale = Math.min(MAX_WIDTH / width, MAX_HEIGHT / height);
   const caption = entry.kind === "image" ? meetingImageCaption(entry.image.context) : null;
+  const askToRemove = (imageId: string, remove: (imageId: string) => void) =>
+    Alert.alert(
+      msg("native.meetings.photos.removeThisPhoto"),
+      msg("native.meetings.photos.itIsOnlyOnThisPhone"),
+      [
+        { text: msg("meetings.recorderPanel.cancel"), style: "cancel" },
+        {
+          text: msg("native.presentation.remove"),
+          style: "destructive",
+          onPress: () => remove(imageId),
+        },
+      ],
+    );
   return (
     <View style={{ marginVertical: 10, gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -101,7 +156,7 @@ export function MeetingImageRow({
             fontVariant: ["tabular-nums"],
           }}
         >
-          {formatClock(entry.positionMilliseconds)}
+          {heading}
         </Text>
         {caption ? (
           <Text
@@ -114,7 +169,7 @@ export function MeetingImageRow({
       </View>
       <Pressable
         accessibilityRole={onOpen ? "imagebutton" : "image"}
-        accessibilityLabel={label}
+        accessibilityLabel={failed ? `${label}. ${msg("native.presentation.uploadFailed")}` : label}
         accessibilityState={{ busy: uploading }}
         disabled={!onOpen}
         onPress={onOpen ?? undefined}
@@ -134,10 +189,11 @@ export function MeetingImageRow({
           <Image
             source={{ uri: url }}
             resizeMode="cover"
+            onError={onError}
             style={{ width: "100%", height: "100%", opacity: uploading ? 0.6 : 1 }}
           />
         ) : null}
-        {uploading ? (
+        {uploading || failed ? (
           <View
             style={{
               position: "absolute",
@@ -149,12 +205,35 @@ export function MeetingImageRow({
               backgroundColor: withAlpha(c.bg, 0.85),
             }}
           >
-            <Text style={{ ...fontStyle(theme, 500), fontSize: 12, color: c.fg }}>
-              {msg("native.meetings.photos.uploading")}
+            <Text
+              style={{ ...fontStyle(theme, 500), fontSize: 12, color: failed ? c.danger : c.fg }}
+            >
+              {msg(
+                failed ? "native.presentation.uploadFailed" : "native.meetings.photos.uploading",
+              )}
             </Text>
           </View>
         ) : null}
       </Pressable>
+      {failed && (onRetry || onRemove) ? (
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          {onRetry && !failed.unreadable ? (
+            <Button
+              label={msg("native.timeline.messages.retry")}
+              accessibilityLabel={`${msg("native.timeline.messages.retry")}: ${label}`}
+              onPress={() => onRetry(failed.imageId)}
+            />
+          ) : null}
+          {onRemove ? (
+            <Button
+              label={msg("native.presentation.remove")}
+              accessibilityLabel={`${msg("native.presentation.remove")}: ${label}`}
+              variant="ghost"
+              onPress={() => askToRemove(failed.imageId, onRemove)}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }

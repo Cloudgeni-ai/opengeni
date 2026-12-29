@@ -349,6 +349,20 @@ postgresDescribe("Slack file upload ordinary-RLS durable ledger", () => {
     ).rejects.toBeInstanceOf(SlackFileUploadRefusedError);
   });
 
+  test("a file whose only read authority is a chat is never a Slack upload source", async () => {
+    const { claim } = await fixture();
+    // A recording excerpt kept with the chat the upload is bound to. The mark
+    // is written only when a file is created and the database refuses to
+    // change it later, so the fixture sets it past the triggers.
+    await shared.admin.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE files SET read_through_session_id=${claim.sessionId} WHERE id=${claim.fileId}`;
+    });
+    await expect(claimSlackFileUpload(db, claim)).rejects.toBeInstanceOf(
+      SlackFileUploadRefusedError,
+    );
+  });
+
   test("renewal, checkpoints and release fence both stale holders and expired leases", async () => {
     const { claim } = await fixture();
     expect((await claimSlackFileUpload(db, claim)).status).toBe("claimed");

@@ -1,8 +1,14 @@
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
-import { sql } from "drizzle-orm";
+import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { stableJson, type ScheduledTask } from "@opengeni/contracts";
 import { ExternalLinkWorkSnapshot } from "@opengeni/contracts/external-identities";
-import { rawRows, withWorkspaceRls, withWorkspaceSubjectRls, type Database } from "./database";
+import {
+  rawRows,
+  withWorkspaceRls,
+  withWorkspaceSubjectRls,
+  type Database,
+  readInWorkspace,
+} from "./database";
 import { readLiveExternalIdentity, type MembershipFenceMode } from "./external-identities";
 import { resolveExternalIdentityLink } from "./external-identity-links";
 import { nestedPostgresSqlState } from "./persistence-errors";
@@ -65,7 +71,7 @@ export async function getExternalLinkTurnSnapshot(
   scope: Scope,
   turnId: string,
 ): Promise<ExternalLinkWorkSnapshot | null> {
-  return withWorkspaceRls(db, scope.workspaceId, (tx) =>
+  return readInWorkspace(db, scope.workspaceId, (tx) =>
     getExternalLinkTurnSnapshotInTransaction(tx, scope, turnId),
   );
 }
@@ -102,7 +108,29 @@ export async function getExternalLinkTurnAuthorizationInTransaction(
   return authorizeExternalLinkTurnSnapshot(tx, snapshot);
 }
 
-async function authorizeExternalLinkTurnSnapshot(
+/** A turn's frozen link snapshot as a column of a query that reads the turn, for
+ * `authorizeSelectedExternalLinkTurn`. Null for an ordinary turn. */
+export function externalLinkTurnSnapshotColumn(turn: {
+  accountId: SQLWrapper;
+  workspaceId: SQLWrapper;
+  id: SQLWrapper;
+}): SQL<unknown> {
+  return sql<unknown>`(select link.canonical_snapshot from external_link_turn_authorities link
+    where link.account_id = ${turn.accountId} and link.workspace_id = ${turn.workspaceId}
+      and link.turn_id = ${turn.id})`;
+}
+
+/** The live recheck of a snapshot read with `externalLinkTurnSnapshotColumn`. */
+export async function authorizeSelectedExternalLinkTurn(tx: Database, snapshot: unknown) {
+  return await authorizeExternalLinkTurnSnapshot(
+    tx,
+    snapshot === null ? null : ExternalLinkWorkSnapshot.parse(snapshot),
+  );
+}
+
+/** Whether a turn's frozen link snapshot is still live, read now. For a caller
+ * that already has the snapshot, which never changes once the turn exists. */
+export async function authorizeExternalLinkTurnSnapshot(
   db: Database,
   snapshot: ExternalLinkWorkSnapshot | null,
 ) {

@@ -11,6 +11,7 @@
 //! host; [`PostgresStore`] is the store a fleet runs on. Both decide with
 //! the same rules ([`admits`] and [`rule`]).
 
+mod arriving;
 mod capacity;
 use capacity::combined_floor;
 mod lost;
@@ -23,7 +24,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use compute_fleet::{
-    Change, HostEpoch, HostId, HostState, OwnerEpoch, Ownership, Sends, Stamp, Verdict,
+    Change, Demand, HostEpoch, HostId, HostState, OwnerEpoch, Ownership, Sends, Stamp, Verdict,
 };
 use compute_protocol::fleet::Verdict as Wire;
 use compute_protocol::fleet::{Boot, Capacity, Held, HostInfo, Register, Renew, Report, Ruling};
@@ -32,10 +33,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::e2b::lifecycle::Record;
 
+pub use arriving::Arriving;
+pub(crate) use arriving::take;
 pub use lost::{Forsaken, Gone, LostCopy, notice, rfc3339};
 pub use memory::{Called, MemoryStore};
 pub use pointers::{Found, Import, Imported, PointerRow};
-pub use postgres::{PostgresLead, PostgresStore};
+pub use postgres::{PostgresDrain, PostgresLead, PostgresStore};
 pub use templates::{Collector, Inserted, TEMPLATE_PREFIX, TemplateRow, valid_template_name};
 
 /// What can go wrong reading or writing the store.
@@ -77,6 +80,23 @@ pub trait PlacementStore: Send + Sync {
         &self,
         row: &SandboxRow,
     ) -> impl Future<Output = Result<Option<Write>>> + Send;
+    /// Keeps a place on `host` for `place.sandbox`, which needs `demand`,
+    /// if the host is live and has room by its last report beside the
+    /// places it keeps already, whichever replica they were kept by. The
+    /// host's row with the place, or `None` if it keeps none. One kept
+    /// already is kept for longer, always past when it was to end.
+    fn keep_place(
+        &self,
+        host: HostId,
+        demand: &Demand,
+        place: Arriving,
+        now_ms: u64,
+    ) -> impl Future<Output = Result<Option<HostRow>>> + Send;
+    /// Gives up the places kept for `sandbox` until `until_ms` at most, and
+    /// so not one prolonged past that.
+    fn give_up_place(&self, sandbox: Id, until_ms: u64) -> impl Future<Output = Result<()>> + Send;
+    /// Keeps the places kept for `sandbox` until `until_ms` at most.
+    fn end_place(&self, sandbox: Id, until_ms: u64) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// A pending VM deletion, including requests whose outcome is unknown.
@@ -156,6 +176,10 @@ pub struct HostRow {
     /// took it back leaves it be as long. `None` once anyone drains or
     /// undrains it again.
     pub taken_back_ms: Option<u64>,
+    /// Places kept on it for sandboxes leaving a draining host
+    /// ([`PlacementStore::keep_place`]), some lapsed perhaps. Kept across
+    /// its registrations.
+    pub arriving: Vec<Arriving>,
 }
 
 impl HostRow {
@@ -454,6 +478,8 @@ pub(crate) fn rule(
 pub trait Store: SlotClaims + PlacementStore + Send + Sync + 'static {
     /// Held while this replica leads.
     type Lead: Send;
+    /// Held while a drain of one host runs.
+    type Drain: Send;
 
     /// Registers a host, in one transaction: answers another copy of the
     /// attempt it last answered with the same answer, refuses while the
@@ -558,6 +584,10 @@ pub trait Store: SlotClaims + PlacementStore + Send + Sync + 'static {
 
     /// Becomes the leader if no other replica is, without waiting.
     fn try_lead(&self) -> impl Future<Output = Result<Option<Self::Lead>>> + Send;
+
+    /// The one drain of `host` that runs at a time, on any replica, until
+    /// what it answers is dropped; `None` while another runs.
+    fn try_drain(&self, host: HostId) -> impl Future<Output = Result<Option<Self::Drain>>> + Send;
 
     /// Whether `lead` still holds the leadership.
     fn leads(&self, lead: &mut Self::Lead) -> impl Future<Output = bool> + Send;
@@ -741,14 +771,19 @@ pub trait Store: SlotClaims + PlacementStore + Send + Sync + 'static {
     /// stays until it has been unused for a while.
     fn delete_template(&self, team: &str, id: &str) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Notes at `now_ms` which captured and built images are unused (no
-    /// template or sandbox names them, and no name uses them as its
-    /// latest build) and which are used again, and answers those to
-    /// collect: being collected, or unused since before `before_ms`.
+    /// Gives a record to every image a host stored that has none: each a
+    /// pointer names (`rootfs-` and the image's id) that is not emptied
+    /// and last pointed at a new copy before `stored_before_ms`, or at a
+    /// time not known. Then notes at `now_ms` which captured and built
+    /// images are unused (no template or sandbox names them, and no name
+    /// uses them as its latest build) and which are used again, and
+    /// answers those to collect: being collected, or unused since before
+    /// `before_ms`.
     fn unused_images(
         &self,
         now_ms: u64,
         before_ms: u64,
+        stored_before_ms: u64,
     ) -> impl Future<Output = Result<Vec<ImageId>>> + Send;
 
     /// Claims captured or built image `image` for `collector` to forget,

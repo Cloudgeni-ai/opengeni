@@ -3,8 +3,9 @@ import { storedBillingOrigin } from "@opengeni/contracts";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Database } from "./database";
 import { rawRows, withRlsContext, withWorkspaceRls } from "./database";
+import { privateFileReadable } from "./file-read-authority";
 import * as schema from "./schema";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { creditDebitAttributionForTurn } from "./credit-debit-attribution";
 import {
@@ -278,26 +279,6 @@ export async function prepareImageGenerationOperation(
         return { operation: mapImageGenerationOperation(row), created: true };
       }),
   );
-}
-
-export async function getImageGenerationOperation(
-  db: Database,
-  workspaceId: string,
-  operationId: string,
-): Promise<ImageGenerationOperation | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(schema.imageGenerationOperations)
-      .where(
-        and(
-          eq(schema.imageGenerationOperations.workspaceId, workspaceId),
-          eq(schema.imageGenerationOperations.id, operationId),
-        ),
-      )
-      .limit(1);
-    return row ? mapImageGenerationOperation(row) : null;
-  });
 }
 
 export async function beginImageGenerationOperation(
@@ -658,6 +639,7 @@ export async function getGeneratedImageArtifacts(
         and(
           eq(schema.generatedImageArtifacts.workspaceId, workspaceId),
           inArray(schema.generatedImageArtifacts.artifactId, ids),
+          privateFileReadable(),
         ),
       );
     return rows.map((row) => mapGeneratedImageArtifact(row.artifact, row.file, row.uploadStatus));
@@ -797,41 +779,6 @@ export async function recordGeneratedImageArtifactError(
   );
 }
 
-export async function listReadyGeneratedImageArtifactsForSession(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-): Promise<GeneratedImageArtifact[]> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const rows = await scopedDb
-      .select({
-        artifact: schema.generatedImageArtifacts,
-        file: schema.files,
-        uploadStatus: schema.fileUploads.status,
-      })
-      .from(schema.generatedImageArtifacts)
-      .innerJoin(
-        schema.files,
-        and(
-          eq(schema.files.workspaceId, schema.generatedImageArtifacts.workspaceId),
-          eq(schema.files.id, schema.generatedImageArtifacts.artifactId),
-        ),
-      )
-      .leftJoin(
-        schema.fileUploads,
-        eq(schema.fileUploads.id, schema.generatedImageArtifacts.uploadId),
-      )
-      .where(
-        and(
-          eq(schema.generatedImageArtifacts.workspaceId, workspaceId),
-          eq(schema.generatedImageArtifacts.sessionId, sessionId),
-          eq(schema.generatedImageArtifacts.status, "ready"),
-        ),
-      );
-    return rows.map((row) => mapGeneratedImageArtifact(row.artifact, row.file, row.uploadStatus));
-  });
-}
-
 async function generatedImageArtifactBySettlementTx(
   tx: Database,
   workspaceId: string,
@@ -892,6 +839,7 @@ async function generatedImageArtifactByIdTx(
       and(
         eq(schema.generatedImageArtifacts.workspaceId, workspaceId),
         eq(schema.generatedImageArtifacts.artifactId, artifactId),
+        privateFileReadable(),
       ),
     )
     .limit(1);

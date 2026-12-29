@@ -83,6 +83,48 @@ describe("verified Office import snapshot boundary", () => {
     ).rejects.toThrow("differs from the verified native runtime boundary");
     expect(disposed).toHaveLength(1);
   });
+
+  test("reports what the import left out only when the runtime names something", async () => {
+    const prepare = (overrides: object) =>
+      prepareArtifactOfficeImport({
+        facade: {
+          ...facade(
+            "spreadsheet",
+            SPREADSHEET_ARTIFACT_MODEL_SCHEMA_VERSION,
+            SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION,
+            [],
+          ),
+          ...overrides,
+        },
+        modality: "spreadsheet",
+        filename: "forecast.xlsx",
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        bytes: sourceBytes,
+        expectedRuntimeTarget: runtimeTarget,
+        expectedKernelVersion: kernelVersion,
+      });
+
+    const reported = await prepare({
+      officeImportLeftOut: () => ["charts", "something_newer", "table_features"],
+    });
+    expect(reported.leftOut).toEqual(["table_features", "charts"]);
+    expect(await prepare({ officeImportLeftOut: () => [] })).not.toHaveProperty("leftOut");
+    expect(await prepare({})).not.toHaveProperty("leftOut");
+
+    const formulaValues = {
+      saved: { cells: ["Budget!D2"], more: 0 },
+      empty: { cells: [], more: 0 },
+    };
+    expect(
+      (await prepare({ officeImportFormulaValues: () => formulaValues })).formulaValues,
+    ).toEqual(formulaValues);
+    for (const values of [undefined, { saved: "D2" }]) {
+      expect(await prepare({ officeImportFormulaValues: () => values })).not.toHaveProperty(
+        "formulaValues",
+      );
+    }
+    expect(await prepare({})).not.toHaveProperty("formulaValues");
+  });
 });
 
 function facade(

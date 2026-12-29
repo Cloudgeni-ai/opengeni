@@ -55,13 +55,12 @@ export type ActivateWorkspaceLearningPolicyRevisionRequest = z.infer<
   typeof ActivateWorkspaceLearningPolicyRevisionRequest
 >;
 
-export const RollbackWorkspaceLearningPolicyRevisionRequest =
-  /* @__PURE__ */ defineSchema(() =>
-    ActivateWorkspaceLearningPolicyRevisionRequest.extend({
-      targetRevisionId: primitives.uuid,
-      expectedCurrentRevisionId: primitives.uuid,
-    }).strict(),
-  );
+export const RollbackWorkspaceLearningPolicyRevisionRequest = /* @__PURE__ */ defineSchema(() =>
+  ActivateWorkspaceLearningPolicyRevisionRequest.extend({
+    targetRevisionId: primitives.uuid,
+    expectedCurrentRevisionId: primitives.uuid,
+  }).strict(),
+);
 export type RollbackWorkspaceLearningPolicyRevisionRequest = z.infer<
   typeof RollbackWorkspaceLearningPolicyRevisionRequest
 >;

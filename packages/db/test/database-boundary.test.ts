@@ -98,12 +98,16 @@ describe("database foundation boundary", () => {
     ]);
 
     const offenders: string[] = [];
-    for (const name of await readdir(srcDir)) {
+    // Domain folders too: their modules import each other directly, never through
+    // the package entry point or a folder's export list.
+    for (const name of await readdir(srcDir, { recursive: true })) {
       if (!name.endsWith(".ts") || name === "index.ts" || allowedRootConsumers.has(name)) {
         continue;
       }
       const source = await readFile(`${srcDir}/${name}`, "utf8");
-      if (/from\s+["']\.\/index["']/.test(source)) offenders.push(name);
+      if (/from\s+["'](?:\.|\.\.|\.\.?\/(?:[\w-]+\/)*(?:index)?)["']/.test(source)) {
+        offenders.push(name);
+      }
     }
     expect(offenders).toEqual([]);
   });

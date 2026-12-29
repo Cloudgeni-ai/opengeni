@@ -1,3 +1,4 @@
+import { useImageLoadRecovery } from "./lib/image-load-recovery";
 import { useCallback, useState, type ReactNode } from "react";
 
 import { cachedLogo, measureLogo, type MeasuredLogo } from "./logo-fit";
@@ -23,9 +24,11 @@ export function ConnectionLogo({
   fallback?: ReactNode;
   loading?: boolean;
 }) {
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const logo = useImageLoadRecovery(src ? displayImageSrc(src) : null, {
+    referrerPolicy: "no-referrer",
+  });
   const [measured, setMeasured] = useState<(MeasuredLogo & { src: string }) | null>(null);
-  const showImage = Boolean(src && src !== failedSrc);
+  const showImage = Boolean(src && !logo.failed);
   const known = src ? (measured?.src === src ? measured : cachedLogo(src)) : undefined;
   const fit = known?.fit;
   const ink = known?.ink;
@@ -59,7 +62,7 @@ export function ConnectionLogo({
           decoding="async"
           data-og-logo-ink={shownInk}
           onLoad={(event) => measureIfLoaded(event.currentTarget)}
-          onError={() => setFailedSrc(src)}
+          onError={logo.onError}
         />
       ) : loading ? (
         <span className="og-connection-skeleton-mark" />

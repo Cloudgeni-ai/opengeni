@@ -14,11 +14,11 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { WorkspaceTreeFingerprint } from "@opengeni/contracts";
 import type { WorkspaceArchiveSpool } from "./archive-spool";
 import {
-  WorkspaceArchiveIntegrityError,
   workspaceContentManifest,
   type WorkspaceContentEntry,
   type WorkspaceContentManifest,
-} from "./workspace-archive";
+} from "./workspace-content-manifest";
+import { WorkspaceArchiveIntegrityError } from "./workspace-archive-integrity";
 import {
   createHostArchiveTemporaryDirectory,
   hostArchiveTemporaryBases,

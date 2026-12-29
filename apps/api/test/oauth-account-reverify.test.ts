@@ -5,7 +5,10 @@ import {
   MAX_REVERIFIED_LOGINS,
   reverifyLoginsBlockingNewAccount,
 } from "../src/integrations/oauth-account-reverify";
-import { accountIdentityWithRetry, mcpToolAccountIdentity } from "../src/integrations/oauth-client";
+import {
+  accountIdentityWithRetry,
+  mcpToolAccountIdentity,
+} from "../src/integrations/oauth-client/account-identity";
 import {
   accountIdentityKeysFor,
   accountIdentityVerifierFor,

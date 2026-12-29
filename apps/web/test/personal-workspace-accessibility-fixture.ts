@@ -2,7 +2,6 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { WorkspaceMenuItemContent } from "../src/components/rail/workspace-switcher";
-import { ResourceScopePicker } from "../src/components/resource-scope-picker";
 import { SessionTenancyControl } from "@opengeni/react/app/components/session/session-tenancy-control";
 import {
   managedSelfContextIdentity,
@@ -108,17 +107,6 @@ export function renderPersonalWorkspaceAccessibilityFixture(): string {
             ...selfContext,
             memberships: [{ ...selfContext.memberships[0], status: "suspended" }],
           } as unknown as ManagedSelfContext,
-        }),
-      ),
-      createElement(
-        "section",
-        { id: "resource-scope-picker" },
-        createElement(ResourceScopePicker, {
-          id: "rig",
-          value: "workspace",
-          organizationEnabled: true,
-          personalEnabled: true,
-          onChange: () => undefined,
         }),
       ),
     ),

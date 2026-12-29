@@ -8,11 +8,12 @@ import { DefaultLogger, NativeConnection, Runtime, Worker } from "@temporalio/wo
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createObservability } from "@opengeni/observability";
+import { refreshInBackground } from "../../../../packages/db/src/subscription-core/background-refresh";
 import { createOpenGeniWorkerService } from "../../src";
 import * as workerHttp from "../../src/http";
 
 const mode = process.argv[2];
-if (!["initialized", "service-close", "startup-failure", "immediate-shutdown"].includes(mode ?? "")) {
+if (!["initialized", "service-close", "startup-failure", "immediate-shutdown", "refresh-at-shutdown"].includes(mode ?? "")) {
   throw new Error("unknown initialized-worker probe mode");
 }
 setTimeout(() => process.exit(2), 10_000).unref();
@@ -98,6 +99,7 @@ spyOn(Worker, "create").mockImplementation(async (options) => {
 let closeResult = "not attempted";
 let sdkPollOutstandingBeforeShutdown: boolean | undefined;
 let serviceState: string | undefined;
+const shutdownOrder: string[] = [];
 try {
   if (mode === "initialized" || mode === "immediate-shutdown") {
     const connection = await NativeConnection.connect({ address });
@@ -156,6 +158,18 @@ try {
         errors.push(errorSummary(error));
         closeResult = "startup error suppressed native close failure";
       }
+    } else if (mode === "refresh-at-shutdown") {
+      const host = await creating;
+      const running = host.run();
+      // A token refresh that outlives the turn that started it.
+      refreshInBackground("fixture", async () => {
+        await Bun.sleep(1_000);
+        shutdownOrder.push("token stored");
+      });
+      host.drain("fixture");
+      await running;
+      shutdownOrder.push("service closed");
+      closeResult = "closed after run";
     } else {
       const host = await creating;
       try {
@@ -180,6 +194,7 @@ try {
     nativeCloses,
     errors,
     serviceState,
+    shutdownOrder,
     sdkPollOutstandingBeforeShutdown,
   }));
   server.forceShutdown();

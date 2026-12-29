@@ -4,7 +4,12 @@ import {
   PERSONAL_GITHUB_PROVIDER_DOMAIN,
   isPersonalGitHubConnection,
 } from "@opengeni/contracts/personal-github";
-import { buildConnectionTokenResolver, listConnectionsMetadata, type Database } from "@opengeni/db";
+import {
+  buildConnectionTokenResolver,
+  listConnectionsMetadata,
+  namedSubjectLeftWorkspace,
+  type Database,
+} from "@opengeni/db";
 import { readResponseJsonBounded } from "@opengeni/network";
 import { checkPersonalGitHubRepositoryAccess } from "./personal-github-repository-access";
 
@@ -38,24 +43,33 @@ export class PersonalGitHubReadError extends Error {
 const REQUEST_TIMEOUT_MS = 10_000;
 const RESPONSE_MAX_BYTES = 2 * 1024 * 1024;
 
-/** The person's active Your GitHub connection in this workspace, newest first. */
+/**
+ * The person's active Your GitHub connection in this workspace, newest first.
+ * None once they left the workspace: the connection stays theirs, but nothing
+ * here reads with it any more.
+ */
 export async function activePersonalGitHubConnection(
   deps: Pick<PersonalGitHubReaderDeps, "db" | "settings">,
   input: { workspaceId: string; subjectId: string },
 ) {
   if (!deps.settings.githubPersonalOauthEnabled) return null;
   const visible = await listConnectionsMetadata(deps.db, input.workspaceId, input.subjectId);
-  return (
-    visible
-      .filter(
-        (connection) =>
-          connection.subjectId === input.subjectId &&
-          connection.status === "active" &&
-          isPersonalGitHubConnection(connection),
-      )
-      .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))[0] ??
-    null
-  );
+  const connection = visible
+    .filter(
+      (candidate) =>
+        candidate.subjectId === input.subjectId &&
+        candidate.status === "active" &&
+        isPersonalGitHubConnection(candidate),
+    )
+    .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))[0];
+  if (!connection) return null;
+  return (await namedSubjectLeftWorkspace(deps.db, {
+    accountId: connection.accountId,
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+  }))
+    ? null
+    : connection;
 }
 
 /**

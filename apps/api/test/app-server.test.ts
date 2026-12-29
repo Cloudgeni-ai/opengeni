@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import {
+  APP_PACKAGE_FORMAT,
   APP_SERVER_MAX_TOTAL_BYTES,
   AppServerBundle,
   AppServerFetchRequest,
@@ -9,15 +10,16 @@ import {
   AppServerManifest,
 } from "@opengeni/contracts";
 import {
-  AppServerError,
-  appServerManifestOf,
-  appServerOutboundFetch,
-  appServerToolValue,
+  AppServerChecksUnavailableError,
+  appServerAccountRouteBindings,
   appServerViewerMayUse,
   routeAppServerTool,
-  type AppServerDeps,
-} from "../src/app-server/service";
+} from "../src/app-server/tool-routes";
+import { AppServerError, type AppServerDeps } from "../src/app-server/context";
+import { appServerManifestOf, requireAppServerPublishable } from "../src/app-server/publish";
+import { appServerOutboundFetch, appServerToolValue } from "../src/app-server/host-calls";
 import { mintAppServerRunToken, verifyAppServerRunToken } from "../src/app-server/token";
+import { parseAppPackageWithServer, portableServerTools } from "../src/app-packages/server";
 import {
   asAppAutomation,
   memberMayUseSource,
@@ -288,6 +290,346 @@ describe("app server tool routing", () => {
     // Without the capability list the server is refused, not assumed workspace-wide.
     const { capabilityServers: _omitted, ...unknownOrigin } = inventory;
     expect(() => route("weather", "forecast", unknownOrigin)).toThrow(/act as a person/);
+  });
+
+  test("a granted personal account route runs on its connector's shared account", () => {
+    // The app's principal sees only shared accounts: the granting person's
+    // own route isn't in its inventory, so the grant names its connector.
+    const service: SiteToolAccountInventory = {
+      ...inventory,
+      accounts: inventory.accounts.filter((account) => account.shared === true),
+    };
+    const personal = [{ serverId: "linear__mine", toolName: "list_issues" }];
+    expect(() =>
+      routeAppServerTool(service, personal, { serverId: "linear__mine", toolName: "list_issues" }),
+    ).toThrow(/isn't available/);
+    expect(
+      routeAppServerTool(
+        service,
+        personal,
+        { serverId: "linear__mine", toolName: "list_issues" },
+        { linear__mine: "linear" },
+      ),
+    ).toEqual({ serverId: "linear__team", toolName: "list_issues" });
+    // Still only declared tools.
+    expect(() =>
+      routeAppServerTool(
+        service,
+        personal,
+        { serverId: "linear__mine", toolName: "delete_issue" },
+        { linear__mine: "linear" },
+      ),
+    ).toThrow(/doesn't declare/);
+  });
+});
+
+describe("server code in app packages", () => {
+  const base = {
+    format: APP_PACKAGE_FORMAT,
+    version: 1,
+    app: { title: "Board", html: "<h1>Board</h1>" },
+  };
+  const server = {
+    main: "index.js",
+    files: [{ path: "index.js", content: "export default { fetch: () => new Response('ok') };" }],
+    egress: ["api.example.com"],
+    tools: ["linear/list_issues"],
+    toolResults: "value" as const,
+  };
+  const parse = (value: unknown) =>
+    parseAppPackageWithServer({ ...base, app: { ...base.app, server: value } });
+
+  test("reads the version's server code beside its HTML", () => {
+    const parsed = parse(server);
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.serverInvalid).toBeNull();
+    expect(parsed.package.app.server).toEqual(server);
+  });
+
+  test("an older package has none, and `{ files: [] }` says the version has none", () => {
+    expect(parseAppPackageWithServer(base).package.app.server).toBeUndefined();
+    expect(parseAppPackageWithServer(base).serverInvalid).toBeNull();
+    expect(parse({ files: [] }).package.app.server).toEqual({ files: [] });
+  });
+
+  test("invalid server code is left out and says why; the app still reads", () => {
+    const parsed = parse({ ...server, main: "missing.js" });
+    expect(parsed.package.app.server).toBeUndefined();
+    expect(parsed.package.app.html).toBe("<h1>Board</h1>");
+    expect(parsed.serverInvalid).toContain("main");
+    expect(parse("index.js").serverInvalid).not.toBeNull();
+  });
+
+  test("a null server field is invalid, not an older package without code", () => {
+    const parsed = parse(null);
+    expect(parsed.package.app.server).toBeUndefined();
+    expect(parsed.serverInvalid).not.toBeNull();
+  });
+
+  test("files over the combined size limit are invalid, though each fits on its own", () => {
+    const half = "x".repeat(APP_SERVER_MAX_TOTAL_BYTES / 2 + 1);
+    const parsed = parse({
+      ...server,
+      files: [
+        { path: "index.js", content: half },
+        { path: "lib.js", content: half },
+      ],
+    });
+    expect(parsed.package.app.server).toBeUndefined();
+    expect(parsed.serverInvalid).toContain("in all");
+  });
+
+  test("fields a newer Opengeni adds are ignored, not a reason to drop the code", () => {
+    const parsed = parse({ ...server, schedule: { cron: "0 * * * *" } });
+    expect(parsed.serverInvalid).toBeNull();
+    expect(parsed.package.app.server).toEqual(server);
+  });
+
+  test("an account route gets its connector declared beside it, so another workspace routes the call", () => {
+    const route = `account-${"a".repeat(64)}`;
+    const source: SiteToolAccountInventory = {
+      canonical: new Map([["linear", { name: "Linear" } as never]]),
+      plain: new Set(),
+      accounts: [{ serverId: route, canonicalServerId: "linear", shared: true } as never],
+    };
+    const destination: SiteToolAccountInventory = {
+      canonical: new Map([["linear", { name: "Linear" } as never]]),
+      plain: new Set(),
+      accounts: [
+        {
+          serverId: `account-${"b".repeat(64)}`,
+          canonicalServerId: "linear",
+          shared: true,
+        } as never,
+      ],
+    };
+    const bundle = { ...server, tools: [`${route}/list_issues`] };
+    const call = { serverId: route, toolName: "list_issues" };
+    const asDeclared = (tools: readonly string[]) =>
+      tools.map((tool) => ({
+        serverId: tool.slice(0, tool.indexOf("/")),
+        toolName: tool.slice(tool.indexOf("/") + 1),
+      }));
+    // As exported before: the destination can't route the code's call.
+    expect(() => routeAppServerTool(destination, asDeclared(bundle.tools), call)).toThrow(
+      AppServerError,
+    );
+
+    const portable = portableServerTools(source, bundle);
+    expect(portable.unresolved).toEqual([]);
+    expect(portable.bundle.tools).toEqual([`${route}/list_issues`, "linear/list_issues"]);
+    expect(routeAppServerTool(destination, asDeclared(portable.bundle.tools!), call)).toEqual({
+      serverId: `account-${"b".repeat(64)}`,
+      toolName: "list_issues",
+    });
+    // Back in its own workspace the route still runs as itself.
+    expect(routeAppServerTool(source, asDeclared(portable.bundle.tools!), call)).toEqual(call);
+
+    // A route whose connector isn't known here is reported, not guessed.
+    const unknown = portableServerTools(
+      { canonical: new Map(), plain: new Set(), accounts: [] },
+      bundle,
+    );
+    expect(unknown.unresolved).toEqual([`${route}/list_issues`]);
+    expect(unknown.bundle.tools).toEqual(bundle.tools);
+  });
+
+  test("an account route keeps its own connector; a same-named tool of another connector never stands in", () => {
+    const route = `account-${"a".repeat(64)}`;
+    const source: SiteToolAccountInventory = {
+      canonical: new Map([
+        ["linear", { name: "Linear" } as never],
+        ["github", { name: "GitHub" } as never],
+      ]),
+      plain: new Set(),
+      accounts: [{ serverId: route, canonicalServerId: "linear", shared: true } as never],
+    };
+    const destination: SiteToolAccountInventory = {
+      canonical: source.canonical,
+      plain: new Set(),
+      accounts: [
+        {
+          serverId: `account-${"b".repeat(64)}`,
+          canonicalServerId: "github",
+          shared: true,
+        } as never,
+      ],
+    };
+    const asDeclared = (tools: readonly string[]) =>
+      tools.map((tool) => ({
+        serverId: tool.slice(0, tool.indexOf("/")),
+        toolName: tool.slice(tool.indexOf("/") + 1),
+      }));
+    const call = { serverId: route, toolName: "search" };
+
+    // The route is Linear's; the code also names GitHub's `search`. Pairing by
+    // name would send the route's call to GitHub, so it is reported and dropped.
+    const ambiguous = portableServerTools(source, {
+      ...server,
+      tools: [`${route}/search`, "github/search"],
+    });
+    expect(ambiguous.unresolved).toEqual([`${route}/search`]);
+    expect(ambiguous.bundle.tools).toEqual(["github/search"]);
+    expect(() =>
+      routeAppServerTool(destination, asDeclared(ambiguous.bundle.tools!), call),
+    ).toThrow(/doesn't declare/);
+
+    // A route whose connection isn't visible here isn't paired by name either.
+    const invisible = portableServerTools(
+      { accounts: [] },
+      { ...server, tools: [`${route}/search`, "github/search"] },
+    );
+    expect(invisible.unresolved).toEqual([`${route}/search`]);
+    expect(invisible.bundle.tools).toEqual(["github/search"]);
+
+    // With its own connector already declared, the route exports as it is.
+    const paired = portableServerTools(source, {
+      ...server,
+      tools: [`${route}/search`, "linear/search"],
+    });
+    expect(paired.unresolved).toEqual([]);
+    expect(paired.bundle.tools).toEqual([`${route}/search`, "linear/search"]);
+  });
+});
+
+describe("app package server code across workspaces", () => {
+  const route = (digit: string) => `account-${digit.repeat(64)}`;
+  const linearAt = (serverId: string): SiteToolAccountInventory => ({
+    canonical: new Map([
+      ["linear", { name: "Linear" } as never],
+      ["github", { name: "GitHub" } as never],
+    ]),
+    plain: new Set(),
+    accounts: [{ serverId, canonicalServerId: "linear", shared: true } as never],
+  });
+  const calling = (tool: string) =>
+    `export default { fetch: (request, env) => env.tools.call(${JSON.stringify(tool)}, {}) };`;
+  const asDeclared = (tools: readonly string[]) =>
+    tools.map((tool) => ({
+      serverId: tool.slice(0, tool.indexOf("/")),
+      toolName: tool.slice(tool.indexOf("/") + 1),
+    }));
+  /** The tool the code calls, as its text names it. */
+  const calledTool = (bundle: { files: Array<{ content: string }> }) => {
+    const name = /call\("([^"]+)"/u.exec(bundle.files[0]!.content)![1]!;
+    return asDeclared([name])[0]!;
+  };
+
+  test("installed elsewhere, the code and its tools stay as they came; the route is bound to its connector", () => {
+    const a = route("a");
+    const code = {
+      main: "index.js",
+      files: [{ path: "index.js", content: calling(`${a}/list_issues`) }],
+      tools: [`${a}/list_issues`],
+    };
+    // Exported from A, where the route is a shared Linear account.
+    const fromA = portableServerTools(linearAt(a), code).bundle;
+    expect(fromA.tools).toEqual([`${a}/list_issues`, "linear/list_issues"]);
+    // Installed in B: A's route is bound to Linear, which runs it on B's shared account.
+    const inB = appServerAccountRouteBindings(linearAt(route("b")), asDeclared(fromA.tools!));
+    expect(inB).toEqual({ [a]: "linear" });
+    expect(
+      routeAppServerTool(linearAt(route("b")), asDeclared(fromA.tools!), calledTool(fromA), inB),
+    ).toEqual({ serverId: route("b"), toolName: "list_issues" });
+    // Exported from B, the code and its tools are what A exported, so C binds
+    // the route the same way and runs it on C's shared account.
+    const fromB = portableServerTools(linearAt(route("b")), fromA, inB);
+    expect(fromB).toEqual({ bundle: fromA, unresolved: [] });
+    // Even when B can't read its tools: the binding names the connector.
+    expect(portableServerTools({ accounts: [] }, fromA, inB)).toEqual({
+      bundle: fromA,
+      unresolved: [],
+    });
+    const inC = appServerAccountRouteBindings(
+      linearAt(route("c")),
+      asDeclared(fromB.bundle.tools!),
+    );
+    expect(
+      routeAppServerTool(
+        linearAt(route("c")),
+        asDeclared(fromB.bundle.tools!),
+        calledTool(fromA),
+        inC,
+      ),
+    ).toEqual({ serverId: route("c"), toolName: "list_issues" });
+
+    // Installed back in A, the route is A's own account: nothing to bind.
+    expect(appServerAccountRouteBindings(linearAt(a), asDeclared(fromA.tools!))).toEqual({});
+  });
+
+  test("a route is bound only to the one connector a run here would use, and the binding holds", () => {
+    const a = route("a");
+    const b = linearAt(route("b"));
+    // GitHub's tool of the same name too: a run here couldn't pair it, so no binding.
+    expect(
+      appServerAccountRouteBindings(
+        b,
+        asDeclared([`${a}/search`, "linear/search", "github/search"]),
+      ),
+    ).toEqual({});
+    // The route's tools pair with different connectors: not one account, so no binding.
+    expect(
+      appServerAccountRouteBindings(
+        b,
+        asDeclared([`${a}/search`, `${a}/list_issues`, "linear/search", "github/list_issues"]),
+      ),
+    ).toEqual({});
+    // Bound at install, the route keeps its connector even where pairing by name is ambiguous.
+    const declared = asDeclared([`${a}/search`, "linear/search", "github/search"]);
+    const call = { serverId: a, toolName: "search" };
+    expect(() => routeAppServerTool(b, declared, call)).toThrow(AppServerError);
+    expect(routeAppServerTool(b, declared, call, { [a]: "linear" })).toEqual({
+      serverId: route("b"),
+      toolName: "search",
+    });
+    // A binding to a connector that isn't here runs nowhere else.
+    expect(() =>
+      routeAppServerTool(b, asDeclared([`${a}/search`, "linear/search"]), call, {
+        [a]: "jira",
+      }),
+    ).toThrow(AppServerError);
+  });
+});
+
+describe("app server publish checks", () => {
+  test("a vault that can't be read right now is retryable, not a refusal of the secret", async () => {
+    // Every read fails, as in a vault outage: the resolver reports `unavailable`.
+    const db = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error("vault provider unavailable");
+        },
+      },
+    );
+    const failure = await requireAppServerPublishable(
+      {
+        db,
+        settings: {
+          environment: "test",
+          sitesServerCodeEnabled: true,
+          sitesGatewayInternalOrigin: "http://gateway.internal",
+          sitesGatewaySecret: "secret",
+        },
+      } as never,
+      {
+        accountId: "acct",
+        workspaceId: "ws",
+        subjectId: "user:admin",
+        permissions: ["capabilities:manage", "secrets:use"],
+        permissionMode: "explicit",
+      } as never,
+      {
+        main: "index.js",
+        files: [],
+        egress: ["api.example.com"],
+        secrets: [SECRET],
+        tools: [],
+        digest: "0".repeat(64),
+      },
+      { "index.js": "" },
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AppServerChecksUnavailableError);
   });
 });
 

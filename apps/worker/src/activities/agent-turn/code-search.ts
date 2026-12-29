@@ -24,7 +24,10 @@ import {
   isWindowsConnectedMachinePath,
   type SandboxChannelAService,
 } from "@opengeni/runtime/sandbox";
-import { recordCodeSearchCall, type CodeSearchCallOutcome } from "../../observability-metrics";
+import {
+  recordCodeSearchCall,
+  type CodeSearchCallOutcome,
+} from "../../observability-metrics/skills";
 import { configuredDecisionModel, type WorkerDecisionSettings } from "./decision-model";
 import { sideFeatureRouteRunnable } from "@opengeni/runtime";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -185,7 +188,8 @@ export function createCodeSearchAttemptToolDefinition(input: {
                 ? null
                 : decisionCostUsd + usage.costUsd;
             decisionModel = usage.model;
-            decisionProvider = usage.provider;
+            // Where it ran: an Azure resource serving the API is recorded as Azure.
+            decisionProvider = configured.servedBy ?? usage.provider;
             costSources.add(usage.costSource);
           },
           ...(context.signal ? { signal: context.signal } : {}),

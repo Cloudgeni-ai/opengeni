@@ -132,6 +132,75 @@ test("an empty observation with a rate limit is distinct from no observation", (
   });
 });
 
+test("the hold after an exhaustion with no known reset is the refusal deadline, not a window", () => {
+  const hold = Date.parse("2026-10-12T10:00:00.000Z");
+  const weekReset = Date.parse("2026-10-13T21:00:00.000Z");
+  const placeholder = {
+    id: "exhausted_without_reset",
+    usedPercent: 100,
+    resetsAt: hold,
+    status: "exhausted",
+  };
+  // The hold alone: the account reads as limited until it ends.
+  expect(
+    projectSubscriptionCoreAccountUsage(
+      row({
+        windows: [placeholder],
+        modelCooldowns: {},
+        exhaustedUntil: null,
+        exhaustedKind: null,
+        source: "refusal",
+      }),
+    ),
+  ).toMatchObject({
+    windows: [],
+    exhaustedUntil: "2026-10-12T10:00:00.000Z",
+    exhaustedKind: "quota",
+  });
+  // Beside a reported window with a later deadline, only the reported window shows.
+  expect(
+    projectSubscriptionCoreAccountUsage(
+      row({
+        windows: [
+          placeholder,
+          { id: "seven_day", usedPercent: 100, resetsAt: weekReset, status: "exhausted" },
+        ],
+        modelCooldowns: {},
+        exhaustedUntil: weekReset,
+        exhaustedKind: "quota",
+        source: "refusal",
+      }),
+    ),
+  ).toMatchObject({
+    windows: [
+      {
+        id: "seven_day",
+        usedPercent: 100,
+        resetsAt: "2026-10-13T21:00:00.000Z",
+        status: "exhausted",
+      },
+    ],
+    exhaustedUntil: "2026-10-13T21:00:00.000Z",
+    exhaustedKind: "quota",
+  });
+  // A later hold extends an earlier rate-limit deadline and reads as a quota refusal.
+  expect(
+    projectSubscriptionCoreAccountUsage(
+      row({
+        windows: [placeholder],
+        modelCooldowns: {},
+        exhaustedUntil: hold - 60_000,
+        exhaustedKind: "rate_limit",
+        source: "refusal",
+      }),
+    ),
+  ).toMatchObject({
+    windows: [],
+    exhaustedUntil: "2026-10-12T10:00:00.000Z",
+    exhaustedKind: "quota",
+  });
+});
+
 test("partial observations are not completed or relabeled; no per-window timestamps invented", () => {
   const output = projectSubscriptionCoreAccountUsage(
     row({

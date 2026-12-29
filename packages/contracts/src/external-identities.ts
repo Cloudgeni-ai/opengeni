@@ -74,11 +74,6 @@ export const ExternalIdentityReferenceWithProfile = /* @__PURE__ */ defineSchema
 export type ExternalIdentityReferenceWithProfile = z.infer<
   typeof ExternalIdentityReferenceWithProfile
 >;
-export type ExternalIdentityReferenceWithProfileInput = Omit<
-  z.input<typeof ExternalIdentityReferenceWithProfile>,
-  "displayName" | "email"
-> & { displayName?: string | null; email?: string | null };
-
 /** Display details for an end user; each field present only when usable. */
 export type EndUserProfile = { displayName?: string; email?: string };
 

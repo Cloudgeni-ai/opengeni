@@ -49,9 +49,14 @@ each hosted field keeps encrypted **versions**.
   can be restored. Changing a field's kind needs a new value and starts its
   history over (hiding a text field as concealed keeps it). Deleting an item
   archives it; archived items can be restored and still count toward the
-  2,000-item vault limit until they are deleted permanently.
+  2,000-item vault limit until they are deleted permanently. The one
+  exception is an agent asking to erase an item its own chat created; see
+  [Deleting items](#deleting-items).
 - An Only-me vault lives in its owner's personal workspace when they have one,
-  so deleting another workspace does not delete it.
+  so deleting another workspace does not delete it. The exception is an Only-me
+  vault linked from a password manager: it goes with the workspace its
+  connection was added in. See
+  [External vaults](external-vaults.md#connection-lifecycle).
 - Items have a **primary field**, used when a reference names no field:
   `password` for logins, `value` for API keys, `note` for notes, `file` for
   files. Passkeys have none.
@@ -94,10 +99,14 @@ or from the session Secrets panel.
 | `secrets:list` | See vault and item metadata (names, websites, field names). |
 | `secrets:use` | Let agents resolve references under your authority. On by default for members. Using a value never implies seeing it ([Who can see a value](#who-can-see-a-value)). |
 | `secrets:write` | Create, edit, move and archive items in vaults you can reach. |
+| `secrets:personal` | The same for your own Only me vaults alone: never a shared vault, someone else's login, or moving or copying one of yours into a shared vault. `secrets:write` includes it. Connecting an outside vault keeps needing `secrets:write`. |
 | `secrets:read` | Reveal plaintext through the API (`reveal`, agent `secret_get`). Humans need a verified human session and `secrets:use` instead, and then only for items they may see; API keys need this literal permission. Copying a value into an item with `fromReference` needs the same reveal authority. |
 
 The old `variable-sets:*` permission names are aliases, so stored roles and API
-keys keep working without a rewrite. Viewers can list but not use or reveal.
+keys keep working without a rewrite. Viewers can list but not use or reveal. In a
+chat, all of these follow what the person its turn works for may do at that
+moment ([What a turn may do for its person](organization-tenancy.md#what-a-turn-may-do-for-its-person)),
+also when a command resolves a reference.
 Every reveal and every resolution batch writes an audit row
 (`vault.field.revealed`, `vault.secret.used`); values are never audited.
 
@@ -221,7 +230,7 @@ implementation: `packages/contracts/src/secret-references.ts`,
 | Opengeni tools that need a value | Only `excel_run` (runs code in the person's open workbook) and `admin_action_call` when the call fills a request field the action marks as a credential, such as a password manager's API key or an MCP server's headers: only that field resolves, and the rest of the body (a chat's first message, a note) stays reference text. Creating or updating a vault item resolves its body, which the vault keeps. Other `admin_action_call` calls, including actions that return a secret and `tools/invoke`, are hand-off. `event_sources_create_webhook` and `event_sources_update` resolve only `signingSecret`, which the webhook source keeps encrypted; a name or format next to it stays reference text. These resolve like connectors. The `secret_*` tools take references as names and never resolve them. The list and the reason for each entry live in `secretArgumentMode` (`packages/runtime/src/secret-argument-resolution.ts`). |
 | Sites | Tool calls from a Site resolve with the viewer's authority (no task vault) and audit the Site. Hand-off tools keep reference text for Sites too. |
 | Browser and desktop | `fill`, `type`, clipboard writes and key presses resolve for agent callers. Receipts keep the reference. `type` with `mode: "keys"` handles split one-time-code boxes. Resolved values are never pasted on the desktop. |
-| Passkeys | Registering a passkey in the managed browser saves a `passkey` item; later logins use it from the vault and write the sign count back. A login in a connected password manager that holds a passkey (Bitwarden, Vaultwarden, Keeper, Proton Pass) shows `hasPasskey`, matches a `passkey` search and signs in the same way; its key is read live from the provider and never stored. See [external vaults](external-vaults.md). The browser holds a person's passkeys only while their agent's turn acts in it: a person or another turn driving the same browser finds none, and a passkey the page registers is saved only for the turn whose passkeys were loaded at the time. |
+| Passkeys | Registering a passkey in the managed browser saves it as a `passkey` item, or in the connected vault the person chose for new secrets ([Where new secrets go](#agent-tools)); later logins use it from the vault and write the sign count back. A login in a connected password manager that holds a passkey (Bitwarden, Vaultwarden, Keeper, Proton Pass) shows `hasPasskey`, matches a `passkey` search and signs in the same way; its key is read live from the provider and never stored. See [external vaults](external-vaults.md). The browser holds a person's passkeys only while their agent's turn acts in it: a person or another turn driving the same browser finds none, and a passkey the page registers is saved only for the turn whose passkeys were loaded at the time. Which passkeys a turn may use is worked out before every action; they are loaded again only when something changed, and passkeys from a connected password manager when they were read there a minute ago or longer. |
 
 Exec caps: 256 KiB of env per command and 100 KiB per value. Larger or binary
 values return `too_large` or `binary_value` with a `secretfile` hint.
@@ -366,6 +375,10 @@ a security control: an agent that runs git another way is not stopped.
 - The helper stops after 15 seconds (with `timeout`, and the runtime stops
   waiting shortly after, or at once when the turn is stopped); then the command
   runs unchecked. Commands without `git commit` or `git push` run no helper.
+- The diff can be 8 MB and a long-lived ledger holds thousands of lines, so the
+  server matches it in slices of a few milliseconds and other work in the same
+  process continues meanwhile. The text is hashed once, and each length in the
+  ledger costs a few integer operations per character.
 
 Limits: not checked are git run from a script file or alias, with
 `--git-dir`/`--work-tree` or `GIT_DIR`-style variables, or in a directory named
@@ -443,9 +456,11 @@ turned off runs without the profile and without a note. An entry waiting for
 the person's approval is asked for once per attempt; approving it with "Allow once" covers one command, so use a
 longer approval for an item every command needs. Notes never show values.
 Entries resolve only after the command's own references resolved. Entries from
-connected vaults (1Password and similar) are read per command and count toward
-the per-attempt provider read limit, so prefer Opengeni vaults for profile
-items that every command uses.
+Bitwarden and Vaultwarden are as good as hosted ones for this: an item is asked
+for at most every 30 seconds however many commands use it. Other password
+managers are read at least once a minute while commands run, and those requests
+count toward the turn's limit of 50 provider requests, so prefer an Opengeni or
+Bitwarden vault for profile items that every command uses.
 
 **Git helper.** With `gitHelper: true` and `GH_TOKEN` set by the profile,
 each command also gets per-command git configuration through
@@ -499,34 +514,7 @@ the session resolved is replaced with `[redacted secret: Item/field]` before
 the result is stored, shown or sent to the model. The marker names the item
 and field, never the value, and has no braces, so it can never resolve again.
 
-**New output only.** Alongside resolved values, the same result check covers:
-
-- The password between `user:` and `@host` (including an empty user) in
-  Postgres/PostgreSQL, MySQL, MariaDB, Redis/Rediss and MongoDB/MongoDB+srv
-  URLs. It preserves the other URL bytes. Common templates and reserved
-  example domains are skipped; a realistic sample can still match. Encode
-  delimiters in user information: ambiguous `host:port` followed by a comma,
-  semicolon or ampersand and an email is treated as neighboring data.
-- Complete, parseable unencrypted PKCS#8, RSA or EC PEM private keys, and
-  classic `ghp`, `gho`, `ghu`, `ghs` or `ghr` tokens with 30 base62 characters
-  and a matching six-character CRC32 checksum. Not arbitrary token prefixes,
-  public certificates, encrypted keys or partial data.
-
-For model calls, the gateway validates the original MCP result against its
-declared schema before redaction. The model receives a projection, not the
-original typed value. If a marker would overflow a bounded MCP field or key,
-the entire field or key becomes a short marker. Nested JSON paths remain intact
-apart from the matched text. The projected envelope still has to be valid MCP.
-
-OpenAPI also replaces literal echoes of the credentials placed on the request
-(including a retried request) in decoded response text and JSON, including
-provider error bodies. Short values under eight characters must be separate
-words or follow their configured prefix. A preassembled Bearer header also
-protects the bare token. This does not search for other accounts' credentials or decode arbitrary
-encodings. Identical ordinary text can match. No request or stored history is
-filtered. The explicit `secret_get` plaintext read remains exempt.
-
-**Saved values.** Only exact text of concealed fields (or fields of unknown
+**What is matched.** Only exact text of concealed fields (or fields of unknown
 kind) the session's references resolved: usernames, emails, URLs, file fields
 and TOTP codes are not. A value matches when it appears trimmed, as written,
 JSON-escaped, percent-encoded (either hex case), or base64-encoded in the
@@ -536,7 +524,8 @@ the character at each edge, and the marker covers those characters too), or
 wrapped at 64 or 76 characters. In a multi-line value, each line of 16
 characters or more made only of base64 characters (a PEM or key body, also
 inside JSON) matches on its own; other lines, such as
-`"type": "service_account",`, never do. No hex or other encodings. A string that is entirely a base64
+`"type": "service_account",`, never do. Nothing else: no patterns, no
+guessing, and no hex or other encodings. A string that is entirely a base64
 data URL of an image, audio or video, and the base64 or byte data of image
 and audio parts, are not scanned (file parts are, since a text file's base64
 holds its text); every other string is, at any depth,
@@ -584,11 +573,7 @@ error (an Error is redacted in place, a thrown string or object is replaced
 by a redacted copy), and finished background command results delivered with
 a tool result. A Codemode program's own tool calls get real results, so a
 program can copy a value it is allowed to use from one tool to another (rule
-4 below). The OpenAPI filter above also applies to Codemode: permission to
-use a connection does not grant access to its injected authentication
-material. A program relying on that exact echo receives the marker instead.
-Other program values, response status, media type and binary transport
-envelopes are unchanged. What the program prints reaches the model through its
+4 below); what the program prints reaches the model only through its
 command's output, which is redacted like any other (a reference such a call
 resolved elsewhere makes the next result read the stored entries again; so
 does a reference the attempt resolved only before the call started, since
@@ -599,9 +584,9 @@ The timeline's copy of a program's call (its `agent.toolCall.output` event)
 is redacted; the program's own journal keeps the real result.
 The oversized-result store, the stored tool-output event, the history item
 and the model input all receive the same redacted bytes, produced once per
-call. A byte-identical retained MCP result with matching SDK call correlation
-keeps its original output; a distinct out-of-band copy is checked when its
-event is built. The output a background
+call. A retained connector copy shown in the timeline is redacted when its
+event is built, so it can hide a value learned after the model got the
+result; it never shows more than the model got. The output a background
 command result carries is redacted from the joined text, so a value split
 across output chunks is replaced whole there.
 `secret_get`, the explicit plaintext read, is left as it is. Attempt tools
@@ -613,7 +598,7 @@ same result twice.
 **Stored command output.** Command output stored for the chat
 (`sandbox.command.output.delta`, shown in the timeline) is redacted when it
 is stored once `OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED=true`. It
-remains off by default: a release without it rejects a replayed
+is off by default for one release: a release without it rejects a replayed
 output frame that differs from its stored copy, so a stored redacted frame
 would stall its command's completion during a rolling deploy or after a
 rollback. Turn it on once every running release and the rollback floor
@@ -621,10 +606,6 @@ include it. With it on, each output frame is matched on its own, so a
 replay of any frame stores the same text: a value split across two frames
 stays in both stored frames (the timeline shows it), while the agent's
 background command result, matched on the joined text, shows the marker.
-For rollback compatibility this setting covers only saved values. The new
-format checks apply to joined command results, not raw timeline frames.
-Extending the frame encoding requires readers that recognize both split and
-overlapping format matches throughout the running and rollback versions.
 
 **Not covered.** Interactive terminal output (`terminal.pty.output.delta`),
 commands the API runs with streamed output, text inside screenshots and
@@ -681,7 +662,7 @@ must match an anchor, a length and the tail hash before its HMAC is
 computed, so a common run (spaces, zeros) that shares an anchor costs no
 HMAC. On one core: about 6 ms per MiB of varied output with 50 saved values
 (258 matched texts), about 80 ms per MiB for output made entirely of runs
-that share anchors. With no saved entries only the format checks run.
+that share anchors, and nothing at all when the chat has resolved no secret.
 Stored command output reads its entries and finds matches before it takes
 the chat's event-write lock.
 
@@ -698,16 +679,15 @@ markers.
 ## Agent-visible content
 
 Opengeni never rewrites what an agent sees to hide secrets. These rules are
-also in `AGENTS.md`:
+also in `docs/rules/content-and-secrets.md`:
 
 1. Model context is append-only: nothing already sent to a model is
    rewritten, re-masked or reordered later.
 2. Agent-visible content is never rewritten for secrecy: secrets flow by
    reference, delivery keeps values out of output, and leaks are removed by an
    explicit operator scrub. The one exception is
-   [Secret values in tool output](#secret-values-in-tool-output): resolved
-   values, exact OpenAPI credential echoes and the bounded credential formats
-   listed there are replaced in each new tool result
+   [Secret values in tool output](#secret-values-in-tool-output): exact values
+   of saved secrets the session resolved are replaced in each tool result
    once, as it is produced, before it is stored or sent.
 3. No heuristics that guess whether text is secret in the agent path.
 4. Protection may leave a field value out by standard markup; it never
@@ -779,9 +759,24 @@ vault name.
   item name that already exists in the chosen vault saves a new version of
   that item (the old value stays as `#previous`); a chat limited to its own
   answers gets a new, suffixed item instead.
-- Only hosted vaults can be the target. Saving to Only me needs a signed-in
+- An Only me answer follows the person's choice of vault for new secrets (see
+  "Where new secrets go" below). The card names that vault, and
+  says before anything is typed when it can't be used. The value is written
+  there before the answer is accepted, since a connected vault takes no part in
+  Opengeni's transaction. The vault's items are listed again first, so an item
+  with that name is updated, also one added there a moment ago, and the
+  reference names the item that was written. Answers to the same question are
+  saved one at a time. When the vault refuses the value, that answer is saved
+  nowhere, the question stays open, and the card keeps what was typed next to
+  the reason. The answer can still be refused after the save, for example
+  because another answer on the card can't be saved: the value then stays in the
+  chosen vault, the card says so, and answering again updates that item. An
+  item the person's Private vault already has is updated there. Without a
+  choice, the answer goes to Private.
+- Other answers go to Opengeni's own vaults. Saving to Only me needs a signed-in
   human answering for their own turn. A verified external person using an
-  embedding host's `asUser()` can do the same with `secrets:write`. This saves
+  embedding host's `asUser()` can do the same with `secrets:personal` (which
+  `secrets:write` includes). This saves
   in that external person's own vault, not a linked native user's vault or
   a vault belonging to the host. The card shows only destinations the
   person can save to and the asking turn can read. If saved logins are off
@@ -897,12 +892,43 @@ With the `secrets` capability on, agents get:
 | Tool | Purpose | Needs |
 |---|---|---|
 | `secret_search` | Find or list items by name, website, type or vault, with ready references. The first page lists every reachable vault and its item count; `nextCursor` pages through the rest (up to 1,000 items examined per call). | `secrets:list` |
-| `secret_save` | Create or update an item of any type it names (logins, API keys, notes, cards, identities, SSH keys), optionally with a `category`; fields take a value, a generated password, a new SSH key pair (`generateKey`, for an `ssh_key` item's `private key`), another reference or a version to restore. | `secrets:write` |
+| `secret_save` | Create or update an item of any type it names (logins, API keys, notes, cards, identities, SSH keys), optionally with a `category`; fields take a value, a generated password, a new SSH key pair (`generateKey`, for an `ssh_key` item's `private key`), another reference or a version to restore. | `secrets:write`, or `secrets:personal` for the acting person's own logins |
 | `secret_get` | Reveal a value to the model. Agents do not hold `secrets:read` by default. | `secrets:read` |
-| `secret_move` | Move or copy an item between vaults. | `secrets:write` |
-| `secret_delete` | Archive an item. | `secrets:write` |
+| `secret_move` | Move or copy an item between vaults. | `secrets:write`, or `secrets:personal` between the acting person's own vaults |
+| `secret_delete` | Archive an item; with `erase: true`, erase for good an item this chat created and nothing else touched ([Deleting items](#deleting-items)). | `secrets:write`, or `secrets:personal` for the acting person's own logins |
 | `secret_profile_get` | Show the [credential profile](#credential-profiles): this chat's additions and what its commands receive (`scope: "session"`, the default), or the workspace profile. Names and references only. | `secrets:list` |
 | `secret_profile_set` | Replace this chat's profile (inherited by the chats it starts) or, with `scope: "workspace"`, the workspace profile. References are stored as written, never resolved. | `secrets:write`, plus `sessions:control` (chat) or `workspace:admin` (workspace) |
+
+**Where new secrets go.** `secret_save` without a named vault saves in the
+person's **Private** vault. On the page of one of your own writable connected
+vaults (Bitwarden, 1Password and similar), **Save new secrets here** makes your
+agents save there instead, in every workspace. An agent that may change your
+settings can make the same choice for you:
+
+- It is one choice per person, for connected Only me vaults. Saving to the task
+  vault, the workspace or a named vault is unchanged.
+- An item Private already has is still updated there, so a name never means two
+  items.
+- When the chosen vault can't take the save (unreachable, read-only, not
+  available in this workspace, or it can't hold that type of item), the save is
+  refused with the reason and what you can do about it. It never goes to
+  another vault instead.
+- Unlinking the vault ends the choice: new secrets go to Private again.
+- An answer to a secret question that goes to Only me is saved there too.
+- A passkey a page registers in an agent's browser is saved there too, when
+  Opengeni can save passkeys in that vault (Bitwarden and Vaultwarden): on the
+  only login for the same site and account if it has no passkey yet and doesn't
+  need approval before each use, else as a new login. The site already counts on
+  the passkey by then, so it is saved in the person's Private vault first and
+  archived there once the chosen vault has it. When that vault can't take it, it
+  stays in Private, the agent is told, and the item's page says why. **Move**
+  puts it in the chosen vault later. With any other connected vault, new
+  passkeys go to Private as before.
+
+With `secrets:personal` alone, `secret_save` also stores a value in the task
+vault, and changes there only what the same person saved. A save that has no
+person whose vault it could use is refused; it doesn't fall back to the
+workspace vault as it does with `secrets:write`.
 
 Discovery with no filters lists items; an empty query is not required. Keep
 the same filters when following `nextCursor`. Provider freshness is reported
@@ -919,6 +945,59 @@ passwords when the task allows it, solve CAPTCHAs). Playbooks live in the
 bundled `secrets` skill.
 
 The retired `variable_set_*` and `environment_*` tools are no longer offered.
+
+### Deleting items
+
+An agent often asks a person for a password with a secret question, passes
+the reference to a tool that keeps its own copy, and then has no use for the
+saved one. `secret_delete` archives an item, as it always did. With
+`erase: true` it erases such an item for good instead, so the product can
+promise the person that the password is gone. Erasing is never inferred: a
+call without `erase` only archives, and chats still on an earlier tool list
+cannot pass it. With `erase: true`, an item is erased only when all of these
+hold, and archived otherwise:
+
+- this chat created it, through a secret question or `secret_save`;
+- it is still in the hosted vault it was created in, and nobody moved or
+  copied it since (a copy by this chat, another chat or a person, also into a
+  connected vault, counts);
+- nobody else changed it since: a person's edit, another chat's
+  `secret_save` or secret question, a restored version or a rename all count;
+- nothing outside this chat used it since: another chat (child chats
+  included) resolving or reading it, a Site, a shared service connection, a
+  person's own reference or a person revealing the value on the item's page;
+- no reference to it was stored for later use: saving one in a credential
+  profile (this chat's or the workspace's), a schedule or event trigger
+  (also, best effort, when a failed edit restores its previous version), or an app sync
+  counts. These match by item id or by any name in the reference, so they
+  can make a same-named item archive-only too, never the other way round.
+  Just before erasing, the erase also reads the references to the item that
+  this workspace stored in those places since it was created (deleted
+  schedules excepted), so ones saved by an earlier Opengeni release, for
+  example during a rolling update or after a rollback, count too. If that
+  read fails or takes too long, the item is archived.
+  References written into hand-off text (messages, goals, task notes,
+  Knowledge, Skills, artifacts, Site files) are not uses until something
+  resolves them;
+- it is not archived. Archive first and the item can no longer be erased
+  here; the result says "… is already archived" and a person can delete it
+  permanently.
+
+The result says which happened: `{ "erased": true, "note": … }` or
+`{ "archived": true, "restoreHint": … }`, whose hint begins "… was archived,
+not erased:" when erase was asked for and refused. A use racing an erase
+either loses its value (refused as `not_found`) or turns the erase into an
+archive; a person's edit, move, copy or archive that waited for an erase
+finds the item gone (`vault_item_not_found`) and writes nothing. Items saved
+before this rule (migration 2060) are only ever archived. People keep the two
+steps: archive, then delete permanently from the archived items.
+
+Connected vaults never erase, with or without `erase`. In 1Password and
+Bitwarden (or Vaultwarden), `secret_delete` uses the provider's own Archive,
+or Trash where Bitwarden's Archive is unavailable; Proton Pass moves items to
+Trash; Keeper has no removal Opengeni can undo, so it refuses. A person
+restores those items in the provider. Secret questions always save into
+hosted vaults.
 
 ## Providers
 
@@ -951,8 +1030,13 @@ read-write) or create a managed vault with
   stores it on the same connection, so linked vaults keep their links and sync
   again. A token for a different 1Password account is refused with
   `provider_conflict`.
-- `DELETE /connections/:connectionId/1password` unlinks every vault linked
-  through the connection, then revokes it. Nothing is deleted in 1Password.
+- `DELETE /connections/:connectionId/1password` unlinks the vaults linked
+  through the connection that this workspace reaches, and revokes it. Nothing
+  is deleted in 1Password. `DELETE /connections/:connectionId` does the same
+  for a 1Password connection when the caller may also manage its vaults, and
+  otherwise only revokes it. Removing an organization's connection needs
+  organization administration on both. If a vault is linked at the same moment,
+  the call answers 409 and changes nothing; send it again.
 - Opengeni mirrors item metadata, including a username display hint when the
   provider already has it in its inventory. This hint is encrypted with the
   existing vault envelope key, bounded to 1,024 characters (empty or longer hints are
@@ -1020,8 +1104,9 @@ Opengeni's account, workspace and user to its own tenant and user on every
 request; a valid signature alone authorizes nothing. Writes are claimed in a
 caller-owned durable store under their idempotency key and never retried; an
 uncertain write returns `provider_outcome_unknown`. Listings carry metadata
-only, in bounded pages from one snapshot. The ask card still saves answers
-into Opengeni-hosted vaults only.
+only, in bounded pages from one snapshot. The ask card saves answers
+into Opengeni-hosted vaults, or for Only me into the connected vault the
+person chose for new secrets.
 
 For local development, `OPENGENI_ONEPASSWORD_FAKE_TOKENS=1` enables the
 in-memory fake provider tokens `ops_fake_healthy` and `ops_fake_sync_error`.
@@ -1099,6 +1184,18 @@ a Personal workspace, removes it with
   backups need their own [recovery procedure](backups.md#archived-chats-need-object-storage).
   During rollout, repeat any scrub handled by an older API after the recovery
   window migration: older APIs do not release copies of a now-live chat.
+- Answers of finished code calls that were
+  [moved to object storage](session-storage-lifecycle.md#answers-of-finished-code-calls)
+  are rewritten there, and counted as `code_call_answer_files`.
+- [Old technical events](session-storage-lifecycle.md#old-technical-events) in object
+  storage are rewritten the same way, and counted as `technical_event_files`.
+- [Old model history](session-storage-lifecycle.md#old-model-history) in object storage
+  is rewritten the same way, and counted as `model_history_files`.
+- [Old tool calls](session-storage-lifecycle.md#old-tool-calls) in object storage
+  are rewritten the same way, and counted as `tool_call_files`.
+- With versioning or soft delete on, object storage keeps the old copy of every
+  file the scrub rewrites. Rotate the credential, then
+  [remove the old copies](backups.md#remove-old-copies-now).
 - An audit event (`session.secret_history.redacted`, or
   `session.secret_history.counted` for a dry run) records the match label,
   sessions and totals, and is written even when the run stops part way

@@ -456,7 +456,7 @@ function CloudIdentityList({
       <LoadFailure
         title="Couldn't load cloud identities."
         error={state.error}
-        onRetry={() => void onReload()}
+        onRetry={() => onReload()}
       />
     );
   }

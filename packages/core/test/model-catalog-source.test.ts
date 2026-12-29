@@ -9,7 +9,7 @@ import {
 } from "@opengeni/config";
 import * as opengeniDb from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
-import { canonicalConfiguredModel } from "../src/domain/sessions";
+import { canonicalConfiguredModel } from "../src/domain/sessions/model-policy";
 import {
   isWorkspaceGatewayCustomModelId,
   isWorkspaceOpenRouterCustomModelId,

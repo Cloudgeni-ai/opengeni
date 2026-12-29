@@ -1,13 +1,12 @@
 //! Whole-bundle macOS updates. Never modify a sealed application's contents.
 
-use std::fs::{self, File};
-use std::io::{Read as _, Seek as _, Write as _};
+use std::fs;
+use std::io::{Read as _, Seek as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use rustix::fs::{flock, renameat_with, FlockOperation, RenameFlags, CWD};
-
+use crate::app_install::{apply_with, sweep_locked, try_lock, AppUpdateCleanup, BundleOps};
 use crate::{sha256_hex, UpdateError, UpdateResult};
 
 /// Signed manifest target for the complete notarized application ZIP.
@@ -155,32 +154,57 @@ fn verify_candidate(app: &Path, team: &str, version: &str) -> UpdateResult<Strin
     Ok(sha256_hex(&bytes))
 }
 
-fn exchange(installed: &Path, staged: &Path) -> UpdateResult<()> {
-    // macOS renameatx_np(RENAME_SWAP): neither pathname ever disappears, and
-    // failure leaves both directories intact. No two-rename crash gap.
-    renameat_with(CWD, installed, CWD, staged, RenameFlags::EXCHANGE)
-        .map_err(|error| io(installed, error.into()))
+/// The real bundle checks: Developer ID code signatures, the bundle's fixed
+/// identity, and its version, for the release this agent runs.
+struct MacBundle {
+    running_version: &'static str,
 }
 
-fn exchange_and_commit(
-    installed: &Path,
-    staged: &Path,
-    commit: impl FnOnce() -> UpdateResult<String>,
-) -> UpdateResult<String> {
-    exchange(installed, staged)?;
-    match commit() {
-        Ok(hash) => Ok(hash),
-        Err(error) => {
-            // On rollback failure leave BOTH whole bundles for operator recovery.
-            exchange(installed, staged).map_err(|rollback| {
-                invalid(format!(
-                    "{error}; whole-app rollback failed: {rollback}; retained at {}",
-                    staged.display()
-                ))
-            })?;
-            Err(UpdateError::AppRolledBack(error.to_string()))
+impl MacBundle {
+    const fn current() -> Self {
+        Self {
+            running_version: env!("CARGO_PKG_VERSION"),
         }
     }
+}
+
+impl BundleOps for MacBundle {
+    fn installed_team(&self, app: &Path) -> UpdateResult<String> {
+        verify_signature(app)
+    }
+
+    fn extract(&self, archive: &Path, into: &Path) -> UpdateResult<()> {
+        // Only artifact bytes already authenticated by minisign + signed-manifest
+        // SHA reach ditto. Its extraction preserves sealed resources and helpers.
+        run(
+            Command::new("/usr/bin/ditto")
+                .args(["-x", "-k"])
+                .arg(archive)
+                .arg(into),
+            Duration::from_secs(120),
+        )
+        .map(|_| ())
+    }
+
+    fn verify_candidate(&self, app: &Path, team: &str, version: &str) -> UpdateResult<String> {
+        verify_candidate(app, team, version)
+    }
+
+    fn installed_is_running_release(&self, app: &Path) -> bool {
+        verify_signature(app)
+            .and_then(|team| verify_candidate(app, &team, self.running_version))
+            .is_ok()
+    }
+
+    fn is_complete_app(&self, app: &Path) -> bool {
+        // A strict deep signature check covers every sealed file and helper.
+        verify_signature(app).is_ok()
+    }
+}
+
+fn installed_app(executable: &Path) -> UpdateResult<std::path::PathBuf> {
+    let app = app_bundle_root(executable).ok_or_else(|| invalid("not an app-bundle install"))?;
+    fs::canonicalize(app).map_err(|error| io(app, error))
 }
 
 pub(crate) fn apply(
@@ -189,70 +213,25 @@ pub(crate) fn apply(
     version: &str,
     commit: impl FnOnce(&str) -> UpdateResult<()>,
 ) -> UpdateResult<String> {
-    let app = app_bundle_root(executable).ok_or_else(|| invalid("not an app-bundle install"))?;
-    let app = fs::canonicalize(app).map_err(|error| io(app, error))?;
-    let parent = app
-        .parent()
-        .ok_or_else(|| invalid("application has no parent"))?;
-    let lock_path = parent.join(format!(
-        ".{}.update.lock",
-        app.file_name().unwrap().to_string_lossy()
-    ));
-    let lock = rustix::fs::open(
-        &lock_path,
-        rustix::fs::OFlags::CREATE | rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-    )
-    .map_err(|error| io(&lock_path, error.into()))?;
-    flock(&lock, FlockOperation::NonBlockingLockExclusive)
-        .map_err(|_| invalid("another application update is already running"))?;
-    let team = verify_signature(&app)?;
-    let stage = tempfile::Builder::new()
-        .prefix(".opengeni-app-update-")
-        .tempdir_in(parent)
-        .map_err(|error| io(parent, error))?;
-    let zip = stage.path().join("verified.zip");
-    let mut file = File::create(&zip).map_err(|error| io(&zip, error))?;
-    file.write_all(verified_zip)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| io(&zip, error))?;
-    drop(file);
-    // Only artifact bytes already authenticated by minisign + signed-manifest
-    // SHA reach ditto. Its extraction preserves sealed resources and helpers.
-    run(
-        Command::new("/usr/bin/ditto")
-            .args(["-x", "-k"])
-            .arg(&zip)
-            .arg(stage.path()),
-        Duration::from_secs(120),
-    )?;
-    fs::remove_file(&zip).map_err(|error| io(&zip, error))?;
-    let staged = stage.path().join("OpenGeni Agent.app");
-    let expected_hash = verify_candidate(&staged, &team, version)?;
-    // Stop RAII cleanup BEFORE exchange. A crash, panic or rollback failure
-    // must retain the old complete app, not delete the only recovery copy.
-    let recovery_dir = stage.keep();
-    let result = exchange_and_commit(&app, &staged, || {
-        let actual_hash = verify_candidate(&app, &team, version)?;
-        if actual_hash != expected_hash {
-            return Err(invalid("installed application changed during update"));
-        }
-        commit(&actual_hash)?;
-        Ok(actual_hash)
-    });
-    // A confirmed rollback needs no second copy of the failed candidate.
-    // Ambiguous failures retain recovery material; future attempts never prune it.
-    if result.is_ok() || matches!(&result, Err(UpdateError::AppRolledBack(_))) {
-        if let Err(error) = fs::remove_dir_all(&recovery_dir) {
-            tracing::warn!(%error, path = %recovery_dir.display(), "app transaction settled; backup cleanup failed");
-        }
-    }
-    result
+    let app = installed_app(executable)?;
+    apply_with(&MacBundle::current(), &app, verified_zip, version, commit)
+}
+
+/// Removes the copies earlier app updates and interrupted installers left
+/// beside the installed app (see [`sweep_locked`]). `None` when another update
+/// holds the app's update lock: that update cleans up itself.
+pub(crate) fn clean_leftovers(executable: &Path) -> UpdateResult<Option<AppUpdateCleanup>> {
+    let app = installed_app(executable)?;
+    let Some(_lock) = try_lock(&app)? else {
+        return Ok(None);
+    };
+    Ok(Some(sweep_locked(&MacBundle::current(), &app)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_install::{exchange_and_commit, Transaction, APP_DIR_NAME};
     use std::path::PathBuf;
 
     #[test]
@@ -293,17 +272,41 @@ mod tests {
             fs::write(path.join("Contents/Helpers/browser"), version).unwrap();
             fs::write(path.join("seal"), version).unwrap();
         }
-        let result = exchange_and_commit(&installed, &staged, || {
+        let result = exchange_and_commit(&MacBundle::current(), &installed, &staged, || {
             assert_eq!(fs::read_to_string(installed.join("seal")).unwrap(), "new");
             Err(invalid("receipt disk full"))
         });
-        assert!(result.unwrap_err().to_string().contains("rolled back"));
+        let Transaction::RolledBack(error) = result else {
+            panic!("expected a confirmed rollback");
+        };
+        assert!(error.to_string().contains("rolled back"));
         assert_eq!(fs::read_to_string(installed.join("seal")).unwrap(), "old");
         assert_eq!(
             fs::read_to_string(installed.join("Contents/Helpers/browser")).unwrap(),
             "old"
         );
         assert_eq!(fs::read_to_string(staged.join("seal")).unwrap(), "new");
+    }
+
+    #[test]
+    fn copies_nothing_verifies_are_never_removed() {
+        // Unsigned stand-ins: neither the installed app nor the copy passes
+        // codesign, so nothing shows which one is good.
+        let dir = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(dir.path()).unwrap();
+        let app = dir.join(APP_DIR_NAME);
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::write(app.join(EXECUTABLE), "original").unwrap();
+        let copy = dir.join(".opengeni-app-update-abc123").join(APP_DIR_NAME);
+        fs::create_dir_all(copy.join("Contents/MacOS")).unwrap();
+        fs::write(copy.join(EXECUTABLE), "previous").unwrap();
+        let report = clean_leftovers(&app.join(EXECUTABLE)).unwrap().unwrap();
+        assert_eq!(report.undecided, 1);
+        assert_eq!(report.removed, 0);
+        assert_eq!(
+            fs::read_to_string(copy.join(EXECUTABLE)).unwrap(),
+            "previous"
+        );
     }
 
     #[test]
@@ -366,6 +369,20 @@ mod tests {
         assert_eq!(
             verify_candidate(&app, &verify_signature(&app).unwrap(), &version).unwrap(),
             before
+        );
+        // Neither the update nor its confirmed rollback left a copy behind.
+        let mut beside: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        beside.sort();
+        assert_eq!(
+            beside,
+            [
+                format!(".{APP_DIR_NAME}.update.lock"),
+                APP_DIR_NAME.to_owned(),
+                "opengeni-agent".to_owned(),
+            ]
         );
     }
 }

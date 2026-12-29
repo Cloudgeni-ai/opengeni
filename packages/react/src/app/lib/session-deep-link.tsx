@@ -4,6 +4,9 @@ import { workspaceSessionPath } from "./routes";
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Enough to answer in one round for almost everyone, without a burst for the rest. */
+const PARALLEL_WORKSPACE_READS = 10;
+
 export type SessionDeepLinkLocation = Pick<Location, "pathname" | "search" | "hash">;
 export type SessionReadGrant = Pick<
   AccessContext["workspaceGrants"][number],
@@ -64,6 +67,9 @@ export function authorizedSessionReadWorkspaceIds(
  * from a miss so foreign, inaccessible, and nonexistent sessions do not gain
  * a discovery oracle. Other failures remain a generic unavailable state for
  * the route to render safely.
+ *
+ * Workspaces are read several at a time, so a missing session is confirmed at
+ * once instead of after one slow read per workspace. Grant order still decides.
  */
 export async function resolveAuthorizedSessionWorkspace(
   client: AuthorizedSessionReader,
@@ -82,17 +88,26 @@ export async function resolveAuthorizedSessionWorkspace(
   const listedWorkspaceIds = options?.authorizedWorkspaceIds
     ? new Set(options.authorizedWorkspaceIds)
     : null;
-  for (const workspaceId of sessionReadWorkspaceIds(grants)) {
-    if (workspaceId === options?.excludeWorkspaceId) continue;
-    if (listedWorkspaceIds && !listedWorkspaceIds.has(workspaceId)) continue;
-    try {
-      await client.getSession(workspaceId, sessionId);
-      return { status: "resolved", workspaceId };
-    } catch (error) {
-      if (isAuthorizationOrNotFound(error)) {
-        continue;
-      }
-      unavailableError ??= error;
+  const workspaceIds = sessionReadWorkspaceIds(grants).filter(
+    (workspaceId) =>
+      workspaceId !== options?.excludeWorkspaceId &&
+      (!listedWorkspaceIds || listedWorkspaceIds.has(workspaceId)),
+  );
+  for (let start = 0; start < workspaceIds.length; start += PARALLEL_WORKSPACE_READS) {
+    const reads = workspaceIds
+      .slice(start, start + PARALLEL_WORKSPACE_READS)
+      .map(async (workspaceId) => {
+        try {
+          await client.getSession(workspaceId, sessionId);
+          return { found: workspaceId };
+        } catch (error) {
+          return { error };
+        }
+      });
+    for (const read of reads) {
+      const result = await read;
+      if (result.found !== undefined) return { status: "resolved", workspaceId: result.found };
+      if (!isAuthorizationOrNotFound(result.error)) unavailableError ??= result.error;
     }
   }
 

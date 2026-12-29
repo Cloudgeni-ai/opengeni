@@ -61,6 +61,23 @@ export type SessionGroupFillCandidate = {
 };
 
 /**
+ * Rows of a group a quiet refresh rereads after one more read settled.
+ *
+ * A page after a cursor extends the window. A read without a cursor starts at
+ * the top, so it covers the rows it returned instead of adding to them: a
+ * group's first page can be read twice before its cursor is committed.
+ */
+export function sessionGroupWindowRows(
+  previousRows: number | undefined,
+  received: number,
+  pageSize: number,
+  continued: boolean,
+): number {
+  if (previousRows === undefined) return Math.max(pageSize, received);
+  return continued ? previousRows + received : Math.max(previousRows, received);
+}
+
+/**
  * Plan the extra rows each group shows to use spare rail height.
  *
  * Spare rows go top-down to groups that still hide rows. Rows already planned

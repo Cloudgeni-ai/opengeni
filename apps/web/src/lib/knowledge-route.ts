@@ -3,7 +3,7 @@
    it. A leaf module so the route table can parse it without loading the page.
    -------------------------------------------------------------------------- */
 
-export type KnowledgeTab = "library" | "instructions" | "review";
+export type KnowledgeTab = "library" | "instructions" | "external" | "review";
 
 /** Pages opened from the Knowledge page, each with a back link. */
 export type KnowledgeSubpage =
@@ -20,7 +20,7 @@ export type KnowledgeSubpage =
 
 export interface KnowledgeSearch {
   /** Library is the default tab. `files` and `skills` are old links. */
-  view?: "instructions" | "review" | "files" | "skills";
+  view?: "instructions" | "external" | "review" | "files" | "skills";
   /** An entry or collection page. */
   entry?: string;
   /** An earlier revision of that entry. */
@@ -86,6 +86,7 @@ export function documentsRedirectSearch(search: {
 export function parseKnowledgeSearch(search: Record<string, unknown>): KnowledgeSearch {
   const view =
     search.view === "instructions" ||
+    search.view === "external" ||
     search.view === "review" ||
     search.view === "files" ||
     search.view === "skills"

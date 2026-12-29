@@ -57,6 +57,10 @@ accepted). Calls that need a capability the model lacks are refused with
   for models that declare structured output. `text` is accepted as a no-op.
 - `stream: true`, with `stream_options.include_usage` for a final usage chunk.
   Its `usage`, like a non-streamed response's, includes `cost` (see Billing).
+- `tenantLabel`: optional reporting label (1–256 characters) for the
+  [stateless usage event](model-inference.md#stateless-usage-events). It never
+  selects a workspace, model or payer and is not sent to the provider. Do not
+  put secrets in it.
 
 Some backends do not take every control. The Codex subscription backend
 ignores `temperature`, `top_p` and the output-token limits (its request
@@ -74,8 +78,20 @@ Refused with `400 unsupported_parameter` naming the parameter: `tools`,
 Errors use the OpenAI error envelope
 (`{ "error": { "message", "type", "code", "param" } }`). In a stream, a failure
 before the first output chunk is a normal JSON error response; a failure after
-output started is sent as an in-band `error` event before `[DONE]`. A client
-disconnect cancels the upstream request.
+output started is sent as an in-band `error` event, and the stream then ends
+without `[DONE]`. A client disconnect cancels the upstream request.
+
+A provider can also answer `200` and say inside the answer that it failed or
+was aborted, for example with `finish_reason: "error"`. That is returned as an
+error too: `429 provider_rate_limited` or `400 provider_rejected_request` when
+the failure names that cause, otherwise `502 provider_error`. On a stream,
+discard the text already received. Usage the provider reported with such an
+answer is billed like any other usage, and OpenAI clients retry `429` and `502`
+by default, so set the client's retry limit if a repeated call matters. A
+failure the provider sends as a stream error event, or as a failed Responses
+answer, is returned as `502 provider_error` and its usage is not billed. An
+answer that gives no finish reason, or one Opengeni does not know, is still
+returned with `stop`.
 
 ## Execution
 
@@ -123,6 +139,14 @@ An unavailable subscription returns `503 subscription_unavailable` or
 - There are no endpoint-specific rate limits; provider limits surface as
   `429 provider_rate_limited`.
 
+## Structured outputs that never match
+
+Newer Claude models can stop without an output that matches the requested JSON
+schema. The call then returns `502 schema_enforcement_failed` and none of the
+partial output. The request itself was valid: retry it a limited number of
+times, and make a field optional or nullable when the input may lack its value.
+On a stream, discard the text already received.
+
 ## Title generation
 
 Session titles are a single call made by the worker with the turn's own
@@ -143,6 +167,7 @@ so readers can tell it from the turn's own (`main`) calls.
 | Wire parsing and response shapes | `apps/api/src/model-calls/chat-completions.ts` |
 | Routes and streaming | `apps/api/src/routes/chat-completions.ts` |
 | Model resolution, admission, subscriptions, settlement | `apps/api/src/model-calls/service.ts` |
+| Count of answers without a finish reason | `apps/api/src/model-calls/missing-finish-reason-metric.ts` |
 | Provider-neutral single call | `packages/runtime/src/single-model-call.ts` |
 | Admission and settlement | `packages/core/src/billing/model-call-admission.ts`, `packages/core/src/billing/model-usage-settlement.ts` |
 | Title route | `apps/worker/src/activities/agent-turn/session-title.ts` |

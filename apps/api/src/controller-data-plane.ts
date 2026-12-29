@@ -5,7 +5,7 @@ import {
   exposedPortEndpointFromUrl,
 } from "@opengeni/runtime/sandbox";
 import type { InteractionPlacement } from "@opengeni/contracts";
-import type { ChannelAOperation } from "./sandbox/channel-a";
+import type { ChannelAOperation } from "./sandbox/channel-a/types";
 
 /** Modal/Daytona/Blaxel tunnels serve browserd at `/`, so a cached
  * controller-only session can host-fetch JSON. A prefixed proxy may rewrite

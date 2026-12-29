@@ -71,17 +71,21 @@ export class OrganizationAzureOpenAIUnavailableError extends Error {
 }
 
 export const UNKNOWN_MODEL_FINISH_REASON_CODE = "provider_unknown_finish_reason";
-export const INCOMPLETE_CHAT_COMPLETION_CODE = "provider_incomplete_response";
+export const INCOMPLETE_MODEL_RESPONSE_CODE = "provider_incomplete_response";
 
-/** Clean transport EOF is not proof that the provider completed its response.
- * Throw before the SDK's synthetic response_done can commit partial output or
- * execute tool calls. No automatic replay is authorized by this error. */
-export class IncompleteChatCompletionError extends Error {
-  readonly code = INCOMPLETE_CHAT_COMPLETION_CODE;
+/**
+ * The response stream closed without the provider's own sign that the response
+ * is complete (Chat: a finish reason; Responses: a terminal event). A clean
+ * close proves nothing, so throw before partial output can be committed or a
+ * tool call run. It is classified as a lost connection: the provider stopped
+ * sending halfway, whether or not the socket said so.
+ */
+export class IncompleteModelResponseError extends Error {
+  readonly code = INCOMPLETE_MODEL_RESPONSE_CODE;
 
   constructor() {
     super("The model provider ended its response before confirming completion.");
-    this.name = "IncompleteChatCompletionError";
+    this.name = "IncompleteModelResponseError";
   }
 }
 

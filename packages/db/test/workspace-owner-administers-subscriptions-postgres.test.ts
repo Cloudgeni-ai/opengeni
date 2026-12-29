@@ -131,7 +131,9 @@ describe("workspace subscription administration", () => {
     // re-login notice reaches the workspace's administrators.
     // The eighth is 1599's request_setup_connection_v1: "Ask an admin" asks
     // the workspace's administrators.
-    expect(rewritten).toEqual({ routines: 8, policies: 8 });
+    // The ninth is claim_subscription_pool_notice_sweep_v1 (2225): a pool that is
+    // running out reaches the administrators who connected its accounts.
+    expect(rewritten).toEqual({ routines: 9, policies: 8 });
   });
 
   test("the administrator predicate is executable by the application, not by every role", async () => {

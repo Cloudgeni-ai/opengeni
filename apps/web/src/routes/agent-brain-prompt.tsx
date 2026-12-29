@@ -1,4 +1,4 @@
-import type { WorkspaceModelCatalogModel } from "@opengeni/sdk";
+import type { WorkspaceModelCatalogModel, WorkspaceModelCatalogResponse } from "@opengeni/sdk";
 import { useCallback, useEffect, useState } from "react";
 
 import { useAppContext } from "@opengeni/react/app/app-context";
@@ -55,6 +55,8 @@ export function promptCopy(
 type CatalogState = {
   workspaceId: string;
   models: WorkspaceModelCatalogModel[];
+  /** The server's default for new chats here (an organization default it inherits, say). */
+  defaultSelection: WorkspaceModelCatalogResponse["defaultSelection"] | null;
   loading: boolean;
   error: string | null;
 };
@@ -73,6 +75,7 @@ export function useAgentBrainPromptCatalog(workspaceId: string): CatalogState & 
   const [state, setState] = useState<CatalogState>({
     workspaceId,
     models: [],
+    defaultSelection: null,
     loading: true,
     error: null,
   });
@@ -80,18 +83,25 @@ export function useAgentBrainPromptCatalog(workspaceId: string): CatalogState & 
 
   useEffect(() => {
     let cancelled = false;
-    setState({ workspaceId, models: [], loading: true, error: null });
+    setState({ workspaceId, models: [], defaultSelection: null, loading: true, error: null });
     void (async () => {
       try {
         const response = await client.getWorkspaceModelCatalog(workspaceId);
         if (!cancelled) {
-          setState({ workspaceId, models: response.models, loading: false, error: null });
+          setState({
+            workspaceId,
+            models: response.models,
+            defaultSelection: response.defaultSelection ?? null,
+            loading: false,
+            error: null,
+          });
         }
       } catch (caught) {
         if (!cancelled) {
           setState({
             workspaceId,
             models: [],
+            defaultSelection: null,
             loading: false,
             error: errorMessage(caught),
           });
@@ -109,5 +119,5 @@ export function useAgentBrainPromptCatalog(workspaceId: string): CatalogState & 
 
   return state.workspaceId === workspaceId
     ? { ...state, refresh }
-    : { workspaceId, models: [], loading: true, error: null, refresh };
+    : { workspaceId, models: [], defaultSelection: null, loading: true, error: null, refresh };
 }

@@ -2,19 +2,19 @@ import { describe, expect, test } from "bun:test";
 import { Agent, Runner, tool, setTracingDisabled, type ModelRequest } from "@openai/agents";
 import { z } from "zod";
 import type { ResolvedModelProvider } from "@opengeni/config";
+import { AnthropicMessagesModel } from "../src/anthropic-messages";
+import { anthropicResponse } from "../src/anthropic-messages/response";
 import {
-  AnthropicMessagesModel,
-  anthropicResponse,
   anthropicThinkingIsProgressUpdate,
   anthropicWritesProgressUpdates,
-  buildAnthropicRequest,
-} from "../src/anthropic-messages";
+} from "../src/anthropic-messages/errors";
+import { buildAnthropicRequest } from "../src/anthropic-messages/request";
 import {
   modelResponseHasProgressUpdate,
   modelResponseHasVisibleText,
 } from "../src/input-wait-yield";
 import { ARTIFACT_ORIGIN_KEY, projectHistoryForProvider } from "../src/provider-history-adapter";
-import { renderCompactionPromptInputForChat } from "../src/context-compaction";
+import { renderCompactionPromptInputForChat } from "../src/compaction/prompt-input";
 import { AssistantMessagePhaseTracker, normalizeSdkEvent } from "../src/run-events";
 
 // Claude Opus 5.5 and Sonnet 5.5 can write a progress update before a tool

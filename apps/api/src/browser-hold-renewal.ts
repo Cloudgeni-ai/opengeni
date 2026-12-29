@@ -2,7 +2,7 @@ import type { Observability } from "@opengeni/observability";
 import {
   BROWSER_HOLD_RENEWAL_INTERVAL_MS,
   type BrowserHoldRenewal,
-} from "./routes/browser-sessions";
+} from "./routes/browser-sessions/hold-renewal";
 
 /**
  * Renews, every `intervalMs`, the idle hold of every browser an agent session

@@ -129,6 +129,39 @@ export function modelPermitted(
 }
 
 /**
+ * When a waiting turn should look again because an account's fresh model
+ * list expires: the earliest expiry among the accounts this turn could use
+ * that are kept from it by their list alone (healthy, enabled, with
+ * capacity, but their current list lacks the model). Null when no account
+ * is blocked by its list alone. A list's expiry cannot change the decision
+ * then, and a waiter that rechecked at it anyway would poll every 60 seconds
+ * for as long as it waits, because each recheck reads the list again and
+ * starts a new lifetime.
+ */
+export function modelListRecheckAt(input: PlacementInput): number | null {
+  const binding = input.session.binding;
+  const pinned = binding?.choice === "explicit" ? binding.connectionId : null;
+  const models = failoverCandidateModels(input).filter((modelId) => modelPermitted(input, modelId));
+  let earliest: number | null = null;
+  for (const connection of input.connections) {
+    const expiresAt = connection.modelCatalogExpiresAt;
+    if (connection.observedModelSlugs == null || expiresAt == null || expiresAt <= input.now)
+      continue;
+    if (pinned ? pinned !== connection.id : !automaticallyUsable(input, connection)) continue;
+    const blockedByListAlone = models.some((modelId) => {
+      const reasons = connectionIneligibility(input, connection, modelId);
+      return (
+        reasons.length === 1 &&
+        reasons[0] === "model_not_entitled" &&
+        !connection.excludedModelIds.includes(modelId)
+      );
+    });
+    if (blockedByListAlone && (earliest === null || expiresAt < earliest)) earliest = expiresAt;
+  }
+  return earliest;
+}
+
+/**
  * Order servable connections for one model (design 4 step 5, D-53). Included
  * allowance comes before extra credits (SUB-CREDITS-01), and plain capacity
  * before reduced service past a limit (a slow tier or grace zone,

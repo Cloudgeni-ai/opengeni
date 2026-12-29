@@ -35,7 +35,7 @@ import {
   goalActivity,
   sessionPeekActivity,
   turnActivityForTaskQueue,
-  workflowFailureMessage,
+  workflowTurnFailure,
 } from "./activities";
 
 /**
@@ -53,9 +53,9 @@ import {
  */
 const TURNS_PER_RUN_BACKSTOP = 2_000;
 /**
- * Backstop for runs that recorded no CAPACITY_WAIT_FRESH_RUN_PATCH marker:
- * those keep checking in place and continue as new only after this many
- * checks. Patched runs never reach it (each sleep starts in a fresh run).
+ * Backstop for runs that recorded neither capacity-wait run patch: those keep
+ * checking in place and continue as new only after this many checks. Patched
+ * runs continue as new long before it (CAPACITY_WAIT_RUN_HISTORY_EVENTS).
  */
 const CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP = 512;
 export const HUMAN_INPUT_EXPIRY_STALE_RETRY_MS = 1_000;
@@ -104,9 +104,35 @@ export const CAPACITY_WAKE_JITTER_PATCH = "session-capacity-wake-jitter-v1";
  * waiter, its wake revision and every interruption are durable in PostgreSQL
  * (the same ownerless-attempt boundary the checks backstop uses). A wake that
  * is already pending is still reconciled in place first. Histories recorded
- * without the marker keep sleeping in place.
+ * without the marker keep sleeping in place. Superseded for new decisions by
+ * CAPACITY_WAIT_BOUNDED_RUN_PATCH; a run that recorded this marker still
+ * continues as new right after it.
  */
 export const CAPACITY_WAIT_FRESH_RUN_PATCH = "session-capacity-wait-fresh-run-v1";
+/**
+ * A parked capacity waiter keeps checking in the same short run until that
+ * run's history reaches CAPACITY_WAIT_RUN_HISTORY_EVENTS, and only then
+ * continues as new, right after that check. A run that dispatched a turn still
+ * continues as new before its first sleep, as under the fresh-run patch.
+ *
+ * Staying in the run, a wake or interruption that lands while a check is in
+ * flight must still count: the check may have read the waiter before that
+ * commit. So the next sleep compares against the wake counters as they stood
+ * just before the check, and such a signal triggers another check at once.
+ * (Under the fresh-run patch the continue-as-new and the next run's durable
+ * peek covered this.)
+ *
+ * Why: continuing as new before every sleep (the fresh-run patch) made every
+ * check its own workflow execution, so a waiter that rechecks every minute
+ * cost a new execution (and its visibility and history writes) every minute
+ * for as long as it waited. What made long runs costly is replay of a long
+ * history when many waiters wake together, and that is bounded by history
+ * size, not by the number of runs: this bound keeps each wake's replay to a
+ * few hundred events while a run spans many checks. The bound counts
+ * events, so signals and timers count as well as checks.
+ */
+export const CAPACITY_WAIT_BOUNDED_RUN_PATCH = "session-capacity-wait-bounded-run-v1";
+export const CAPACITY_WAIT_RUN_HISTORY_EVENTS = 250;
 /**
  * A scheduled run's approval timeout sleeps on a durable Temporal timer
  * (deprecated patch: every open run arms it).
@@ -362,6 +388,8 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
         reason?: unknown;
         retryPolicy?: unknown;
         errorClass?: unknown;
+        turnIds?: unknown;
+        refusedUpdate?: unknown;
       }
     | undefined;
   if (
@@ -393,6 +421,9 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
       reason: detail.reason,
       sqlState: detail.sqlState,
       retryPolicy: "explicit_recheck",
+      ...(Array.isArray(detail.turnIds) && detail.turnIds.every((id) => typeof id === "string")
+        ? { turnIds: detail.turnIds }
+        : {}),
     };
   }
   if (disposition !== "retryable" && disposition !== "permanent") return undefined;
@@ -410,7 +441,28 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
     /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(detail.errorClass)
       ? detail.errorClass
       : undefined;
-  return { disposition, code: detail.code, ...(errorClass ? { errorClass } : {}) };
+  const refusedUpdate =
+    detail.code === "claim_invariant" || detail.code === "contract_skew"
+      ? preClaimRefusedUpdate(detail.refusedUpdate)
+      : undefined;
+  return {
+    disposition,
+    code: detail.code,
+    ...(errorClass ? { errorClass } : {}),
+    ...(refusedUpdate ? { refusedUpdate } : {}),
+  };
+}
+
+/** A malformed name is no name: the settlement never guesses. */
+function preClaimRefusedUpdate(value: unknown): PreClaimFailureDetail["refusedUpdate"] {
+  if (!value || typeof value !== "object") return undefined;
+  const { id, kind } = value as { id?: unknown; kind?: unknown };
+  return typeof id === "string" &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) &&
+    typeof kind === "string" &&
+    /^[a-z][a-z0-9_]{0,63}$/.test(kind)
+    ? { id, kind }
+    : undefined;
 }
 
 /**
@@ -568,7 +620,8 @@ export type SessionWorkflowInput = {
   maxTurnsPerRun?: number;
   // Test-only override for the durable capacity-wait continue-as-new
   // backstop of unpatched runs. Production uses
-  // CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP; patched runs sleep in a fresh run.
+  // CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP; patched runs are bounded by
+  // CAPACITY_WAIT_RUN_HISTORY_EVENTS.
   maxCapacityChecksPerRun?: number;
   // Test-only ceiling for capacity-wake jitter (0 disables it) so real-server
   // workflow tests stay fast. Production omits it and uses the bounds above.
@@ -706,11 +759,15 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
       } else if (capacityWakeups !== seenCapacityWakeups) {
         cause = "signal";
       } else if (timerMs > 0) {
-        if (
-          (turnsThisRun > 0 || capacityChecksThisRun > 0) &&
-          patched(CAPACITY_WAIT_FRESH_RUN_PATCH)
-        ) {
-          await continueAsNewFromCapacityWait();
+        if (turnsThisRun > 0 || capacityChecksThisRun > 0) {
+          if (patched(CAPACITY_WAIT_BOUNDED_RUN_PATCH)) {
+            // A run that dispatched a turn carries that turn's history; start
+            // the wait in a fresh run. Check-only runs continue as new by
+            // history size, after their check below.
+            if (turnsThisRun > 0) await continueAsNewFromCapacityWait();
+          } else if (patched(CAPACITY_WAIT_FRESH_RUN_PATCH)) {
+            await continueAsNewFromCapacityWait();
+          }
         }
         await condition(
           () =>
@@ -774,6 +831,9 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         generation: current.generation,
         cause,
       };
+      // Wake counters before this check reads durable state: a signal counted
+      // after this point may describe a commit the check did not see.
+      const preCheckWakes = { wakeups, capacityWakeups, interruptionWakeups };
       const result = await activity.reconcileCodexCapacityWait({
         ...reconcileInput,
         ...(current.provider ? { provider: current.provider } : {}),
@@ -782,11 +842,17 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         return;
       }
       capacityChecksThisRun += 1;
+      const boundedRun = patched(CAPACITY_WAIT_BOUNDED_RUN_PATCH);
       const capacityCheckBackstop =
         input.maxCapacityChecksPerRun ?? CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP;
-      if (workflowInfo().continueAsNewSuggested || capacityChecksThisRun >= capacityCheckBackstop) {
+      if (
+        workflowInfo().continueAsNewSuggested ||
+        capacityChecksThisRun >= capacityCheckBackstop ||
+        (boundedRun && workflowInfo().historyLength >= CAPACITY_WAIT_RUN_HISTORY_EVENTS)
+      ) {
         await continueAsNewFromCapacityWait();
       }
+      if (boundedRun) firstEntryBaseline = preCheckWakes;
       current = result;
     }
   }
@@ -882,10 +948,19 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
       observerAccountId: input.accountId,
       includeDeletion: true,
     });
-    if (peek.kind === "deleted") return;
+    if (peek.kind === "deleted") {
+      // Also the answer while the Postgres engine owns the session. A signal
+      // accepted since then may be the start it is owed for moving back here;
+      // that start is not sent again, so this run has to look once more.
+      if (signalVersion !== closeSignalVersion) continue;
+      return;
+    }
     // Archived or imported: the database admits no work and accepts no
     // receipt for this session, so there is nothing for this workflow to do.
-    if (peek.kind === "read-only") return;
+    if (peek.kind === "read-only") {
+      if (signalVersion !== closeSignalVersion) continue;
+      return;
+    }
     if (peek.kind === "unavailable" || peek.kind === "attempt-owned") {
       if (
         peek.kind === "attempt-owned" &&
@@ -907,7 +982,10 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
           activityId: peek.activityRef.activityId,
         });
         if (reconciliation.action === "recovering") continue;
-        if (reconciliation.action === "exceeded") return;
+        if (reconciliation.action === "exceeded") {
+          if (signalVersion !== closeSignalVersion) continue;
+          return;
+        }
       }
       // No terminal/idle projection and no successor dispatch. Restoration
       // need not produce a wake, so retain the observer with a bounded timer
@@ -978,6 +1056,7 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         // Archived between the peek and this receipt write: see the peek's
         // read-only close above.
         if (!isSessionReadOnlyFailure(error)) throw error;
+        if (signalVersion !== closeSignalVersion) continue;
         return;
       }
       if (reconciliation.action === "quiesced") continue;
@@ -1405,7 +1484,7 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         ...(admissionFence && admissionWakeRevision !== undefined ? { admissionWakeRevision } : {}),
         ...(postClaimDatabaseRecovery ? { postClaimDatabaseRecovery } : {}),
         trigger,
-        error: workflowFailureMessage(outcome.error),
+        ...workflowTurnFailure(outcome.error),
       });
       // An unclaimed or recovering attempt leaves recoverable work: wait, then
       // re-read durable state. Neither path replays model or tool side effects
@@ -1444,19 +1523,22 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
     if (outcome.result.status === "cancelled") {
       // A typed cancellation is normally observed through the control-signal
       // branch above, after Pause/Steer has durably fenced the attempt. A
-      // worker can nevertheless return the same shape after a shutdown or a
-      // stale settlement race without closing its attempt row. Blindly
+      // worker can nevertheless return the same shape without closing its
+      // attempt row, for example after losing a settlement race. Blindly
       // re-peeking then retries forever against `turn.status = running` and
-      // strands every later prompt. Reconcile the exact attempt through the
-      // same bounded, generation-fenced redispatch transaction used after an
-      // activity heartbeat loss. If the attempt actually settled meanwhile,
-      // the transaction is a stale no-op and the next peek observes truth.
+      // strands every later prompt. Close the exact attempt through the
+      // generation-fenced redispatch transaction and try the turn again.
+      // `returned` says that no worker died: such ends have their own bound
+      // and a growing pause between attempts. If the attempt actually settled
+      // meanwhile, the transaction is a stale no-op and the next peek
+      // observes truth.
       const recovery = await activity.recoverDispatch({
         accountId,
         workspaceId,
         sessionId,
         attemptId: outcome.result.attemptId,
         timeoutType: "HEARTBEAT",
+        returned: { exitReason: outcome.result.exitReason ?? "unspecified" },
       });
       return cancelledAttemptRecoveryMayContinue(recovery.action);
     }

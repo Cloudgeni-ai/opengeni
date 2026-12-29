@@ -26,11 +26,11 @@ import {
   sandboxProvisionFailureStage,
   SandboxProvisionStageError,
   SandboxWarmingTimeoutError,
-} from "../../sandbox-resume";
+} from "../../sandbox-resume/readiness";
 import {
   type SandboxLogicalProvisionCategory,
   type SandboxLogicalProvisionStage,
-} from "../../observability-metrics";
+} from "../../observability-metrics/sandbox-provision";
 import { randomUUID } from "node:crypto";
 
 export type TurnSandboxProvisioner<T> = {
@@ -389,6 +389,23 @@ export function classifySandboxLogicalProvisionFailure(
               : resumeFailure instanceof SandboxExactResumeReplacedError
                 ? "exact_resume_replaced"
                 : "exact_resume_instance_unavailable",
+      expected: false,
+      retryable: false,
+    };
+  }
+  if (
+    chain.some(
+      (value) =>
+        value instanceof SandboxOrganizationBoxLimitError && value.code === "sandbox_card_required",
+    )
+  ) {
+    // Refused at admission, before any provider call. It stays a counted,
+    // unexpected failure; only the cause is named. The plan's other refusals
+    // keep the general categories below.
+    return {
+      category: "card_required",
+      stage: "lease_admission",
+      code: "sandbox_card_required",
       expected: false,
       retryable: false,
     };

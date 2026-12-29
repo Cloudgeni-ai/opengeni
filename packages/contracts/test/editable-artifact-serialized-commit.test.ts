@@ -373,7 +373,7 @@ function mutateOuter(bytes: Uint8Array, mutate: (view: DataView) => void): Uint8
 }
 
 function hex(bytes: Uint8Array): string {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return bytes.toHex();
 }
 
 const DOCUMENT_GOLDEN =

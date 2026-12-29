@@ -117,6 +117,36 @@ test("groups are headed sections; top-level links share one; lists show at most 
   });
 });
 
+test("an app's icon comes with its rows, wherever they are; one without has none", () => {
+  const avatar = { kind: "emoji", emoji: "📊", hue: 210 } as const;
+  const { items } = readSidebarLayout(
+    layout([
+      app("board", A),
+      {
+        id: "eng",
+        origin: "workspace",
+        type: "group",
+        label: "Eng",
+        collapsed: false,
+        items: [app("again", A)],
+      },
+      list("pinned-apps", [A, B]),
+    ]),
+  );
+  const rows = sidebarMenuSections(items, [
+    { appId: A.toUpperCase(), pinned: true, avatar },
+    { appId: B, pinned: true },
+  ]).flatMap((section) => section.rows);
+  expect(rows.map((row) => [row.key, "avatar" in row ? row.avatar : null])).toEqual([
+    ["board", avatar],
+    ["again", avatar],
+    [`pinned-apps/${A}`, avatar],
+    [`pinned-apps/${B}`, null],
+  ]);
+  // An older server sends no list of apps.
+  expect(sidebarMenuSections(items)[0]!.rows[0]).not.toHaveProperty("avatar");
+});
+
 test("agents are rows with their avatar, at the top level and in groups", () => {
   const avatar = { kind: "letters", letters: "RH", hue: 40 };
   const agent = (id: string, agentId: string) => ({

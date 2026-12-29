@@ -1,5 +1,12 @@
 import { type ImageGenerationReference, type FileAsset } from "@opengeni/contracts";
-import { getGeneratedImageArtifact, requireFileForSubject, type Database } from "@opengeni/db";
+import {
+  currentSessionRlsActorContext,
+  getGeneratedImageArtifact,
+  readPrivateSubject,
+  requireFileForSubject,
+  withSessionRlsActorContext,
+  type Database,
+} from "@opengeni/db";
 import type { ObjectStorage } from "@opengeni/storage";
 import {
   GeneratedImageValidationError,
@@ -107,6 +114,22 @@ export async function resolveImageGenerationReferencesForTool(
 export async function resolveImageGenerationReferences(
   input: ResolveImageGenerationReferencesInput,
 ): Promise<ResolvedImageGenerationReference[]> {
+  // The turn keeps the owner of its private files after that person lost access
+  // to the workspace, but a tool call then names none of them.
+  const actor = currentSessionRlsActorContext();
+  const owner = actor?.privateFileOwnerSubjectId;
+  if (
+    owner &&
+    input.references.some((reference) => reference.kind !== "sandbox_path") &&
+    (await readPrivateSubject(input.db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      subjectId: owner,
+    })) === null
+  )
+    return await withSessionRlsActorContext({ ...actor, privateFileOwnerSubjectId: null }, () =>
+      resolveImageGenerationReferences(input),
+    );
   const resolved: ResolvedImageGenerationReference[] = [];
   let totalBytes = 0;
 

@@ -197,9 +197,13 @@ Temporal workflow file is unchanged in behaviour.
   The loop cap therefore bounds sessions being decided, not running turns.
   Deadlines are compared with the database's `now()`, so the loop's clock
   (`host.now()`) and every park deadline it writes use the database clock:
-  the coordinator keeps the offset from `now()` that each claim and renewal
-  returns, and an app clock that runs behind never writes a deadline that is
-  already due.
+  the coordinator keeps the offset from `now()` that each claim, renewal and
+  session read returns, and an app clock that runs behind never writes a
+  deadline that is already due. An answer can arrive long after its statement
+  read `now()` (a claim waits for its commit to reach the disk), so it only
+  proves that `now()` lay between the request and the answer: a slow answer
+  leaves the offset where faster ones put it, and the local wake timer aims at
+  the due time itself, so a slow commit does not push the next timer back.
 - **Runs.** continueAsNew has no equivalent and is not needed. Every claim
   starts a new `pg:` run id. A `TemporalFailure` escaping the loop closes
   the run as failed; the next signal starts a fresh run.
@@ -210,6 +214,9 @@ Temporal workflow file is unchanged in behaviour.
   HOT updates). A process that runs the Postgres engine only for listed
   workspaces (§3.1) fences only their sessions, or every session once the
   cutover marker exists; other Temporal peeks do not touch the database.
+  A denied Temporal run closes only when no signal arrived since that peek:
+  the session may have moved back meanwhile, and the start it is owed is
+  recorded as sent once an open run has accepted the signal.
 - **Wake outbox.** The coordinator pumps `session_workflow_wake_outbox`
   itself (hint plus 5 s poll). Maintenance cadences that start Temporal
   workflows run only where Temporal is the primary.
@@ -235,7 +242,8 @@ Temporal workflow file is unchanged in behaviour.
   the session runs the turn again, so the two runs overlap for at most a
   lease; a database failover shorter than about two leases keeps the turn,
   because the sweeper declares nothing lost until its own process reached
-  the database for a whole lease.
+  the database for a whole lease. A finished turn whose outcome could not be
+  written for a lost connection keeps its lease and repeats that write.
 - **Cancel (TRY_CANCEL).** The loop sets `cancel_requested_at` (fenced on
   its epoch) and sends a hint on `opengeni_orchestrator_cancel`. The owning
   worker re-reads the row and aborts only if the row asks for it (any login
@@ -922,6 +930,12 @@ orchestrator log call passing an attribute the projection drops.
 `read_error`, `session_failed`), `..._hint_statements_total{outcome}`,
 `..._hints_total`, and the drain gauges of §3.
 
+`lost_dispatch` starts at zero on control and turn workers. Only the winner of
+the fenced transition to `lost` counts it (lease sweep, stuck-work repair or
+heartbeat timeout). A local lease timeout alone is not that transition. As with
+other process counters, losses before the first scrape or during process loss
+can be missed; the dispatch rows are authoritative within retention.
+
 **Alerts** (`deploy/helm/opengeni/templates/prometheusrule.yaml`; their
 series exist only where the engine is active). The stuck-work alerts
 ("Stuck work") cover work a running checker sees. Four cover what it cannot
@@ -940,7 +954,12 @@ polls).
 `orchestrator`, and `temporal` only where the process uses Temporal; without
 it the output is unchanged. A control worker is unready while its
 process-wide paths (claims, renewals, sweeps, wake outbox) failed within the
-last lease interval; one session's failure is logged and counted only.
+last lease interval; one session's failure is logged and counted only. A claim
+or turn pickup that gets no answer for a lease (a dropped connection without a
+reset) counts as failed: the worker tries again on another connection, gives
+back whatever a late answer brings, and stays unready until one succeeds. A turn
+worker with no free slot has no pickup to try, so an earlier one no longer
+counts.
 
 **Connections.** One LISTEN connection per process
 (`application_name` `<service>:orchestrator-listen`, runs only `LISTEN`), and
@@ -960,7 +979,7 @@ pg-boss and activities use the shared pool.
 | --- | --- | --- |
 | Messages accepted, no turn starts | `due_sessions`, `coordinator_seen_seconds` | Control workers not running the Postgres engine: check they run this release with `DRAIN=auto` (`orchestrator-workspace-engine.ts status` lists the processes) |
 | Turns queued, not started | turn backlog gauges, turn worker readiness | Turn workers saturated or not running the engine |
-| `lost_dispatch` rising | turn worker restarts, `turn_renew_error` | Workers dying or losing the database; turns recover through `recoverDispatch` |
+| `lost_dispatch` rising | turn worker restarts, `turn_renew_error`, worker logs with `outcome: "released"` | Workers dying or losing the database; turns recover through `recoverDispatch`. Without restarts, a slow database can also make a healthy worker release an attempt whose quiescence receipt or claim is stuck (see [run lifecycle](run-lifecycle.md)) |
 | `postgres_overdue_work` above 0 | which `kind` | No tick or job lane runs: a worker with `DRAIN=false` or an older release |
 | Readiness fails with `DRAIN=false` | `postgres_owned_work` | Postgres still owns work: set `DRAIN=auto` until it is 0 |
 | A workspace move stays `moving` | `orchestrator-workspace-engine.ts status <id>` | Work left on the old engine: a running turn or job finishes first; a busy loop hands over when idle. A move to Postgres also waits for one migration sweep pass that starts 10 s after `effective_at`. If it never settles, check that processes run with `DRAIN=auto` and that the primary is Temporal |

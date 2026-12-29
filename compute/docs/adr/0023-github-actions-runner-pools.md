@@ -1,6 +1,7 @@
 # 23. GitHub Actions runner pools: a fresh sandbox per job
 
-Status: Accepted, 2026-10-27
+Status: Accepted, 2026-10-27. Amended 2026-12-28: a pool reports how its
+warm template stands to its branch.
 
 ## Context
 
@@ -116,7 +117,9 @@ delivery can be late or missed.
   while the key is at most 40 long, so a warm pool's name is at most 29
   (the service refuses to start otherwise). New runners start from the newest; older templates of the
   pool are deleted, and an image stays while a sandbox still uses it. A
-  failed refresh leaves the last good template in use. The clone's token
+  failed refresh leaves the last good template in use, and the next is due
+  after `--warm-every`. A builder no host has room for is no refresh: it is
+  asked for again a minute later, giving its place back meanwhile. The clone's token
   is given to that one command, never written to the disk the template
   keeps.
   A refresh outlives restarts of the control service, which come with
@@ -147,6 +150,24 @@ delivery can be late or missed.
   whole history again in every job, while on a full clone it fetches only
   what is newer than the template. The template's disk holds the history
   once, and every runner shares it.
+- **A warm template left behind is reported** (amended 2026-12-28). Jobs
+  on an old template still pass, only slower, so failed refreshes went
+  unnoticed. The service serves metrics on a port of its own
+  (`--metrics-listen`), never the cache's, which is reached from outside
+  the cluster. The replica that leads says how long the template in use
+  has lacked a commit of its branch: from the time in the template's name,
+  or from the first commit it lacks when that is later. Only the branch's
+  own line of commits counts, for those a merge brings in were made before
+  the branch had them. A branch that does
+  not move therefore never makes a template old, one refresh missed after
+  a quiet spell counts as one, and neither a restart nor another leader
+  starts the count over. A pool that has no warm template yet has no such
+  time, so it says that instead, and the alert counts for how long. So it
+  does when the branch cannot be read, as when the token has lost its
+  right to: the template may be good or old, and no refresh starts. The
+  branch is still read only when a refresh is due, so a pool within its
+  interval is not known to be behind; the alerts wait two intervals and
+  the time a refresh is given, which one missed refresh stays under.
 - **A build cache in object storage.** The service serves Turborepo's
   remote cache API, keeping artifacts in a bucket under the pool's key,
   and gives runners its address and a per-pool token in their

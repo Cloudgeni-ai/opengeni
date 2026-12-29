@@ -32,6 +32,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import { createCredentialEnvironment, type CredentialEnvironment } from "@opengeni/runtime/sandbox";
+import { noteSecretReferencesSaved } from "./vaults/saved-references";
 
 export type CredentialProfileErrorCode =
   | "credential_profile_invalid"
@@ -210,6 +211,14 @@ export async function setCredentialProfile(
   input: SetCredentialProfileInput,
 ): Promise<CredentialProfileView | null> {
   const valid = validateCredentialProfileInput(input.profile);
+  // Every command of this chat, the chats it starts or the whole workspace
+  // resolves these references: a use outside the chat that saved them.
+  await noteSecretReferencesSaved(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    value: valid.entries,
+  });
   let row: CredentialProfileRow | null;
   try {
     row = await saveCredentialProfile(db, {

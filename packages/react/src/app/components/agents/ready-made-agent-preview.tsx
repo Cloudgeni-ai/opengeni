@@ -5,7 +5,6 @@
  * hands over to the host's setup page (`onAdded`).
  */
 import { useEffect, useState } from "react";
-import { CheckIcon, CircleIcon } from "lucide-react";
 import {
   agentInitialsAvatar,
   type Agent,
@@ -98,12 +97,18 @@ export function ReadyMadeAgentPreview({
   templateKey,
   onBack,
   onAdded,
+  onAdd,
 }: {
   workspaceId: string;
   templateKey: string;
   onBack: () => void;
   /** The agent was added, triggers off: open its setup. */
   onAdded: (agent: Agent) => void;
+  /**
+   * Add hands over instead of adding here, for a ready-made agent the host
+   * sets up elsewhere (the guided setup chat); nothing is created.
+   */
+  onAdd?: (() => void) | undefined;
 }) {
   const { client, githubStatus } = useAppContext();
   const { template, nameOf, error, reload } = useReadyMadeAgentTemplate(workspaceId, templateKey);
@@ -149,6 +154,10 @@ export function ReadyMadeAgentPreview({
   const now = new Date();
   const add = async () => {
     if (adding) return;
+    if (onAdd) {
+      onAdd();
+      return;
+    }
     setAdding(true);
     try {
       // Shared agents added in the app stay editable by everyone (docs/agents.md).
@@ -206,41 +215,22 @@ export function ReadyMadeAgentPreview({
           </DetailAside>
         }
       >
-        <Section title="What it does" variant="group" data-ready-made-does="">
-          {setup.does.map((line) => (
-            <SettingRow
-              key={`does:${line}`}
-              label={
-                <span className="flex items-start gap-2">
-                  <CheckIcon
-                    aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0 text-og-status-idle"
-                  />
-                  {line}
-                </span>
-              }
-            />
-          ))}
-          {setup.wontDoWithoutAsking.length > 0 ? (
-            <SettingRow
-              data-ready-made-wont=""
-              label={
-                <span className="flex items-start gap-2">
-                  <CircleIcon
-                    aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0 text-og-fg-subtle"
-                  />
-                  Won't do without asking
-                </span>
-              }
-              description={[setup.wontDoWithoutAsking.join(" · "), setup.guardrailNote]
-                .filter(Boolean)
-                .join(" ")}
-            />
-          ) : null}
-        </Section>
+        {/* The header already says its job, so the sections say only what it adds. */}
+        {setup.wontDoWithoutAsking.length > 0 ? (
+          <Section
+            title="Won't do without asking"
+            description={setup.guardrailNote ?? undefined}
+            variant="group"
+            className="py-8"
+            data-ready-made-wont=""
+          >
+            {setup.wontDoWithoutAsking.map((line) => (
+              <SettingRow key={`wont:${line}`} label={line} />
+            ))}
+          </Section>
+        ) : null}
         {template.suggestedTriggers.length > 0 ? (
-          <Section title="When it works" variant="group" data-ready-made-when="">
+          <Section title="When it works" variant="group" className="py-8" data-ready-made-when="">
             {template.suggestedTriggers.map((suggestion) => (
               <SettingRow
                 key={suggestion.name}
@@ -255,7 +245,7 @@ export function ReadyMadeAgentPreview({
           </Section>
         ) : null}
         {setup.needs.length > 0 ? (
-          <Section title="What it needs" variant="group" data-ready-made-needs="">
+          <Section title="What it needs" variant="group" className="py-8" data-ready-made-needs="">
             {setup.needs.map((need) => (
               <SettingRow
                 key={need.key}

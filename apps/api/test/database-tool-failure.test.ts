@@ -16,7 +16,7 @@ import * as z4 from "zod/v4";
 import { taskNoteRefusalResult } from "../src/mcp/database-tool-failure";
 import { buildDocumentsMcpServer } from "../src/mcp/documents";
 import { buildFilesMcpServer } from "../src/mcp/files";
-import { PolicyMcpServer } from "../src/mcp/server";
+import { PolicyMcpServer } from "../src/mcp/policy-server";
 
 const grant: AccessGrant = {
   accountId: crypto.randomUUID(),
@@ -230,14 +230,15 @@ describe("first-party tools never echo a raw database error", () => {
     }
   });
 
-  test("the unguarded SDK would have echoed the query and the note text", async () => {
-    // The defect this guards against, shown on a plain MCP server.
+  test("the unguarded SDK would have echoed the query, but never the note text", async () => {
+    // The defect this guards against, shown on a plain MCP server. The values
+    // stay out because the drizzle-orm patch keeps them out of error messages.
     const plain = await connect(new McpServer({ name: "plain", version: "1" }));
     const text = textOf(
       await plain.callTool({ name: "sandbox_file_publish", arguments: { path: "refused" } }),
     );
     expect(text).toContain("Failed query");
-    expect(text).toContain(NOTE_TEXT);
+    expect(text).not.toContain(NOTE_TEXT);
   });
 });
 

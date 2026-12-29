@@ -21,6 +21,7 @@ import {
   type TranscriptionBilling,
 } from "@opengeni/core";
 import { createFfmpegAudioNormalizer } from "@opengeni/core/transcription-service";
+import { reportVoiceInputPricingIssues } from "../src/app";
 import { createTranscriptionService } from "@opengeni/core/transcription-service";
 import { parseTranscriptionResponseBody } from "@opengeni/core/transcription-service";
 
@@ -212,6 +213,67 @@ test("token usage on a per-minute-only price bills the server-measured duration"
   const result = await service.transcribe(request);
   expect(result.text).toBe("gpt words");
   expect(billed).toEqual({ usage: { kind: "duration", seconds: 3 }, basis: "server_duration" });
+});
+
+test("a dictation nobody is charged for still records its usage once, with what the provider reported", async () => {
+  const recorded: Parameters<NonNullable<TranscriptionBilling["recordUsage"]>>[0][] = [];
+  let settles = 0;
+  const service = createTranscriptionService({
+    // Credit billing is off: the provider still bills the deployment.
+    settings: { ...settings, billingMode: "none", voiceInputProviderOrder: "azure-openai" },
+    db: {} as never,
+    normalizeAudio,
+    fetch: async () =>
+      Response.json({
+        text: "gpt words",
+        usage: {
+          type: "tokens",
+          input_tokens: 120,
+          output_tokens: 8,
+          input_token_details: { audio_tokens: 120, text_tokens: 0 },
+        },
+      }),
+    billing: {
+      admit: async () => {},
+      settle: async () => {
+        settles++;
+        return { creditCostMicros: 0 };
+      },
+      recordUsage: async (input) => {
+        recorded.push(input);
+      },
+    },
+  });
+  const result = await service.transcribe({ ...request, mimeType: "audio/wav" });
+  expect(result.text).toBe("gpt words");
+  expect(result.creditCostMicros).toBe(0);
+  expect(settles).toBe(0);
+  expect(recorded).toHaveLength(1);
+  expect(recorded[0]).toMatchObject({
+    accountId: "account",
+    workspaceId: "workspace",
+    providerId: "azure-openai",
+    model: "gpt-transcribe",
+    sourceId: "unit",
+    usage: { kind: "tokens", inputTokens: 120, outputTokens: 8 },
+    audioSeconds: 1,
+  });
+  // A recording failure never fails the dictation.
+  const failing = createTranscriptionService({
+    settings: { ...settings, billingMode: "none", voiceInputProviderOrder: "azure-openai" },
+    db: {} as never,
+    log: () => undefined,
+    normalizeAudio,
+    fetch: async () => Response.json({ text: "still here" }),
+    billing: {
+      admit: async () => {},
+      settle: async () => ({ creditCostMicros: 0 }),
+      recordUsage: async () => {
+        throw new Error("database unavailable");
+      },
+    },
+  });
+  expect((await failing.transcribe({ ...request, mimeType: "audio/wav" })).text).toBe("still here");
 });
 
 test("a refused oversized upload never reaches the provider or billing", async () => {
@@ -496,3 +558,46 @@ test.skipIf(!ffmpegAvailable)(
   },
   30_000,
 );
+
+test("voice that only inherits the turn model's Azure deployment is reported as unconfigured, not as an error", () => {
+  const calls: Array<{ level: "error" | "info"; message: string }> = [];
+  const log = {
+    error: (message: string) => calls.push({ level: "error", message }),
+    info: (message: string) => calls.push({ level: "info", message }),
+  };
+  // A credit-billed deployment whose turns use an Azure chat deployment and
+  // that never set up voice input (staging's shape).
+  const turnOnly = testSettings({
+    billingMode: "stripe",
+    openaiProvider: "azure",
+    azureOpenaiEndpoint: "https://models.example.test",
+    azureOpenaiDeployment: "gpt-chat",
+    azureOpenaiApiKey: "test-key",
+    voiceInputProviderOrder: "azure-openai",
+  });
+  expect(resolveVoiceInputProviderRegistry(turnOnly)).toEqual([]);
+  expect(voiceInputPricingIssues(turnOnly)).toEqual([
+    expect.objectContaining({ providerId: "azure-openai", reason: "unpriced", inherited: true }),
+  ]);
+  reportVoiceInputPricingIssues(turnOnly, log as never);
+  expect(calls).toEqual([
+    { level: "info", message: expect.stringContaining("azure-openai is not configured") },
+  ]);
+
+  // A voice deployment the operator did set and left unpriced stays an error.
+  calls.length = 0;
+  const configured = { ...turnOnly, voiceInputAzureDeployment: "my-transcribe" };
+  expect(voiceInputPricingIssues(configured)).toEqual([
+    expect.objectContaining({ providerId: "azure-openai", reason: "unpriced", inherited: false }),
+  ]);
+  reportVoiceInputPricingIssues(configured, log as never);
+  expect(calls).toEqual([
+    { level: "error", message: expect.stringContaining("azure-openai is unavailable") },
+  ]);
+
+  // Without credit billing the inherited deployment is still served, so a
+  // self-hoster whose Azure deployment transcribes keeps voice input.
+  expect(
+    resolveVoiceInputProviderRegistry({ ...turnOnly, billingMode: "disabled" }).map((p) => p.id),
+  ).toEqual(["azure-openai"]);
+});

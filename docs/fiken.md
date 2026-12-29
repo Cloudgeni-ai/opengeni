@@ -26,7 +26,8 @@ delegation-snapshot lane exists for them.
 - **OAuth (registered Fiken app).** `POST /v1/workspaces/:id/connections/fiken/oauth/start`
   (SDK `startFikenOAuth`) returns the `https://fiken.no/oauth/authorize` URL
   with signed single-use state; the public callback
-  `GET /v1/integrations/fiken/callback` re-checks the subject's
+  `GET /v1/integrations/fiken/callback` checks that the starter's own browser
+  finished it (`docs/integrations-design.md`), re-checks the subject's
   `connections:write` grant, consumes the state nonce, exchanges the code at
   Fiken's Basic-authenticated token endpoint, discovers the grant's companies,
   and stores a `kind: "oauth2"` connection whose bundle carries
@@ -71,7 +72,7 @@ delegation-snapshot lane exists for them.
 ## Tools
 
 Registered on the first-party `opengeni` MCP surface
-(`apps/api/src/mcp/server.ts`, `registerFikenTools`). Like the other connector
+(`apps/api/src/mcp/fiken-tools.ts`, `registerFikenTools`). Like the other connector
 surfaces (`social_*`, `slack_bot_*`), `fiken_*` tools are **explicit-only**:
 they are excluded from `DEFAULT_FIRST_PARTY_MCP_TOOLS` and must be selected by
 the session's tool policy, and they are independently permission-gated.

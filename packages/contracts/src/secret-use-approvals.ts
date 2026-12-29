@@ -15,7 +15,7 @@ import { defineSchema } from "./define-schema";
  * re-exports it); only types cross that edge.
  */
 import { z } from "zod";
-import type { RequestHumanInputToolInput } from "./index";
+import type { RequestHumanInputToolInput } from "./sessions/human-input";
 import type { SecretUseSurface } from "./secret-resolution";
 import { secretUseApprovalQuestionId } from "./secret-use-approval-question";
 

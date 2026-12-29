@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { TurnExecutionPolicyV1 } from "@opengeni/contracts";
+import { scheduledTaskAuthorityUpdateForGrant, validatedScheduledTaskUpdate } from "@opengeni/core";
+import { TurnExecutionPolicyV1, UpdateScheduledTaskRequest } from "@opengeni/contracts";
 import {
   bootstrapWorkspace,
   createDb,
@@ -10,6 +11,7 @@ import {
   deleteWorkspaceGatewayCustomModel,
   encryptEnvironmentValue,
   getScheduledTaskRunByProducerKey,
+  getScheduledTaskSubscriptionAuthority,
   getScheduledTaskRunAcceptedExecution,
   listSessions,
   listScheduledTaskRuns,
@@ -22,7 +24,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { sql } from "drizzle-orm";
 import postgres from "postgres";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
 let available = true;
@@ -369,6 +371,181 @@ describe("scheduled-task model catalog retention (real PostgreSQL)", () => {
     expect(runs).toHaveLength(1);
     expect(runs[0]!.sessionId).toBeTruthy();
   }, 60_000);
+
+  test.each([
+    {
+      provider: "antigravity",
+      model: "antigravity/gemini-3-pro",
+      providerState: { modelIds: ["antigravity/gemini-3-pro"], signedInAt: "2026-01-01T00:00:00Z" },
+      settings: {
+        antigravitySubscriptionEnabled: true,
+        antigravitySubscriptionModels: ["gemini-3-pro"],
+        antigravityClientVersion: "1.2.3",
+        antigravityClientBuild: "1000000001",
+      },
+    },
+    {
+      provider: "codex",
+      model: "codex/gpt-6.3-astra",
+      providerState: { isFedramp: false },
+      settings: { codexSubscriptionEnabled: true },
+    },
+  ])(
+    "SUB-ELIG-05: refuses to turn on a schedule whose $provider model only a personal account it may not use serves",
+    async ({ provider, model, providerState, settings }) => {
+      if (!available) return;
+      const suffix = crypto.randomUUID();
+      const access = await bootstrapWorkspace(client.db, {
+        accountExternalSource: "test",
+        accountExternalId: `scheduled-personal-account-${suffix}`,
+        accountName: "Scheduled personal account",
+        workspaceExternalSource: "test",
+        workspaceExternalId: `scheduled-personal-workspace-${suffix}`,
+        workspaceName: "Scheduled personal workspace",
+        subjectId: `user:scheduled-personal-owner-${suffix}`,
+      });
+      const grant = access.workspaceGrants[0]!;
+      const [membership] = await shared!.admin<Array<{ id: string }>>`
+      insert into organization_memberships
+        (account_id, subject_id, role, status, personal_workspace_id)
+      values (${grant.accountId}, ${grant.subjectId}, 'owner', 'active', ${grant.workspaceId})
+      returning id`;
+      const save = (name: string) =>
+        createScheduledTask(client.db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          createdBy: { kind: "subject", subjectId: grant.subjectId },
+          ownerSubjectId: grant.subjectId,
+          name,
+          status: "active",
+          schedule: { type: "manual" },
+          temporalScheduleId: `scheduled-personal-${crypto.randomUUID()}`,
+          runMode: "new_session_per_run",
+          overlapPolicy: "allow_concurrent",
+          agentConfig: {
+            prompt: "Reply OK",
+            model,
+            resources: [],
+            tools: [],
+            metadata: {},
+          },
+          metadata: {},
+        });
+      // Saved before the owner connected their account, so it froze none.
+      const before = await save("Saved before connecting");
+      const authorityId = crypto.randomUUID();
+      const connectionId = crypto.randomUUID();
+      const label = `scheduled-personal-${suffix}`;
+      await shared!.admin`insert into organization_user_resource_authorities
+      (id, account_id, organization_membership_id, resource_kind, resource_id, generation, status)
+      values (${authorityId}, ${grant.accountId}, ${membership!.id}, 'subscription_connection',
+        ${connectionId}, 1, 'active')`;
+      await shared!.admin`insert into subscription_connections
+      (id, account_id, provider, kind, ownership, scope_kind, owner_organization_membership_id,
+        owner_subject_id, authority_id, authority_resource_kind, authority_generation,
+        credential_encrypted, provider_account_id, provider_subject_id, label, status,
+        provider_state)
+      values (${connectionId}, ${grant.accountId}, ${provider}, 'subscription', 'personal', 'people',
+        ${membership!.id}, ${grant.subjectId}, ${authorityId}, 'subscription_connection', 1,
+        ${encryptEnvironmentValue(Buffer.alloc(32, 41), "scheduled-personal-credential")},
+        ${label}, ${label}, ${label}, 'active',
+        ${shared!.admin.json(providerState as never)})`;
+      const turnOn = async () =>
+        await validatedScheduledTaskUpdate({
+          settings: testSettings({
+            databaseUrl: shared!.appUrl,
+            sandboxBackend: "none",
+            ...settings,
+          }),
+          db: client.db,
+          objectStorage: null,
+          grant: {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId!,
+            subjectId: grant.subjectId,
+            permissions: ["workspace:admin"],
+          },
+          existing: { ...before, status: "paused" },
+          payload: UpdateScheduledTaskRequest.parse({ status: "active" }),
+          authorizationSurface: "http",
+        });
+      await expect(turnOn()).rejects.toMatchObject({
+        status: 422,
+        message: expect.stringContaining("Create the automation again"),
+      });
+      // Why: a save records a new revision, but with the accounts frozen when
+      // the schedule was created, so its runs still couldn't use this one. A
+      // schedule created now can.
+      const turnedOn = await updateScheduledTask(client.db, grant.workspaceId!, before.id, {
+        status: "active",
+        ...scheduledTaskAuthorityUpdateForGrant(
+          {
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId!,
+            subjectId: grant.subjectId,
+            permissions: ["workspace:admin"],
+          },
+          before,
+        ),
+      });
+      expect(turnedOn.authorityRevision).toBe(before.authorityRevision + 1);
+      for (const [task, usable] of [
+        [turnedOn, false],
+        [await save("Saved after connecting"), true],
+      ] as const) {
+        const personal = usable ? [expect.objectContaining({ provider })] : [];
+        expect(
+          await getScheduledTaskSubscriptionAuthority(client.db, {
+            workspaceId: grant.workspaceId!,
+            taskId: task.id,
+            taskAuthorityRevision: task.authorityRevision,
+            revisionAuthorizerSubjectId: grant.subjectId,
+          }),
+        ).toMatchObject({ personal });
+        const fired = await activities(settings).dispatchScheduledTaskRun({
+          workspaceId: grant.workspaceId!,
+          taskId: task.id,
+          triggerType: "scheduled",
+          producerKey: `scheduled-personal-${crypto.randomUUID()}`,
+        });
+        if (fired.action !== "start") throw new Error(`run did not start: ${fired.action}`);
+        const [carried] = await shared!.admin`select subscription_authority as authority
+          from session_system_updates where session_id = ${fired.sessionId}`;
+        expect(carried!.authority).toMatchObject({ personal });
+      }
+      if (provider === "antigravity") return; // Its accounts are always personal.
+
+      // A shared account that may serve the model but can't right now is a
+      // passing fault: the schedule still saves.
+      const [sharedConnection] = await shared!.admin<Array<{ id: string }>>`
+      insert into subscription_connections
+        (account_id, provider, kind, ownership, scope_kind, credential_encrypted,
+          provider_account_id, label, status, provider_state)
+      values (${grant.accountId}, ${provider}, 'subscription', 'shared', 'organization',
+        ${encryptEnvironmentValue(Buffer.alloc(32, 41), "scheduled-shared-credential")},
+        ${`shared-${suffix}`}, 'Shared', 'active', ${shared!.admin.json(providerState as never)})
+      returning id`;
+      for (const [status, allocatorEnabled] of [
+        ["needs_relogin", true],
+        ["error", true],
+        ["active", false],
+      ] as const) {
+        await shared!.admin`update subscription_connections
+        set status = ${status}, allocator_enabled = ${allocatorEnabled}
+        where id = ${sharedConnection!.id}`;
+        expect(await turnOn()).toMatchObject({ status: "active" });
+      }
+      // One that may not serve the model doesn't count.
+      await shared!.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update subscription_connections
+        set status = 'active', allocator_enabled = true, allowed_model_ids = ${["codex/gpt-6-luna"]}
+        where id = ${sharedConnection!.id}`;
+      });
+      await expect(turnOn()).rejects.toMatchObject({ status: 422 });
+    },
+    60_000,
+  );
 
   test("orders fresh occurrence admission before the task row behind a queued retirement", async () => {
     if (!available) return;

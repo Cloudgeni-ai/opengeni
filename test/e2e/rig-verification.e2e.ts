@@ -20,7 +20,7 @@ import {
 } from "@opengeni/runtime";
 import { buildSandboxImage, startTestServices, type TestServices } from "@opengeni/testing/compose";
 import { testSettings } from "@opengeni/testing/settings";
-import { createRigVerificationActivities } from "../../apps/worker/src/activities/rig-verification";
+import { createRigVerificationActivities } from "../../apps/worker/src/activities/rig-verification/activities";
 import { settingsWithRigImage } from "@opengeni/core";
 import type { ActivityServices } from "../../apps/worker/src/activities/types";
 
@@ -41,6 +41,8 @@ describe("real Docker rig verification e2e", () => {
     settings = testSettings({
       databaseUrl: services.databaseUrl,
       sandboxBackend: "docker",
+      sandboxOwnershipEnabled: true,
+      rigVerificationLeaseOwnershipEnabled: true,
       dockerImage: "opengeni-sandbox:local",
       dockerNetwork: services.dockerNetwork,
       sandboxPreparationProfiles: [],

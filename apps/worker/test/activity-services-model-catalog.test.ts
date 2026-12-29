@@ -79,4 +79,42 @@ describe("worker model catalog source settings", () => {
       getCatalog.mockRestore();
     }
   });
+
+  test("a failed first read is not remembered: the next activity starts the services again", async () => {
+    let reads = 0;
+    const getCatalog = spyOn(opengeniDb, "getDeploymentModelCatalog").mockImplementation(
+      async () => {
+        reads += 1;
+        if (reads === 1) throw new Error("connection closed");
+        return {
+          document: {
+            schemaVersion: 1,
+            builtInModels: ["gpt-5.6-luna"],
+            registryProviders: [],
+            gatewayModels: [],
+            openrouterModels: [],
+            modelNotes: {},
+          },
+          version: 1,
+          updatedAt: new Date("2026-08-28T12:00:00.000Z"),
+        };
+      },
+    );
+    try {
+      const loadServices = createSharedActivityServices({
+        settings: testSettings({ modelCatalogSource: "database" }),
+        db: {} as opengeniDb.Database,
+        bus: {} as never,
+        objectStorage: {} as never,
+        observability: { warn: () => {} } as never,
+        connectionCredentials: {} as never,
+      });
+      await expect(loadServices()).rejects.toThrow("connection closed");
+      const services = await loadServices();
+      expect(await loadServices()).toBe(services);
+      expect(reads).toBe(2);
+    } finally {
+      getCatalog.mockRestore();
+    }
+  });
 });

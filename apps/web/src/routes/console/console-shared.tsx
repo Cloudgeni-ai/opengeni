@@ -37,6 +37,7 @@ import { LoadState, useHeldWhileLoading } from "@opengeni/react/ui/content-swap"
 import { CopyField } from "@opengeni/react/ui/copy-field";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { consoleAccessCovers, type ConsoleAccessLevel } from "@/lib/console-access";
 import { onConsoleHost } from "@/lib/console-route";
@@ -95,7 +96,8 @@ export type ConsoleQuery<T> = {
   loading: boolean;
   /** True while the previous view's data (another filter or period) stands in. */
   stale: boolean;
-  reload: () => void;
+  /** Reads again. Where the error stays up meanwhile, the read's promise. */
+  reload: () => void | Promise<unknown>;
 };
 
 /**
@@ -230,7 +232,7 @@ export function useConsoleRead<T>(
     `${scope}\n${refusal.count}`,
   );
   const reload = useCallback(
-    () => void invalidateConsoleReads(client, organizationId, name),
+    () => invalidateConsoleReads(client, organizationId, name),
     [client, organizationId, name],
   );
   if (read.error !== null) {
@@ -338,7 +340,7 @@ export function useConsolePagedRead<P, R>(
   const reload = useCallback(() => {
     pending.current?.abort();
     setMore(null);
-    firstReload();
+    return firstReload();
   }, [firstReload]);
 
   const loadMore = async () => {
@@ -496,7 +498,7 @@ export function ConsoleLoadError({
   title = "Couldn't load this.",
 }: {
   error: unknown;
-  onRetry: () => void;
+  onRetry: () => void | Promise<unknown>;
   title?: string;
 }) {
   if (isConsoleForbidden(error)) return <ConsoleForbidden />;
@@ -505,11 +507,7 @@ export function ConsoleLoadError({
       title={title}
       announce
       {...apiErrorDetails(error)}
-      action={
-        <Button variant="outline" size="sm" onClick={onRetry}>
-          Try again
-        </Button>
-      }
+      action={<RetryButton shape="plain" onRetry={onRetry} />}
     >
       {userErrorTextWithoutReference(error)}
     </ErrorMessage>
@@ -624,21 +622,6 @@ export function endUserDisplay(endUser: ConsoleEndUser | null | undefined): EndU
     id,
     unverified: Boolean(name ?? email),
   };
-}
-
-/** One line: the end user's name, else email, else the product's id. */
-export function endUserLabel(endUser: ConsoleEndUser | null | undefined): string {
-  return endUserDisplay(endUser)?.primary ?? "—";
-}
-
-/** Matches a search against the end user's name, email and id (client-side lists). */
-export function endUserMatches(endUser: ConsoleEndUser | null | undefined, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  if (!endUser) return false;
-  return [endUser.displayName, endUser.email, endUser.externalId, endUser.subjectId].some(
-    (value) => value?.toLowerCase().includes(needle) ?? false,
-  );
 }
 
 /**

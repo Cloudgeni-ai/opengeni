@@ -8,7 +8,7 @@ import type {
 import { getSession } from "@opengeni/db";
 import type { AccessGrantAuthorization } from "../access";
 import type { AcceptSessionUserMessageDependencies } from "../dependencies";
-import { acceptSessionUserMessageWithOutcome } from "../domain/sessions";
+import { acceptSessionUserMessageWithOutcome } from "../domain/sessions/accept-message";
 
 export type SubmitComposerDraftForRequestOptions = {
   authorization?: AccessGrantAuthorization | undefined;
@@ -44,6 +44,7 @@ export async function submitComposerDraftForRequest(
     annotations: input.annotations,
     modelContext: input.modelContext ?? null,
     timeZone: input.timeZone ?? null,
+    dictationRecordingIds: input.dictationRecordingIds ?? null,
     resources: [...input.resources, ...additionalResources],
     ...(additionalResources.length > 0 ? { composerDraftResources: input.resources } : {}),
     // A draft that follows the chat's settings is sent without them, so the

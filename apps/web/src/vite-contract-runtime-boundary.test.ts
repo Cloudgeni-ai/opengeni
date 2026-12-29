@@ -116,4 +116,34 @@ describe("web contract runtime chunk boundary", () => {
     );
     expect(leaf.program.body.some((node) => node.type === "ImportDeclaration")).toBe(false);
   });
+
+  test("keeps the Site HTTP contracts out of the root providers' merged chunk", async () => {
+    const config = await readFile(new URL("../vite.config.ts", import.meta.url), "utf8");
+    const group = config.match(/name: "site-http-contracts",[\s\S]*?priority: (\d+),/u);
+    const pattern = group?.[0].match(/test: \/(.+)\/,/u)?.[1];
+    expect(pattern).toBeDefined();
+    expect(group?.[0]).toContain("includeDependenciesRecursively: false");
+    const membersPriority = config.match(
+      /name: "workspace-members",[\s\S]*?priority: (\d+),/u,
+    )?.[1];
+    expect(Number(group?.[1])).toBeGreaterThan(Number(membersPriority));
+    const siteHttpTest = new RegExp(pattern!);
+    for (const separator of ["/", "\\"]) {
+      const moduleId = (relative: string) =>
+        path.posix.join("/repo/packages", relative).replaceAll("/", separator);
+      for (const relative of [
+        "contracts/src/site-session-http.ts",
+        "contracts/src/site-operations.ts",
+      ]) {
+        expect(siteHttpTest.test(moduleId(relative))).toBe(true);
+      }
+      for (const relative of [
+        "contracts/src/site-publishing.ts",
+        "contracts/src/app-assets.ts",
+        "react/src/app/lib/site-tool-consent.tsx",
+      ]) {
+        expect(siteHttpTest.test(moduleId(relative))).toBe(false);
+      }
+    }
+  });
 });

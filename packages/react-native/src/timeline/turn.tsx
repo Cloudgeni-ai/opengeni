@@ -30,6 +30,11 @@ import { Icon, useTextScale } from "./icon";
 import { PulseDot, ShimmerText, ROW_MIN_HEIGHT, useLiveNow, useReleaseFollow } from "./primitives";
 import { fontStyle, useLabelLines, useNativeTimelineTheme, useTextLayoutKey } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
+import {
+  spokenLiveElapsed,
+  turnHeaderAccessibilityLabel,
+  untilNextSpokenElapsed,
+} from "./turn-header-label";
 
 /* ----------------------------------------------------------------------------
    Native TurnSummary / ActivityRail / RollingActivity — the web components of
@@ -97,11 +102,38 @@ function LiveElapsed({ since, style }: { since: string; style: TextStyle }) {
   const startedAt = Date.parse(since);
   const now = useLiveNow(true);
   if (!Number.isFinite(startedAt)) return null;
+  // The header's accessibility label says the elapsed time; this visual run,
+  // with its leading separator, stays out of what a screen reader reads.
   return (
     <Text
+      accessibilityElementsHidden
+      importantForAccessibility="no"
       style={[style, { fontVariant: ["tabular-nums"] }]}
     >{` · ${formatElapsed(t, Math.max(0, now - startedAt))}`}</Text>
   );
+}
+
+/**
+ * The live elapsed time for the header's accessibility label. It is read on
+ * its own clock that moves once a minute, so the label changes at most once a
+ * minute while the visible time ticks every second.
+ */
+function useSpokenLiveElapsed(since: string | undefined): string | null {
+  const t = useOpenGeniText();
+  const startedAt = since === undefined ? Number.NaN : Date.parse(since);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!Number.isFinite(startedAt)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      const current = Date.now();
+      setNow(current);
+      timer = setTimeout(tick, untilNextSpokenElapsed(current - startedAt));
+    };
+    tick();
+    return () => clearTimeout(timer);
+  }, [startedAt]);
+  return Number.isFinite(startedAt) ? spokenLiveElapsed(t, now - startedAt) : null;
 }
 
 export interface TurnSummaryProps {
@@ -211,6 +243,9 @@ export function TurnSummary({
     () => selectTurnSummaryFacets(definitions, context, status?.kind),
     [definitions, context, status?.kind],
   );
+  const spokenElapsed = useSpokenLiveElapsed(
+    status?.kind === "working" || status?.kind === "waiting" ? status.since : undefined,
+  );
   const liveShell = outcome === undefined && open && !bare;
   // The failure reason the header shows, cut short; opening the row shows it whole.
   const failure = outcome === "failed" ? failureText?.trim() || null : null;
@@ -237,6 +272,9 @@ export function TurnSummary({
   // The status as plain words (worked, paused), which can flow with the facets.
   let statusText: string | null = null;
   let hasStatusText = false;
+  // The status and its time as the header's accessibility label says them.
+  let spokenStatus: string | null = null;
+  let spokenStatusElapsed: string | null = null;
   if (status?.kind === "worked") {
     if (
       status.durationMs !== undefined &&
@@ -245,21 +283,27 @@ export function TurnSummary({
     ) {
       hasStatusText = true;
       statusText = `${status.label ?? m.workedFor} ${formatElapsed(t, status.durationMs)}`;
+      spokenStatus = statusText;
       statusNode = <Text style={text}>{statusText}</Text>;
     }
   } else if (status?.kind === "paused") {
     // A paused turn's clock stopped where the pause began.
     hasStatusText = true;
-    statusText =
+    const pausedFor =
       status.durationMs !== undefined &&
       Number.isFinite(status.durationMs) &&
       status.durationMs >= 1000
-        ? `${status.label ?? m.paused} · ${formatElapsed(t, status.durationMs)}`
-        : (status.label ?? m.paused);
+        ? formatElapsed(t, status.durationMs)
+        : null;
+    spokenStatus = status.label ?? m.paused;
+    spokenStatusElapsed = pausedFor;
+    statusText = pausedFor !== null ? `${spokenStatus} · ${pausedFor}` : spokenStatus;
     statusNode = <Text style={text}>{statusText}</Text>;
   } else if (status) {
     hasStatusText = true;
     const label = status.label ?? (status.kind === "working" ? m.working : m.waiting);
+    spokenStatus = label;
+    spokenStatusElapsed = spokenElapsed;
     statusNode = (
       <>
         <ShimmerText style={text} active={status.kind === "working"}>
@@ -270,6 +314,8 @@ export function TurnSummary({
     );
   }
   const showLive = Boolean(liveHeader) && !open && !status;
+  const fallbackTail =
+    !hasStatusText && facetText.length === 0 && outcome !== "failed" && outcome !== "cancelled";
   const liveMarkState = renderLiveMark
     ? turnSummaryLiveMarkState(
         status
@@ -279,13 +325,37 @@ export function TurnSummary({
     : null;
   const tail = showLive
     ? ""
-    : !hasStatusText && facetText.length === 0 && outcome !== "failed" && outcome !== "cancelled"
+    : fallbackTail
       ? // Steps are not counted; an otherwise empty row still names what
         // opening it reveals.
         turnSummaryFallbackLabel(t, items, unloadedSteps)
       : facetText
           .map((value, index) => (index > 0 || hasStatusText ? ` · ${value}` : value))
           .join("");
+  const showCompactionMark =
+    status !== undefined && status.kind !== "worked" && (contextCompactionCount ?? 0) > 0;
+  // The row's words as a screen reader says them: the shown facets (by their
+  // own accessible name when they have one), without the visual separators.
+  // A host's live header is its own content, so that row keeps the
+  // platform's reading.
+  const facetSpeech = facets.flatMap(({ result }) =>
+    (typeof result.content === "string" || typeof result.content === "number") &&
+    String(result.content) !== ""
+      ? [result.ariaLabel ?? String(result.content)]
+      : [],
+  );
+  const headerAccessibilityLabel = showLive
+    ? undefined
+    : turnHeaderAccessibilityLabel({
+        status: spokenStatus,
+        elapsed: spokenStatusElapsed,
+        facets: fallbackTail ? [tail] : facetSpeech,
+        failure,
+        interrupted: outcome === "cancelled" ? t("timeline.turnSummary.interruptedAlone") : null,
+        trailing: showCompactionMark
+          ? t("timeline.turnSummary.contextCompactedExpandForDetails")
+          : null,
+      });
   // A separator only joins words; a failure or interruption that opens the
   // row reads on its own, without a stray leading dot.
   const outcomeFollowsText = tail !== "" || statusNode !== null;
@@ -314,6 +384,7 @@ export function TurnSummary({
   const renderHeader = (pinned: boolean) => (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={headerAccessibilityLabel}
       accessibilityState={{ expanded: open }}
       onPress={() => (pinned ? collapseFromPin() : toggle(!open))}
       style={({ pressed }) => ({
@@ -421,7 +492,7 @@ export function TurnSummary({
           }}
         />
       ) : null}
-      {status && status.kind !== "worked" && (contextCompactionCount ?? 0) > 0 ? (
+      {showCompactionMark ? (
         <Icon name="shrink" size={14} scaleWithText color={theme.colors["fg-muted"]} />
       ) : null}
     </Pressable>

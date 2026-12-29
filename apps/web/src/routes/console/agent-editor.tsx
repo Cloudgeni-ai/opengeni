@@ -131,12 +131,14 @@ export function AgentEditor({
   const context = useAppContext();
   const { client, organizationId, appWorkspaceId } = useConsole();
   // Read-only for a code-managed agent and for a Viewer; where it's
-  // available (team workspaces) is for owners and admins.
+  // available (team workspaces) is for owners and admins. Deploys never set
+  // where an agent is available, so they change it here for code agents too.
   const canEdit = useConsoleCan("editor");
   const full = useConsoleCan("full");
   // An agent in team workspaces runs there too: only owners and admins change it.
   const teamLocked = !full && agent.workspaceIds.length > 0;
   const readOnly = agent.managedBy === "code" || !canEdit || teamLocked;
+  const canSave = !readOnly || full;
   const base = useMemo(() => initialDefinition(agent), [agent]);
   const [definition, setDefinition] = useState<OrgAgentDefinition>(base);
   const [workspaceIds, setWorkspaceIds] = useState<string[]>(agent.workspaceIds);
@@ -387,12 +389,12 @@ export function AgentEditor({
           onRetryWorkspaces={teamWorkspaces.reload}
           selected={workspaceIds}
           onSelectedChange={setWorkspaceIds}
-          disabled={readOnly || !full}
+          disabled={!full}
           emptyText="This organization has no team workspaces."
         />
       </DetailSection>
 
-      {readOnly ? null : (
+      {canSave ? (
         <div className="sticky bottom-0 z-10 -mx-1 flex items-center justify-end gap-3 border-t border-border bg-bg px-1 py-3">
           {dirty ? <span className="mr-auto text-sm text-fg-muted">Unsaved changes</span> : null}
           {dirty ? (
@@ -411,10 +413,10 @@ export function AgentEditor({
             disabled={!dirty || saving || !definition.name.trim() || runsOnIncomplete}
             onClick={() => void save()}
           >
-            {saving ? "Saving…" : "Save draft"}
+            {saving ? "Saving…" : readOnly ? "Save" : "Save draft"}
           </Button>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

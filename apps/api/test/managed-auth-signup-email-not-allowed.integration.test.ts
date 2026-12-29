@@ -8,6 +8,7 @@ import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
 import { createManagedAuth } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 // A deployment restricted to allowedUserEmails refuses an unlisted address
 // with a typed reason, so the sign-in page can say who to ask instead of a
@@ -114,6 +115,7 @@ describe("sign-up restricted to allowed emails", () => {
       headers: requestHeaders(),
       body: JSON.stringify({ name: "New Human", email, password: "new-password-123" }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(refused.status).toBe(403);
     expect(((await refused.json()) as { code?: string }).code).toBe(
       MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE,
@@ -126,6 +128,7 @@ describe("sign-up restricted to allowed emails", () => {
       headers: requestHeaders(),
       body: JSON.stringify({ name: "Invited Human", email: INVITED, password: "new-password-123" }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(admitted.status).toBeLessThan(300);
     expect(await authUserCount(INVITED)).toBe(1);
   }, 120_000);

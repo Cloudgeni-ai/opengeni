@@ -25,10 +25,17 @@ const FORBIDDEN_AGENT_LOOP_SPECIFIERS = new Set([
   "@openai/agents-core",
 ]);
 
-// The Opengeni agent-loop barrel markers (defined in packages/runtime/src/index.ts).
-// If any of these strings appear in the LEAF's resolved bundle, the leaf is
-// transitively pulling the runtime agent code back in — a regression.
-const AGENT_BARREL_MARKERS = ["buildOpenGeniAgent", "prepareRunInput", "withSandboxLifecycleHooks"];
+// The agent-loop entry points and the modules that declare them. If the leaf
+// reaches any of these modules, it pulls the runtime agent code back in — a regression.
+const AGENT_LOOP_MODULES = {
+  buildOpenGeniAgent: "agent/build-agent.ts",
+  prepareRunInput: "runs/run-input.ts",
+  withSandboxLifecycleHooks: "sandbox-setup/before-agent-start.ts",
+};
+// The runtime folders behind the package's entry point. Only the sandbox leaf
+// and the single-purpose modules beside it may be loaded without the agent loop.
+const AGENT_LOOP_FOLDERS =
+  /\/packages\/runtime\/src\/(?:agent|compaction|git|mcp|repositories|runs|sandbox-setup|tools)\//;
 
 function importSpecifiersOf(source: string): string[] {
   const specifiers: string[] = [];
@@ -53,14 +60,6 @@ describe("@opengeni/runtime/sandbox — agent-loop-free leaf (P0.2 guard)", () =
 
     const offenders = specifiers.filter((spec) => FORBIDDEN_AGENT_LOOP_SPECIFIERS.has(spec));
     expect(offenders).toEqual([]);
-
-    // Every @openai/* import the leaf takes must be a /sandbox subpath (the SDK
-    // build import), never a bare loop root.
-    const openaiImports = specifiers.filter((spec) => spec.startsWith("@openai/"));
-    expect(openaiImports.length).toBeGreaterThan(0);
-    for (const spec of openaiImports) {
-      expect(spec).toMatch(/\/sandbox(\/|$)/);
-    }
   });
 
   test("leaf's transitive Opengeni-authored import graph reaches no agent-loop entrypoint", () => {
@@ -99,6 +98,7 @@ describe("@opengeni/runtime/sandbox — agent-loop-free leaf (P0.2 guard)", () =
 
     const visited = new Set<string>();
     const offenders: Array<{ file: string; specifier: string }> = [];
+    const openaiImports: string[] = [];
     const queue = [leafEntry];
 
     while (queue.length > 0) {
@@ -111,6 +111,7 @@ describe("@opengeni/runtime/sandbox — agent-loop-free leaf (P0.2 guard)", () =
         if (FORBIDDEN_AGENT_LOOP_SPECIFIERS.has(spec)) {
           offenders.push({ file, specifier: spec });
         }
+        if (spec.startsWith("@openai/")) openaiImports.push(spec);
         const resolved = resolveLocal(spec, file);
         if (resolved && !visited.has(resolved)) {
           queue.push(resolved);
@@ -120,17 +121,27 @@ describe("@opengeni/runtime/sandbox — agent-loop-free leaf (P0.2 guard)", () =
 
     expect(offenders).toEqual([]);
 
-    // The leaf must NOT transitively reach the runtime agent-loop barrel
-    // (packages/runtime/src/index.ts) — that file is where the agent loop and
-    // its barrel-only markers live; pulling it would re-import the loop.
+    // Every @openai/* import the leaf's modules take must be a /sandbox subpath
+    // (the SDK build import), never a bare loop root.
+    expect(openaiImports.length).toBeGreaterThan(0);
+    for (const spec of openaiImports) {
+      expect(spec).toMatch(/\/sandbox(\/|$)/);
+    }
+
+    // The leaf must NOT transitively reach the package entry point
+    // (packages/runtime/src/index.ts) or the folders behind it — that is where
+    // the agent loop lives; pulling them would re-import the loop.
     const runtimeBarrel = join(runtimeRoot, "src", "index.ts");
     expect(visited.has(runtimeBarrel)).toBe(false);
+    expect([...visited].filter((file) => AGENT_LOOP_FOLDERS.test(file))).toEqual([]);
 
-    // Sanity-check the markers actually live in the (excluded) barrel — so this
-    // guard is asserting against a real, present agent-loop surface, not a typo.
-    const barrelSource = readFileSync(runtimeBarrel, "utf8");
-    for (const marker of AGENT_BARREL_MARKERS) {
-      expect(barrelSource).toContain(marker);
+    // Sanity-check that the entry points actually live in the excluded modules — so
+    // this guard is asserting against a real, present agent-loop surface, not a typo.
+    for (const [name, file] of Object.entries(AGENT_LOOP_MODULES)) {
+      expect(AGENT_LOOP_FOLDERS.test(join(runtimeRoot, "src", file))).toBe(true);
+      expect(readFileSync(join(runtimeRoot, "src", file), "utf8")).toMatch(
+        new RegExp(`export (?:async )?function ${name}\\b`),
+      );
     }
 
     // And the leaf reached at least its own file + @opengeni/config.

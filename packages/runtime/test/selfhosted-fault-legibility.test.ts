@@ -643,6 +643,24 @@ describe("a Connected Machine that goes offline during a command says the comman
     }
   });
 
+  test("an agent that reconnected before the command reached it says so and to retry, not that the machine is offline", () => {
+    const out = renderSelfhostedFault(
+      agentErrorToControlError(connectionReplacedAgentError(true)),
+      {
+        connectedMachine: true,
+      },
+    );
+    for (const field of ALL_FIELDS) expect(out).toContain(field);
+    expect(out).toContain(
+      "[connected machine] the machine's Opengeni agent reconnected before this command reached it",
+    );
+    expect(out).toContain("nothing ran; the command never reached the machine.");
+    expect(out).toContain("the agent is connected again; retry the command.");
+    expect(out).not.toContain("appears offline");
+    expect(out).not.toContain("is unreachable");
+    expect(isConnectedMachineOutcomeUnknownOutput(out)).toBe(false);
+  });
+
   test("without a Connected Machine (a compute box, or no context) the copy is unchanged", () => {
     const errors = [
       offlineErr(false),

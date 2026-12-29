@@ -1,3 +1,5 @@
+import { listenToPage } from "../lib/page-listener";
+
 /**
  * Notices when the page wakes from a suspension it could not observe: a
  * laptop sleep, a frozen tab, or a network that came back. Live streams on a
@@ -67,15 +69,14 @@ function startDetector(): () => void {
     emitPageWake();
   };
   const timer = setInterval(check, PAGE_WAKE_CHECK_INTERVAL_MS);
-  document.addEventListener("visibilitychange", onVisibility);
-  document.addEventListener("resume", onResume);
-  window.addEventListener("pageshow", onPageShow);
-  window.addEventListener("online", onResume);
+  const stops = [
+    listenToPage(document, "visibilitychange", onVisibility),
+    listenToPage(document, "resume", onResume),
+    listenToPage(window, "pageshow", onPageShow),
+    listenToPage(window, "online", onResume),
+  ];
   return () => {
     clearInterval(timer);
-    document.removeEventListener("visibilitychange", onVisibility);
-    document.removeEventListener("resume", onResume);
-    window.removeEventListener("pageshow", onPageShow);
-    window.removeEventListener("online", onResume);
+    for (const stop of stops) stop();
   };
 }

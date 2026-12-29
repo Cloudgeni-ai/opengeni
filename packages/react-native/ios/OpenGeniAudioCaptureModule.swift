@@ -519,7 +519,7 @@ final class AudioCapture {
   }
 
   /// The 7-byte ADTS header for one AAC-LC frame at 48 kHz, mono, without CRC.
-  private static func adtsHeader(payload: Int) -> [UInt8] {
+  static func adtsHeader(payload: Int) -> [UInt8] {
     let length = payload + 7
     let profile: UInt8 = 1  // AAC LC (object type 2) minus one
     let frequencyIndex: UInt8 = 3  // 48 kHz

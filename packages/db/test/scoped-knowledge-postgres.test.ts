@@ -1,36 +1,20 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import type { ScopedKnowledgeActor, ScopedKnowledgeScope } from "@opengeni/contracts";
+import type { ScopedKnowledgeScope } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
+import { createDb, migrate, provisionRoles, type Database, type DbClient } from "../src/index";
+import { nestedPostgresSqlState } from "../src/persistence-errors";
 import {
-  appendKnowledgeClaim,
-  appendKnowledgeClaimEvidence,
-  appendKnowledgeClaimReview,
-  appendKnowledgeDocumentVersion,
-  appendKnowledgeSourceAclVersion,
-  attachKnowledgeEntityAlias,
-  beginKnowledgeSyncRun,
+  advanceKnowledgeObjectVersion,
+  advanceKnowledgeSourceAcl,
+  applyKnowledgeLifecycle,
   completeKnowledgeSyncRun,
-  createDb,
-  getEligibleKnowledgeClaim,
-  linkKnowledgeClaims,
-  migrate,
-  provisionRoles,
-  recordKnowledgeLifecycleEvent,
-  restoreKnowledgeSourceObject,
-  scopedKnowledgeInputHash,
-  ScopedKnowledgeConflictError,
-  ScopedKnowledgeGenerationConflictError,
-  ScopedKnowledgeInvalidOperationError,
-  upsertKnowledgeEntity,
-  upsertKnowledgeFact,
-  upsertKnowledgeProvider,
-  upsertKnowledgeSource,
-  upsertKnowledgeSourceObject,
-  type Database,
-  type DbClient,
-} from "../src/index";
+  insertKnowledgeSource,
+  insertKnowledgeSourceObject,
+  insertKnowledgeSyncRun,
+  knowledgeRowHash as hash,
+  type KnowledgeRowActor,
+} from "./helpers/scoped-knowledge-rows";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const externalAdminUrl = process.env.OPENGENI_TEST_THROWAWAY_DATABASE_ADMIN_URL?.trim();
@@ -46,9 +30,7 @@ let appUrl: string;
 let usingExternalDatabase = false;
 
 type Workspace = { accountId: string; workspaceId: string };
-type DocumentBridge = { documentId: string; fileId: string };
-
-function human(subjectId: string): ScopedKnowledgeActor {
+function human(subjectId: string): KnowledgeRowActor {
   return { kind: "human", subjectId, initiatingHumanSubjectId: subjectId };
 }
 
@@ -64,10 +46,6 @@ function personalScope(workspaceId: string, subjectId: string): ScopedKnowledgeS
   return { kind: "personal", workspaceId, subjectId };
 }
 
-function hash(label: string): string {
-  return createHash("sha256").update(label, "utf8").digest("hex");
-}
-
 async function freshWorkspace(label: string): Promise<Workspace> {
   const [account] = await admin<{ id: string }[]>`
     insert into managed_accounts (name) values (${`knowledge-${label}`}) returning id`;
@@ -77,171 +55,24 @@ async function freshWorkspace(label: string): Promise<Workspace> {
   return { accountId: account!.id, workspaceId: workspace!.id };
 }
 
-async function createDocumentBridge(
-  workspace: Workspace,
-  input: {
-    label: string;
-    visibility: "workspace" | "private";
-    createdBy: string | null;
-    agentAccess: boolean;
-  },
-): Promise<DocumentBridge> {
-  const [file] = await admin<{ id: string }[]>`
-    insert into files (
-      account_id, workspace_id, status, filename, safe_filename, content_type,
-      size_bytes, sha256, bucket, object_key
-    ) values (
-      ${workspace.accountId}, ${workspace.workspaceId}, 'ready',
-      ${`${input.label}.txt`}, ${`${input.label}.txt`}, 'text/plain', 1,
-      ${hash(`file:${input.label}`)}, 'test', ${`scoped-knowledge/${crypto.randomUUID()}`}
-    ) returning id`;
-  const [base] = await admin<{ id: string }[]>`
-    insert into document_bases (account_id, workspace_id, name)
-    values (${workspace.accountId}, ${workspace.workspaceId}, ${`base-${input.label}`})
-    returning id`;
-  const [document] = await admin<{ id: string }[]>`
-    insert into documents (
-      account_id, workspace_id, base_id, file_id, status, title,
-      visibility, created_by, agent_access
-    ) values (
-      ${workspace.accountId}, ${workspace.workspaceId}, ${base!.id}, ${file!.id},
-      'ready', ${input.label}, ${input.visibility}, ${input.createdBy}, ${input.agentAccess}
-    ) returning id`;
-  return { documentId: document!.id, fileId: file!.id };
-}
-
 async function createProviderSource(
   workspace: Workspace,
-  input: { label: string; actor: ScopedKnowledgeActor; scope?: ScopedKnowledgeScope },
+  input: { label: string; actor: KnowledgeRowActor; scope?: ScopedKnowledgeScope },
 ) {
-  const scope = input.scope ?? workspaceScope(workspace.workspaceId);
-  const provider = await upsertKnowledgeProvider(db, {
-    ...workspace,
-    scope,
-    operationId: `${input.label}-provider`,
-    actor: input.actor,
-    providerKey: `provider-${input.label}`,
-    externalTenantId: `tenant-${input.label}`,
-  });
-  const source = await upsertKnowledgeSource(db, {
-    ...workspace,
-    scope,
-    operationId: `${input.label}-source`,
-    actor: input.actor,
-    providerId: provider.id,
-    externalSourceId: `source-${input.label}`,
-    sourceKind: "test",
-  });
-  return { provider, source };
+  return await insertKnowledgeSource(
+    db,
+    { ...workspace, actor: input.actor },
+    { label: input.label, scope: input.scope ?? workspaceScope(workspace.workspaceId) },
+  );
 }
 
-async function createSourceVersion(
-  workspace: Workspace,
-  input: {
-    label: string;
-    actor: ScopedKnowledgeActor;
-    audience: ScopedKnowledgeScope;
-    agentAccess?: boolean;
-    document?: DocumentBridge;
-  },
-) {
-  const { provider, source } = await createProviderSource(workspace, input);
-  const acl = await appendKnowledgeSourceAclVersion(db, {
-    ...workspace,
-    operationId: `${input.label}-acl-1`,
-    actor: input.actor,
-    sourceId: source.id,
-    audience: input.audience,
-    expectedSourceLifecycleGeneration: 1,
-    expectedAclGeneration: 0,
-    aclVersion: "v1",
-    agentAccess: input.agentAccess ?? true,
-    reasonCode: "initial",
-  });
-  const object = await upsertKnowledgeSourceObject(db, {
-    ...workspace,
-    operationId: `${input.label}-object`,
-    actor: input.actor,
-    sourceId: source.id,
-    externalObjectId: `object-${input.label}`,
-    ...(input.document ? { documentId: input.document.documentId } : {}),
-  });
-  const version = await appendKnowledgeDocumentVersion(db, {
-    ...workspace,
-    operationId: `${input.label}-version-1`,
-    actor: input.actor,
-    objectId: object.id,
-    expectedSourceLifecycleGeneration: source.lifecycleGeneration,
-    expectedObjectLifecycleGeneration: 1,
-    expectedVersionGeneration: 0,
-    externalVersionId: "v1",
-    contentSha256: hash(`content:${input.label}:v1`),
-    ingestionKey: `${input.label}-ingestion-1`,
-    aclVersionId: acl.id,
-    aclGeneration: 1,
-    ...(input.document
-      ? { documentId: input.document.documentId, fileId: input.document.fileId }
-      : {}),
-    reasonCode: "observed",
-  });
-  return { provider, source, acl, object, version };
-}
-
-async function createClaimFixture(
-  workspace: Workspace,
-  input: {
-    label: string;
-    actor: ScopedKnowledgeActor;
-    versionIds: string[];
-  },
-) {
-  const entity = await upsertKnowledgeEntity(db, {
-    ...workspace,
-    scope: workspaceScope(workspace.workspaceId),
-    operationId: `${input.label}-entity`,
-    actor: input.actor,
-    entityType: "concept",
-    normalizedKey: input.label,
-    displayName: input.label,
-  });
-  const fact = await upsertKnowledgeFact(db, {
-    ...workspace,
-    operationId: `${input.label}-fact`,
-    actor: input.actor,
-    subjectEntityId: entity.id,
-    predicateKey: "status",
-    object: { kind: "text", value: "active" },
-  });
-  const claim = await appendKnowledgeClaim(db, {
-    ...workspace,
-    operationId: `${input.label}-claim`,
-    actor: input.actor,
-    factId: fact.id,
-    origin: "explicit",
-    confidenceBps: 9_000,
-    effectiveAt: new Date(Date.now() - 1_000).toISOString(),
-    extractionMethod: "test",
-  });
-  for (const [index, versionId] of input.versionIds.entries()) {
-    await appendKnowledgeClaimEvidence(db, {
-      ...workspace,
-      operationId: `${input.label}-evidence-${index}`,
-      actor: input.actor,
-      claimId: claim.id,
-      documentVersionId: versionId,
-      polarity: "supports",
-      contentHash: hash(`${input.label}:evidence:${index}`),
-    });
+async function sqlState(operation: Promise<unknown>): Promise<string | null> {
+  try {
+    await operation;
+  } catch (error) {
+    return nestedPostgresSqlState(error);
   }
-  await appendKnowledgeClaimReview(db, {
-    ...workspace,
-    operationId: `${input.label}-review`,
-    actor: input.actor,
-    claimId: claim.id,
-    state: "approved",
-    reason: "verified",
-  });
-  return claim;
+  return null;
 }
 
 beforeAll(async () => {
@@ -436,687 +267,134 @@ describe("scoped knowledge (real PostgreSQL + FORCE RLS)", () => {
     }
   });
 
-  test("converges concurrent entity/fact identities and rejects divergent operation replay", async () => {
+  test("the head routines fence stale generations and replay lifecycle and sync completion", async () => {
     if (!available) return;
-    const workspace = await freshWorkspace("entity-fact-idempotency");
-    const actor = human("user:alice");
-    const entityInput = {
-      ...workspace,
-      scope: workspaceScope(workspace.workspaceId),
-      operationId: "entity-create",
-      actor,
-      entityType: "customer",
-      normalizedKey: "Acme",
-      displayName: "Acme",
-    } as const;
+    const workspace = await freshWorkspace("generation-fences");
+    const context = { ...workspace, actor: human("user:alice") };
+    const { source } = await createProviderSource(workspace, {
+      label: "generation",
+      actor: context.actor,
+    });
+    const audience = workspaceScope(workspace.workspaceId);
 
-    const [entityA, entityB] = await Promise.all([
-      upsertKnowledgeEntity(db, entityInput),
-      upsertKnowledgeEntity(db, entityInput),
-    ]);
-    expect(entityA.id).toBe(entityB.id);
-    await expect(
-      upsertKnowledgeEntity(db, { ...entityInput, displayName: "Different Acme" }),
-    ).rejects.toBeInstanceOf(ScopedKnowledgeConflictError);
-
-    const factBase = {
-      ...workspace,
-      actor,
-      subjectEntityId: entityA.id,
-      predicateKey: "plan",
-      object: { kind: "text", value: "enterprise" } as const,
-    };
-    const [factA, factB] = await Promise.all([
-      upsertKnowledgeFact(db, { ...factBase, operationId: "fact-create-a" }),
-      upsertKnowledgeFact(db, { ...factBase, operationId: "fact-create-b" }),
-    ]);
-    expect(factA.id).toBe(factB.id);
-    const [storedFact] = await admin<Array<{ operationId: string }>>`
-      select operation_id as "operationId"
-      from knowledge_facts
-      where id = ${factA.id}`;
-    expect(storedFact).toBeDefined();
-    const convergedOperationId =
-      storedFact!.operationId === "fact-create-a" ? "fact-create-b" : "fact-create-a";
-    expect(
-      (
-        await upsertKnowledgeFact(db, {
-          ...factBase,
-          operationId: convergedOperationId,
-        })
-      ).id,
-    ).toBe(factA.id);
-    await expect(
-      upsertKnowledgeFact(db, {
-        ...factBase,
-        operationId: storedFact!.operationId,
-        object: { kind: "text", value: "starter" },
-      }),
-    ).rejects.toBeInstanceOf(ScopedKnowledgeConflictError);
-    await expect(
-      upsertKnowledgeFact(db, {
-        ...factBase,
-        operationId: convergedOperationId,
-        object: { kind: "text", value: "growth" },
-      }),
-    ).rejects.toBeInstanceOf(ScopedKnowledgeConflictError);
-
-    const [counts] = await admin<
-      Array<{ entities: number; facts: number; factOperationReceipts: number }>
-    >`
-      select
-        (select count(*)::int from knowledge_entities where account_id = ${workspace.accountId})
-          as entities,
-        (select count(*)::int from knowledge_facts where account_id = ${workspace.accountId})
-          as facts,
-        (
-          select count(*)::int from knowledge_operation_receipts
-          where account_id = ${workspace.accountId} and operation_kind = 'fact'
-        ) as "factOperationReceipts"`;
-    expect(counts).toEqual({ entities: 1, facts: 1, factOperationReceipts: 2 });
-  });
-
-  test("checks alias operation replay before natural-key convergence", async () => {
-    if (!available) return;
-    const workspace = await freshWorkspace("alias-idempotency");
-    const actor = human("user:alice");
-    const createEntity = async (label: string) =>
-      await upsertKnowledgeEntity(db, {
-        ...workspace,
-        scope: workspaceScope(workspace.workspaceId),
-        operationId: `alias-entity-${label}`,
-        actor,
-        entityType: "customer",
-        normalizedKey: label,
-        displayName: label,
-      });
-    const [entityA, entityB] = await Promise.all([createEntity("a"), createEntity("b")]);
-    const aliasAInput = {
-      ...workspace,
-      operationId: "alias-operation-x",
-      actor,
-      entityId: entityA.id,
-      alias: "Alpha alias",
-    } as const;
-    const aliasA = await attachKnowledgeEntityAlias(db, aliasAInput);
-    expect((await attachKnowledgeEntityAlias(db, aliasAInput)).id).toBe(aliasA.id);
-    const aliasBInput = {
-      ...workspace,
-      operationId: "alias-operation-y",
-      actor,
-      entityId: entityB.id,
-      alias: "Beta alias",
-    } as const;
-    const aliasB = await attachKnowledgeEntityAlias(db, aliasBInput);
-    await expect(
-      attachKnowledgeEntityAlias(db, {
-        ...aliasBInput,
-        operationId: aliasAInput.operationId,
-      }),
-    ).rejects.toBeInstanceOf(ScopedKnowledgeConflictError);
-    const [concurrentAliasA, concurrentAliasB] = await Promise.all([
-      attachKnowledgeEntityAlias(db, {
-        ...workspace,
-        operationId: "alias-converge-a",
-        actor,
-        entityId: entityA.id,
-        alias: "Shared alias",
-      }),
-      attachKnowledgeEntityAlias(db, {
-        ...workspace,
-        operationId: "alias-converge-b",
-        actor,
-        entityId: entityA.id,
-        alias: "Shared alias",
-      }),
-    ]);
-    expect(concurrentAliasA.id).toBe(concurrentAliasB.id);
-
-    const [counts] = await admin<Array<{ aliases: number }>>`
-      select count(*)::int as aliases
-      from knowledge_entity_aliases
-      where account_id = ${workspace.accountId}`;
-    expect(counts).toEqual({ aliases: 3 });
-    expect(aliasB.id).not.toBe(aliasA.id);
-  });
-
-  test("checks relation operation replay before natural-key convergence", async () => {
-    if (!available) return;
-    const workspace = await freshWorkspace("relation-idempotency");
-    const actor = human("user:alice");
-    const claims = await Promise.all(
-      ["a", "b", "c", "d"].map((label) =>
-        createClaimFixture(workspace, {
-          label: `relation-${label}`,
-          actor,
-          versionIds: [],
+    const aclResults = await Promise.allSettled(
+      ["a", "b"].map((suffix) =>
+        advanceKnowledgeSourceAcl(db, context, {
+          operationId: `generation-acl-${suffix}`,
+          source,
+          audience,
+          expectedAclGeneration: 0,
         }),
       ),
     );
-    const relationAInput = {
-      ...workspace,
-      operationId: "relation-operation-x",
-      actor,
-      relationType: "conflicts_with",
-      fromClaimId: claims[0]!.id,
-      toClaimId: claims[1]!.id,
-    } as const;
-    const relationA = await linkKnowledgeClaims(db, relationAInput);
-    expect((await linkKnowledgeClaims(db, relationAInput)).id).toBe(relationA.id);
-    const relationBInput = {
-      ...workspace,
-      operationId: "relation-operation-y",
-      actor,
-      relationType: "conflicts_with",
-      fromClaimId: claims[2]!.id,
-      toClaimId: claims[3]!.id,
-    } as const;
-    const relationB = await linkKnowledgeClaims(db, relationBInput);
-    await expect(
-      linkKnowledgeClaims(db, {
-        ...relationBInput,
-        operationId: relationAInput.operationId,
-      }),
-    ).rejects.toBeInstanceOf(ScopedKnowledgeConflictError);
-    const [concurrentRelationA, concurrentRelationB] = await Promise.all([
-      linkKnowledgeClaims(db, {
-        ...workspace,
-        operationId: "relation-converge-a",
-        actor,
-        relationType: "conflicts_with",
-        fromClaimId: claims[0]!.id,
-        toClaimId: claims[2]!.id,
-      }),
-      linkKnowledgeClaims(db, {
-        ...workspace,
-        operationId: "relation-converge-b",
-        actor,
-        relationType: "conflicts_with",
-        fromClaimId: claims[0]!.id,
-        toClaimId: claims[2]!.id,
-      }),
-    ]);
-    expect(concurrentRelationA.id).toBe(concurrentRelationB.id);
-
-    const [counts] = await admin<Array<{ relations: number }>>`
-      select count(*)::int as relations
-      from knowledge_claim_relations
-      where account_id = ${workspace.accountId}`;
-    expect(counts).toEqual({ relations: 3 });
-    expect(relationB.id).not.toBe(relationA.id);
-  });
-
-  test("serializes ACL/version generations and keeps lifecycle/sync replay idempotent", async () => {
-    if (!available) return;
-    const workspace = await freshWorkspace("generation-fences");
-    const actor = human("user:alice");
-    const { source } = await createProviderSource(workspace, {
-      label: "generation",
-      actor,
-    });
-    const audience = workspaceScope(workspace.workspaceId);
-    const aclInputs = ["a", "b"].map((suffix) => ({
-      ...workspace,
-      operationId: `generation-acl-${suffix}`,
-      actor,
-      sourceId: source.id,
-      audience,
-      expectedSourceLifecycleGeneration: 1,
-      expectedAclGeneration: 0,
-      aclVersion: suffix,
-      agentAccess: true,
-      reasonCode: "concurrent",
-    }));
-    const aclResults = await Promise.allSettled(
-      aclInputs.map((input) => appendKnowledgeSourceAclVersion(db, input)),
+    const [acl] = aclResults.flatMap((result) =>
+      result.status === "fulfilled" ? [result.value] : [],
     );
-    const aclSuccesses = aclResults.filter(
-      (
-        result,
-      ): result is PromiseFulfilledResult<
-        Awaited<ReturnType<typeof appendKnowledgeSourceAclVersion>>
-      > => result.status === "fulfilled",
-    );
-    const aclFailures = aclResults.filter(
-      (result): result is PromiseRejectedResult => result.status === "rejected",
-    );
-    expect(aclSuccesses).toHaveLength(1);
-    expect(aclFailures).toHaveLength(1);
-    expect(aclFailures[0]!.reason).toBeInstanceOf(ScopedKnowledgeGenerationConflictError);
-    const winningAclIndex = aclResults.findIndex((result) => result.status === "fulfilled");
-    const replayedAcl = await appendKnowledgeSourceAclVersion(db, aclInputs[winningAclIndex]!);
-    expect(replayedAcl.id).toBe(aclSuccesses[0]!.value.id);
+    expect(aclResults.filter((result) => result.status === "rejected")).toHaveLength(1);
+    const [head] = await admin<{ generation: string }[]>`
+      select current_acl_generation as generation from knowledge_sources where id = ${source.id}`;
+    expect(Number(head!.generation)).toBe(1);
 
-    const run = await beginKnowledgeSyncRun(db, {
-      ...workspace,
+    const run = await insertKnowledgeSyncRun(db, context, {
       operationId: "generation-sync",
-      actor,
-      sourceId: source.id,
-      expectedSourceLifecycleGeneration: 1,
-      expectedSyncGeneration: 0,
+      source,
+      inputSyncGeneration: 0,
       inputCursor: null,
     });
-    const completed = await completeKnowledgeSyncRun(db, {
-      ...workspace,
-      initiatingSubjectId: actor.subjectId,
+    const completion = {
       runId: run.id,
-      state: "succeeded",
       outputCursor: "cursor-1",
-      reasonCode: "complete",
+      completionHash: hash("generation-sync-complete"),
+    };
+    await completeKnowledgeSyncRun(db, context, completion);
+    await completeKnowledgeSyncRun(db, context, completion);
+    const [synced] = await admin<{ generation: string; cursor: string }[]>`
+      select sync_generation as generation, sync_cursor as cursor
+      from knowledge_sources where id = ${source.id}`;
+    expect({ generation: Number(synced!.generation), cursor: synced!.cursor }).toEqual({
+      generation: 1,
+      cursor: "cursor-1",
     });
-    const completedReplay = await completeKnowledgeSyncRun(db, {
-      ...workspace,
-      initiatingSubjectId: actor.subjectId,
-      runId: run.id,
-      state: "succeeded",
-      outputCursor: "cursor-1",
-      reasonCode: "complete",
-    });
-    expect(completedReplay.id).toBe(completed.id);
-    await expect(
-      completeKnowledgeSyncRun(db, {
-        ...workspace,
-        initiatingSubjectId: actor.subjectId,
-        runId: run.id,
-        state: "succeeded",
-        outputCursor: "different-cursor",
-        reasonCode: "complete",
-      }),
-    ).rejects.toBeInstanceOf(ScopedKnowledgeConflictError);
-    await expect(
-      completeKnowledgeSyncRun(db, {
-        ...workspace,
-        initiatingSubjectId: actor.subjectId,
-        runId: run.id,
-        state: "succeeded",
-        outputCursor: "cursor-1",
-        reasonCode: "different-reason",
-      }),
-    ).rejects.toBeInstanceOf(ScopedKnowledgeConflictError);
+    expect(
+      await sqlState(
+        completeKnowledgeSyncRun(db, context, {
+          ...completion,
+          outputCursor: "different-cursor",
+          completionHash: hash("different-completion"),
+        }),
+      ),
+    ).toBe("23505");
 
-    const object = await upsertKnowledgeSourceObject(db, {
-      ...workspace,
-      operationId: "generation-object",
-      actor,
-      sourceId: source.id,
-      externalObjectId: "object",
-    });
-    const firstVersionInput = {
-      ...workspace,
+    const object = await insertKnowledgeSourceObject(db, context, { label: "generation", source });
+    await advanceKnowledgeObjectVersion(db, context, {
       operationId: "generation-version-1",
-      actor,
-      objectId: object.id,
-      expectedSourceLifecycleGeneration: source.lifecycleGeneration,
-      expectedObjectLifecycleGeneration: 1,
+      object,
+      acl: acl!,
       expectedVersionGeneration: 0,
-      externalVersionId: "v1",
-      contentSha256: hash("generation-v1"),
-      ingestionKey: "generation-ingestion-v1",
-      aclVersionId: aclSuccesses[0]!.value.id,
-      aclGeneration: 1,
-      reasonCode: "observed",
-    } as const;
-    const [versionA, versionB] = await Promise.all([
-      appendKnowledgeDocumentVersion(db, firstVersionInput),
-      appendKnowledgeDocumentVersion(db, firstVersionInput),
-    ]);
-    expect(versionA.id).toBe(versionB.id);
-
-    const nextVersions = ["a", "b"].map((suffix) => ({
-      ...firstVersionInput,
-      operationId: `generation-version-2-${suffix}`,
-      expectedVersionGeneration: 1,
-      externalVersionId: `v2-${suffix}`,
-      contentSha256: hash(`generation-v2-${suffix}`),
-      ingestionKey: `generation-ingestion-v2-${suffix}`,
-    }));
+    });
     const versionResults = await Promise.allSettled(
-      nextVersions.map((input) => appendKnowledgeDocumentVersion(db, input)),
+      ["a", "b"].map((suffix) =>
+        advanceKnowledgeObjectVersion(db, context, {
+          operationId: `generation-version-2-${suffix}`,
+          object,
+          acl: acl!,
+          expectedVersionGeneration: 1,
+        }),
+      ),
     );
     expect(versionResults.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    const versionFailures = versionResults.filter(
-      (result): result is PromiseRejectedResult => result.status === "rejected",
-    );
-    expect(versionFailures).toHaveLength(1);
-    expect(versionFailures[0]!.reason).toBeInstanceOf(ScopedKnowledgeGenerationConflictError);
-
-    const revoked = await recordKnowledgeLifecycleEvent(db, {
-      ...workspace,
-      operationId: "generation-revoke-object",
-      actor,
-      targetKind: "object",
-      targetId: object.id,
-      eventType: "revoked",
-      expectedGeneration: 1,
-      reasonCode: "revoked",
-    });
-    expect(revoked).toMatchObject({ lifecycleState: "revoked", lifecycleGeneration: 2 });
-    const revokedReplay = await recordKnowledgeLifecycleEvent(db, {
-      ...workspace,
-      operationId: "generation-revoke-object",
-      actor,
-      targetKind: "object",
-      targetId: object.id,
-      eventType: "revoked",
-      expectedGeneration: 1,
-      reasonCode: "revoked",
-    });
-    expect(revokedReplay.replayed).toBe(true);
-    await expect(
-      recordKnowledgeLifecycleEvent(db, {
-        ...workspace,
-        operationId: "generation-revoke-object",
-        actor,
-        targetKind: "object",
-        targetId: object.id,
-        eventType: "revoked",
-        expectedGeneration: 1,
-        reasonCode: "different-reason",
-      }),
-    ).rejects.toBeInstanceOf(ScopedKnowledgeConflictError);
-    await expect(
-      upsertKnowledgeSourceObject(db, {
-        ...workspace,
-        operationId: "generation-object-retry",
-        actor,
-        sourceId: source.id,
-        externalObjectId: "object",
-      }),
-    ).rejects.toBeInstanceOf(ScopedKnowledgeInvalidOperationError);
-    await expect(
-      appendKnowledgeDocumentVersion(db, {
-        ...firstVersionInput,
-        operationId: "generation-version-stale",
-        expectedVersionGeneration: 2,
-        externalVersionId: "v3-stale",
-        contentSha256: hash("generation-v3-stale"),
-        ingestionKey: "generation-ingestion-v3-stale",
-      }),
-    ).rejects.toBeInstanceOf(ScopedKnowledgeGenerationConflictError);
-
-    const restored = await restoreKnowledgeSourceObject(db, {
-      ...workspace,
-      operationId: "generation-restore-object",
-      actor,
-      targetId: object.id,
-      expectedGeneration: 2,
-      reasonCode: "restored",
-    });
-    expect(restored).toMatchObject({ lifecycleState: "active", lifecycleGeneration: 3 });
-    const restoredObject = await upsertKnowledgeSourceObject(db, {
-      ...workspace,
-      operationId: "generation-object-after-restore",
-      actor,
-      sourceId: source.id,
-      externalObjectId: "object",
-    });
-    expect(restoredObject.id).toBe(object.id);
-  });
-
-  test("requires every evidence ACL and document ACL for human and agent eligibility", async () => {
-    if (!available) return;
-    const workspace = await freshWorkspace("evidence-intersection");
-    const alice = human("user:alice");
-    const bob = human("user:bob");
-
-    const broad = await createSourceVersion(workspace, {
-      label: "broad",
-      actor: alice,
-      audience: workspaceScope(workspace.workspaceId),
-    });
-    const aliceOnly = await createSourceVersion(workspace, {
-      label: "alice-only",
-      actor: alice,
-      audience: personalScope(workspace.workspaceId, alice.subjectId),
-    });
-    const mixedAclClaim = await createClaimFixture(workspace, {
-      label: "mixed-acl",
-      actor: alice,
-      versionIds: [broad.version.id, aliceOnly.version.id],
-    });
+    // The next generation does not exist yet, so only the routine's own check refuses this one.
     expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: alice.subjectId,
-        surface: "human",
-        claimId: mixedAclClaim.id,
-      }),
-    ).not.toBeNull();
-    expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: bob.subjectId,
-        surface: "human",
-        claimId: mixedAclClaim.id,
-      }),
-    ).toBeNull();
-    expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: alice.subjectId,
-        surface: "agent",
-        claimId: mixedAclClaim.id,
-      }),
-    ).not.toBeNull();
-
-    await appendKnowledgeSourceAclVersion(db, {
-      ...workspace,
-      operationId: "broad-acl-2",
-      actor: alice,
-      sourceId: broad.source.id,
-      audience: workspaceScope(workspace.workspaceId),
-      expectedSourceLifecycleGeneration: 1,
-      expectedAclGeneration: 1,
-      aclVersion: "v2",
-      agentAccess: false,
-      reasonCode: "agents-disabled",
-    });
-    expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: alice.subjectId,
-        surface: "human",
-        claimId: mixedAclClaim.id,
-      }),
-    ).not.toBeNull();
-    expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: alice.subjectId,
-        surface: "agent",
-        claimId: mixedAclClaim.id,
-      }),
-    ).toBeNull();
-
-    await recordKnowledgeLifecycleEvent(db, {
-      ...workspace,
-      operationId: "alice-only-source-revoke",
-      actor: alice,
-      targetKind: "source",
-      targetId: aliceOnly.source.id,
-      eventType: "revoked",
-      expectedGeneration: 1,
-      reasonCode: "revoked",
-    });
-    expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: alice.subjectId,
-        surface: "human",
-        claimId: mixedAclClaim.id,
-      }),
-    ).toBeNull();
-
-    const aliceDocument = await createDocumentBridge(workspace, {
-      label: "alice-private",
-      visibility: "private",
-      createdBy: alice.subjectId,
-      agentAccess: true,
-    });
-    const bobDocument = await createDocumentBridge(workspace, {
-      label: "bob-private",
-      visibility: "private",
-      createdBy: bob.subjectId,
-      agentAccess: true,
-    });
-    const aliceDocumentVersion = await createSourceVersion(workspace, {
-      label: "alice-document",
-      actor: alice,
-      audience: workspaceScope(workspace.workspaceId),
-      document: aliceDocument,
-    });
-    const bobDocumentVersion = await createSourceVersion(workspace, {
-      label: "bob-document",
-      actor: bob,
-      audience: workspaceScope(workspace.workspaceId),
-      document: bobDocument,
-    });
-    const aliceDocumentClaim = await createClaimFixture(workspace, {
-      label: "alice-document-claim",
-      actor: alice,
-      versionIds: [aliceDocumentVersion.version.id],
-    });
-    const bobDocumentClaim = await createClaimFixture(workspace, {
-      label: "bob-document-claim",
-      actor: bob,
-      versionIds: [bobDocumentVersion.version.id],
-    });
-    const crossedDocumentClaim = await createClaimFixture(workspace, {
-      label: "crossed-document-claim",
-      actor: alice,
-      versionIds: [aliceDocumentVersion.version.id, bobDocumentVersion.version.id],
-    });
-
-    expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: alice.subjectId,
-        surface: "human",
-        claimId: aliceDocumentClaim.id,
-      }),
-    ).not.toBeNull();
-    expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: bob.subjectId,
-        surface: "human",
-        claimId: aliceDocumentClaim.id,
-      }),
-    ).toBeNull();
-    expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: bob.subjectId,
-        surface: "human",
-        claimId: bobDocumentClaim.id,
-      }),
-    ).not.toBeNull();
-    expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: alice.subjectId,
-        surface: "human",
-        claimId: bobDocumentClaim.id,
-      }),
-    ).toBeNull();
-    for (const subject of [alice.subjectId, bob.subjectId]) {
-      expect(
-        await getEligibleKnowledgeClaim(db, {
-          ...workspace,
-          initiatingSubjectId: subject,
-          surface: "human",
-          claimId: crossedDocumentClaim.id,
+      await sqlState(
+        advanceKnowledgeObjectVersion(db, context, {
+          operationId: "generation-version-skipped",
+          object,
+          acl: acl!,
+          expectedVersionGeneration: 5,
         }),
-      ).toBeNull();
-    }
-  });
+      ),
+    ).toBe("40001");
 
-  test("keeps bridged legacy private documents private and workspace-bound", async () => {
-    if (!available) return;
-    const workspace = await freshWorkspace("legacy-document-boundary");
-    const alice = human("user:alice");
-    const bob = human("user:bob");
-    const [siblingWorkspace] = await admin<{ id: string }[]>`
-      insert into workspaces (account_id, name)
-      values (${workspace.accountId}, 'knowledge-legacy-sibling') returning id`;
-    const workspaceDocument = await createDocumentBridge(workspace, {
-      label: "legacy-workspace-document",
-      visibility: "workspace",
-      createdBy: null,
-      agentAccess: true,
+    const revoke = {
+      operationId: "generation-revoke-object",
+      targetKind: "object" as const,
+      targetId: object.id,
+      eventType: "revoked" as const,
+      expectedGeneration: 1,
+    };
+    expect(await applyKnowledgeLifecycle(db, context, revoke)).toEqual({
+      lifecycleState: "revoked",
+      lifecycleGeneration: 2,
+      replayed: false,
     });
-    const privateDocument = await createDocumentBridge(workspace, {
-      label: "legacy-private-document",
-      visibility: "private",
-      createdBy: alice.subjectId,
-      agentAccess: true,
+    expect(await applyKnowledgeLifecycle(db, context, revoke)).toEqual({
+      lifecycleState: "revoked",
+      lifecycleGeneration: 2,
+      replayed: true,
     });
-    const workspaceVersion = await createSourceVersion(workspace, {
-      label: "legacy-workspace-source",
-      actor: alice,
-      audience: workspaceScope(workspace.workspaceId),
-      document: workspaceDocument,
-    });
-    const privateVersion = await createSourceVersion(workspace, {
-      label: "legacy-private-source",
-      actor: alice,
-      audience: workspaceScope(workspace.workspaceId),
-      document: privateDocument,
-    });
-    const workspaceClaim = await createClaimFixture(workspace, {
-      label: "legacy-workspace-claim",
-      actor: alice,
-      versionIds: [workspaceVersion.version.id],
-    });
-    const privateClaim = await createClaimFixture(workspace, {
-      label: "legacy-private-claim",
-      actor: alice,
-      versionIds: [privateVersion.version.id],
-    });
-
     expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: bob.subjectId,
-        surface: "human",
-        claimId: workspaceClaim.id,
-      }),
-    ).not.toBeNull();
+      await sqlState(
+        applyKnowledgeLifecycle(db, context, { ...revoke, inputHash: hash("different-input") }),
+      ),
+    ).toBe("23505");
     expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: alice.subjectId,
-        surface: "human",
-        claimId: privateClaim.id,
-      }),
-    ).not.toBeNull();
+      await sqlState(
+        advanceKnowledgeObjectVersion(db, context, {
+          operationId: "generation-version-stale",
+          object,
+          acl: acl!,
+          expectedVersionGeneration: 2,
+        }),
+      ),
+    ).toBe("40001");
     expect(
-      await getEligibleKnowledgeClaim(db, {
-        ...workspace,
-        initiatingSubjectId: bob.subjectId,
-        surface: "human",
-        claimId: privateClaim.id,
+      await applyKnowledgeLifecycle(db, context, {
+        ...revoke,
+        operationId: "generation-restore-object",
+        eventType: "restored",
+        expectedGeneration: 2,
       }),
-    ).toBeNull();
-    expect(
-      await getEligibleKnowledgeClaim(db, {
-        accountId: workspace.accountId,
-        workspaceId: siblingWorkspace!.id,
-        initiatingSubjectId: alice.subjectId,
-        surface: "human",
-        claimId: privateClaim.id,
-      }),
-    ).toBeNull();
-    const [stored] = await admin<
-      Array<{ visibility: string; workspaceId: string; createdBy: string | null }>
-    >`
-      select visibility, workspace_id as "workspaceId", created_by as "createdBy"
-      from documents where id = ${privateDocument.documentId}`;
-    expect(stored).toEqual({
-      visibility: "private",
-      workspaceId: workspace.workspaceId,
-      createdBy: alice.subjectId,
-    });
+    ).toEqual({ lifecycleState: "active", lifecycleGeneration: 3, replayed: false });
   });
 
   test("revokes PUBLIC mutator execution and denies direct app-role head mutation", async () => {
@@ -1127,36 +405,20 @@ describe("scoped knowledge (real PostgreSQL + FORCE RLS)", () => {
       label: "security",
       actor,
     });
-    const initialAcl = await appendKnowledgeSourceAclVersion(db, {
-      ...workspace,
+    const context = { ...workspace, actor };
+    const audience = workspaceScope(workspace.workspaceId);
+    const initialAcl = await advanceKnowledgeSourceAcl(db, context, {
       operationId: "security-acl-1",
-      actor,
-      sourceId: source.id,
-      audience: workspaceScope(workspace.workspaceId),
-      expectedSourceLifecycleGeneration: 1,
+      source,
+      audience,
       expectedAclGeneration: 0,
-      aclVersion: "v1",
-      agentAccess: true,
-      reasonCode: "initial",
     });
-    const object = await upsertKnowledgeSourceObject(db, {
-      ...workspace,
-      operationId: "security-object",
-      actor,
-      sourceId: source.id,
-      externalObjectId: "security-object",
-    });
-    await appendKnowledgeSourceAclVersion(db, {
-      ...workspace,
+    const object = await insertKnowledgeSourceObject(db, context, { label: "security", source });
+    await advanceKnowledgeSourceAcl(db, context, {
       operationId: "security-acl-2",
-      actor,
-      sourceId: source.id,
-      audience: workspaceScope(workspace.workspaceId),
-      expectedSourceLifecycleGeneration: 1,
+      source,
+      audience,
       expectedAclGeneration: 1,
-      aclVersion: "v2",
-      agentAccess: true,
-      reasonCode: "advanced",
     });
     const routines = await admin<
       Array<{
@@ -1290,24 +552,14 @@ describe("scoped knowledge (real PostgreSQL + FORCE RLS)", () => {
       expect((workspaceAccountError as { code?: string } | undefined)?.code).toBe("23503");
 
       const lifecycleInput = {
-        ...workspace,
         operationId: "security-revoke-provider",
-        actor,
         targetKind: "provider" as const,
         targetId: source.providerId,
         eventType: "revoked" as const,
         expectedGeneration: 1,
-        reasonCode: "revoked",
+        inputHash: hash("security-revoke-provider"),
       };
-      await recordKnowledgeLifecycleEvent(db, lifecycleInput);
-      const lifecycleHash = scopedKnowledgeInputHash({
-        targetKind: lifecycleInput.targetKind,
-        targetId: lifecycleInput.targetId,
-        eventType: lifecycleInput.eventType,
-        expectedGeneration: lifecycleInput.expectedGeneration,
-        reasonCode: lifecycleInput.reasonCode,
-        actor,
-      });
+      await applyKnowledgeLifecycle(db, context, lifecycleInput);
       const [siblingWorkspace] = await admin<{ id: string }[]>`
         insert into workspaces (account_id, name)
         values (${workspace.accountId}, 'knowledge-security-sibling') returning id`;
@@ -1320,8 +572,8 @@ describe("scoped knowledge (real PostgreSQL + FORCE RLS)", () => {
           await tx`
             select * from scoped_knowledge_apply_lifecycle(
               ${workspace.accountId}::uuid, 'provider', ${lifecycleInput.targetId}::uuid,
-              'revoked', 1::bigint, ${lifecycleInput.operationId}, ${lifecycleHash},
-              ${lifecycleInput.reasonCode}, ${actor.kind}, ${actor.subjectId},
+              'revoked', 1::bigint, ${lifecycleInput.operationId}, ${lifecycleInput.inputHash},
+              ${lifecycleInput.eventType}, ${actor.kind}, ${actor.subjectId},
               ${actor.initiatingHumanSubjectId}
             )`;
         });

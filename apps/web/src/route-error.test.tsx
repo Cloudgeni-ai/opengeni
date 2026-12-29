@@ -28,9 +28,21 @@ import {
   type ClientErrorDetail,
   type ClientErrorKind,
 } from "@/lib/client-error-reporting";
-import { installVitePreloadRecovery } from "@/lib/vite-preload-recovery";
+import {
+  installLeavingPreloadErrorFilter,
+  installVitePreloadRecovery,
+} from "@/lib/vite-preload-recovery";
+
+// These tests describe the shipped (production) panel. Bun 1.5's test runner
+// sets Vite's import.meta.env (DEV: true, MODE: "test"), which would show the
+// dev-only error detail, so turn it off here. (Older Bun has no boolean DEV and
+// proxies import.meta.env to process.env, where false would become the truthy
+// string "false", so only a boolean DEV is overwritten.)
+const env = import.meta.env as { DEV?: boolean };
+const originalDev = env.DEV;
 
 beforeAll(() => {
+  if (typeof originalDev === "boolean") env.DEV = false;
   GlobalRegistrator.register();
   (
     globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
@@ -38,6 +50,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
+  if (typeof originalDev === "boolean") env.DEV = originalDev;
   GlobalRegistrator.unregister();
 });
 
@@ -216,10 +229,10 @@ describe("route error boundaries", () => {
       });
     }
 
-    function staleLazySession() {
+    function staleLazySession(message = STALE_CHUNK_MESSAGE) {
       return lazyRouteComponent(
         () =>
-          vitePreload(() => Promise.reject(new TypeError(STALE_CHUNK_MESSAGE))) as Promise<{
+          vitePreload(() => Promise.reject(new TypeError(message))) as Promise<{
             default: RouteComponent;
           }>,
       );
@@ -302,6 +315,29 @@ describe("route error boundaries", () => {
         ]);
         expect(view.container.textContent).toContain("Opengeni has been updated");
       } finally {
+        sessionStorage.removeItem(tanstackReloadKey);
+        await view.cleanup();
+      }
+    });
+
+    test.each([
+      STALE_CHUNK_MESSAGE,
+      "error loading dynamically imported module: https://app.example.test/assets/session-4f1.js",
+      "Importing a module script failed.",
+    ])("a page cut off by leaving is not reloaded by the router: %s", async (message) => {
+      const tanstackReloadKey = `tanstack_router_reload:${message}`;
+      sessionStorage.removeItem(tanstackReloadKey);
+      const filter = installLeavingPreloadErrorFilter({ target: window });
+      window.dispatchEvent(new Event("beforeunload"));
+      const view = await renderAt("/workspaces/w/sessions/s", null, {
+        sessionComponent: staleLazySession(message),
+      });
+      try {
+        // The router sets this marker right before it reloads the document.
+        expect(sessionStorage.getItem(tanstackReloadKey)).toBeNull();
+        expect(view.container.textContent).toContain("Opengeni has been updated");
+      } finally {
+        filter.uninstall();
         sessionStorage.removeItem(tanstackReloadKey);
         await view.cleanup();
       }

@@ -4,6 +4,7 @@ import {
   buildSessionRealtimeDelegationTerminalProjection,
   REALTIME_DELEGATION_NO_ANSWER_TEXT,
 } from "../src/session-realtime-terminal";
+import { REALTIME_NEUTRAL_FAILURE_TEXT } from "../src/session-realtime-work-wording";
 
 const accountId = "00000000-0000-4000-8000-000000000001";
 const workspaceId = "00000000-0000-4000-8000-000000000002";
@@ -62,6 +63,38 @@ describe("realtime terminal projection", () => {
       const projected = buildSessionRealtimeDelegationTerminalProjection(withPayload(payload));
       expect(projected.text).toBe(REALTIME_DELEGATION_NO_ANSWER_TEXT);
     }
+  });
+
+  test("an error is neutral only where the voice may not name the model", () => {
+    const error = "Codex account a@example.test has no capacity for gpt-6-sol";
+    for (const turnStatus of ["failed", "cancelled"] as const) {
+      const failed = {
+        ...input(""),
+        turnStatus,
+        terminalEvent: {
+          id: eventId,
+          type: `turn.${turnStatus}` as const,
+          payload: { code: "codex_rate_limited", error },
+        },
+      };
+      expect(buildSessionRealtimeDelegationTerminalProjection(failed).text).toBe(error);
+      const neutral = buildSessionRealtimeDelegationTerminalProjection(failed, false);
+      expect(neutral.kind).toBe("error");
+      expect(neutral.text).toBe(
+        turnStatus === "failed" ? REALTIME_NEUTRAL_FAILURE_TEXT : "Delegated turn cancelled.",
+      );
+      expect(neutral.payload).toEqual({
+        code: `delegation_turn_${turnStatus}`,
+        status: turnStatus,
+        turnId,
+        terminalEventId: eventId,
+        terminalEventType: `turn.${turnStatus}`,
+      });
+    }
+    // An answer is the agent's own words, which already follow the capability.
+    expect(buildSessionRealtimeDelegationTerminalProjection(input("Done."), false)).toEqual(
+      buildSessionRealtimeDelegationTerminalProjection(input("Done.")),
+    );
   });
 
   test("preserves ordinary terminal output exactly", () => {

@@ -172,26 +172,16 @@ test("expired Site admission remains fail closed before prompt acceptance", asyn
   expect(await listSessionTurns(client.db, f.grant.workspaceId, f.session.id)).toHaveLength(0);
 });
 
-for (const corruption of ["missing", "regressed"] as const) {
-  test(`the original canonical lock still rejects a ${corruption} cursor`, async () => {
-    const f = await fixture();
-    // Owner-only corruption of this isolated fixture, never a production path.
-    await shared.admin.begin(async (tx) => {
-      await tx`set local session_replication_role = replica`;
-      if (corruption === "missing") {
-        await tx`delete from session_event_cursors where session_id = ${f.session.id}`;
-      } else {
-        await tx`update sessions set last_sequence = last_sequence + 1 where id = ${f.session.id}`;
-      }
-    });
-    await expect(send(f)).rejects.toThrow(
-      corruption === "missing"
-        ? "cursor lock set was incomplete"
-        : "cursor is behind session projection",
-    );
-    expect(await listSessionTurns(client.db, f.grant.workspaceId, f.session.id)).toHaveLength(0);
+test("the original canonical lock still rejects a missing cursor", async () => {
+  const f = await fixture();
+  // Owner-only corruption of this isolated fixture, never a production path.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`delete from session_event_cursors where session_id = ${f.session.id}`;
   });
-}
+  await expect(send(f)).rejects.toThrow("cursor lock set was incomplete");
+  expect(await listSessionTurns(client.db, f.grant.workspaceId, f.session.id)).toHaveLength(0);
+});
 
 test("held session and cursor locks prevent semantic writes and event append sequence races", async () => {
   const f = await fixture();

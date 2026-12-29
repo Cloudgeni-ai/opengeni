@@ -2,11 +2,13 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  addSessionSystemUpdate,
   applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  failSessionWorkBeforeAttemptClaim,
   getOrCreateSessionSystemUpdateOutbox,
   getSessionHistoryItems,
   getSessionSystemUpdateOutboxByDedupeKey,
@@ -311,6 +313,61 @@ describe("child_terminal_result carries the child's final answer", () => {
     expect(await acknowledgedSequence(grant.subjectId, child.session.id)).toBeGreaterThanOrEqual(
       sequence,
     );
+  });
+
+  test("a child whose last input was refused reports a failure once, not an earlier answer", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "Count the active users." });
+    const child = await startSession(grant, { message: "Query the replica.", parent });
+    await completeTurn(grant, child, "First answer");
+    await markChildIdle(grant, child);
+    const grandchildId = crypto.randomUUID();
+    const added = await addSessionSystemUpdate(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.session.id,
+      kind: "child_terminal_result",
+      classification: "success",
+      sourceId: grandchildId,
+      dedupeKey: `result:${grandchildId}`,
+      summary: "Finished",
+      payload: { type: "child_terminal_result", childSessionId: grandchildId, status: "idle" },
+      lineage: {},
+      personalConnectionDelegations: [],
+    });
+    if (added.reason !== "added") throw new Error("result not added");
+    expect(
+      await failSessionWorkBeforeAttemptClaim(client.db, grant.workspaceId, {
+        accountId: grant.accountId,
+        sessionId: child.session.id,
+        workflowId: `session-${child.session.id}`,
+        trigger: { kind: "next" },
+        error: "Agent turn admission failed before attempt claim.",
+        refusedUpdate: { id: added.update.id, kind: added.update.kind },
+      }),
+    ).toMatchObject({ action: "refused" });
+
+    await markChildIdle(grant, child);
+    // The activity can run again after its answer was lost.
+    await markChildIdle(grant, child);
+
+    const pending = await listOutstandingSessionSystemUpdates(
+      client.db,
+      grant.workspaceId,
+      parent.session.id,
+    );
+    expect(pending.map(({ classification, payload }) => ({ classification, payload }))).toEqual([
+      expect.objectContaining({ classification: "success" }),
+      {
+        classification: "failure",
+        payload: expect.objectContaining({
+          type: "child_terminal_result",
+          childSessionId: child.session.id,
+          status: "failed",
+        }),
+      },
+    ]);
+    expect(pending[1]!.payload).not.toHaveProperty("finalAnswer");
   });
 
   test("an oversized answer is bounded, UTF-8 safe, marked, and points at the full result", async () => {

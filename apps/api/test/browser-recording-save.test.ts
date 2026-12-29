@@ -50,6 +50,7 @@ function harness(options: {
   const scheduled: Array<{ keys: string[]; deleteAfter: Date }> = [];
   const reads: Array<"bytes" | "head"> = [];
   const keyedFor: Array<{ sizeBytes: number; sha256: string }> = [];
+  const putUrlRequests: Array<Record<string, unknown>> = [];
   const bundle = options.bundle === undefined ? { sizeBytes: 3, sha256 } : options.bundle;
   const sessionClient = {
     stopRecording: async () => summary(bundle),
@@ -66,11 +67,14 @@ function harness(options: {
   };
   const objectStorage = {
     maxSinglePutSizeBytes: 1_000,
-    createPutUrl: async () => ({
-      url: "https://storage.example/bundle?sig=1",
-      requiredHeaders: {},
-      expiresAt: new Date("2026-10-23T21:00:00.000Z"),
-    }),
+    createPutUrl: async (request: Record<string, unknown>) => {
+      putUrlRequests.push(request);
+      return {
+        url: "https://storage.example/bundle?sig=1",
+        requiredHeaders: { "content-type": "application/octet-stream" },
+        expiresAt: new Date("2026-10-23T21:00:00.000Z"),
+      };
+    },
     getObjectBytes: async () => {
       reads.push("bytes");
       const bytes = stored.length > 0 ? stored.shift()! : Uint8Array.from([1, 2, 3]);
@@ -92,6 +96,7 @@ function harness(options: {
     scheduled,
     reads,
     keyedFor,
+    putUrlRequests,
     stage: async (withScheduler = true) =>
       await stageBrowserRecordingBundle({
         sessionClient: sessionClient as never,
@@ -135,6 +140,22 @@ describe("stageBrowserRecordingBundle", () => {
     expect(staged.bundle).toEqual({ key: bundleKey, sizeBytes: 3, sha256 });
     expect(run.keyedFor).toEqual([{ sizeBytes: 3, sha256 }]);
     expect(run.uploads).toHaveLength(1);
+  });
+
+  test("signs the upload without checksum metadata, so released browser controllers can send it to any store", async () => {
+    // On stores that drop presigned query metadata (Cloudflare R2, SeaweedFS)
+    // a checksum would become a required x-amz-meta-sha256 header, which
+    // released browserd refuses. The worker hashes the bytes instead.
+    const run = harness({ uploadStates: ["uploaded"] });
+    await run.stage();
+    expect(run.putUrlRequests).toEqual([
+      {
+        key: bundleKey,
+        contentType: "application/octet-stream",
+        expiresInSeconds: 1_200,
+        audience: "public",
+      },
+    ]);
   });
 
   test("checks the bundle is stored without reading it when storage can head objects", async () => {

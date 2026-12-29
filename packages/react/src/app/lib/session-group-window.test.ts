@@ -4,6 +4,7 @@ import {
   newSessionGroupRows,
   sessionGroupDisclosurePlan,
   sessionGroupWindowNodes,
+  sessionGroupWindowRows,
   planSessionGroupFill,
   sameSessionGroupFill,
   type SessionGroupFillCandidate,
@@ -18,6 +19,27 @@ function nodes(count: number): SessionTreeNode[] {
     hasActiveDescendant: false,
   }));
 }
+
+describe("session group refresh window", () => {
+  test("extends by each continued page", () => {
+    const first = sessionGroupWindowRows(undefined, 4, 4, false);
+    expect(first).toBe(4);
+    expect(sessionGroupWindowRows(first, 50, 4, true)).toBe(54);
+  });
+
+  test("does not count a first page twice when it was read again", () => {
+    const first = sessionGroupWindowRows(undefined, 4, 4, false);
+    expect(sessionGroupWindowRows(first, 4, 4, false)).toBe(4);
+  });
+
+  test("keeps the rows already loaded when a repeated first page is shorter", () => {
+    expect(sessionGroupWindowRows(54, 4, 4, false)).toBe(54);
+  });
+
+  test("covers at least one page", () => {
+    expect(sessionGroupWindowRows(undefined, 0, 4, false)).toBe(4);
+  });
+});
 
 describe("session group disclosure", () => {
   test("initially shows four regardless of a retained 8, 40 or 100-row page", () => {

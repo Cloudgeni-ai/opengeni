@@ -13,37 +13,41 @@ import { HTTPException } from "hono/http-exception";
 import { ApiHttpError } from "../src/http/api-error";
 import { isApiContractProtectedMutation } from "../src/app";
 import { requireAccessKey } from "../src/http/auth";
-import {
-  SlackBotProviderError,
-  authorizeSlackSharedImageRead,
-  slackMessageBotName,
-  slackMessageText,
-} from "../src/integrations/slack-bot";
+import { SlackBotProviderError } from "../src/integrations/slack-bot/api";
+import { authorizeSlackSharedImageRead } from "../src/integrations/slack-bot/files";
+import { slackMessageBotName, slackMessageText } from "../src/integrations/slack-bot/messages";
 import {
   registerSlackInteractionRoutes,
-  isSlackInfoCommand,
+  SLACK_INTERACTION_MAX_BODY_BYTES,
+} from "../src/integrations/slack-interactions/routes";
+import { isSlackInfoCommand } from "../src/integrations/slack-interactions/info-command";
+import {
   normalizedBlockActionInteraction,
-  slackDeliveryTextsCoalesce,
-  slackControlActorIsOpengeni,
-  slackDefaultsLinePostSeed,
   slackEventInboxEntry,
   slackInteractionRoutePolicy,
+  slackReactionInboxEntry,
+  SLACK_DELIVERY_EVENT_TYPES,
+  verifySlackRequestSignature,
+} from "../src/integrations/slack-interactions/events";
+import {
+  slackDeliveryTextsCoalesce,
+  slackControlActorIsOpengeni,
+} from "../src/integrations/slack-interactions/delivery";
+import { slackDefaultsLinePostSeed } from "../src/integrations/slack-interactions/start-message";
+import {
   slackInvocationModelContext,
   loadSlackInvocationMessageContext,
-  slackReactionInboxEntry,
-  slackReactionTaskText,
-  slackAdmissionFailureText,
-  slackSessionUsageLimitStopText,
-  SLACK_SESSION_INSTRUCTIONS,
-  SLACK_NO_REPLY_SENTINEL,
-  isSlackNoReplyText,
   isSlackStopText,
   slackRecordedThreadModelContext,
   slackThreadReplyInvokes,
-  SLACK_DELIVERY_EVENT_TYPES,
-  SLACK_INTERACTION_MAX_BODY_BYTES,
-  verifySlackRequestSignature,
-} from "../src/integrations/slack-interactions";
+} from "../src/integrations/slack-interactions/invocation-context";
+import { slackReactionTaskText } from "../src/integrations/slack-interactions/reactions";
+import { slackAdmissionFailureText } from "../src/integrations/slack-interactions/errors";
+import {
+  slackSessionUsageLimitStopText,
+  SLACK_SESSION_INSTRUCTIONS,
+  isSlackNoReplyText,
+} from "../src/integrations/slack-interactions/session-policy";
 
 const signingSecret = "slack-signing-secret-for-tests";
 const now = new Date("2026-08-01T12:00:00.000Z");
@@ -949,7 +953,6 @@ describe("Slack mention-only invocation and quiet endings", () => {
     for (const text of ["", "No reply needed.", "NO_REPLY because you asked", "Stopped."]) {
       expect(isSlackNoReplyText(text)).toBe(false);
     }
-    expect(SLACK_NO_REPLY_SENTINEL).toBe("NO_REPLY");
   });
 
   test("Slack session instructions ask for short replies, mention-only context and NO_REPLY", () => {

@@ -12,13 +12,13 @@ import {
   type Tool,
 } from "@openai/agents";
 import { ToolGatewayInputValidationError } from "@opengeni/tool-gateway";
+import { LOADED_TOOL_CALL_HINT } from "../src/lazy-tool-transport/constants";
+import { LazyToolModelProvider } from "../src/lazy-tool-transport/model";
 import {
-  LOADED_TOOL_CALL_HINT,
-  LazyToolModelProvider,
   createResolveMissingFunctionTool,
   installLazyToolRuntime,
-  restoreGenericDispatchHistory,
 } from "../src/lazy-tool-transport";
+import { restoreGenericDispatchHistory } from "../src/lazy-tool-transport/dispatch-history";
 import { isArgumentSchemaFailure, showsMisroutedCall } from "../src/argument-schema-failure";
 import { parseArgumentMarkup, parseArgumentText } from "../src/tool-call-markup";
 import { buildOpenGeniAgent, mcpToolErrorOutput } from "../src/index";

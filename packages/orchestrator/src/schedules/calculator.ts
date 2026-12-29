@@ -91,6 +91,31 @@ export type CompiledScheduleSpec = {
 };
 
 /**
+ * A task's schedule can't be computed as saved (for example a time zone this
+ * runtime's zone data doesn't know), so writing it again fails the same way
+ * until the schedule changes.
+ */
+export class ScheduledTaskScheduleSpecInvalidError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "ScheduledTaskScheduleSpecInvalidError";
+  }
+}
+
+/** Throws ScheduledTaskScheduleSpecInvalidError when `schedule` can't be computed. */
+export function requireComputableSchedule(
+  schedule: ScheduledTaskScheduleSpec,
+  nowMs: number,
+): void {
+  try {
+    const spec = compileScheduledTaskSpec(schedule);
+    if (spec) nextScheduleTimeMs(spec, nowMs);
+  } catch (error) {
+    throw new ScheduledTaskScheduleSpecInvalidError(error);
+  }
+}
+
+/**
  * Compile an Opengeni schedule exactly as `temporalScheduleSpec` turns it into
  * a Temporal ScheduleSpec. `manual` has no spec and returns null.
  */

@@ -203,14 +203,13 @@ export type StartManagedAuthSocialTransactionResponse = z.infer<
   typeof StartManagedAuthSocialTransactionResponse
 >;
 
-export const CompleteManagedAuthEmailPasswordTransactionRequest =
-  /* @__PURE__ */ defineSchema(() =>
-    ManagedAuthOperationIdentity.extend({
-      transactionId: primitives.uuid,
-      email: z.string().email().max(320),
-      password: z.string().min(1).max(1_024),
-    }),
-  );
+export const CompleteManagedAuthEmailPasswordTransactionRequest = /* @__PURE__ */ defineSchema(() =>
+  ManagedAuthOperationIdentity.extend({
+    transactionId: primitives.uuid,
+    email: z.string().email().max(320),
+    password: z.string().min(1).max(1_024),
+  }),
+);
 export type CompleteManagedAuthEmailPasswordTransactionRequest = z.infer<
   typeof CompleteManagedAuthEmailPasswordTransactionRequest
 >;

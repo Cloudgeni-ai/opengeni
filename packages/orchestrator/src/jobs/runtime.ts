@@ -1,5 +1,5 @@
 import type { Settings } from "@opengeni/config";
-import type { Database } from "@opengeni/db";
+import { retryDatabaseConnectionLoss, type Database } from "@opengeni/db";
 import { orchestratorLogMessage } from "../metrics";
 import {
   describeOrchestratorError,
@@ -510,14 +510,17 @@ export async function openPostgresJobsRuntime(
     reason: OrchestratorCancelReason | undefined,
   ) => {
     const message = error instanceof Error ? error.message : String(error);
-    await boss.fail(
-      ORCHESTRATOR_JOB_QUEUES[lane],
-      { id: job.id, retryCount: job.retryCount } as never,
-      {
-        message,
-        ...(error instanceof Error ? { name: error.name } : {}),
-        ...(cancelledJobError(error) && reason ? { cancelled: reason } : {}),
-      },
+    await retryDatabaseConnectionLoss(
+      async () =>
+        await boss.fail(
+          ORCHESTRATOR_JOB_QUEUES[lane],
+          { id: job.id, retryCount: job.retryCount } as never,
+          {
+            message,
+            ...(error instanceof Error ? { name: error.name } : {}),
+            ...(cancelledJobError(error) && reason ? { cancelled: reason } : {}),
+          },
+        ),
     );
     options.log.info(
       orchestratorLogMessage("Postgres orchestrator step failed; pg-boss retries it", {
@@ -530,6 +533,11 @@ export async function openPostgresJobsRuntime(
     );
   };
 
+  /**
+   * Settling is fenced to the fetched attempt, so repeating it after a lost
+   * connection changes nothing when the lost reply was to a commit. Without the
+   * repeat, a finished step waits for its job to expire and then runs again.
+   */
   const settle = async (
     job: FetchedJob,
     lane: OrchestratorJobLane,
@@ -543,15 +551,16 @@ export async function openPostgresJobsRuntime(
       data,
     };
     if (outcome.kind === "next") {
-      await jobs.advance(fenced, lane, {
-        kind: "next",
+      const next = {
+        kind: "next" as const,
         step: outcome.step,
         policy: outcome.policy,
         ...(outcome.input !== undefined ? { input: outcome.input } : {}),
         ...(outcome.state !== undefined ? { state: outcome.state } : {}),
         ...(outcome.extraAttempts ? { extraAttempts: outcome.extraAttempts } : {}),
         ...(outcome.delayMs ? { startAfter: new Date(nowMs() + outcome.delayMs) } : {}),
-      });
+      };
+      await retryDatabaseConnectionLoss(async () => await jobs.advance(fenced, lane, next));
       return;
     }
     const result: OrchestratorWorkflowOutcome = {
@@ -559,8 +568,13 @@ export async function openPostgresJobsRuntime(
       ...(outcome.result !== undefined ? { result: outcome.result } : {}),
       ...(outcome.error !== undefined ? { error: outcome.error } : {}),
     };
-    const advanced = await jobs.advance(fenced, lane, { kind: "done", outcome: result });
-    if (advanced && options.onWorkflowDone) {
+    let tries = 0;
+    const advanced = await retryDatabaseConnectionLoss(async () => {
+      tries += 1;
+      return await jobs.advance(fenced, lane, { kind: "done", outcome: result });
+    });
+    // A repeat finds nothing to settle when the first try committed.
+    if ((advanced || tries > 1) && options.onWorkflowDone) {
       try {
         await options.onWorkflowDone(data, result);
       } catch (error) {

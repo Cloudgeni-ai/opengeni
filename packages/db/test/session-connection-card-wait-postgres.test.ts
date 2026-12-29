@@ -148,7 +148,8 @@ test("a connection card notice marks the idle chat as needing the person until i
   const turnId = crypto.randomUUID();
   const triggerId = crypto.randomUUID();
   const [next] = await shared.admin<Array<{ sequence: number; position: number }>>`
-    select session_row.last_sequence + 1 as sequence,
+    select (select cursor.last_sequence from session_event_cursors cursor
+        where cursor.session_id = session_row.id) + 1 as sequence,
       (select coalesce(max(turn_row.position), 0)::int + 1 from session_turns turn_row
         where turn_row.session_id = session_row.id) as position
     from sessions session_row where session_row.id = ${session.id}::uuid`;
@@ -162,8 +163,6 @@ test("a connection card notice marks the idle chat as needing the person until i
     id, account_id, workspace_id, session_id, turn_id, sequence, type, payload
   ) values (${triggerId}, ${grant.accountId}, ${workspaceId}, ${session.id}, ${turnId},
     ${next!.sequence}, 'user.message', '{"text":"Go on"}')`;
-  await shared.admin`update sessions set last_sequence = ${next!.sequence}
-    where id = ${session.id}::uuid`;
   expect((await state()).keys).toEqual([cardA]);
   await appendSessionEvents(client.db, workspaceId, session.id, [
     { type: "turn.started", payload: {}, turnId },

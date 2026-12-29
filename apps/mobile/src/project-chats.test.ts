@@ -1,25 +1,39 @@
 import { expect, test } from "bun:test";
-import type { ChatSession as Session, SessionListTotals } from "@opengeni/sdk";
+import {
+  OpenGeniClient,
+  type ChatSession as Session,
+  type SessionListTotals,
+  type SessionProjectChatsResponse,
+} from "@opengeni/sdk";
 import {
   PROJECT_PREVIEW,
   PROJECT_CHATS_STEP,
+  applyShowMore,
   expandedProjects,
   newestPageFacts,
   pagesToSave,
+  previewPosition,
   withEndRereadFailed,
+  withPreviewRead,
   projectChatCounts,
   projectChatSections,
   projectChatsQuery,
   projectKeyOf,
   projectMore,
+  projectReadFailed,
   projectsToPreview,
+  projectWindow,
   readAfterShowMore,
+  readProjectPreviews,
   readProjectWindow,
   readShowMore,
   serialReads,
   withProjectChats,
   withSavedPages,
+  workspaceReads,
+  type ProjectPage,
 } from "./project-chats";
+import { createSessionListCache } from "./session-list-cache";
 
 const row = (id: string, patch: Partial<Session> = {}) =>
   ({
@@ -436,6 +450,121 @@ test("a project missing its newest chats from the newest page reads a few of the
   expect(projectsToPreview(unknown, new Set())).toEqual([]);
 });
 
+/** The menu's sections, as it shows them. */
+const shownSections = (input: {
+  sessions: Session[];
+  counts: ReturnType<typeof projectChatCounts>;
+  complete?: boolean;
+  pages?: Record<
+    string,
+    { cursor?: string | null; read?: number; loading?: boolean; failed?: boolean }
+  >;
+  reading?: boolean;
+}) =>
+  new Map(
+    projectChatSections({
+      sessions: input.sessions,
+      projects,
+      counts: input.counts,
+      complete: input.complete ?? false,
+    }).map((section) => {
+      const page = input.pages?.[section.key];
+      return [
+        section.key,
+        projectWindow(
+          section,
+          page && { cursor: undefined, read: 0, loading: false, failed: false, ...page },
+          input.reading ?? false,
+        ),
+      ] as const;
+    }),
+  );
+/** Newest first, a minute apart. */
+const chatsIn = (channelId: string | null, count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    row(`${channelId}-${index}`, {
+      channelId,
+      updatedAt: new Date(Date.UTC(2026, 11, 1) - index * 60_000).toISOString(),
+    }),
+  );
+
+test("a busy project shows its newest few chats, so the projects after it stay in reach", () => {
+  // The newest page is a hundred Research chats; UI/UX read its own newest four.
+  const input = {
+    sessions: [...chatsIn("research", 100), ...chatsIn("ui", 4)],
+    counts: projectChatCounts(totals(group("research", 120), group("ui", 12))),
+  };
+  const shown = shownSections(input);
+  const research = shown.get("research")!;
+  expect(research.sessions.map((session) => session.id)).toEqual(
+    chatsIn("research", PROJECT_PREVIEW).map((session) => session.id),
+  );
+  expect(research).toMatchObject({ count: 120, listed: 4, hidden: 116, placeholders: 0 });
+  expect(projectMore(research, undefined, true)).toEqual({ reveal: PROJECT_CHATS_STEP });
+  expect(shown.get("ui")).toMatchObject({ count: 12, listed: 4, hidden: 8 });
+  // Show more: those already loaded show at once, and stay if its read fails.
+  for (const page of [{ loading: true }, { failed: true }])
+    expect(shownSections({ ...input, pages: { research: page } }).get("research")).toMatchObject({
+      listed: 29,
+      hidden: 91,
+    });
+  // Read as far as 29, a refresh with a hundred loaded keeps showing 29.
+  expect(
+    shownSections({ ...input, pages: { research: { cursor: "29", read: 29 } } }).get("research"),
+  ).toMatchObject({ listed: 29, hidden: 91 });
+  // Read to its end, nothing is held back.
+  const whole = shownSections({
+    sessions: chatsIn("research", 120),
+    counts: input.counts,
+    pages: { research: { cursor: null, read: 120 } },
+  }).get("research")!;
+  expect([whole.sessions.length, whole.hidden]).toEqual([120, 0]);
+});
+
+test("loaded chats past the window are offered without server counts, too", () => {
+  const sessions = chatsIn("research", 10);
+  const partial = shownSections({ sessions, counts: null }).get("research")!;
+  expect([partial.sessions.length, partial.count]).toEqual([4, undefined]);
+  expect(projectMore(partial, undefined, true)).toEqual({ reveal: undefined });
+  const whole = shownSections({ sessions, counts: null, complete: true }).get("research")!;
+  expect([whole.sessions.length, whole.count]).toEqual([4, 10]);
+  expect(projectMore(whole, undefined, false)).toEqual({ reveal: 6 });
+});
+
+test("Default's chats from projects the menu doesn't know stay reachable past its window", () => {
+  const input = {
+    sessions: [...chatsIn("gone", 9), ...chatsIn(null, 2)],
+    counts: projectChatCounts(totals(group("gone", 9), group(null, 2))),
+  };
+  const fallback = shownSections(input).get("default")!;
+  expect(fallback.sessions).toHaveLength(4);
+  expect(projectMore(fallback, undefined, true)).toEqual({ reveal: 7 });
+  const read = shownSections({ ...input, pages: { default: { cursor: null, read: 2 } } });
+  expect(read.get("default")!.sessions).toHaveLength(11);
+  expect(projectMore(read.get("default")!, undefined, true)).toBeNull();
+});
+
+test("a counted project whose chats are still being read holds their places, never empty", () => {
+  const input = {
+    sessions: [row("r", { channelId: "research" })],
+    counts: projectChatCounts(totals(group("research", 94), group("ui", 2))),
+  };
+  const reading = shownSections({ ...input, reading: true });
+  expect(reading.get("research")).toMatchObject({ count: 94, placeholders: 3, hidden: 90 });
+  expect(reading.get("ui")).toMatchObject({ count: 2, placeholders: 2, hidden: 0 });
+  // Its read failed: Show more offers them instead.
+  const settled = shownSections(input).get("ui")!;
+  expect(settled.placeholders).toBe(0);
+  expect(projectMore(settled, undefined, true)).toEqual({ reveal: 2 });
+  // A project that really is empty, or shows its newest few, waits for nothing.
+  const full = shownSections({
+    sessions: chatsIn("research", 5),
+    counts: projectChatCounts(totals(group("research", 94))),
+    reading: true,
+  });
+  expect([...full.values()].map((section) => section.placeholders)).toEqual([0, 0]);
+});
+
 test("chats in a project the menu doesn't know count in Default but hide nothing there", () => {
   // Their project is missing from the project list (it failed or is behind).
   const counts = projectChatCounts(
@@ -771,4 +900,276 @@ test("a folded newest page counts by the folded count, and never says it holds e
   expect(
     newestPageFacts({ sessions: [row("a")], nextCursor: null, scheduledRuns: "group" }),
   ).toEqual({ counts: null, complete: true });
+});
+
+test("coming back to a workspace whose read still runs says it is being read, not failed", async () => {
+  let workspace = "a";
+  let reading = true;
+  const finish: Array<() => void> = [];
+  const load = workspaceReads({
+    current: () => workspace,
+    read: () => new Promise<boolean>((resolve) => finish.push(() => resolve(true))),
+    setReading: (next) => {
+      reading = next;
+    },
+  });
+  const first = load();
+  workspace = "b";
+  const other = load();
+  finish[1]!();
+  await other;
+  expect(reading).toBe(false);
+  // Its first read hasn't landed, so its empty lists are still on their way.
+  workspace = "a";
+  const back = load();
+  expect(reading).toBe(true);
+  finish[0]!();
+  await Promise.resolve();
+  await Promise.resolve();
+  finish[2]!();
+  await Promise.all([first, back]);
+  expect(reading).toBe(false);
+});
+
+test("another menu hears of Show more's rows together with how far they were read", () => {
+  for (const recheck of [false, true]) {
+    const cache = createSessionListCache();
+    cache.rememberLists("work", { sessions: { pinned: [], sessions: [row("one")] } });
+    // The other mounted menu takes the saved pages when the rows change.
+    let theirs: ReadonlyMap<string, ProjectPage> = new Map();
+    cache.subscribeLists("work", () => {
+      theirs = withSavedPages(theirs, cache.cachedProjectPages("work"));
+    });
+    const rechecking = new Set<string>();
+    applyShowMore(
+      "default",
+      { sessions: [row("two")], cursor: recheck ? null : "next", read: 2, recheck },
+      {
+        rechecking,
+        settle: (page) =>
+          cache.rememberProjectPages("work", pagesToSave(new Map([["default", page]]), rechecking)),
+        changeLists: (update) => cache.updateSessions("work", update),
+      },
+    );
+    expect(cache.cachedLists("work").sessions?.sessions.map((each) => each.id)).toEqual([
+      "one",
+      "two",
+    ]);
+    expect(expandedProjects(theirs)).toEqual(["default"]);
+    expect(theirs.get("default")).toMatchObject({ read: 2, failed: recheck });
+  }
+});
+
+const PROJECT_A = "aaaaaaaa-0000-4000-8000-000000000001";
+const PROJECT_B = "bbbbbbbb-0000-4000-8000-000000000002";
+
+/** A server's project reads, recorded; `together` answers the call for all projects. */
+function previewClient(together: () => Promise<Partial<SessionProjectChatsResponse>>) {
+  const calls: string[] = [];
+  return {
+    calls,
+    client: {
+      listProjectChats: async (
+        _workspaceId: string,
+        options: { channelIds: readonly string[]; limit?: number },
+      ) => {
+        calls.push(`together:${options.channelIds.length}:${options.limit}`);
+        return (await together()) as SessionProjectChatsResponse;
+      },
+      listSessionSummaryPage: async (
+        _workspaceId: string,
+        options: { channelId?: string | null; limit?: number },
+      ) => {
+        calls.push(`alone:${options.channelId}:${options.limit}`);
+        return {
+          sessions: [row(`alone-${options.channelId}`, { channelId: options.channelId ?? null })],
+          nextCursor: null,
+        };
+      },
+    },
+  };
+}
+
+test("projects' newest chats come in one call, Default's in its own", async () => {
+  const { client, calls } = previewClient(
+    async () =>
+      ({
+        available: true,
+        projects: [
+          {
+            channelId: PROJECT_A,
+            sessions: [row("a1", { channelId: PROJECT_A })],
+            nextCursor: "after-a1",
+          },
+        ],
+      }) as unknown as SessionProjectChatsResponse,
+  );
+  const [a, fallback, b] = await readProjectPreviews(client, "work", [
+    // The server answers in lower case, however the id was written.
+    PROJECT_A.toUpperCase(),
+    null,
+    PROJECT_B,
+  ]);
+  expect(calls.sort()).toEqual(["alone:null:4", "together:2:4"]);
+  expect(a?.sessions.map((session) => session.id)).toEqual(["a1"]);
+  expect(a?.nextCursor).toBe("after-a1");
+  expect(fallback?.sessions.map((session) => session.id)).toEqual(["alone-null"]);
+  // A project the answer leaves out counts as not read, never as empty.
+  expect(b).toBeNull();
+});
+
+test("a server without the one call reads each project alone; a failed call reads none", async () => {
+  const older = previewClient(async () => ({ available: false, projects: [] }));
+  const read = await readProjectPreviews(older.client, "work", [PROJECT_A, PROJECT_B]);
+  expect(older.calls).toEqual(["together:2:4", `alone:${PROJECT_A}:4`, `alone:${PROJECT_B}:4`]);
+  expect(read.map((each) => each?.sessions[0]?.id)).toEqual([
+    `alone-${PROJECT_A}`,
+    `alone-${PROJECT_B}`,
+  ]);
+  // Offline, one failure doesn't become one more request per project.
+  const failing = previewClient(async () => {
+    throw new Error("offline");
+  });
+  expect(await readProjectPreviews(failing.client, "work", [PROJECT_A, PROJECT_B])).toEqual([
+    null,
+    null,
+  ]);
+  expect(failing.calls).toEqual(["together:2:4"]);
+});
+
+test("one failed request leaves the other projects' chats, and its own offer Retry", async () => {
+  const ids = Array.from({ length: 45 }, (_, index) => `project-${index}`);
+  const signals: (AbortSignal | undefined)[] = [];
+  const { client } = previewClient(async () => ({ available: false, projects: [] }));
+  const { signal } = new AbortController();
+  const read = await readProjectPreviews(
+    {
+      ...client,
+      listProjectChats: async (_workspaceId, options) => {
+        signals.push(options.signal);
+        if (options.channelIds.includes("project-44")) throw new Error("offline");
+        return {
+          available: true,
+          projects: options.channelIds.map((channelId) => ({
+            channelId,
+            sessions: [],
+            nextCursor: null,
+          })),
+        };
+      },
+    },
+    "work",
+    ids,
+    signal,
+  );
+  expect(read.map((each) => each !== null)).toEqual(ids.map((_, index) => index < 40));
+  // Closing the menu ends every one of them.
+  expect(signals).toEqual([signal, signal]);
+
+  const unread = new Set(["project-44"]);
+  expect(projectReadFailed("project-44", undefined, unread)).toBe(true);
+  expect(projectReadFailed("project-0", undefined, unread)).toBe(false);
+  // Its own Show more says more than the preview did.
+  const page = { cursor: null, read: 29, loading: false, failed: false };
+  expect(projectReadFailed("project-44", page, unread)).toBe(false);
+  expect(projectReadFailed("project-0", { ...page, failed: true }, unread)).toBe(true);
+});
+
+test("a refresh that reads a project's chats settles a Retry that failed before it", () => {
+  const page = { cursor: undefined, read: 0, loading: false, failed: true };
+  const pages = new Map<string, ProjectPage>([
+    ["retried", page],
+    ["loading", { ...page, loading: true, failed: false }],
+    ["further", { ...page, cursor: "next", read: 29 }],
+  ]);
+  expect(projectReadFailed("retried", pages.get("retried"), new Set())).toBe(true);
+  const next = withPreviewRead(pages, "retried");
+  expect(projectReadFailed("retried", next.get("retried"), new Set())).toBe(false);
+  expect([...next.keys()]).toEqual(["loading", "further"]);
+  // Reads still loading, projects read further and unknown ones are left alone.
+  for (const key of ["loading", "further", "none"]) expect(withPreviewRead(pages, key)).toBe(pages);
+});
+
+test("many projects cost one request per forty, not one each", async () => {
+  for (const [count, requests] of [
+    [30, 1],
+    [60, 2],
+  ] as const) {
+    const urls: string[] = [];
+    const client = new OpenGeniClient({
+      baseUrl: "https://api.example.test",
+      apiKey: "og_test_key",
+      fetch: (async (input: Request | URL | string, init?: RequestInit) => {
+        const request = new Request(input, init);
+        urls.push(request.url);
+        const asked = (await request.text()) + decodeURIComponent(request.url);
+        const ids = [...new Set(asked.match(/cccccccc-0000-4000-8000-\d{12}/g) ?? [])];
+        return Response.json({
+          available: true,
+          projects: ids.map((channelId) => ({ channelId, sessions: [], nextCursor: null })),
+        });
+      }) as typeof fetch,
+    });
+    const ids = Array.from(
+      { length: count },
+      (_, index) => `cccccccc-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    );
+    const read = await readProjectPreviews(client, "00000000-0000-4000-8000-000000000001", ids);
+    expect(read.filter(Boolean)).toHaveLength(count);
+    expect(urls).toHaveLength(requests);
+  }
+});
+
+test("Show more goes on after the preview, and from the newest once its chats left the lists", async () => {
+  const chats = Array.from({ length: 40 }, (_, index) => `c${index + 1}`);
+  const asked: Array<[string | undefined, number | undefined]> = [];
+  const list = async (options: { cursor?: string; limit?: number }) => {
+    asked.push([options.cursor, options.limit]);
+    const from = options.cursor ? chats.indexOf(options.cursor) + 1 : 0;
+    const sessions = chats.slice(from, from + (options.limit ?? 0));
+    const last = from + sessions.length;
+    return {
+      sessions: sessions.map((id) => row(id, { channelId: "research" })),
+      nextCursor: last < chats.length ? chats[last - 1]! : null,
+    };
+  };
+  const preview = {
+    sessions: chats.slice(0, 4).map((id) => row(id, { channelId: "research" })),
+    nextCursor: "c4",
+  };
+  // One of them was pinned meanwhile: still listed, in Pinned.
+  let lists = {
+    pinned: [preview.sessions[1]!],
+    sessions: preview.sessions.filter((_, i) => i !== 1),
+  };
+  const position = () => previewPosition(preview, lists) ?? { cursor: undefined, read: 0 };
+  expect(position()).toEqual({ cursor: "c4", read: 4 });
+  let ids: string[] = [];
+  let read = 0;
+  const apply = (more: { sessions: { id: string }[]; read: number }) => {
+    ids = more.sessions.map((session) => session.id);
+    read = more.read;
+  };
+  await readShowMore(list, "research", 4, position(), position, apply);
+  expect(asked).toEqual([["c4", PROJECT_CHATS_STEP]]);
+  expect([ids, read]).toEqual([chats.slice(4, 29), 29]);
+  // Another menu's newer rows replaced these: going on from c4 would skip c1 to c4.
+  asked.length = 0;
+  await readShowMore(
+    async (options) => {
+      lists = { pinned: [], sessions: [] };
+      return list(options);
+    },
+    "research",
+    4,
+    position(),
+    position,
+    apply,
+  );
+  expect(asked).toEqual([
+    ["c4", PROJECT_CHATS_STEP],
+    [undefined, 4 + PROJECT_CHATS_STEP],
+  ]);
+  expect([ids, read]).toEqual([chats.slice(0, 29), 29]);
+  expect(previewPosition(undefined, lists)).toBeUndefined();
 });

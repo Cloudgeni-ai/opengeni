@@ -1,4 +1,15 @@
-import { providerUsernameHint } from "@opengeni/vaults";
+import {
+  decodeItemTypeMarker,
+  isItemTypeMarkerName,
+  type ItemTypeMarker,
+  providerUsernameHint,
+  safeFieldName,
+  safeSecretName,
+  sshPublicKeyFingerprint,
+  sshPublicKeyFromPrivateKey,
+  storableText,
+  uniqueName,
+} from "@opengeni/vaults";
 import {
   type ProviderFieldMeta,
   type ProviderItemMeta,
@@ -6,14 +17,6 @@ import {
   type VaultFieldKind,
 } from "./contract";
 import { protonPasskeyMeta } from "./passkeys";
-import {
-  type ItemTypeMarker,
-  decodeItemTypeMarker,
-  isItemTypeMarkerName,
-  sshPublicKeyFingerprint,
-  sshPublicKeyFromPrivateKey,
-} from "@opengeni/vaults";
-import { safeFieldName, safeSecretName, uniqueName } from "./naming";
 import type { Attachment, ExtraField, Item, ItemContentVariant, Section } from "./schema";
 
 /**
@@ -137,7 +140,9 @@ class FieldCollector {
   private readonly names = new Set<string>();
   private readonly ids = new Map<string, number>();
 
-  add(baseId: string, rawName: string, kind: VaultFieldKind, value: MappedValue) {
+  add(rawId: string, rawName: string, kind: VaultFieldKind, value: MappedValue) {
+    // Ids of extra fields hold their names; the mirror must be able to store them.
+    const baseId = storableText(rawId);
     const seen = (this.ids.get(baseId) ?? 0) + 1;
     this.ids.set(baseId, seen);
     const externalFieldId = seen === 1 ? baseId : `${baseId}#${seen}`;

@@ -29,6 +29,7 @@ mock.module("@opengeni/react/app/app-context", () => ({
 }));
 mock.module("@tanstack/react-router", () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="#link">{children}</a>,
+  useLocation: () => ({ search: {} }),
   useNavigate: () => (options: { href?: string }) => {
     navigated.push(options.href ?? "");
   },

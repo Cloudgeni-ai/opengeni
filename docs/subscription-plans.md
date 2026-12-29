@@ -10,8 +10,8 @@ enrolls all organizations in Free, including embedded organizations; only actual
 verified-signup eligibility-receipt holders receive monthly Free credit. Enterprise is
 operator-assigned only.
 
-Free is a trial: eligible accounts receive $10 monthly app credit. Pro remains
-the $20/month entry plan. Pro, Max and Enterprise include connected AI
+Free is a trial: eligible accounts receive $10 monthly app credit. Pro is the
+entry paid plan ($100/month in production). Pro, Max and Enterprise include connected AI
 subscriptions with no inference or platform fee, subject to the provider's
 own limits. Free, absent and past-due plans cannot use them. Connected
 subscriptions are for app use, not API/SDK or embedded-product requests;
@@ -46,9 +46,12 @@ values are USD micro-units (1 USD = 1,000,000).
 Migration defaults: Free $0/$10 credit/5 seats, Pro $20/$200/10, Max $200/$2,000/unlimited,
 Enterprise manual price/0 automatic credit/unlimited. Stripe IDs start null, so
 paid plans are not purchasable until an operator applies a catalog with Stripe
-prices. The production catalog is Free $0/$10/3 seats, Pro $20/$100/5 seats,
-Max $100/$500/10 seats and Enterprise unlimited (5× prepaid credit on paid
-plans; seat limits since 24 November 2026); apply it with `plans:catalog`
+prices. The production catalog is Free $0/$10/3 seats, Pro $100/$100/5 seats,
+Max $300/$500/10 seats and Enterprise unlimited (seat limits since 24 November
+2026; prices since 17 December 2026, matching opengeni.ai). The earlier Pro $20
+and Max $100 Stripe prices are legacy aliases, so subscribers who joined before
+then keep paying them, and the Billing page shows them that price
+(`subscribedMonthlyPriceMicros`). Apply catalog changes with `plans:catalog`
 rather than relying on the migration defaults.
 
 ### Changing a plan's price or monthly credit
@@ -89,8 +92,9 @@ to the right coupons.
 
 A coupon works on a plan only when its Stripe **Apply to specific products** list
 names that plan's product, so create plan coupons that way. Unrestricted coupons are
-refused because a plan pays out more credit than it costs: a $100 credit coupon would
-otherwise buy a first month of Max ($500 general credit) for nothing. The reverse is
+refused because a plan pays out more credit than it costs: a credit coupon covering
+the first month's full price would otherwise buy a month of Max, with its plan credit,
+for nothing. The reverse is
 also refused, by Stripe: a coupon restricted to a plan product cannot apply to a credit
 top-up. Stripe still enforces first-purchase, customer and redemption limits.
 
@@ -449,7 +453,7 @@ includes them (also while its payment has lapsed: upgrading isn't the fix, and
 Send still says why), the catalog sells no such plan, or the catalog can't be
 read. An organization without a plan row is named the plan, as admission
 refuses it too. Connect pages and
-onboarding then say "Using your own subscription needs Pro ($20/month).", the
+onboarding then say "Using your own subscription needs Pro ($100/month).", the
 picker labels those models "Needs Pro" and keeps them selectable, and the new
 chat page shows a notice before Send when one is chosen. That notice has one
 action: "Upgrade to Pro" for people who manage billing, otherwise "Ask an

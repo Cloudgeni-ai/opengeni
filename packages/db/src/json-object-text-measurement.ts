@@ -177,10 +177,8 @@ function hexUnit(text: string, start: number): number {
     const code = text.charCodeAt(index);
     let digit: number;
     if (code >= ZERO && code <= NINE) digit = code - ZERO;
-    else if (code >= 0x61 && code <= 0x66)
-      digit = code - 0x57; // a-f
-    else if (code >= 0x41 && code <= 0x46)
-      digit = code - 0x37; // A-F
+    else if (code >= 0x61 && code <= 0x66) digit = code - 0x57; // a-f
+    else if (code >= 0x41 && code <= 0x46) digit = code - 0x37; // A-F
     else return -1;
     unit = unit * 16 + digit;
   }

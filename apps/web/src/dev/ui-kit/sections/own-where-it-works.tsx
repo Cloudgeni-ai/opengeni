@@ -54,6 +54,9 @@ const WORKSPACES: OwnResourceReachWorkspace[] = [
   },
 ];
 
+/** Turning the machine off asks only where chats use it. */
+const NO_CHATS = { count: 0, working: 0 };
+
 type Fixture = "ready" | "loading" | "error" | "fails" | "machine";
 
 function wait(ms: number) {
@@ -76,7 +79,14 @@ function useFixtureClient(fixture: Fixture): OwnReachClient {
         if (fixture === "loading") return await new Promise<never>(() => {});
         await wait(300);
         if (fixture === "error") throw new Error("The service didn't answer. Try again.");
-        return { ...resource, workspaces: rows };
+        return {
+          ...resource,
+          workspaces: rows.map((row) =>
+            fixture === "machine" && row.on
+              ? { ...row, chatsUsingIt: row.personal ? NO_CHATS : { count: 4, working: 1 } }
+              : row,
+          ),
+        };
       },
       setOwnResourceReach: async (workspaceId: string, request: { on: boolean }) => {
         await wait(600);

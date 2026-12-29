@@ -416,20 +416,18 @@ export function useNativeFileAttachments(input: {
         appendAttachments: (unique) =>
           setAttachments((current) => [
             ...current,
-            ...unique.map(
-              (file): NativeAttachment => ({
-                id: file.id,
-                name: file.name,
-                contentType: file.contentType,
-                sizeBytes: file.sizeBytes,
-                kind: file.kind,
-                ...(file.previewUri ? { previewUri: file.previewUri } : {}),
-                ...(file.durationSeconds !== undefined
-                  ? { durationSeconds: file.durationSeconds }
-                  : {}),
-                status: "preparing",
-              }),
-            ),
+            ...unique.map((file): NativeAttachment => ({
+              id: file.id,
+              name: file.name,
+              contentType: file.contentType,
+              sizeBytes: file.sizeBytes,
+              kind: file.kind,
+              ...(file.previewUri ? { previewUri: file.previewUri } : {}),
+              ...(file.durationSeconds !== undefined
+                ? { durationSeconds: file.durationSeconds }
+                : {}),
+              status: "preparing",
+            })),
           ]),
         upload,
       });
@@ -506,17 +504,15 @@ export function useNativeFileAttachments(input: {
     setAttachments((current) => {
       const kept = current.filter((entry) => entry.status !== "ready");
       return [
-        ...restored.map(
-          (file): NativeAttachment => ({
-            id: `restored:${file.id}`,
-            name: file.filename,
-            contentType: file.contentType,
-            sizeBytes: file.sizeBytes,
-            kind: nativeAttachmentKind(file.contentType),
-            status: "ready",
-            file,
-          }),
-        ),
+        ...restored.map((file): NativeAttachment => ({
+          id: `restored:${file.id}`,
+          name: file.filename,
+          contentType: file.contentType,
+          sizeBytes: file.sizeBytes,
+          kind: nativeAttachmentKind(file.contentType),
+          status: "ready",
+          file,
+        })),
         ...kept,
       ];
     });

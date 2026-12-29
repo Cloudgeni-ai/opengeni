@@ -582,7 +582,13 @@ export function agentTriggerMissingSource(
   for (const trigger of draft.events.triggers) {
     if (trigger.sourceId || !trigger.templateSource) continue;
     const wanted = trigger.templateSource;
-    if (!sources.some((source) => eventSourceFitsTemplate(wanted, source))) return wanted;
+    // A turned-off one is no use: it is missing, so its step offers a new one.
+    if (
+      !sources.some(
+        (source) => source.status !== "disabled" && eventSourceFitsTemplate(wanted, source),
+      )
+    )
+      return wanted;
   }
   return undefined;
 }

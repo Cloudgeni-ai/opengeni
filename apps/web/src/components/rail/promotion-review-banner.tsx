@@ -19,6 +19,7 @@ export function PromotionReviewBanner({ workspaceId }: { workspaceId: string }) 
   return (
     <PromotionReviewNotice
       banner
+      client={context.client}
       decision={credits.promotionDecision}
       accountId={accountId}
       supportEmail={context.clientConfig.supportEmail}

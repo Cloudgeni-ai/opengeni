@@ -38,7 +38,12 @@ export const ModelAccountRotationMode = /* @__PURE__ */ defineSchema(() =>
 );
 export type ModelAccountRotationMode = z.infer<typeof ModelAccountRotationMode>;
 
-/** Ordered fallback models for a preferred model (at most 64 models, 8 fallbacks each). */
+/**
+ * Ordered fallback models for a preferred model (at most 64 entries, 8
+ * fallbacks each). A route entry (`organization-openai/*` →
+ * [`organization-azure-openai/*`]) names the organization API-key routes that
+ * serve the same model when the route's provider account is exhausted.
+ */
 export const ModelAccountFallbackOrder = /* @__PURE__ */ defineSchema(() =>
   z
     .record(ModelId, z.array(ModelId).max(8))

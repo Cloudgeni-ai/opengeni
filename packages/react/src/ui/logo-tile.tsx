@@ -1,3 +1,4 @@
+import { useImageLoadRecovery } from "../lib/image-load-recovery";
 import {
   createContext,
   useCallback,
@@ -187,7 +188,9 @@ function LogoImage({
   size: LogoTileSize;
   fallback: ReactNode;
 }) {
-  const [failed, setFailed] = useState(false);
+  const { failed, onError } = useImageLoadRecovery(displayImageSrc(src), {
+    referrerPolicy: "no-referrer",
+  });
   const [measured, setMeasured] = useState<MeasuredLogo | undefined>(() => cachedLogo(src));
   const resolved = fit === "auto" ? measured?.fit : fit;
   // A one-colour mark takes the theme's ink on the tile instead of a light
@@ -228,7 +231,7 @@ function LogoImage({
         draggable={false}
         data-og-logo-ink={ink}
         onLoad={(event) => measureIfLoaded(event.currentTarget)}
-        onError={() => setFailed(true)}
+        onError={onError}
         className={cn(
           "size-full",
           // Hidden only until an "auto" image is measured, so it never jumps.

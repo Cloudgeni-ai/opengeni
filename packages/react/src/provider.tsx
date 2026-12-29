@@ -1,6 +1,6 @@
 import type { ChatClient, OpenGeniClient } from "@opengeni/sdk";
 import { ToolDetailsProvider, ToolRowsProvider, type ToolRows } from "./timeline/tool-details";
-import type { ToolDetails } from "./timeline/tool-presentation";
+import type { ToolDetails } from "./timeline/tool-presentation/types";
 import {
   OpenGeniApiContractMismatchError,
   OPENGENI_API_CONTRACT_REVISION,
@@ -15,9 +15,10 @@ import type { SessionClientLike } from "./client";
 import { usePageLiveActivity } from "./hooks/internal";
 import { useRetainedReads } from "./hooks/shared-query";
 import { OpenGeniContext } from "./session-context";
-import { ErrorMessageContext, type ErrorMessageFormatter } from "./lib/error-message";
+import type { ErrorMessageFormatter } from "./lib/error-message-context";
 import { joinClientConfigRead } from "./lib/client-config-read";
 import { MOUNT_READ_REUSE_MS } from "./lib/mount-read-reuse";
+import { withPendingSessionListHint } from "./lib/session-list-hint";
 import { createLiveReconnectTracker, LIVE_RECONNECT_REREAD_JITTER_MS } from "./live-reconnect";
 import {
   OpenGeniMessagesProvider,
@@ -25,7 +26,7 @@ import {
   type OpenGeniMessages,
 } from "./messages/runtime";
 
-export type { ErrorMessageFormatter } from "./lib/error-message";
+export type { ErrorMessageFormatter } from "./lib/error-message-context";
 
 export { useOpenGeni, useOpenGeniClient } from "./session-context";
 export type { ClientOverride, OpenGeniContextValue } from "./session-context";
@@ -56,7 +57,11 @@ export type OpenGeniProviderProps<Client extends ChatClient = OpenGeniClient> = 
    * when `client` changes or this provider unmounts.
    */
   retainReadsAcrossMounts?: boolean | undefined;
-  /** Host-owned error copy. Receives the original diagnostic error and neutral default copy. */
+  /**
+   * Host-owned error copy. Receives the original diagnostic error and neutral default copy
+   * (in this provider's `messages`). Without it, an outer `OpenGeniMessagesProvider`'s
+   * `formatError` applies.
+   */
   formatError?: ErrorMessageFormatter | undefined;
   /**
    * BCP 47 locale of the host UI. Selects plural forms, and the language of dates,
@@ -122,6 +127,13 @@ export function OpenGeniProvider({
     useState<WorkspaceInteractionRevisionEvent | null>(null);
   const [workspaceSessionListEvent, setWorkspaceSessionListEvent] =
     useState<WorkspaceSessionListEvent | null>(null);
+  // As for the drafts below: a burst handled in one batch names every changed chat.
+  const pendingSessionListEventRef = useRef<WorkspaceSessionListEvent | null>(null);
+  useEffect(() => {
+    // One that arrived since this render is still to come.
+    if (pendingSessionListEventRef.current === workspaceSessionListEvent)
+      pendingSessionListEventRef.current = null;
+  }, [workspaceSessionListEvent]);
   // Counts "an app badge you see may have changed" hints; readers re-read on change.
   const [workspaceAppBadgesRevision, setWorkspaceAppBadgesRevision] = useState(0);
   // Counts "your inbox changed" hints; the inbox re-reads on change.
@@ -132,7 +144,8 @@ export function OpenGeniProvider({
   // batch still names every changed draft.
   const pendingDraftsEventRef = useRef<WorkspaceDraftsChangedEvent | null>(null);
   useEffect(() => {
-    pendingDraftsEventRef.current = null;
+    if (pendingDraftsEventRef.current === workspaceDraftsEvent)
+      pendingDraftsEventRef.current = null;
   }, [workspaceDraftsEvent]);
   const [workspaceInteractionConnectionState, setWorkspaceInteractionConnectionState] = useState<
     StreamConnectionState | "idle" | "error"
@@ -314,7 +327,9 @@ export function OpenGeniProvider({
               setWorkspaceDraftsEvent(next);
             }
           } else if (event.workspaceId === workspaceId) {
-            setWorkspaceSessionListEvent(event);
+            const next = withPendingSessionListHint(pendingSessionListEventRef.current, event);
+            pendingSessionListEventRef.current = next;
+            setWorkspaceSessionListEvent(next);
           }
         }
       } catch (error) {
@@ -474,17 +489,20 @@ export function OpenGeniProvider({
     ],
   );
   return (
-    <OpenGeniMessagesProvider locale={locale} messages={messages} productName={productName}>
-      <ErrorMessageContext.Provider value={formatError}>
-        <OpenGeniContext.Provider value={value}>
-          <ToolDetailsProvider value={toolDetails}>
-            <ToolRowsProvider value={toolRows}>
-              {children}
-              {contractMismatch ? <ApiContractMismatchScreen mismatch={contractMismatch} /> : null}
-            </ToolRowsProvider>
-          </ToolDetailsProvider>
-        </OpenGeniContext.Provider>
-      </ErrorMessageContext.Provider>
+    <OpenGeniMessagesProvider
+      locale={locale}
+      messages={messages}
+      productName={productName}
+      formatError={formatError}
+    >
+      <OpenGeniContext.Provider value={value}>
+        <ToolDetailsProvider value={toolDetails}>
+          <ToolRowsProvider value={toolRows}>
+            {children}
+            {contractMismatch ? <ApiContractMismatchScreen mismatch={contractMismatch} /> : null}
+          </ToolRowsProvider>
+        </ToolDetailsProvider>
+      </OpenGeniContext.Provider>
     </OpenGeniMessagesProvider>
   );
 }

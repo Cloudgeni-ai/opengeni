@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
-import { COMPATIBLE_MODEL_NO_API_KEY, type CompatibleModelReasoning } from "@opengeni/contracts";
+import {
+  COMPATIBLE_MODEL_NO_API_KEY,
+  type CompatibleModelAuthHeader,
+  type CompatibleModelReasoning,
+} from "@opengeni/contracts";
 import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { type Database, withRlsContext } from "./database";
@@ -38,6 +42,10 @@ export type OrganizationCompatibleEndpoint = {
   baseUrl: string;
   api: OrganizationCompatibleEndpointApi;
   label: string | null;
+  /** How requests carry the key. */
+  authHeader: CompatibleModelAuthHeader;
+  /** The `api-version` query parameter every request carries; null for none. */
+  apiVersion: string | null;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -65,6 +73,8 @@ export type OrganizationCompatibleEndpointForWorkspace = {
   baseUrl: string;
   api: OrganizationCompatibleEndpointApi;
   label: string | null;
+  authHeader: CompatibleModelAuthHeader;
+  apiVersion: string | null;
   models: OrganizationCompatibleEndpointModel[];
   /** Present only when credentials were requested and an encryption key is configured. */
   credentialEncrypted?: string;
@@ -96,6 +106,8 @@ function mapEndpoint(row: ConnectionRow): OrganizationCompatibleEndpoint {
     baseUrl: row.endpoint,
     api: row.compatibleApi,
     label: row.label ?? null,
+    authHeader: row.compatibleAuthHeader ?? "authorization_bearer",
+    apiVersion: row.compatibleApiVersion ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -239,17 +251,6 @@ export async function listOrganizationCompatibleEndpoints(
   });
 }
 
-/** One endpoint of the organization, active or revoked, for its administrators. */
-export async function getOrganizationCompatibleEndpoint(
-  db: Database,
-  input: { organizationId: string; actorSubjectId: string; connectionId: string },
-): Promise<OrganizationCompatibleEndpoint | null> {
-  return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
-    const row = await endpointRow(scopedDb, input.organizationId, input.connectionId);
-    return row ? mapEndpoint(row) : null;
-  });
-}
-
 /**
  * Connect a new endpoint with its first model, which the caller has already
  * checked against the endpoint with this key. A replay of the same operation
@@ -265,6 +266,10 @@ export async function createOrganizationCompatibleEndpoint(
     baseUrl: string;
     api: OrganizationCompatibleEndpointApi;
     label?: string | null;
+    /** How requests carry the key; omitted means a bearer. */
+    authHeader?: CompatibleModelAuthHeader;
+    /** The `api-version` query parameter every request carries. */
+    apiVersion?: string | null;
     upstreamModelId: string;
     /** The first model's reasoning levels, already resolved by the caller. */
     reasoning?: CompatibleModelReasoning | null;
@@ -275,6 +280,9 @@ export async function createOrganizationCompatibleEndpoint(
   model: OrganizationCompatibleEndpointModel;
 }> {
   const label = input.label?.trim() || null;
+  const authHeader =
+    input.authHeader && input.authHeader !== "authorization_bearer" ? input.authHeader : null;
+  const apiVersion = input.apiVersion?.trim() || null;
   const requestHash = digest({
     operation: "create",
     credentialDigest: input.credentialDigest,
@@ -282,6 +290,9 @@ export async function createOrganizationCompatibleEndpoint(
     api: input.api,
     label,
     upstreamModelId: input.upstreamModelId,
+    // Only when set, so a request without them hashes as it always did.
+    ...(authHeader ? { authHeader } : {}),
+    ...(apiVersion ? { apiVersion } : {}),
   });
   return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
     await lockEndpoints(scopedDb, input.organizationId);
@@ -330,6 +341,8 @@ export async function createOrganizationCompatibleEndpoint(
         endpoint: input.baseUrl,
         compatibleApi: input.api,
         label,
+        compatibleAuthHeader: authHeader,
+        compatibleApiVersion: apiVersion,
         operationId: input.operationId,
         requestHash,
         updatedBySubjectId: input.actorSubjectId,
@@ -736,6 +749,8 @@ export async function listOrganizationCompatibleEndpointsInScope(
       endpoint: connections.endpoint,
       compatibleApi: connections.compatibleApi,
       label: connections.label,
+      compatibleAuthHeader: connections.compatibleAuthHeader,
+      compatibleApiVersion: connections.compatibleApiVersion,
       credentialEncrypted: connections.credentialEncrypted,
     })
     .from(connections)
@@ -771,6 +786,8 @@ export async function listOrganizationCompatibleEndpointsInScope(
             baseUrl: row.endpoint,
             api: row.compatibleApi,
             label: row.label ?? null,
+            authHeader: row.compatibleAuthHeader ?? "authorization_bearer",
+            apiVersion: row.compatibleApiVersion ?? null,
             models: modelRows.filter((model) => model.connectionId === row.id).map(mapModel),
             ...(input.includeCredentials ? { credentialEncrypted: row.credentialEncrypted } : {}),
           },

@@ -24,7 +24,7 @@ import {
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import type { AppDependencies } from "../dependencies";
-import { settingsWithEnabledCapabilityMcpServers } from "../domain/capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "../domain/capabilities/runtime-servers";
 import {
   isAuthoritativeGitHubRepositorySelectionError,
   normalizeResources,
@@ -33,7 +33,10 @@ import {
   validateToolRefs,
 } from "../domain/resources";
 import { hasVerifiedOwningUserAuthorization, type AccessGrantAuthorization } from "../access";
-import { assertConfiguredModel, assertWorkspaceModelPolicyAllows } from "../domain/sessions";
+import {
+  assertConfiguredModel,
+  assertWorkspaceModelPolicyAllows,
+} from "../domain/sessions/model-policy";
 import {
   resolveCallerWorkspaceModelSelections,
   resolveDefaultSessionModel,

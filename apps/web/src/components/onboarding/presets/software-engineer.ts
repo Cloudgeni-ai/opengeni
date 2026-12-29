@@ -7,11 +7,11 @@ export const SOFTWARE_ENGINEER_PRESET: PersonaPreset = {
   group: "Engineering",
   icon: "code",
   agents: [
-    { key: "bug-fixer", label: "Bug fixer", icon: "bug" },
-    { key: "dependency-updater", label: "Dependency updater", icon: "package" },
+    // The ready-made agents Agents and New session feature (FEATURED_READY_MADE_AGENTS).
+    { key: "pr-reviewer", label: "PR reviewer", icon: "git-pull-request" },
+    { key: "optimizer", label: "Optimizer", icon: "rocket" },
+    { key: "incident-responder", label: "Incident responder", icon: "megaphone" },
   ],
-  // The PR reviewer, through its guided setup.
-  setup: { key: "pr-reviews", label: "PR reviewer" },
   apps: [{ key: "work-summary", label: "Work summary", icon: "file-text" }],
   connections: ["GitHub", "Slack", "Linear"],
   rail: {

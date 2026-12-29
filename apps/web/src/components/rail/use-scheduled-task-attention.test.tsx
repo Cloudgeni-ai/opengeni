@@ -28,9 +28,9 @@ function attention(runId: string): ScheduledTaskAccessAttention {
   };
 }
 
-const list = mock(
-  async (_workspace: string): Promise<ScheduledTaskAccessAttention[]> => [attention("run-1")],
-);
+const list = mock(async (_workspace: string): Promise<ScheduledTaskAccessAttention[]> => [
+  attention("run-1"),
+]);
 let permissions = ["scheduled_tasks:run"];
 const client = { listScheduledTaskAccessAttention: list };
 mock.module("@opengeni/react/app/app-context", () => ({

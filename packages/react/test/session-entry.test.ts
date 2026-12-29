@@ -8,7 +8,7 @@ const sessionEntry = join(packageRoot, "src/session.ts");
 function importSpecifiersOf(source: string): string[] {
   const specifiers: string[] = [];
   const pattern =
-    /(?:import|export)\b[^;]*?from\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g;
+    /(?:import|export)\b[^;]*?[\s}*]from\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(source)) !== null) {
     const specifier = match[1] ?? match[2];
@@ -270,7 +270,45 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/timeline/card-required.ts"))).toBe(true);
     // The send host components in a conversation call (a context, no other imports).
     expect(reactSources.some((id) => id.endsWith("/src/lib/conversation-send.ts"))).toBe(true);
-    expect(reactSources.length).toBe(79);
+    // The host's error formatter (a context, no other imports) and the generic
+    // error copy read from the message catalog (the SDK's description, no React).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/error-message-context.ts"))).toBe(true);
+    expect(reactSources.some((id) => id.endsWith("/src/lib/error-message-text.ts"))).toBe(true);
+    // Images that failed while their server was unreachable load again (React only).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/image-load-recovery.ts"))).toBe(true);
+    // The ids of rows drawn for a message just sent here (a type-only import).
+    expect(reactSources.some((id) => id.endsWith("/src/timeline/own-send.ts"))).toBe(true);
+    // Pure wording for an update the chat could not take in, shared with native (types only).
+    expect(reactSources.some((id) => id.endsWith("/src/timeline/refused-update-copy.ts"))).toBe(
+      true,
+    );
+    // Clock times in notices and failure texts (a formatter, a type-only import).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/clock-time.ts"))).toBe(true);
+    // The message catalog's texts for decision cards (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/messages/en/decision-cards.ts"))).toBe(true);
+    // A posted card is a line in the chat: its pure projection, and the link the
+    // host gives it to the person's inbox (React only, no other imports).
+    expect(
+      reactSources.some((id) => id.endsWith("/src/timeline/projection/decision-cards.ts")),
+    ).toBe(true);
+    expect(reactSources.some((id) => id.endsWith("/src/timeline/decision-card-link.ts"))).toBe(
+      true,
+    );
+    // The rule and words for an answer that came too late.
+    expect(reactSources.some((id) => id.endsWith("/src/answer-not-used.ts"))).toBe(true);
+    // Saving a draft edit as the page goes away (an event listener).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/page-leave.ts"))).toBe(true);
+    // Page listeners that detach after a native host removed its document (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/page-listener.ts"))).toBe(true);
+    // A chat's subscription accounts, read and chosen through the session's
+    // endpoints, for the phone's model sheet (SDK types and shared hook plumbing).
+    expect(reactSources.some((id) => id.endsWith("/src/hooks/use-codex-accounts.ts"))).toBe(true);
+    expect(reactSources.some((id) => id.endsWith("/src/hooks/use-session-model-account.ts"))).toBe(
+      true,
+    );
+    // An approval's times in the device's own time zone (a formatter, type-only imports).
+    expect(reactSources.some((id) => id.endsWith("/src/tool-review-local-times.ts"))).toBe(true);
+    expect(reactSources.length).toBe(157);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

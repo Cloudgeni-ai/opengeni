@@ -37,12 +37,14 @@ if (mode.startsWith("secret-cleanup")) {
 }
 if (mode === "snapshot") context.sandboxState.snapshotInFlight = pending;
 if (mode === "run-credentials") context.renewals.runCredentialSession = {};
+if (mode === "rejected-clear") context.renewals.runCredentialSession = { exec: async () => { throw new Error("fixture rejection"); } };
 let held = true;
 const keepAlive = setInterval(() => {}, 1_000);
 const observability = {
   incrementCounter() {}, incrementGauge() {}, observeHistogram() {},
   warn(message: string) { console.log(message); },
   error(message: string, attributes: unknown) { console.log(message, JSON.stringify(attributes)); },
+  info() {},
   recordWorkerActivity(activity: unknown) { console.log("worker_activity", JSON.stringify(activity)); },
 } as unknown as Observability;
 // Use the complete production lease shape, including inactive providers. No
@@ -116,7 +118,10 @@ const deps = {
   turnCompletionMemoryCollector: { schedule() {} },
   noteCancellationRequested() {},
   requireResolvedSandboxForMutation: () => ({}),
-  runWorkspaceMutationForSandbox: () => pending,
+  runWorkspaceMutationForSandbox: async (_target: unknown, _op: string, write: () => Promise<void>) => {
+    if (mode === "rejected-clear") await write().catch(() => console.log("settling_rejection"));
+    return pending;
+  },
 } as unknown as TurnFinalizationDeps;
 await finalizeTurnAttempt(deps);
 containment.finished();

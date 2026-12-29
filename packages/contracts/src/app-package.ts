@@ -1,4 +1,5 @@
 import * as primitives from "./primitives";
+import { PortableSessionAvatar, type SessionAvatar } from "./bots";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 import {
@@ -11,7 +12,8 @@ import {
   WorkspaceArtifactVisibility,
 } from "./artifacts";
 import { SiteAssetBundle } from "./app-assets";
-import { SiteDataCollectionDefinitionRequest } from "./site-data";
+import type { AppServerBundle } from "./app-server";
+import { SiteDataAudience, SiteDataCollectionDefinitionRequest } from "./site-data";
 import {
   SITE_SQL_IDENTIFIER,
   SITE_SQL_NAME,
@@ -26,8 +28,8 @@ import { ToolGatewayIdentity } from "./tool-catalog";
 
 /**
  * An app package: one JSON file that carries an app (a Site) to another
- * workspace. It holds the app's current version (HTML and optional source),
- * the tools it declares, its Site Data collection definitions, its Site SQL
+ * workspace. It holds the app's current version (HTML and optional source,
+ * built asset files and server code), the tools it declares, its Site Data collection definitions, its Site SQL
  * migrations and named queries, its syncs, where it sits in the sidebar, and
  * optional bounded demo data. It never holds the app's real data. See docs/app-packages.md.
  */
@@ -205,16 +207,33 @@ export type AppPackage = {
   app: {
     title: string;
     description: string | null;
+    /** Its icon: an emoji, icon or letters on a hue. Absent when it has none. */
+    avatar?: SessionAvatar | undefined;
     html: string;
     /** Retained editable source; absent for HTML-only apps. */
     source?: z.infer<typeof WorkspaceArtifactSourceBundle> | undefined;
     /** A multi-file build's asset files (JS, CSS, fonts, images) beside the HTML. */
     assets?: SiteAssetBundle | undefined;
+    /**
+     * The version's server code (docs/app-server-code.md), in the shape of a
+     * server upload: its modules, and the tools, egress hosts and vault
+     * references (never their values) it lists. Absent in older packages and
+     * for apps without server code; an upgrade from a package without it
+     * keeps the app's code, and `{ files: [] }` means the version has none.
+     * `parseAppPackage` leaves it out: the API reads and checks it, so the
+     * browser bundle doesn't carry the server code schemas.
+     */
+    server?: AppServerBundle | undefined;
   };
   /** The tools the app declares; installers connect their own accounts. */
   tools: ToolGatewayIdentity[];
   data: { collections: AppPackageCollection[] };
-  sql: { migrations: AppPackageMigration[]; queries: AppPackageQuery[] };
+  sql: {
+    migrations: AppPackageMigration[];
+    queries: AppPackageQuery[];
+    /** Who the app's database is for; absent in older packages (app). */
+    audience?: SiteDataAudience | undefined;
+  };
   syncs: AppPackageSync[];
   /** The app's links in the exporting workspace's default sidebar. */
   sidebar?: AppPackageSidebarItem[] | undefined;
@@ -319,6 +338,8 @@ export type AppPackageInstallResponse = {
     skills?: string[];
     /** The package's automations, by name, added switched off. */
     automations?: string[];
+    /** The package's server code was published with the app. */
+    server?: boolean;
   };
   /** What couldn't be installed; the rest was. */
   notInstalled: AppPackageProblem[];
@@ -333,12 +354,18 @@ export const AppPackageUpgradeRequest = /* @__PURE__ */ defineSchema(() =>
       package: z
         .record(primitives.string, z.unknown())
         .optional()
-        .describe("The package file's JSON. Give it, or `previous`."),
+        .describe("The package file's JSON. Give it, `previous` or `skipPrevious`."),
       previous: z
         .union([primitives.boolean, primitives.string.uuid()])
         .optional()
         .describe(
           "Go back to a saved earlier state of the app instead of a package: its id (from the app's status `previous.id`, so a retry applies the same one), or true for the latest.",
+        ),
+      skipPrevious: primitives.string
+        .uuid()
+        .optional()
+        .describe(
+          "Move past a saved earlier state that would change nothing now, without applying it: its id. Refused if going back to it would change the app.",
         ),
       dryRun: primitives.boolean.optional().describe("Only return the plan; nothing changes."),
       allowDestructive: primitives.boolean
@@ -353,10 +380,18 @@ export const AppPackageUpgradeRequest = /* @__PURE__ */ defineSchema(() =>
         .optional()
         .describe("Required to apply; the same key and package apply once."),
     })
-    .refine((value) => (value.package === undefined) !== !value.previous, {
-      message: "Give exactly one of package or previous",
-      path: ["package"],
-    }),
+    .refine(
+      (value) =>
+        [
+          value.package !== undefined,
+          Boolean(value.previous),
+          value.skipPrevious !== undefined,
+        ].filter(Boolean).length === 1,
+      {
+        message: "Give exactly one of package, previous or skipPrevious",
+        path: ["package"],
+      },
+    ),
 );
 export type AppPackageUpgradeRequest = z.infer<typeof AppPackageUpgradeRequest>;
 
@@ -374,6 +409,11 @@ export type AppPackageUpgradePlan = {
     tools: boolean;
     /** Whether the multi-file build's asset files differ (absent from older servers). */
     assets?: boolean;
+    /**
+     * Whether the package's server code differs from the app's (absent from
+     * older servers). A package without server code keeps the app's.
+     */
+    server?: boolean;
   };
   /**
    * The package's id and the one the app came from (null when unknown). A
@@ -394,6 +434,13 @@ export type AppPackageUpgradePlan = {
     removed: string[];
     unchanged: string[];
   };
+  /**
+   * The app's database audience now and after the upgrade, when the package
+   * changes it (absent otherwise and from older servers); `current` is null
+   * while none was chosen (read as app, and a shared sync may still fill it).
+   * It is set on the database the app has; it never turns one on or creates one.
+   */
+  sqlAudience?: { current: SiteDataAudience | null; next: SiteDataAudience };
   syncs: {
     added: string[];
     changed: string[];
@@ -537,6 +584,8 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
     typeof app.description === "string"
       ? app.description.slice(0, WORKSPACE_ARTIFACT_DESCRIPTION_MAX_CHARS)
       : null;
+  // Only decoration: one this version can't read is left out without a note.
+  const avatar = PortableSessionAvatar.safeParse(app.avatar);
   let assets: SiteAssetBundle | undefined;
   if (app.assets !== undefined && app.assets !== null) {
     const parsed = SiteAssetBundle.safeParse(app.assets);
@@ -620,6 +669,9 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
   const sql = record(root.sql);
   const migrations = list(sql?.migrations, AppPackageMigration, "migration", "sql.migrations");
   const queries = list(sql?.queries, AppPackageQuery, "query", "sql.queries");
+  const sqlAudience = SiteDataAudience.safeParse(sql?.audience);
+  if (sql?.audience !== undefined && !sqlAudience.success)
+    problems.push({ part: "sql", reason: "The database audience was invalid and left out" });
   const syncs = list(root.syncs, AppPackageSync, "sync", "syncs");
   if (syncs.length > APP_PACKAGE_SYNCS_MAX) {
     problems.push({
@@ -750,13 +802,18 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
       app: {
         title,
         description,
+        ...(avatar.success ? { avatar: avatar.data } : {}),
         html: html.data,
         ...(source ? { source } : {}),
         ...(assets ? { assets } : {}),
       },
       tools,
       data: { collections },
-      sql: { migrations, queries },
+      sql: {
+        migrations,
+        queries,
+        ...(sqlAudience.success ? { audience: sqlAudience.data } : {}),
+      },
       syncs,
       ...(sidebar.length > 0 ? { sidebar } : {}),
       ...(skills.length > 0 ? { skills } : {}),

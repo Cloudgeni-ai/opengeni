@@ -26,7 +26,8 @@ The settings response is `{ accountId, enabled, thresholdMicros, amountMicros,
 monthlyCapMicros, spentThisMonthMicros, status, paymentMethod, failureReason }`.
 `status` is `off`, `ready`, `payment_method_required`, `payment_failed`,
 `cap_reached`, or `processing`. A pending operation remains `processing` even
-after the owner disables new charges. `paymentMethod` is `{ brand, last4 }` or
+after the owner disables new charges. When a refund or dispute turned top-up off,
+`status` is `off` and `failureReason` says why. `paymentMethod` is `{ brand, last4 }` or
 null; provider IDs and issuer error details are never returned.
 
 Only a directly authenticated managed-browser **organization owner** can mutate
@@ -53,8 +54,8 @@ validation.
 `billing_auto_top_up_settings`, `billing_auto_top_up_mutations`, and
 `billing_auto_top_up_operations` are FORCE-RLS account tables. Mutation receipts
 are append-only; payment intents and completed results cannot be rewritten or
-deleted by the runtime. The additive migration uses only invoker-rights triggers,
-so it adds no unknown callable SECURITY DEFINER capability. Previous-binary
+deleted by the runtime. The migration that creates them uses only invoker-rights
+triggers, so it adds no unknown callable SECURITY DEFINER capability. Previous-binary
 readiness is tested against the pinned production inspector and evaluator.
 The landed migration also normalizes exact table grants for legacy/custom
 migration owners with broad default privileges, before another provisioning pass.
@@ -130,6 +131,18 @@ use existing adjustment keys, and preserve dispute hold/release replay semantics
 Neither an adjustment nor a local error makes another PI chargeable for the same
 operation.
 
+A refund that Stripe reports as `failed` or `canceled` returns exactly the credits
+its debit took, once (`stripe:refund_return:<refund>`), for repeated and
+out-of-order events too. A dispute returns its hold when it closes `won` or
+`warning_closed` (an inquiry that never became a chargeback); a lost one keeps it.
+
+Automatic top-up turns off when a payment has been refunded in full (refunds that
+failed don't count) or disputed, whether that payment was automatic or manual. The
+pause commits with the ledger entry, tells the organization once, and lasts until
+the owner turns top-up on again: a won dispute, a failed refund or a repeated
+event never changes it. A partial refund leaves top-up on. A payment still in
+flight at the pause sends no failure notice of its own.
+
 ## Lifecycle and notifications
 
 `StripeAutoTopUps` in `apps/api/src/billing-auto-top-up.ts` exports `process(accountId)`
@@ -138,11 +151,10 @@ for a bounded maintenance pass, `settings`, `handlePaymentIntent`, and `handleSe
 The billing webhook already routes tagged setup/payment events through these
 handlers even when fresh charging is disabled, preserving recovery.
 `apps/api/src/billing-auto-top-up-maintenance.ts` starts with `startApi`, immediately
-and every 60 seconds. It discovers one keyset page of at most 50 organization IDs
-per pass and calls `process` sequentially. Discovery is advisory, not authority.
-A failed organization does not starve the page; overlapping ticks do not overlap
-within a process, and database fences arbitrate replicas. The cursor resets after
-the final page so earlier failed accounts are retried. One stoppable timer is
+and every 60 seconds. Each pass calls `process` for one organization at a time
+("Finding organizations to top up" below). A failed organization does not stop
+the pass; overlapping ticks do not overlap within a process, and database fences
+arbitrate replicas. One stoppable timer is
 registered per root database handle. API shutdown stops admission before draining
 other pumps and awaits the active pass before closing the database. A mounted
 `createApp` router and the default `createAppComposition` do **not** start this
@@ -157,6 +169,40 @@ Maintenance requires Stripe billing mode and a configured Stripe key, but does
 reconcile previously reserved payments and enqueue outstanding terminal outcomes.
 Removing Stripe configuration stops that automatic recovery and therefore must
 not substitute for disabling fresh charges while payments remain unresolved.
+
+### Finding organizations to top up
+
+`opengeni_private.due_auto_top_up_accounts_v1` lists only organizations with
+work, so the wait for a top-up does not grow with the number of organizations.
+It returns IDs and decides nothing: `process` reads everything again under the
+organization's fence. It may name an organization with nothing to do, but must
+never leave out one that `process` would act on.
+
+- **Unfinished:** a payment is in progress, or its result was not passed on to
+  the notifications. Listed also while new charges are off.
+- **Fresh:** automatic top-up is on, has a card, has not failed, has no payment
+  in progress, and the purchased credit may be below the threshold. What is left
+  of a plan's credit is not stored, so all of the open period's credit is taken
+  off; plan customers can therefore be listed early. An organization at its cap
+  is left out once its notice for this month and these settings exists.
+
+Each replica takes at most 50 organizations per pass to Stripe, one after the
+other: up to 25 unfinished ones first, then fresh ones in a circle from where the
+last pass stopped. With more than 25 unfinished ones, the rest wait for the next
+pass. The limit is per pass: a pass longer than a minute can be followed directly
+by the next, and a restart starts one at once. Organizations with nothing to do
+do not count towards the 50, but a pass checks at most 1,000 fresh ones, which
+bounds the short locked reads that plan customers listed early cost. None gets
+two turns in one pass. The cursors are in memory and advisory. If the list cannot
+be read, the pass checks the next 50 of all organizations in ID order and logs
+"Automatic top-up could not list organizations" with the database error code.
+
+The runtime's EXECUTE is withheld for one release
+(`DEFERRED_RUNTIME_PRIVATE_ROUTINES`). The release that grants it also takes it
+off that list, or provisioning revokes it again. The API asks for it every pass,
+so granting it needs no restart, and revoking it returns to checking every
+organization. An installation whose runtime role owns the function uses the list
+at once.
 
 The API factory defaults to `enqueueBillingAutoTopUpNotification` from
 `@opengeni/db`, in both maintenance and webhook construction. This adapter uses
@@ -185,7 +231,8 @@ Focused suites: `apps/api/test/billing-auto-top-up.test.ts`,
 `packages/db/test/billing-auto-top-up-postgres.test.ts`, and
 `packages/sdk/test/billing-auto-top-up.test.ts`, plus
 `apps/api/test/billing-auto-top-up-maintenance.test.ts` and
-`apps/api/test/billing-auto-top-up-integration-postgres.test.ts`. Run real PostgreSQL tests with
+`apps/api/test/billing-auto-top-up-integration-postgres.test.ts` and
+`packages/db/test/due-auto-top-up-accounts-postgres.test.ts`. Run real PostgreSQL tests with
 the restricted runtime and a non-public schema, plus
 `packages/db/test/runtime-posture-compatibility-postgres.test.ts`. Provider proof
 must use a verified `sk_test_`/`rk_test_` key and objects with `livemode:false`,

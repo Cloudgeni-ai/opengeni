@@ -68,8 +68,8 @@ absent from active tool catalogs and cannot acquire native execution authority.
 
 Canonical implementation:
 
-- Connect providers and accounts: `apps/api/src/routes/connect.ts`
-- Hosted OAuth: `apps/api/src/integrations/oauth-client.ts`
+- Connect providers and accounts: `apps/api/src/routes/connect.ts`, `apps/api/src/routes/connect/`
+- Hosted OAuth: `apps/api/src/integrations/oauth-client/`
 - Active first-party catalog: `apps/api/src/mcp/server.ts`
 - Historical tool names: `packages/contracts/src/atlassian-native-retirement.ts`
-- Removed-route stubs: `apps/api/src/routes/connections.ts`
+- Removed-route stubs: `apps/api/src/routes/connections/`

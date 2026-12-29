@@ -2,6 +2,7 @@ import { environmentsEncryptionKeyBytes } from "@opengeni/config";
 import type { ConnectionMetadata } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
+  connectionGrantTokenEndpoint,
   encryptEnvironmentValue,
   GOOGLE_OAUTH_GRANT_FAMILY,
   loadConnectionCredentialForBroker,
@@ -59,7 +60,7 @@ function textValue(value: unknown): string | undefined {
 async function storedCredential(
   deps: DisconnectDeps,
   connection: Pick<ConnectionMetadata, "id" | "workspaceId" | "subjectId" | "providerDomain">,
-): Promise<Record<string, unknown> | undefined> {
+): Promise<{ credential: Record<string, unknown>; grantTokenEndpoint: unknown } | undefined> {
   const stored = await loadConnectionCredentialForBroker(deps.db, deps.settings, {
     workspaceId: connection.workspaceId,
     connectionId: connection.id,
@@ -67,7 +68,11 @@ async function storedCredential(
     kind: "oauth2",
     ...(connection.subjectId ? { subjectId: connection.subjectId, allowSubjectOwned: true } : {}),
   });
-  return stored?.credential;
+  if (!stored) return undefined;
+  return {
+    credential: stored.credential,
+    grantTokenEndpoint: connectionGrantTokenEndpoint(deps.settings, stored),
+  };
 }
 
 type RevokeDecision = "revoked" | "kept_shared" | "kept_check_unavailable" | "kept_check_failed";
@@ -151,9 +156,9 @@ export async function prepareOAuthGrantDisconnect(
   if (connection.kind !== "oauth2" || connection.status === "revoked") return undefined;
   const key = environmentsEncryptionKeyBytes(deps.settings);
   if (!key) return undefined;
-  let credential: Record<string, unknown> | undefined;
+  let loaded: Awaited<ReturnType<typeof storedCredential>>;
   try {
-    credential = await storedCredential(deps, connection);
+    loaded = await storedCredential(deps, connection);
   } catch (error) {
     deps.observability?.warn("OAuth disconnect could not read the stored credential", {
       connectionId: connection.id,
@@ -161,9 +166,10 @@ export async function prepareOAuthGrantDisconnect(
     });
     return undefined;
   }
-  if (!credential) return undefined;
+  if (!loaded) return undefined;
+  const { credential } = loaded;
   const family = oauthGrantFamilyForTokenEndpoint(
-    credential.token_endpoint,
+    loaded.grantTokenEndpoint,
     OAUTH_GRANT_REVOKERS.map((revoker) => revoker.family),
   );
   const revoker = OAUTH_GRANT_REVOKERS.find((candidate) => candidate.family === family);

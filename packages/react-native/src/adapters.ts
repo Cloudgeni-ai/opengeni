@@ -140,7 +140,14 @@ export function createHydratedPersistenceAdapter(
         }
         hydrated = true;
       })();
-      await hydration;
+      const loading = hydration;
+      try {
+        await loading;
+      } catch (error) {
+        // The next call reads the storage again.
+        if (hydration === loading) hydration = null;
+        throw error;
+      }
     },
     getItem: (key) => {
       if (!active || !hydrated) return null;

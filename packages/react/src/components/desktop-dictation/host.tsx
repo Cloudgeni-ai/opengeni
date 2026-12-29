@@ -69,10 +69,14 @@ type HostVoiceInput = { key: string; capability: ClientVoiceInputConfig | null; 
 type Current = {
   id: string;
   phase: "starting" | "recording" | "transcribing" | "failed";
+  /** The warning last reported while transcribing, such as that storage can't be reached. */
+  held?: string | null;
   /** Start returned without recording and without an error: it was declined. */
   declined: boolean;
   /** Speech the app kept, transcribed again rather than recorded. */
   again: boolean;
+  /** The recording ended early, so its text may miss the rest. */
+  cutShort?: boolean;
 };
 
 /** What the next render starts: a recording, or kept speech to transcribe. */
@@ -133,14 +137,20 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
     enabled: voiceInput?.enabled ?? false,
     // The text goes to the app, never into a draft here.
     value: "",
+    onCutShort: () => {
+      if (current.current) current.current.cutShort = true;
+    },
     setValue: (text) => {
       const active = current.current;
       if (!active) return;
+      const notice = active.cutShort
+        ? { notice: t("composerTranscriptionControl.recordingCutShort") }
+        : {};
       current.current = null;
       const audio = kept.current?.id === active.id ? kept.current.audio : null;
       kept.current = null;
       if (!audio) {
-        report({ dictationId: active.id, phase: "done", text });
+        report({ dictationId: active.id, phase: "done", text, ...notice });
         return;
       }
       void audio.then((speech) =>
@@ -148,6 +158,7 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
           dictationId: active.id,
           phase: "done",
           text,
+          ...notice,
           ...(speech ? { audio: speech } : {}),
         }),
       );
@@ -171,13 +182,14 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
       if (!active || active.again) return;
       if (cancelled) {
         // Cancelled on this page rather than by the app: the dictation ends here.
+        const notice = keptNotice(voiceRef.current.storageUnreachable, words.current.t);
         current.current = null;
         kept.current = null;
         void readSpeech(audio, durationMilliseconds).then((speech) =>
           report({
             dictationId: active.id,
             phase: "cancelled",
-            ...(speech ? { audio: speech } : {}),
+            ...(speech ? { audio: speech, ...(notice ? { notice } : {}) } : {}),
           }),
         );
         return;
@@ -299,6 +311,7 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
           return;
         }
         // Deleted here; speech worth keeping comes back for the app's recent dictations.
+        const notice = keptNotice(voiceNow.storageUnreachable, text);
         const asked: { audio: Promise<DesktopDictationAudio | null> | null } = { audio: null };
         cancelling.current = asked;
         try {
@@ -315,7 +328,7 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
           send({
             dictationId: active.id,
             phase: "cancelled",
-            ...(speech ? { audio: speech } : {}),
+            ...(speech ? { audio: speech, ...(notice ? { notice } : {}) } : {}),
           }),
         );
         return;
@@ -384,6 +397,7 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
   }, [pending]);
 
   const { status, error, hasRecoverableRecording, recordingStartedAt, microphoneSilent } = voice;
+  const storageUnreachable = voice.storageUnreachable;
   /** The microphone's own name, when the device gave one. */
   const microphone = namedMicrophone(voice.microphoneLabel);
   const warning =
@@ -416,12 +430,20 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
         return;
       case "saving":
       case "transcribing":
-      case "retrying":
-        if (active.phase !== "transcribing") {
+      case "retrying": {
+        // Storage can't be reached: the speech waits on this computer, and the window says so.
+        const held = storageUnreachable ? t("desktopDictation.host.storageUnreachable") : null;
+        if (active.phase !== "transcribing" || (active.held ?? null) !== held) {
           active.phase = "transcribing";
-          report({ dictationId: active.id, phase: "transcribing" });
+          active.held = held;
+          report({
+            dictationId: active.id,
+            phase: "transcribing",
+            ...(held ? { warning: held } : {}),
+          });
         }
         return;
+      }
       case "transcript-ready":
         // Held while something else had the page; it is this dictation's text.
         void voiceRef.current.insertSavedTranscript();
@@ -468,6 +490,7 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
     recordingStartedAt,
     report,
     status,
+    storageUnreachable,
     t,
     warning,
   ]);
@@ -551,6 +574,14 @@ function useHostVoiceInput(
 }
 
 /** A short sentence for the app's dictation window. */
+/**
+ * What the app says once it kept the speech of a dictation cancelled while
+ * storage couldn't be reached: that it waits in the recent dictations.
+ */
+function keptNotice(storageUnreachable: boolean, t: OpenGeniText): string | null {
+  return storageUnreachable ? t("desktopDictation.host.cancelledKeptInRecent") : null;
+}
+
 export function dictationErrorMessage(code: string | null, t: OpenGeniText): string {
   switch (code) {
     case "permission_denied":
@@ -578,6 +609,8 @@ export function dictationErrorMessage(code: string | null, t: OpenGeniText): str
       return t("desktopDictation.host.unreadable");
     case "no_sound":
       return t("desktopDictation.host.noSound");
+    case "recording_cut_short":
+      return t("composerTranscriptionControl.recordingCutShort");
     case "storage_unavailable":
       return t("desktopDictation.host.notSaved");
     case "network":

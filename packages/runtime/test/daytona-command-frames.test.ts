@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daytonaCommandFrames } from "../src/sandbox/providers/daytona-command-frames";
 import { SandboxChannelAService } from "../src/sandbox/channel-a";
-import { cancellableSynchronousShellCommand } from "../src/sandbox/turn-tool-cancellation";
+import { cancellableSynchronousShellCommand } from "../src/sandbox/turn-tool-cancellation/shell-scripts";
 import { WRITE_FILES_COMMAND_MAX_BYTES } from "../src/sandbox/write-files-script";
 
 async function run(command: string, env?: Record<string, string>) {

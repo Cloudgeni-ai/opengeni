@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chooseMcpAuthorizeScopes } from "../src/integrations/oauth-client";
+import { chooseMcpAuthorizeScopes } from "../src/integrations/oauth-client/scopes";
 import {
   OFFICIAL_GMAIL_MCP_BASE_SCOPES,
   OFFICIAL_GMAIL_MCP_URL,

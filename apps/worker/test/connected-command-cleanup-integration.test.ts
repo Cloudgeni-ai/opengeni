@@ -48,12 +48,15 @@ import {
 } from "@opengeni/runtime/sandbox";
 import {
   CONNECTED_OUTPUT_CAPTURE_EXPIRY,
-  CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS,
   connectedOutputRetryMs,
-  reconcileConnectedMachineBackgroundCommands as reconcile,
   reconcileConnectedCommandOutputReleases as releaseOutput,
   releaseClaimedConnectedCommandOutput,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/connected-outputs";
+import {
+  CONNECTED_COMMAND_LOSS_REASONS,
+  CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS,
+  reconcileConnectedMachineBackgroundCommands as reconcile,
+} from "../src/activities/sandbox-lease/connected-commands";
 let shared: RestrictedRuntimeTestDatabase;
 let client: ReturnType<typeof createDb>;
 beforeAll(async () => {
@@ -224,6 +227,73 @@ test("one sweep settles more than one batch and emits each future completion onl
   expect(released!.n).toBe(25);
 });
 
+test("each pass receives only what a running command did since the last one, and stores all of it once", async () => {
+  const sessionId = await seed(1);
+  const [identity] =
+    await shared.admin`select control_workspace_id,enrollment_id,op_id from session_background_commands where session_id=${sessionId}`;
+  const locator = [identity!.control_workspace_id, identity!.enrollment_id, "launch"] as const;
+  const transport = new InMemoryOpStreamTransport();
+  const runner = new FakeOpRunner({
+    workspaceId: locator[0],
+    agentId: locator[1],
+    connectionInstanceId: "launch",
+    transport,
+  });
+  const quiet = (count: number) => Array.from({ length: count }, () => "progress" as const);
+  const line = (bytes: string) => ({ channel: "stdout" as const, bytes });
+  const frames = [line("one"), ...quiet(500)];
+  runner.script(identity!.op_id, { runningRetained: true, frames });
+  await runner.request(
+    subjectFor(...locator),
+    {
+      requestId: identity!.op_id,
+      epoch: 0,
+      op: {
+        $case: "opStart",
+        opStart: {
+          op: { $case: "exec", exec: ExecRequest.fromPartial({ command: ["work"] }) },
+          windowBytes: "65536",
+          deadlineMs: "0",
+          originId: sessionId,
+        },
+      },
+    },
+    { timeoutMs: 1000 },
+  );
+  const fromSeqs: string[] = [];
+  const rpc: ControlRpc = {
+    request: async (subject, request, options) => {
+      if (request.op?.$case === "opAttach") fromSeqs.push(request.op.opAttach.fromSeq);
+      return await runner.request(subject, request, options);
+    },
+  };
+  const runningBus = {
+    ...bus,
+    getOpStreamConnection: () => opStreamConnectionFor(transport),
+  } as Parameters<typeof reconcile>[3];
+  const pass = async () => {
+    await shared.admin`update session_background_commands set reconcile_after='2000-01-01T00:00:00Z' where session_id=${sessionId}`;
+    await reconcile(client.db, settings, observability, runningBus, rpc);
+  };
+  warnings.length = 0;
+  await pass();
+  await pass();
+  frames.push(...quiet(6), line("two"));
+  runner.advance(identity!.op_id, { runningRetained: true, frames });
+  await pass();
+  frames.push(line("three"));
+  runner.advance(identity!.op_id, { frames });
+  await pass();
+  expect(warnings).toEqual([]);
+  expect(fromSeqs).toEqual(["0", "501", "501", "508"]);
+  const stored = await shared.admin`select payload->>'chunk' chunk from session_events
+    where session_id=${sessionId} and type='sandbox.command.output.delta' order by sequence`;
+  expect(stored.map((event) => event.chunk)).toEqual(["one", "two", "three"]);
+  const [command] = await shared.admin`select state,output_exit_seq from session_background_commands
+    where session_id=${sessionId}`;
+  expect(command).toMatchObject({ state: "exited", output_exit_seq: "510" });
+});
+
 /** Same async-iterator adapter as the routing integration fixture: production
  * NatsOpStreamTransport consumes frames from the canonical fake runner. */
 function opStreamConnectionFor(transport: InMemoryOpStreamTransport): OpStreamConnection {
@@ -270,6 +340,12 @@ function opStreamConnectionFor(transport: InMemoryOpStreamTransport): OpStreamCo
     async flush() {},
   };
 }
+/** Later sweeps leave the commands of this session alone. */
+const parkSession = async (sessionId: string) =>
+  shared.admin`update session_background_commands set
+    reconcile_after=now()+interval '1 day',reconcile_claim_id=null,reconcile_claimed_at=null
+    where session_id=${sessionId}`;
+
 test("offline commands remain tracked while one sweep shares failed connection observations", async () => {
   const sessionId = await seed();
   let queries = 0;
@@ -293,6 +369,8 @@ test("offline commands remain tracked while one sweep shares failed connection o
   expect(row!.n).toBe(25);
   expect(row!.attempts).toBe(1);
   expect(row!.max_attempts).toBe(1);
+  // Still running, so due again half a minute from now.
+  await parkSession(sessionId);
 });
 
 async function terminalOutputFixture(
@@ -698,11 +776,6 @@ const noRunnerRpc = (): ControlRpc & { requests: () => number } => {
     },
   };
 };
-const parkSession = async (sessionId: string) =>
-  shared.admin`update session_background_commands set
-    reconcile_after=now()+interval '1 day',reconcile_claim_id=null,reconcile_claimed_at=null
-    where session_id=${sessionId}`;
-
 test("output whose runner was retired settles once instead of retrying forever", async () => {
   // Uncaptured output: the runner took it with it, so it is recorded as missing.
   // The retirement rules are the running-command claim's: replaced, revoked or
@@ -765,6 +838,85 @@ test("output whose runner was retired settles once instead of retrying forever",
   expect(released.output_consumed_at.getTime()).toBe(captured.output_consumed_at.getTime());
   await parkSession(fixture.identity.sessionId);
 });
+
+/** Finished commands of one Connected Machine runner whose output was never
+ * captured, all due now, and a bus whose requests to that runner reach no
+ * responder, as NATS reports it for a connection nobody holds. */
+async function outputsWithoutResponder(count: number) {
+  const sessionId = await seed(count);
+  const commands = await shared.admin`select * from session_background_commands
+    where session_id=${sessionId}`;
+  for (const command of commands) {
+    await settleConnectedMachineSessionBackgroundCommand(client.db, {
+      accountId: command.account_id,
+      workspaceId: command.workspace_id,
+      sessionId,
+      commandId: command.id,
+      controlWorkspaceId: command.control_workspace_id,
+      enrollmentId: command.enrollment_id,
+      connectionInstanceId: command.connection_instance_id,
+      opId: command.op_id,
+      outcome: "exited",
+      exitCode: 0,
+      reason: "op_exit",
+    });
+  }
+  await shared.admin`update session_background_commands set
+    reconcile_after='2000-01-01T00:00:00Z' where session_id=${sessionId}`;
+  let requests = 0;
+  const connection: NatsRequestConnection = {
+    supportsHeaders: true,
+    async request() {
+      requests++;
+      throw Object.assign(new Error("503"), { code: "503" });
+    },
+  };
+  return {
+    sessionId,
+    enrollmentId: commands[0]!.enrollment_id as string,
+    requests: () => requests,
+    // No transport override: the sweep builds its own, as in production.
+    bus: {
+      ...bus,
+      getRequestConnection: async () => connection,
+      getOpStreamConnection: () => opStreamConnectionFor(new InMemoryOpStreamTransport()),
+    } as Parameters<typeof releaseOutput>[3],
+    outcomes: async () =>
+      await shared.admin`select last_reconcile_outcome outcome, count(*)::int n,
+          count(output_unavailable_at)::int unavailable
+        from session_background_commands where session_id=${sessionId}
+        group by 1`,
+  };
+}
+
+test("one sweep settles every output of a replaced runner without waiting for it to reconnect", async () => {
+  // More than one claim batch: waiting out the transport's reconnect window for
+  // each would hold the maintenance pass past its activity timeout.
+  const fixture = await outputsWithoutResponder(45);
+  try {
+    await shared.admin`update enrollments set connection_instance_id='successor' where id=${fixture.enrollmentId}`;
+    await releaseOutput(client.db, settings, observability, fixture.bus);
+    expect([...(await fixture.outcomes())]).toEqual([
+      { outcome: "output_unavailable", n: 45, unavailable: 45 },
+    ]);
+    expect(fixture.requests()).toBe(45);
+  } finally {
+    await parkSession(fixture.sessionId);
+  }
+}, 20_000);
+
+test("one sweep defers the outputs of a silent runner whose connection is still its own", async () => {
+  const fixture = await outputsWithoutResponder(25);
+  try {
+    await releaseOutput(client.db, settings, observability, fixture.bus);
+    expect([...(await fixture.outcomes())]).toEqual([
+      { outcome: "output_retry", n: 25, unavailable: 0 },
+    ]);
+    expect(fixture.requests()).toBe(25);
+  } finally {
+    await parkSession(fixture.sessionId);
+  }
+}, 20_000);
 
 test("offline output is neither due nor claimed until reconnect, without changing custody", async () => {
   for (const captured of [false, true]) {
@@ -1027,6 +1179,73 @@ test("a command abandoned when its compute sandbox's VM restarted settles throug
   // Nothing was sent: no message woke the sandbox for it.
   expect(rpc.requests()).toBe(0);
   await parkSession(fixture.session.id);
+});
+
+test("commands lost to a replaced, stopped or revoked connection are counted under that reason", async () => {
+  const cases = [
+    ["op_connection_replaced", { connection_instance_id: "fresh" }],
+    [
+      "op_connection_stopped",
+      {
+        connection_instance_id: null,
+        connection_lease_expires_at: null,
+        went_offline_reason: "GOING_OFFLINE_REASON_USER_STOP",
+      },
+    ],
+    ["op_enrollment_revoked", { status: "revoked" }],
+  ] as const;
+  for (const [reason, change] of cases) {
+    const sessionId = await seed(1);
+    await shared.admin`update enrollments set ${shared.admin(change)}
+      where id=(select enrollment_id from session_background_commands where session_id=${sessionId})`;
+    const lost: unknown[] = [];
+    const counting = {
+      ...observability,
+      incrementCounter: (counter: { name: string; labels: unknown }) => {
+        if (counter.name === "opengeni_connected_background_command_lost_total") {
+          lost.push(counter.labels);
+        }
+      },
+    } as unknown as typeof observability;
+    await reconcile(client.db, settings, counting, bus, noRunnerRpc());
+    const [row] =
+      await shared.admin`select state,settlement_reason from session_background_commands where session_id=${sessionId}`;
+    expect(row).toEqual({ state: "lost", settlement_reason: reason });
+    expect(lost).toEqual([{ reason }]);
+  }
+});
+
+test("a loss reason the counter does not know is counted as other", async () => {
+  const sessionId = await seed(1);
+  await shared.admin`update session_background_commands set reconcile_proof_outcome='lost',
+    reconcile_proof_reason='op_future_reason',reconcile_proof_observed_at=now() where session_id=${sessionId}`;
+  const lost: unknown[] = [];
+  const counting = {
+    ...observability,
+    incrementCounter: (counter: { name: string; labels: unknown }) => {
+      if (counter.name === "opengeni_connected_background_command_lost_total") {
+        lost.push(counter.labels);
+      }
+    },
+  } as unknown as typeof observability;
+  await reconcile(client.db, settings, counting, bus, noRunnerRpc());
+  expect(lost).toEqual([{ reason: "other" }]);
+});
+
+test("every loss reason the database records when it claims commands is counted by name", async () => {
+  // The migrated function, so a later migration that adds a reason fails here
+  // until the reason is added to CONNECTED_COMMAND_LOSS_REASONS. Every `op_`
+  // literal is read, wherever the function sets it.
+  const overloads = await shared.admin<
+    { definition: string }[]
+  >`select pg_get_functiondef(p.oid) as definition
+    from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+    where n.nspname='opengeni_private' and p.proname='claim_connected_machine_background_commands'`;
+  const reasons = overloads.flatMap(({ definition }) =>
+    [...definition.matchAll(/'(op_[a-z0-9_]+)'/g)].map((literal) => literal[1]!),
+  );
+  expect(reasons.length).toBeGreaterThan(0);
+  for (const reason of reasons) expect(CONNECTED_COMMAND_LOSS_REASONS).toContain(reason);
 });
 
 test("a command abandoned while its runner was unreachable is stopped when that exact runner answers again", async () => {

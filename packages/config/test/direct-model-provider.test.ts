@@ -106,6 +106,33 @@ test("OpenAI customer keys always route to the public OpenAI API", () => {
   expect(route.model.cost).toBe("workspace");
 });
 
+test("a customer OpenAI key for gpt-6.3-astra declares the audio input measured on the OpenAI API", () => {
+  const key = (model: string) => ({
+    ...connection,
+    providerDomain: "api.openai.com",
+    metadata: {
+      credentialRole: "direct_openai",
+      directModelProvider: { provider: "openai", model },
+    },
+  });
+  // Priced as the catalogue model, which is what declares its images.
+  const modalities = (model: string) => {
+    const openai = key(model);
+    return resolveModelProvider(
+      withDirectModelProviders(getSettings({ OPENGENI_ENV: "test" }), [
+        {
+          ...openai,
+          apiKey: "customer-openai-key",
+          listPrice: { basis: "model" as const, modelId: model },
+        },
+      ]),
+      directModelConnectionSpec(openai)!.modelId,
+    )!.model.capabilities.inputModalities;
+  };
+  expect(modalities("gpt-6.3-astra")).toEqual(["text", "image", "audio"]);
+  expect(modalities("gpt-6.2-astra")).not.toContain("audio");
+});
+
 const compatible = {
   ...connection,
   id: "00000000-0000-4000-8000-0000000000c1",

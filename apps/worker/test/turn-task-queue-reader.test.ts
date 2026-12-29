@@ -10,7 +10,7 @@ import {
 } from "@temporalio/client";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
-import { startTurnCapacityMonitor } from "../src/observability-metrics";
+import { startTurnCapacityMonitor } from "../src/observability-metrics/turn-queue";
 import { createWorkerWorkflowSignaler } from "../src";
 import {
   createTurnTaskQueueStatsClient,

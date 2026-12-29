@@ -21,7 +21,7 @@ import {
   type Database,
 } from "./database";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "./lossless-json";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { acceptArchivedSessionFileAttachments } from "./session-file-attachments";
 import { subjectHasLiveWorkspaceAuthorityInScope } from "./workspace-authority";
 import * as schema from "./schema";
@@ -302,12 +302,6 @@ async function appendTimeline(
       ),
     )
     .returning();
-  await tx
-    .update(schema.sessions)
-    .set({ lastSequence: offset + events.length, updatedAt: new Date() })
-    .where(
-      and(eq(schema.sessions.workspaceId, scope.workspaceId), eq(schema.sessions.id, sessionId)),
-    );
   if (scope.fileOwnerSubjectId === scope.subjectId) {
     await acceptArchivedSessionFileAttachments(tx, {
       ...scope,

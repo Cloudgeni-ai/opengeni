@@ -155,7 +155,7 @@ describe("canonical OGAKQ001/OGAKV001 spreadsheet projection ABI", () => {
 });
 
 function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return bytes.toHex();
 }
 
 function unhex(value: string): Uint8Array {

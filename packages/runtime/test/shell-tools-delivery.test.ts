@@ -14,7 +14,7 @@ import {
   type ManagedShellTools,
 } from "../src/sandbox/shell-tools";
 import { managedShellToolsBackend, runManagedShellToolsHook } from "../src/index";
-import { TurnSandboxCommandCancelledError } from "../src/sandbox/turn-tool-cancellation";
+import { TurnSandboxCommandCancelledError } from "../src/sandbox/turn-tool-cancellation/types";
 
 // A private host directory stands in for the box. The box's PATH is a copy of
 // the host's executables without rg and jq, so each test decides which the

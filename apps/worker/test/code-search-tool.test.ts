@@ -218,6 +218,43 @@ describe("codeSearchToolDefinitions", () => {
   );
 
   test.skipIf(!hasRipgrep)(
+    "an Azure AI Foundry resource serving the decisions API is accounted as Azure",
+    async () => {
+      const usage: CodeSearchUsage[] = [];
+      const definition = createCodeSearchAttemptToolDefinition({
+        settings: {
+          decisionModelProvider: "openrouter",
+          decisionModelId: "decision-deployment",
+          decisionModelApiKey: "configured-test-key",
+          decisionModelEndpoint:
+            "https://resource.services.ai.azure.com/providers/microsoft/v1/systemone",
+        },
+        workspace: async () => fixtureWorkspace(),
+        observability,
+        breaker: new JevCircuitBreaker(),
+        recordUsage: async (event) => {
+          usage.push(event);
+        },
+        fetch: (async (_url, init) => {
+          const body = JSON.parse(String(init?.body));
+          return Response.json({
+            model: "decision-deployment",
+            answers: Object.fromEntries(
+              Object.keys(body.questions).map((name) => [name, { type: "noul", noul: 0.9 }]),
+            ),
+            usage: { input_tokens: 100, output_tokens: 0 },
+          });
+        }) as typeof fetch,
+      });
+      expect((await definition.execute(trialArgs, context)).isError).toBe(false);
+      expect(usage[0]).toMatchObject({
+        model: "decision-deployment",
+        provider: "azure-ai-foundry",
+      });
+    },
+  );
+
+  test.skipIf(!hasRipgrep)(
     "typed refusal fails code search without silently replacing scores, retaining usage",
     async () => {
       const usage: CodeSearchUsage[] = [];

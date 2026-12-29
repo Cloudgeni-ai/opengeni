@@ -48,8 +48,8 @@ const getBillingCheckout = mock(
     status("granted", "complete"),
 );
 // The organization's plan as billing reports it, before and after the webhook.
-const getBilling = mock(
-  async (_options: { accountId?: string }): Promise<BillingSummary> => billing("pro", "active"),
+const getBilling = mock(async (_options: { accountId?: string }): Promise<BillingSummary> =>
+  billing("pro", "active"),
 );
 // The plans and the monthly credit each one grants once its invoice is paid.
 const monthlyCredit = { free: 10_000_000, pro: 100_000_000, max: 500_000_000 };

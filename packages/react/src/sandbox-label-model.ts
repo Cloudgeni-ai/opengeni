@@ -6,6 +6,7 @@
 import type { SandboxBackend } from "@opengeni/sdk";
 import type { MachineView } from "./types/machines";
 import { type OpenGeniText } from "./messages/runtime";
+import { isMachineComputeSelectable } from "./session-admission-model";
 
 export const CLOUD_SANDBOX_LABEL = (t: OpenGeniText) => t("sandboxLabelModel.cloudSandbox");
 export const NO_SANDBOX_LABEL = (t: OpenGeniText) => t("sandboxLabelModel.noSandbox");
@@ -78,6 +79,68 @@ export function machineScreenLabel(
   return machine.allowScreenControl
     ? t("sandboxLabelModel.screenShared")
     : t("sandboxLabelModel.screenNotShared");
+}
+
+/**
+ * Why a Connected Machine can't take a new chat right now, or null when it
+ * can ({@link isMachineComputeSelectable}). A machine without a usable screen
+ * (headless, or a locked Mac) still runs chats, so it is never "offline".
+ */
+export function machineUnavailableLabel(
+  t: OpenGeniText,
+  machine: Pick<MachineView, "state">,
+): string | null {
+  if (isMachineComputeSelectable(machine.state)) return null;
+  if (machine.state === "offline") return t("sandboxLabelModel.offline");
+  if (machine.state === "reconnecting") return t("sandboxLabelModel.reconnecting");
+  return t("sandboxLabelModel.unavailable");
+}
+
+/**
+ * What a person needs to pick a machine in "Runs on": why it can't be used,
+ * or whether it's the computer they are on, what kind of computer it is, and
+ * whether agents can use its screen. "macos/aarch64" stays in the Machines
+ * page's tooltip.
+ */
+export function machineRunsOnMeta(
+  t: OpenGeniText,
+  machine: Pick<MachineView, "state" | "os" | "hasDisplay" | "allowScreenControl">,
+  thisComputer = false,
+): string {
+  return (
+    machineUnavailableLabel(t, machine) ??
+    [
+      thisComputer ? t("sandboxLabelModel.thisComputerName") : null,
+      machine.os ? machinePlatformLabel(t, machine.os) : null,
+      machineScreenLabel(t, machine),
+    ]
+      .filter(Boolean)
+      .join(" · ")
+  );
+}
+
+/**
+ * Why a new chat that would run on this Connected Machine (chosen, or the
+ * default) can't be sent now, or null when it can. An offline machine is named
+ * so the person can reconnect it or choose another place; the chat is never
+ * sent somewhere else instead.
+ */
+export function newChatMachineNotice(
+  t: OpenGeniText,
+  input: {
+    machines: readonly Pick<MachineView, "sandboxId" | "name" | "state">[];
+    /** False when the machine list couldn't be read: nothing is known about the machine. */
+    machinesLoaded: boolean;
+    sandboxId: string;
+  },
+): string | null {
+  const machine = input.machines.find((each) => each.sandboxId === input.sandboxId);
+  if (machine) {
+    return isMachineComputeSelectable(machine.state)
+      ? null
+      : t("lib.format.newChatMachineOffline", { machine: machine.name });
+  }
+  return input.machinesLoaded ? t("lib.format.newChatMachineUnavailable") : null;
 }
 
 type NamedMachine = Pick<MachineView, "sandboxId" | "isSessionGroup" | "kind" | "name" | "scope">;

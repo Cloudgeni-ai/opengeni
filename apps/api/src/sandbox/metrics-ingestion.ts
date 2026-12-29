@@ -35,6 +35,7 @@
 // renewing a dead runner's short connection lease one stale message at a time.
 
 import {
+  adoptEnrollmentAgentUpdate,
   clearEnrollmentWentOffline,
   disconnectAttachedBrowserDevices,
   advanceEnrollmentAgentUpdate,
@@ -44,6 +45,7 @@ import {
   getLiveEnrollmentConnection,
   ingestMachineMetricsSample,
   reconcileAttachedBrowserInventory,
+  recordQuietMachineReport,
   releaseEnrollmentConnection,
   renewEnrollmentConnection,
   sessionsWithActiveOpOnEnrollment,
@@ -53,7 +55,9 @@ import {
   type AppendEventInput,
   type Database,
   type EnrollmentMacPermissions,
+  type EnrollmentRecord,
   type MachineMetricsSample,
+  type QuietMachineReport,
 } from "@opengeni/db";
 import {
   AttachedBrowserConnectionEnd as AttachedBrowserConnectionEndContract,
@@ -69,7 +73,8 @@ import {
   connectedCommandFailureReason,
   normalizeConnectedMachineWorkspaceRoot,
 } from "@opengeni/runtime/sandbox";
-import type { AutomaticAgentUpdater } from "./agent-update";
+import { UPDATE_POSTPONED_FOR_ANOTHER_UPDATE, type AutomaticAgentUpdater } from "./agent-update";
+import { compareAgentVersions } from "./machines";
 import type { ComputeDiskGrowth } from "./compute-disk-growth";
 import {
   AgentEvent,
@@ -82,6 +87,7 @@ import {
   goingOfflineReasonToJSON,
   type AttachedBrowserConnectionEnd as WireAttachedBrowserConnectionEnd,
   type AttachedBrowserInventorySnapshot as WireAttachedBrowserInventorySnapshot,
+  type Heartbeat,
   type MetricsSample,
 } from "@opengeni/agent-proto";
 import { AGENT_CONNECTION_LEASE_MS } from "./connection-authority";
@@ -99,6 +105,9 @@ export const AGENT_EVENTS_SUBJECT = "agent.*.*.connection.*.events";
 
 /** The wildcard subject the agent publishes its connect Hello on. */
 export const AGENT_HELLO_SUBJECT = "agent.*.*.connection.*.hello";
+
+/** An update operation id (a UUID), checked before it reaches the database. */
+const UPDATE_OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type QueuedAgentEvent = {
   payload: Uint8Array;
@@ -467,6 +476,60 @@ function wireBrowserArchitecture(architecture: Arch): "x64" | "arm64" {
   }
 }
 
+/**
+ * Renew the connection a heartbeat came on and store what comes with it. The
+ * usual heartbeat, whose browser inventory is empty and unchanged, takes one
+ * statement. The renewal never depends on the rest: a part that can't be stored
+ * that way, or an error in the shared statement, leaves the renewal by itself
+ * and the parts to their own writes, which report what is wrong with them.
+ */
+async function storeHeartbeat(
+  db: Database,
+  observability: Observability | undefined,
+  subject: string,
+  ids: { workspaceId: string; agentId: string; connectionInstanceId: string },
+  heartbeat: Heartbeat,
+): Promise<QuietMachineReport> {
+  const connection = {
+    workspaceId: ids.workspaceId,
+    enrollmentId: ids.agentId,
+    connectionInstanceId: ids.connectionInstanceId,
+    leaseMs: AGENT_CONNECTION_LEASE_MS,
+  };
+  const emptyInventory = emptyInventoryOf(heartbeat.attachedBrowserInventory);
+  const sample = storableSampleOf(heartbeat.metrics);
+  if (emptyInventory || sample) {
+    try {
+      return await recordQuietMachineReport(db, { ...connection, emptyInventory, sample });
+    } catch (error) {
+      observability?.warn?.("Failed to store a machine heartbeat at once; storing its parts", {
+        subject,
+        error: errorMessage(error),
+      });
+    }
+  }
+  const renewal = await renewEnrollmentConnection(db, connection);
+  return { ...renewal, inventoryCurrent: false, metricsStored: false };
+}
+
+/** The inventory if it names no profile, attached or ended, and is valid. */
+function emptyInventoryOf(
+  wire: WireAttachedBrowserInventorySnapshot | undefined,
+): { bridgeGeneration: string; revision: number } | null {
+  if (!wire || wire.devices.length > 0 || (wire.connectionEnds ?? []).length > 0) return null;
+  try {
+    const { bridgeGeneration, revision } = wireAttachedBrowserInventoryToContract(wire);
+    return { bridgeGeneration, revision };
+  } catch {
+    return null; // its own ingestion reports it
+  }
+}
+
+function storableSampleOf(wire: MetricsSample | undefined): MachineMetricsSample | null {
+  const sample = wire ? wireSampleToDbSample(wire) : null;
+  return sample && Number.isFinite(sample.sampledAt.getTime()) ? sample : null;
+}
+
 async function ingestAttachedBrowserInventory(
   db: Database,
   input: {
@@ -745,7 +808,8 @@ export async function handleAgentEventPayload(
       );
     }
     try {
-      await advanceEnrollmentAgentUpdate(db, {
+      const blockers = [...blockerCounts].map(([kind, count]) => ({ kind, count }));
+      const advanced = await advanceEnrollmentAgentUpdate(db, {
         accountId: enrollment.accountId,
         workspaceId: ids.workspaceId,
         enrollmentId: ids.agentId,
@@ -757,10 +821,40 @@ export async function handleAgentEventPayload(
           ? progress.expectedBinarySha256
           : null,
         errorCode: progress.errorCode || null,
-        blockers: [...blockerCounts].map(([kind, count]) => ({ kind, count })),
+        blockers,
         retryable: progress.retryable,
         rolledBack: progress.rolledBack,
       });
+      // An agent from before an enrollment could replace its own waiting
+      // update refuses the replacement of an operation the server gave up as
+      // lost, and keeps waiting with that one. Its progress makes it the
+      // machine's update again rather than being discarded for good.
+      const current = enrollment.agentUpdate;
+      if (
+        !advanced.updated &&
+        status !== "failed" &&
+        current?.status === "failed" &&
+        current.errorCode === UPDATE_POSTPONED_FOR_ANOTHER_UPDATE &&
+        current.operationId !== progress.operationId &&
+        UPDATE_OPERATION_ID.test(progress.operationId) &&
+        compareAgentVersions(progress.targetVersion, current.targetVersion) !== null
+      ) {
+        await adoptEnrollmentAgentUpdate(db, {
+          accountId: enrollment.accountId,
+          workspaceId: ids.workspaceId,
+          enrollmentId: ids.agentId,
+          connectionInstanceId: ids.connectionInstanceId,
+          connectionGeneration: enrollment.connectionGeneration,
+          expectedOperationId: current.operationId,
+          postponedErrorCode: UPDATE_POSTPONED_FOR_ANOTHER_UPDATE,
+          operationId: progress.operationId,
+          targetVersion: progress.targetVersion,
+          status,
+          errorCode: progress.errorCode || null,
+          blockers,
+          retryable: progress.retryable,
+        });
+      }
     } catch (error) {
       observability?.warn?.("Failed to ingest a machine self-update progress event", {
         subject,
@@ -773,16 +867,12 @@ export async function handleAgentEventPayload(
     return; // an unknown event kind → not a metrics point.
   }
   const heartbeat = event.event.heartbeat;
-  let enrollment: Awaited<ReturnType<typeof getEnrollment>>;
+  let enrollment: EnrollmentRecord;
+  let report: QuietMachineReport;
   try {
-    const renewed = await renewEnrollmentConnection(db, {
-      workspaceId: ids.workspaceId,
-      enrollmentId: ids.agentId,
-      connectionInstanceId: ids.connectionInstanceId,
-      leaseMs: AGENT_CONNECTION_LEASE_MS,
-    });
-    if (!renewed.renewed || !renewed.enrollment) return;
-    enrollment = renewed.enrollment;
+    report = await storeHeartbeat(db, observability, subject, ids, heartbeat);
+    if (!report.renewed || !report.enrollment) return;
+    enrollment = report.enrollment;
   } catch (error) {
     observability?.warn?.("Failed to renew a machine connection heartbeat", {
       subject,
@@ -810,7 +900,7 @@ export async function handleAgentEventPayload(
       });
     }
   }
-  if (heartbeat.attachedBrowserInventory) {
+  if (heartbeat.attachedBrowserInventory && !report.inventoryCurrent) {
     try {
       await ingestAttachedBrowserInventory(db, {
         accountId: enrollment.accountId,
@@ -861,7 +951,7 @@ export async function handleAgentEventPayload(
     }
   }
   const metrics = heartbeat.metrics;
-  if (!metrics) return;
+  if (!metrics || report.metricsStored) return;
   try {
     await ingestHeartbeatMetrics(db, {
       accountId: enrollment.accountId,

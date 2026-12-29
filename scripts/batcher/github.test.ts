@@ -188,6 +188,34 @@ describe("RestGitHub file and branch writes", () => {
   });
 });
 
+describe("RestGitHub co-authors", () => {
+  test("are the other people who wrote the PR's commits, once each", async () => {
+    const by = (login: string | null, name: string, extra: Record<string, unknown> = {}) => ({
+      author: login && { login, type: login.endsWith("[bot]") ? "Bot" : "User" },
+      commit: { author: { name, email: `${name.split("\n")[0]}@example.com` } },
+      parents: [{}],
+      ...extra,
+    });
+    const { gh } = client(({ url }) =>
+      url.endsWith("/pulls/7")
+        ? { user: { login: "opener", type: "User" } }
+        : [
+            by("ada", "ada"),
+            by("opener", "opener"),
+            by("ada", "ada-again"),
+            by("batcher[bot]", "batcher"),
+            by(null, "unlinked"),
+            by("merger", "merger", { parents: [{}, {}] }),
+            by("bo", "bo\nBatch: 0123456789ab"),
+          ],
+    );
+    expect(await gh.coAuthors(7)).toEqual([
+      "ada <ada@example.com>",
+      "bo Batch: 0123456789ab <bo@example.com>",
+    ]);
+  });
+});
+
 describe("RestGitHub comments", () => {
   test("commentBodies reads every comment since a time, page by page", async () => {
     const full = Array.from({ length: 100 }, (_, i) => ({ body: `c${i}` }));

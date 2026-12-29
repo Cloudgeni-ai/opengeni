@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Database, SandboxArchiveRetirementSummary } from "@opengeni/db";
+import { formatBytes } from "./format-bytes";
 import {
-  formatBytes,
   main,
   summaryInput,
   type SandboxArchiveRetirementSummaryDependencies,

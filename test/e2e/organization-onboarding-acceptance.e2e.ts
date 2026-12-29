@@ -39,6 +39,8 @@ const repoRoot = new URL("../..", import.meta.url).pathname;
 const RUN_ID = crypto.randomUUID();
 // Signup first asks how to use Opengeni; these flows take the cloud path.
 const USE_CASE_HEADING = "How will you use Opengeni?";
+// Engineering then offers an optional first agent before the model step.
+const FIRST_AGENT_HEADING = "What should your first agent do?";
 // The model-access step leads with credits the organization already holds, or
 // the included default model when the deployment provides one, otherwise it
 // asks how to power chats.
@@ -517,6 +519,9 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
       organizationName: "Onboarding Owner",
       useCase: "cloud",
     });
+    // Engineering asks for a first agent before the model step; Skip keeps it optional.
+    await page.getByRole("heading", { name: FIRST_AGENT_HEADING }).waitFor();
+    await page.getByRole("button", { name: "Skip", exact: true }).click();
     await page.getByRole("heading", { name: MODEL_ACCESS_HEADING }).waitFor();
     expect(await page.getByLabel("Organization name").count()).toBe(0);
     expect(await page.getByLabel(/workspace/i).count()).toBe(0);

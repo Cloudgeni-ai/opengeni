@@ -132,6 +132,32 @@ export class Client {
     expect([...transport.paths]).toContain("/v1/workspaces/:p/connect/catalog");
     expect(methods.find((method) => method.name === "Client.secret")?.internal).toBe(true);
   });
+
+  test("follows path helpers across files and names an internal class by its heir", () => {
+    const dir = mkdtempSync(join(tmpdir(), "public-api-helpers-"));
+    const helper = join(dir, "requests.ts");
+    const file = join(dir, "sessions.ts");
+    writeFileSync(
+      helper,
+      "export function sessionRoot(id: string) { return `/v1/workspaces/${id}/sessions`; }\n" +
+        "export function opaque(id: string) { return resolvePath(id); }\n",
+    );
+    writeFileSync(
+      file,
+      `import { sessionRoot as root, opaque } from "./requests";
+/** One area. @internal */
+export class SessionsApi {
+  list(id: string) { return this.requestJson("GET", root(id)); }
+  other(id: string) { return this.requestJson("GET", opaque(id)); }
+}
+export class Client extends SessionsApi {}`,
+    );
+    const methods = extractSdkMethods([helper, file]);
+    expect([...methods.find((method) => method.name === "Client.list")!.paths]).toEqual([
+      "/v1/workspaces/:p/sessions",
+    ]);
+    expect(methods.some((method) => method.name === "Client.other")).toBe(false);
+  });
 });
 
 describe("export surface", () => {
@@ -243,6 +269,34 @@ describe("public SDK client inheritance", () => {
     expect(browser.sdkSignatures!["browser:OpenGeniClient"]).not.toHaveProperty(
       "getOrganizationApiKey",
     );
+  });
+
+  test("an internal base class is not an API name, and its methods stay on every alias", () => {
+    const fixture = hierarchy();
+    fixture.configure("", method);
+    const before = snapshot(fixture.collect());
+    writeFileSync(
+      fixture.browser,
+      `/** One area. @internal */ export class KeysApi { ${method} } export class OpenGeniClient extends KeysApi {}`,
+    );
+    const after = snapshot(fixture.collect());
+    expect(breakingIds(before, after)).toEqual([]);
+    expect(after.sdkMembers).not.toHaveProperty("KeysApi");
+    expect(after.sdkMembers.OpenGeniClient).toContain("getOrganizationApiKey");
+  });
+
+  test("moving a file does not change a type it imports inline", () => {
+    const fixture = hierarchy();
+    fixture.configure("", method.replace("Promise<ApiKey>", 'Promise<import("./types").ApiKey>'));
+    const before = snapshot(fixture.collect());
+    for (const path of ['import("../types").ApiKey', "ApiKey"]) {
+      fixture.configure("", method.replace("Promise<ApiKey>", `Promise<${path}>`));
+      expect(breakingIds(before, snapshot(fixture.collect()))).toEqual([]);
+    }
+    for (const path of ['import("../types").OtherKey', 'import("other").ApiKey']) {
+      fixture.configure("", method.replace("Promise<ApiKey>", `Promise<${path}>`));
+      expect(breakingIds(before, snapshot(fixture.collect()))).not.toEqual([]);
+    }
   });
 
   test("removing an inherited core method fails even when root and artifact retain it", () => {

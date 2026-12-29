@@ -2,6 +2,7 @@ import { useRef } from "react";
 import type { ChatSession as Session, SessionEvent, SessionQueueSnapshot } from "@opengeni/sdk";
 import type { ComposerState, TimelineItem } from "../session";
 import { useSessionStartupState, type SessionStartupSource } from "./session-startup";
+import { PENDING_PROMPT_MESSAGE_ID } from "../timeline/own-send";
 
 type StartupInput = {
   session: Pick<
@@ -186,7 +187,7 @@ function pendingPromptItems(prompt: PendingPrompt): TimelineItem[] {
   return [
     {
       kind: "user-message",
-      id: "pending-prompt-message",
+      id: PENDING_PROMPT_MESSAGE_ID,
       text: prompt.text,
       resources: prompt.resources ?? [],
       tools: [],

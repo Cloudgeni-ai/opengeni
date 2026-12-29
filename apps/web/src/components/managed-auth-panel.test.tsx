@@ -1102,3 +1102,131 @@ test("Microsoft-only sign-up offers just Microsoft; sign-in and the first accoun
     host.remove();
   }
 });
+
+test("the page beside the form is the same on Sign in and Sign up", async () => {
+  const { SignedOutPage } = await import("./signed-out-page");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const tab = (name: string) =>
+    Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === name)!;
+  const heading = () => host.querySelector("#signed-out-heading")?.textContent ?? "";
+  try {
+    // Start free lands on Sign up (?mode=signup); the page reads the same query.
+    await act(async () =>
+      root.render(
+        <SignedOutPage>
+          <ManagedAuthPanel
+            presentation="embedded"
+            search="?mode=signup"
+            onSubmit={async () => undefined}
+          />
+        </SignedOutPage>,
+      ),
+    );
+    expect(heading()).toBe(
+      "Always-on agents for your engineering team. You decide what they can do.",
+    );
+    expect(host.querySelectorAll("li")).toHaveLength(3);
+    await act(async () => tab("Sign in").click());
+    expect(host.querySelector("#managed-auth-name")).toBeNull();
+    expect(heading()).toBe(
+      "Always-on agents for your engineering team. You decide what they can do.",
+    );
+    expect(host.querySelectorAll("li")).toHaveLength(3);
+    await act(async () => tab("Sign up").click());
+    expect(heading()).toContain("Always-on agents for your engineering team.");
+    // Sign in, the default, opens with the same pitch.
+    await act(async () => root.unmount());
+    const again = createRoot(host);
+    await act(async () =>
+      again.render(
+        <SignedOutPage>
+          <ManagedAuthPanel presentation="embedded" onSubmit={async () => undefined} />
+        </SignedOutPage>,
+      ),
+    );
+    expect(host.querySelector("#managed-auth-email")).not.toBeNull();
+    expect(heading()).toContain("Always-on agents for your engineering team.");
+    expect(host.querySelectorAll("li")).toHaveLength(3);
+    await act(async () => again.unmount());
+  } finally {
+    host.remove();
+  }
+});
+
+test("a mouse or trackpad focuses the first field without scrolling; a phone or a tab switch doesn't", async () => {
+  const originalMatchMedia = window.matchMedia;
+  const originalFocus = HTMLElement.prototype.focus;
+  const focused: Array<{ id: string; options: FocusOptions | undefined }> = [];
+  HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+    focused.push({ id: this.id, options });
+    return originalFocus.call(this, options);
+  };
+  const usePointer = (fine: boolean) => {
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: fine && query === "(pointer: fine)",
+        media: query,
+      }) as MediaQueryList) as typeof window.matchMedia;
+  };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const tab = (name: string) =>
+    Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === name)!;
+  const show = async (mode: "signin" | "signup") => {
+    const root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <ManagedAuthPanel presentation="embedded" initialMode={mode} onSubmit={async () => {}} />,
+      ),
+    );
+    return root;
+  };
+  try {
+    usePointer(true);
+    let root = await show("signup");
+    expect(focused).toEqual([{ id: "managed-auth-name", options: { preventScroll: true } }]);
+    expect(document.activeElement?.id).toBe("managed-auth-name");
+    // Switching to Sign in leaves focus with the tab the person used.
+    await act(async () => tab("Sign in").click());
+    expect(focused.map((entry) => entry.id)).not.toContain("managed-auth-email");
+    await act(async () => root.unmount());
+
+    focused.length = 0;
+    root = await show("signin");
+    expect(focused).toEqual([{ id: "managed-auth-email", options: { preventScroll: true } }]);
+    await act(async () => root.unmount());
+
+    // A phone opens no keyboard on arrival.
+    focused.length = 0;
+    usePointer(false);
+    root = await show("signup");
+    expect(focused).toEqual([]);
+    await act(async () => root.unmount());
+
+    // In a short window the field sits below the fold: it doesn't take focus,
+    // so keystrokes never go somewhere the person can't see.
+    usePointer(true);
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this instanceof HTMLInputElement
+        ? ({ top: innerHeight + 40, bottom: innerHeight + 82 } as DOMRect)
+        : originalRect.call(this);
+    };
+    try {
+      for (const mode of ["signin", "signup"] as const) {
+        focused.length = 0;
+        root = await show(mode);
+        expect(focused).toEqual([]);
+        await act(async () => root.unmount());
+      }
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
+  } finally {
+    window.matchMedia = originalMatchMedia;
+    HTMLElement.prototype.focus = originalFocus;
+    host.remove();
+  }
+});

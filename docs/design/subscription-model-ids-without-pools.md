@@ -46,7 +46,7 @@ about 7 to 10 agent hours of work.
 Claude models are defined by administrators, per scope, as rows holding only
 the upstream model ID: `workspace_gateway_custom_models` for a workspace and
 `organization_model_provider_custom_models` for the organization
-(`packages/db/src/schema.ts`, `provider_kind = 'claude_subscription'`). The
+(`packages/db/src/schema/models.ts`, `provider_kind = 'claude_subscription'`). The
 catalog turns each list into a registry provider whose ID is
 `claudeProviderId(kind, scope)`, so the scope becomes the prefix
 (`withClaudeConnectionCatalog`, `packages/config/src/index.ts` around line

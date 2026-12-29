@@ -14,7 +14,7 @@ import {
   startMaintenanceWorkflowOnce,
 } from "../src/internal-maintenance";
 import { startMaintenanceCadences, type MaintenanceCadence } from "../src/maintenance-cadence";
-import { modalOrphanSweepMayHaveWork } from "../src/activities/sandbox-lease";
+import { modalOrphanSweepMayHaveWork } from "../src/activities/sandbox-lease/modal-orphans";
 import { browserDeadlineCheckpointTaskQueue } from "../src/browser-deadline-checkpoint-contract";
 import { sessionWorkflowWakeDispatchRequestedSignal } from "../src/workflows/workflow-wake";
 import { deferred, flushTelemetry, telemetryClock } from "./fixtures/telemetry-clock";
@@ -218,9 +218,15 @@ describe("internal maintenance jobs", () => {
     });
     expect(Object.fromEntries(cadences.map((c) => [c.job, c.periodMs]))).toEqual({
       "usage-allowance-fold": 1_000,
+      "usage-allowance-balance-check": 30_000,
       "insights-usage-charge-fold": 5_000,
+      "insights-activity-hours": 15_000,
+      "decision-card-assumptions": 10_000,
+      "agent-task-news": 1_000,
+      "knowledge-search-window-sweep": 600_000,
       "automation-run-counter-compaction": 60_000,
       "billing-credit-alerts": 60_000,
+      "subscription-pool-notices": 60_000,
       "subscription-usage-retention": 60_000,
       "session-workflow-wake-dispatcher": 10_000,
       "session-workflow-wake-maintenance": 10_000,
@@ -234,6 +240,34 @@ describe("internal maintenance jobs", () => {
     expect(KNOWLEDGE_INDEXING_PERIOD_MS).toBe(15_000);
     expect(SITE_AUTH_MAINTENANCE_PERIOD_MS).toBe(60_000);
     expect(settings.sandboxLeaseReaperPeriodMs).toBeLessThan(settings.sandboxViewerHolderTtlMs);
+  });
+
+  test("the Knowledge search window sweep checks its grant every tick and reports changes once", async () => {
+    const grants = [false, false, true, true, false];
+    const db = {
+      execute: async () => [{ granted: grants.shift() ?? false }],
+    } as never;
+    const infos: string[] = [];
+    const obs = Object.assign(observability(), {
+      info: (message: string) => {
+        infos.push(message);
+      },
+    });
+    const [sweep] = await internalMaintenanceCadences({
+      settings,
+      observability: obs,
+      db,
+      jobs: ["knowledge-search-window-sweep"],
+      workflow: {} as never,
+    });
+    const answers: boolean[] = [];
+    for (let tick = 0; tick < 5; tick += 1) answers.push(await sweep!.hasWork());
+    expect(answers).toEqual([false, false, true, true, false]);
+    expect(infos).toEqual([
+      "Knowledge search window sweep is unavailable: its routine is not granted",
+      "Knowledge search window sweep is available",
+      "Knowledge search window sweep is unavailable: its routine is not granted",
+    ]);
   });
 
   test("each sandbox job starts its unchanged fixed-id workflow on its own queue", async () => {

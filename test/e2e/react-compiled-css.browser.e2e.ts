@@ -6,6 +6,15 @@ const compiledCss = await readFile(
   new URL("../../packages/react/styles/compiled.css", import.meta.url),
   "utf8",
 );
+// The bridge's own token and session-app sheets, as a host's Tailwind build
+// emits them around its utilities.
+const bridgeTokenCss = (
+  await Promise.all(
+    ["tokens.css", "effective-tokens.css", "session-app.css"].map((file) =>
+      readFile(new URL(`../../packages/react/styles/${file}`, import.meta.url), "utf8"),
+    ),
+  )
+).join("\n");
 
 describe("@opengeni/react compiled CSS in Chromium", () => {
   let browser: Browser;
@@ -81,6 +90,61 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
         <div class="og-realtime-control" data-model-menu="split-desktop">
           <button class="og-realtime-primary rounded-og-md" id="wide-realtime-primary"></button>
           <button class="og-realtime-model-trigger" id="wide-realtime-trigger"></button>
+        </div>
+        <div class="og-realtime-control" data-model-menu="context">
+          <button class="og-realtime-primary" data-ends-call id="wide-end-call">End call</button>
+        </div>
+      </div>
+      <div class="og-root">
+        <div class="og-composer" data-og-responsive-basis="container" style="width: 395px">
+          <div class="og-composer-footer flex" data-footer-realtime-attention id="call-footer">
+            <div class="og-composer-actions ml-auto flex">
+              <div
+                class="og-realtime-control inline-flex"
+                data-model-menu="split-desktop"
+                data-call-open
+                id="call-capsule"
+              >
+                <span data-realtime-attention id="call-words">Reconnecting…</span>
+                <button class="og-realtime-primary rounded-full" data-ends-call id="compact-end-call">
+                  End call
+                </button>
+              </div>
+              <button id="call-send" style="width: 44px">Send</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="og-root">
+        <div
+          class="og-composer"
+          data-og-responsive-basis="container"
+          id="notice-composer"
+          style="width: 395px"
+        >
+          <div class="og-composer-footer flex" data-footer-realtime-attention>
+            <div class="og-composer-actions ml-auto flex">
+              <div
+                class="og-realtime-control inline-flex"
+                data-model-menu="split"
+                data-call-open
+                data-live-notice="sound"
+                id="notice-control"
+              >
+                <div class="og-realtime-mutes inline-flex">
+                  <div class="inline-flex">
+                    <button id="notice-mute-microphone">Mute</button>
+                    <button id="notice-mute-output">Silence</button>
+                  </div>
+                </div>
+                <span data-realtime-attention>No sound from your microphone</span>
+                <button class="og-realtime-primary rounded-full" data-ends-call id="notice-end-call">
+                  <span class="og-realtime-end-label" id="notice-end-label">End call</span>
+                </button>
+                <button class="og-realtime-model-trigger" id="notice-arrow"></button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
       <div class="border backdrop-blur shadow-og-tw-lg" id="outside"></div>
@@ -308,4 +372,216 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
     expect(styles.wideTrigger).toBe("inline-flex");
     expect(styles.widePrimaryRightRadius).toBe("0px");
   });
+
+  test("the labelled End call keeps its own width in a container composer", async () => {
+    const widths = await page.evaluate(() => ({
+      voice: document.getElementById("wide-realtime-primary")!.getBoundingClientRect().width,
+      endCall: getComputedStyle(document.getElementById("wide-end-call")!).width,
+    }));
+    expect(widths.voice).toBe(32);
+    expect(widths.endCall).not.toBe("32px");
+  });
+
+  test("in a wide composer the voice button is square only where an arrow follows it", async () => {
+    const radius = await page.evaluate(() => {
+      const primary = document.getElementById("wide-realtime-primary")!;
+      const arrow = document.getElementById("wide-realtime-trigger")!;
+      const read = () => Number.parseFloat(getComputedStyle(primary).borderTopRightRadius);
+      const besideArrow = read();
+      arrow.remove();
+      const alone = read();
+      primary.after(arrow);
+      return { alone, besideArrow };
+    });
+    expect(radius.alone).toBeGreaterThan(0);
+    expect(radius.besideArrow).toBe(0);
+  });
+
+  test("in a narrow composer a call that says what is wrong gives the words room", async () => {
+    const shown = await page.evaluate(() => {
+      const composer = document.getElementById("notice-composer")!;
+      const control = document.getElementById("notice-control")!;
+      const footer = composer.querySelector(".og-composer-footer")!;
+      const read = (width: number, notice: string | null, longEndLabel = false) => {
+        composer.style.width = `${width}px`;
+        footer.toggleAttribute("data-footer-realtime-attention", notice !== null);
+        control.toggleAttribute("data-live-notice", notice !== null);
+        if (notice !== null) control.setAttribute("data-live-notice", notice);
+        control.toggleAttribute("data-long-end-label", longEndLabel);
+        return ["mute-microphone", "mute-output", "end-call", "end-label", "arrow"].filter(
+          (id) => document.getElementById(`notice-${id}`)!.getClientRects().length > 0,
+        );
+      };
+      return {
+        phone: read(395, "sound"),
+        longEndLabel: read(395, "sound", true),
+        camera: read(395, "camera"),
+        narrow: read(300, "sound"),
+        narrowMenuOpen: (() => {
+          control.setAttribute("data-voice-menu-open", "");
+          const visible = read(300, "sound");
+          control.removeAttribute("data-voice-menu-open");
+          return visible;
+        })(),
+        narrowCamera: read(300, "camera"),
+        besideModelName: read(700, "sound", true),
+        belowWide: read(880, "camera", true),
+        wide: read(900, "camera", true),
+        ordinary: read(395, null),
+        ordinaryLongEndLabel: read(395, null, true),
+        ordinaryWideLongEndLabel: read(700, null, true),
+      };
+    });
+    expect(shown).toEqual({
+      phone: ["mute-microphone", "end-call"],
+      longEndLabel: ["mute-microphone", "end-call"],
+      camera: ["mute-microphone", "end-call"],
+      narrow: ["mute-microphone", "end-call"],
+      // The menu hangs from its arrow.
+      narrowMenuOpen: ["mute-microphone", "end-call", "arrow"],
+      narrowCamera: ["mute-microphone", "end-call"],
+      // The model's name takes the room there.
+      besideModelName: ["mute-microphone", "end-call", "arrow"],
+      belowWide: ["mute-microphone", "end-call", "arrow"],
+      wide: ["mute-microphone", "mute-output", "end-call", "end-label", "arrow"],
+      // A long "End call" keeps its icon in a call with nothing to say too.
+      ordinary: ["mute-microphone", "mute-output", "end-call", "end-label", "arrow"],
+      ordinaryLongEndLabel: ["mute-microphone", "mute-output", "end-call", "arrow"],
+      ordinaryWideLongEndLabel: [
+        "mute-microphone",
+        "mute-output",
+        "end-call",
+        "end-label",
+        "arrow",
+      ],
+    });
+  });
+
+  test("in a narrow composer a call's round capsule is as wide as what it holds", async () => {
+    const call = await page.evaluate(() => {
+      const box = (id: string) => document.getElementById(id)!.getBoundingClientRect();
+      const end = document.getElementById("compact-end-call")!;
+      return {
+        footer: box("call-footer").width,
+        capsule: box("call-capsule").width,
+        held: box("call-words").width + box("compact-end-call").width,
+        beforeSend: box("call-send").left - box("call-capsule").right,
+        halfHeight: end.offsetHeight / 2,
+        radius: Number.parseFloat(getComputedStyle(end).borderTopRightRadius),
+      };
+    });
+    expect(call.capsule).toBeCloseTo(call.held, 0);
+    expect(call.capsule).toBeLessThan(call.footer - 100);
+    // Beside Send, with the empty room before it.
+    expect(call.beforeSend).toBeLessThan(10);
+    expect(call.radius).toBeGreaterThanOrEqual(call.halfHeight);
+  });
+});
+
+describe("@opengeni/react root mount cost in Chromium", () => {
+  let browser: Browser;
+
+  beforeAll(async () => {
+    browser = await chromium.launch({ headless: true });
+  });
+
+  afterAll(async () => {
+    await browser.close();
+  });
+
+  /** Elements Chromium restyles (UpdateLayoutTree) while running `action`. */
+  async function restyledElements(page: Page, action: () => Promise<void>): Promise<number> {
+    const client = await page.context().newCDPSession(page);
+    const events: { name: string; args?: { elementCount?: number } }[] = [];
+    client.on("Tracing.dataCollected", (payload: { value: typeof events }) => {
+      events.push(...payload.value);
+    });
+    const complete = new Promise<void>((resolve) => {
+      client.once("Tracing.tracingComplete", () => resolve());
+    });
+    await page.evaluate(() => document.body.offsetHeight);
+    await client.send("Tracing.start", {
+      categories: "devtools.timeline,disabled-by-default-devtools.timeline",
+      transferMode: "ReportEvents",
+    });
+    await action();
+    await client.send("Tracing.end");
+    await complete;
+    await client.detach();
+    return events
+      .filter((event) => event.name === "UpdateLayoutTree")
+      .reduce((sum, event) => sum + (event.args?.elementCount ?? 0), 0);
+  }
+
+  // A theme context on <html> used to be matched as `:has(.og-root)`, so the
+  // first root mounting (and the last unmounting) restyled every element of
+  // the host page. Mounting a root must restyle only that root.
+  for (const [sheet, css] of [
+    ["compiled.css", compiledCss],
+    ["the bridge", bridgeTokenCss],
+  ] as const) {
+    for (const context of [
+      'data-og-theme="light"',
+      'data-og-theme="dark"',
+      'class="og-light"',
+      'data-og-density="compact"',
+    ]) {
+      test(`${sheet}: mounting a root under <html ${context}> restyles only the root`, async () => {
+        const page = await browser.newPage();
+        try {
+          const hostItems = Array.from(
+            { length: 400 },
+            (_, index) => `<li><a href="#">Item ${index}</a> <span>meta</span></li>`,
+          ).join("");
+          await page.setContent(
+            `<!doctype html><html ${context}><head><style>${css}</style></head>` +
+              `<body><ul>${hostItems}</ul><div id="mount"></div></body></html>`,
+          );
+          const hostElements = await page.evaluate(() => document.querySelectorAll("*").length);
+          const rootElements = 31;
+          const mount = await restyledElements(page, async () => {
+            await page.evaluate(() => {
+              const root = document.createElement("div");
+              root.className = "og-root bg-og-bg text-og-fg";
+              root.innerHTML = Array.from(
+                { length: 15 },
+                () => '<p class="flex gap-2"><span class="text-og-chart-1">x</span></p>',
+              ).join("");
+              document.getElementById("mount")!.append(root);
+              void document.body.offsetHeight;
+            });
+          });
+          const styles = await page.evaluate(() => {
+            const root = document.querySelector<HTMLElement>("#mount > .og-root")!;
+            return {
+              rootElements: root.querySelectorAll("*").length + 1,
+              pageScheme: getComputedStyle(document.documentElement).colorScheme,
+              rootScheme: getComputedStyle(root).colorScheme,
+              rootBackground: getComputedStyle(root).getPropertyValue("--og-color-bg").trim(),
+            };
+          });
+          const unmount = await restyledElements(page, async () => {
+            await page.evaluate(() => {
+              document.getElementById("mount")!.replaceChildren();
+              void document.body.offsetHeight;
+            });
+          });
+
+          expect(hostElements).toBeGreaterThan(1_000);
+          expect(styles.rootElements).toBe(rootElements);
+          // Chromium may visit the new subtree in more than one pass.
+          expect(mount).toBeGreaterThanOrEqual(rootElements);
+          expect(mount).toBeLessThanOrEqual(2 * rootElements);
+          expect(unmount).toBeLessThanOrEqual(rootElements);
+          // The context themes the root; compiled.css never sets the host
+          // page's own scheme.
+          if (sheet === "compiled.css") expect(styles.pageScheme).toBe("normal");
+          expect(styles.rootScheme).toBe(context.includes("light") ? "light" : "dark");
+          expect(styles.rootBackground).toBe(context.includes("light") ? "#f7f7f7" : "#141414");
+        } finally {
+          await page.close();
+        }
+      });
+    }
+  }
 });

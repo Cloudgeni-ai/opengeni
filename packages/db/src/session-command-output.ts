@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { SessionEvent } from "@opengeni/contracts";
 import {
   isSecretRedactionInRange,
@@ -11,7 +11,7 @@ import {
 } from "@opengeni/vaults";
 import type { Database } from "./database";
 import { withSessionActivityRlsContext } from "./database";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
 import {
@@ -84,6 +84,9 @@ export async function appendSessionCommandOutput(
   return await appendSessionCommandOutputs(db, [input]);
 }
 
+/** How much of an internal operation's output its row keeps (migration 2075). */
+const INTERNAL_OUTPUT_TAIL_CHARACTERS = 4_096;
+
 /** Parts read or written per statement: keeps each statement's parameters
  * well within PostgreSQL's limit however large a batch's chunks are. */
 const COMMAND_OUTPUT_PARTS_PER_STATEMENT = 1_000;
@@ -143,32 +146,19 @@ export async function appendSessionCommandOutputs(
       streamFidelity: "separate" | "merged";
     }> = [];
     for (const each of chunks) {
-      // Older readers reject new spans that overlap saved values or cross
-      // parts. Preserve the saved-only wire encoding until the rollback floor
-      // supports format-aware retries. Settlement checks the joined result.
-      const matches: SecretRedactionSpan[] = redactor ? redactor.matches(each.chunk, false) : [];
+      const matches: SecretRedactionSpan[] = redactor ? redactor.matches(each.chunk) : [];
       const spans = mergeSecretRedactionSpans(matches);
-      let firstSpan = 0;
       for (let offset = 0, part = 0; offset < each.chunk.length; part++) {
         let end = Math.min(offset + 16_384, each.chunk.length);
         if (end < each.chunk.length && /[\uD800-\uDBFF]/u.test(each.chunk[end - 1]!)) end -= 1;
         const raw = each.chunk.slice(offset, end);
-        while (firstSpan < spans.length && spans[firstSpan]!.end <= offset) firstSpan++;
-        let pastSpan = firstSpan;
-        while (pastSpan < spans.length && spans[pastSpan]!.start < end) pastSpan++;
         const partId = `${commandOutputClientEventIdPrefix(each.commandId)}${each.chunkId}:${each.stream}:`;
         parts.push({
           clientEventId: `${partId}${part}`,
           previousClientEventId: part > 0 ? `${partId}${part - 1}` : null,
-          chunk:
-            pastSpan > firstSpan
-              ? replaceSecretRedactionSpansInRange(
-                  each.chunk,
-                  spans.slice(firstSpan, pastSpan),
-                  offset,
-                  end,
-                )
-              : raw,
+          chunk: spans.length
+            ? replaceSecretRedactionSpansInRange(each.chunk, spans, offset, end)
+            : raw,
           raw,
           redaction: redactor ? { redactor, text: each.chunk, matches, start: offset, end } : null,
           stream: each.stream,
@@ -186,7 +176,10 @@ export async function appendSessionCommandOutputs(
     if (!session || session.accountId !== input.accountId)
       throw new Error("Command output session not found");
     const [command] = await tx
-      .select({ id: schema.sessionBackgroundCommands.id })
+      .select({
+        id: schema.sessionBackgroundCommands.id,
+        purpose: schema.sessionBackgroundCommands.purpose,
+      })
       .from(schema.sessionBackgroundCommands)
       .where(
         and(
@@ -197,6 +190,26 @@ export async function appendSessionCommandOutputs(
         ),
       )
       .limit(1);
+    // An internal operation the platform owns (a workspace transfer job) has
+    // no visible output: nobody reads it as a session's command. Only the
+    // end of it is kept on its own row, where an import job prints its
+    // receipt for the reconciler (readWorkspaceTransferCommandOutput).
+    if (command?.purpose) {
+      const text = inputs.map((each) => each.chunk).join("");
+      if (text)
+        await tx
+          .update(schema.sessionBackgroundCommands)
+          .set({
+            internalOutputTail: sql`right(coalesce(${schema.sessionBackgroundCommands.internalOutputTail}, '') || ${text}, ${INTERNAL_OUTPUT_TAIL_CHARACTERS}::integer)`,
+          })
+          .where(
+            and(
+              eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
+              eq(schema.sessionBackgroundCommands.id, input.commandId),
+            ),
+          );
+      return events;
+    }
     if (!command) {
       const [process] = await tx
         .select({ id: schema.sandboxRetainedProcesses.id })
@@ -311,17 +324,6 @@ export async function appendSessionCommandOutputs(
         duplicateOfEventId: null,
         duplicateReason: null,
       });
-    if (sequence !== session.lastSequence) {
-      await tx
-        .update(schema.sessions)
-        .set({ lastSequence: sequence })
-        .where(
-          and(
-            eq(schema.sessions.workspaceId, input.workspaceId),
-            eq(schema.sessions.id, input.sessionId),
-          ),
-        );
-    }
     return events;
   });
 }
@@ -361,11 +363,8 @@ function isStoredRedactionOf(
     return true;
   }
   // Markers that were already in the raw output are text, not redactions.
-  // With no readable entries (e.g. key rotation), a continuation can have
-  // no marker of its own. Preserve the previous no-entries replay check.
   if (
     redaction &&
-    redaction.redactor.size > 0 &&
     !redaction.redactor.foreignMarkers(stored).some((marker) => !part.raw.includes(marker))
   ) {
     return false;

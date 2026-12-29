@@ -1,5 +1,5 @@
 import type { Observability } from "@opengeni/observability";
-import type { TurnRecoveryCause } from "../../observability-metrics";
+import type { TurnRecoveryCause } from "../../observability-metrics/turn-lifecycle";
 import {
   FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE,
   MCP_SERVICE_UNAVAILABLE_RECOVERY_CODE,

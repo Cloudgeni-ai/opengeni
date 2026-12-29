@@ -3,11 +3,13 @@ import { AnthropicRequestError, ModelStreamIdleTimeoutError } from "@opengeni/ru
 import {
   agentRunFailurePayload,
   agentRunRecoveryFailurePayload,
+} from "../src/activities/agent-turn/errors/failure-payload";
+import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
   providerRecoveryExhaustedFailure,
   providerRecoveryResult,
   withModelRoutePresentation,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-recovery";
 import { providerRecoveryExhaustedMessage } from "../src/activities/agent-turn/provider-recovery-copy";
 
 const route = {

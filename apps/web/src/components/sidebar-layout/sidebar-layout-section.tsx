@@ -18,7 +18,13 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import type { ResolvedSidebarChild, ResolvedSidebarItem, SidebarLayoutChange } from "@opengeni/sdk";
+import type {
+  ArtifactCatalogItem,
+  ResolvedSidebarChild,
+  ResolvedSidebarItem,
+  SessionAvatar as SessionAvatarValue,
+  SidebarLayoutChange,
+} from "@opengeni/sdk";
 import {
   flattenSidebarItemsForMobile,
   NewSidebarItem,
@@ -33,6 +39,7 @@ import {
   SITE_DRAG_TYPE,
 } from "@opengeni/react/app/components/rail/site-session-group-heading";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
+import { useAppPin } from "@opengeni/react/app/components/artifacts/site-header-controls";
 import { CountBadge, countBadgeAriaLabel } from "@opengeni/react/app/components/rail/count-badge";
 import { useAppBadge } from "@opengeni/react/app/lib/app-badges";
 import {
@@ -40,6 +47,7 @@ import {
   APP_HREF_DRAG_TYPE,
   SESSION_WORKSPACE_DRAG_TYPE,
 } from "@opengeni/react/app/lib/workbench";
+import { AppAvatar } from "@opengeni/react/app/components/artifacts/app-avatar";
 import { SessionAvatar } from "@opengeni/react/app/components/session/session-avatar";
 import { cn } from "@opengeni/react/app/lib/utils";
 import {
@@ -61,7 +69,7 @@ import { appPageLocation, appPagePathname, appRowActive } from "./app-page-locat
 import { MoveToGroupMenu, type SidebarGroupChoice } from "./group-menu";
 import { inAppLinkPath } from "./in-app-link";
 import { IconMenu, SidebarIcon, useLinkIcon } from "./sidebar-icons";
-import { useSidebarLayout } from "./use-sidebar-layout";
+import { listedApp, useSidebarLayout } from "./use-sidebar-layout";
 
 const GROUPS_OPEN_KEY = "opengeni.rail.sidebar-groups";
 
@@ -123,11 +131,10 @@ type RowActions = {
   groups?: readonly SidebarGroupChoice[];
   /** An item's group, or null at the top level. */
   parentOf?: (id: string) => string | null;
-  /**
-   * Archive an app from this person's sidebar, as its row in the Sessions
-   * list does. Its link stays saved and shows again once it's restored.
-   */
-  archive?: ((appId: string, label: string) => void) | undefined;
+  /** Whether the workspace pinned an app; undefined when the server didn't say. */
+  pinned: (appId: string) => boolean | undefined;
+  /** The app's own icon, when it has one. */
+  avatar: (appId: string) => SessionAvatarValue | undefined;
 };
 
 /** Whether this person edits the item itself (their own), rather than hiding it. */
@@ -139,10 +146,13 @@ function RowMenu({
   item,
   actions,
   moves,
+  pin,
 }: {
   item: ResolvedSidebarItem;
   actions: RowActions;
   moves?: Moves | undefined;
+  /** The app's own pin, first in an app's menu. */
+  pin?: ReturnType<typeof useAppPin> | undefined;
 }) {
   const navigate = useNavigate();
   const rail = useRail();
@@ -179,6 +189,7 @@ function RowMenu({
           if (actions.renaming === item.id) event.preventDefault();
         }}
       >
+        {pin ? <PinItem pin={pin} /> : null}
         {own ? (
           <DropdownMenuItem onSelect={() => actions.setRenaming(item.id)}>Rename</DropdownMenuItem>
         ) : null}
@@ -223,21 +234,14 @@ function RowMenu({
             Remove from sidebar
           </DropdownMenuItem>
         ) : null}
-        {item.type === "app" && actions.archive ? (
-          <DropdownMenuItem onSelect={() => actions.archive?.(item.appId, item.label)}>
-            Archive
-          </DropdownMenuItem>
-        ) : null}
         {item.type === "app" ? (
           <AppBadgeMuteItem
             workspaceId={rail.workspaceId}
             appId={item.appId}
-            separated={!(actions.canChange || actions.archive)}
+            separated={!actions.canChange}
           />
         ) : null}
-        {actions.canChange || (item.type === "app" && actions.archive) ? (
-          <DropdownMenuSeparator />
-        ) : null}
+        {actions.canChange ? <DropdownMenuSeparator /> : null}
         <DropdownMenuItem
           onSelect={() => {
             rail.setDrawerOpen(false);
@@ -251,6 +255,15 @@ function RowMenu({
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/** Pin or Unpin an app for the workspace: the same pin as on its page and in Apps. */
+function PinItem({ pin }: { pin: NonNullable<ReturnType<typeof useAppPin>> }) {
+  return (
+    <DropdownMenuItem disabled={pin.busy} onSelect={pin.toggle}>
+      {pin.pinned ? "Unpin app" : "Pin app"}
+    </DropdownMenuItem>
   );
 }
 
@@ -309,7 +322,7 @@ function RenameRow({
 /** Apps to add, by title; the newest first until the person types. */
 function useAppSearch(workspaceId: string, query: string, enabled: boolean) {
   const { client } = useAppContext();
-  const [apps, setApps] = useState<{ id: string; title: string }[]>([]);
+  const [apps, setApps] = useState<ArtifactCatalogItem[]>([]);
   useEffect(() => {
     if (!enabled) return;
     const abort = new AbortController();
@@ -323,7 +336,7 @@ function useAppSearch(workspaceId: string, query: string, enabled: boolean) {
           ...(query.trim() ? { q: query.trim() } : {}),
           signal: abort.signal,
         })
-        .then((page) => setApps(page.items.map((app) => ({ id: app.id, title: app.title }))))
+        .then((page) => setApps(page.items))
         .catch(() => undefined);
     }, 150);
     return () => {
@@ -379,7 +392,12 @@ function AddAppButton({ group, actions }: { group: ResolvedSidebarItem; actions:
               ])
             }
           >
-            <AppWindowIcon aria-hidden="true" className="size-4" />
+            <AppAvatar
+              app={app}
+              workspaceId={rail.workspaceId}
+              size="xs"
+              fallback={<AppWindowIcon aria-hidden="true" className="size-4" />}
+            />
             <span className="min-w-0 flex-1 truncate">{app.title}</span>
           </DropdownMenuItem>
         ))}
@@ -520,6 +538,7 @@ function AppRow({
   path,
   label,
   icon,
+  avatar,
   pathname,
   menu,
   indent,
@@ -528,7 +547,9 @@ function AppRow({
   appId: string;
   path: string | null;
   label: string;
+  /** The link's own icon; without one the app's shows. */
   icon?: string | undefined;
+  avatar?: SessionAvatarValue | undefined;
   pathname: string;
   menu?: React.ReactNode;
   indent?: boolean | undefined;
@@ -568,7 +589,16 @@ function AppRow({
           event.dataTransfer.effectAllowed = "move";
         }}
       >
-        <SidebarIcon name={icon} fallback={AppWindowIcon} />
+        {icon ? (
+          <SidebarIcon name={icon} fallback={AppWindowIcon} />
+        ) : (
+          <AppAvatar
+            app={{ id: appId, title: label, avatar }}
+            workspaceId={workspaceId}
+            size="xs"
+            fallback={<AppWindowIcon aria-hidden="true" className="size-4 shrink-0" />}
+          />
+        )}
         <span className="min-w-0 flex-1 truncate">{label}</span>
         {badge ? <CountBadge count={badge.count} dot={badge.dot} /> : null}
       </Link>
@@ -609,6 +639,66 @@ function AppBadgeMuteItem({
       </DropdownMenuItem>
       {separated ? <DropdownMenuSeparator /> : null}
     </>
+  );
+}
+
+/** An app link's menu: the item's, with the app's pin. */
+function AppLinkMenu({
+  item,
+  actions,
+  moves,
+}: {
+  item: Extract<ResolvedSidebarChild, { type: "app" }>;
+  actions: RowActions;
+  moves?: Moves | undefined;
+}) {
+  const pin = useAppPin(useRail().workspaceId, item.appId, actions.pinned(item.appId));
+  return <RowMenu item={item} actions={actions} moves={moves} pin={pin} />;
+}
+
+/** An app in a live list (Pinned apps, Recent apps), with its pin in a menu for those who can change it. */
+function ListedAppRow({
+  app,
+  workspaceId,
+  pathname,
+  indent,
+  actions,
+}: {
+  app: { appId: string; title: string };
+  workspaceId: string;
+  pathname: string;
+  indent?: boolean | undefined;
+  actions: RowActions;
+}) {
+  const pin = useAppPin(workspaceId, app.appId, actions.pinned(app.appId));
+  return (
+    <AppRow
+      workspaceId={workspaceId}
+      appId={app.appId}
+      path={null}
+      label={app.title}
+      avatar={actions.avatar(app.appId)}
+      pathname={pathname}
+      indent={indent}
+      menu={
+        pin ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={`More for ${app.title}`}
+                className={cn(ROW_BUTTON, "right-1")}
+              >
+                <MoreHorizontalIcon className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" side="right" className="min-w-36">
+              <PinItem pin={pin} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -720,7 +810,12 @@ function ChildRows({
   const router = useRouter();
   if (actions.renaming === item.id)
     return <RenameRow item={item} actions={actions} indent={indent} />;
-  const menu = <RowMenu item={item} actions={actions} moves={moves} />;
+  const menu =
+    item.type === "app" ? (
+      <AppLinkMenu item={item} actions={actions} moves={moves} />
+    ) : (
+      <RowMenu item={item} actions={actions} moves={moves} />
+    );
   let row: React.ReactNode;
   if (item.type === "app")
     row = (
@@ -730,6 +825,7 @@ function ChildRows({
         path={item.path}
         label={item.label}
         icon={item.icon}
+        avatar={actions.avatar(item.appId)}
         pathname={pathname}
         menu={menu}
         indent={indent}
@@ -781,14 +877,13 @@ function ChildRows({
           {menu}
         </div>
         {item.apps.map((app) => (
-          <AppRow
+          <ListedAppRow
             key={app.appId}
+            app={app}
             workspaceId={workspaceId}
-            appId={app.appId}
-            path={null}
-            label={app.title}
             pathname={pathname}
             indent={indent}
+            actions={actions}
           />
         ))}
       </div>
@@ -888,57 +983,6 @@ export function CustomizeRow() {
   );
 }
 
-/**
- * Apps just archived from the sidebar on this page. Their links leave the
- * layout the server returns, so the Sessions list's Apps section counts them as
- * still in the sidebar until its own read shows them archived (never both
- * places). Each entry lasts only that long, or until the app's link is back.
- */
-export const appsArchivedFromSidebar = new Set<string>();
-const ARCHIVED_BRIDGE_MS = 30_000;
-
-/**
- * Archive for app rows: the same personal sidebar archive as the app's row in
- * the Sessions list, so it leaves both places. Absent where the client
- * predates it.
- */
-export function useSidebarAppArchive(
-  workspaceId: string,
-  reload: () => void,
-): RowActions["archive"] {
-  const { client } = useAppContext();
-  if (typeof client.updateSiteSidebarState !== "function") return undefined;
-  const run = (appId: string, label: string, archived: boolean): void => {
-    if (archived) {
-      const key = appId.toLowerCase();
-      appsArchivedFromSidebar.add(key);
-      setTimeout(() => appsArchivedFromSidebar.delete(key), ARCHIVED_BRIDGE_MS);
-    }
-    void client
-      .updateSiteSidebarState(workspaceId, appId, { archived })
-      .then(() => {
-        if (!archived) appsArchivedFromSidebar.delete(appId.toLowerCase());
-        reload();
-        toast.success(archived ? "App archived" : "App restored", {
-          ...(archived
-            ? {
-                description: "Hidden from your sidebar only.",
-                duration: 8000,
-                action: { label: "Undo", onClick: () => run(appId, label, false) },
-              }
-            : {}),
-        });
-      })
-      .catch((error: unknown) => {
-        if (archived) appsArchivedFromSidebar.delete(appId.toLowerCase());
-        toast.error(archived ? `Couldn't archive ${label}.` : `Couldn't restore ${label}.`, {
-          description: userErrorText(error),
-        });
-      });
-  };
-  return (appId, label) => run(appId, label, true);
-}
-
 /** How an item's rows sit in the rail's one list (primary-nav.tsx). */
 export type SidebarItemRowOptions = {
   /** Wraps the row a drag moves: the item's row, or a group's name. */
@@ -1035,8 +1079,11 @@ export function restorable(
   return parsed.success ? parsed.data : null;
 }
 
-/** The change that puts a removed item's key back in the rail's order, if it had one. */
-function restoreNavOrder(
+/**
+ * The change that puts a removed item's key back in the rail's order
+ * (`current`, as saved when Undo's turn comes), if it had one (`before`).
+ */
+export function restoreNavOrder(
   current: readonly string[] | null,
   before: readonly string[] | null,
   id: string,
@@ -1086,6 +1133,50 @@ export function addBack(
   };
 }
 
+/** What Undo of a removal sends, made from the order and items saved when its turn comes. */
+export type SidebarUndo = (
+  latest: { navOrder?: readonly string[] | null } | null,
+  items: readonly ResolvedSidebarItem[],
+) => SidebarLayoutChange[];
+
+/**
+ * Undo for removing `item`, from where it is just before it goes (`navOrder`
+ * and `items` as saved once the changes before the removal did, a move of
+ * it among them). Null when it can't come back whole.
+ */
+export function undoOfRemoval(
+  item: ResolvedSidebarItem,
+  navOrder: readonly string[] | null,
+  items: readonly ResolvedSidebarItem[],
+): SidebarUndo | null {
+  const saved = findSidebarItem(items, item.id) ?? item;
+  if (saved.origin === "workspace") return () => [{ op: "show", itemId: item.id }];
+  const add = addBack(saved, items);
+  // Made when Undo's turn to save comes: a Meetings pin or a move saved since stays.
+  return (
+    add &&
+    ((now, savedItems) => [
+      add(savedItems),
+      ...restoreNavOrder(now?.navOrder ?? null, navOrder, item.id),
+    ])
+  );
+}
+
+/** The item `id`, at the top level or inside a group. */
+function findSidebarItem(
+  items: readonly ResolvedSidebarItem[],
+  id: string,
+): ResolvedSidebarItem | undefined {
+  for (const each of items) {
+    if (each.id === id) return each;
+    if (each.type === "group") {
+      const child = each.items.find((inner) => inner.id === id);
+      if (child) return child as ResolvedSidebarItem;
+    }
+  }
+  return undefined;
+}
+
 /**
  * The sidebar's items for the rail's one list: their rows (each with its
  * menus and drag), and what removing one does. Removing shows at once and
@@ -1095,12 +1186,9 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
   const rail = useRail();
   const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const { layout, options, update, reload } = useSidebarLayout(rail.workspaceId);
-  // The rail's order and the items as they are now, for an Undo clicked later.
-  const navOrder = useRef(options?.navOrder ?? null);
-  navOrder.current = options?.navOrder ?? null;
+  const { layout, updateFrom } = useSidebarLayout(rail.workspaceId);
+  // The items as they are now, for an Undo clicked later.
   const latestItems = useRef<readonly ResolvedSidebarItem[]>([]);
-  const archive = useSidebarAppArchive(rail.workspaceId, reload);
   const [openGroups, setOpenGroups] = useState(readOpenGroups);
   // Groups closed while they hold the open page, until the page changes: such
   // a group opens by itself, as before, and the person can still close it.
@@ -1121,28 +1209,49 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
   latestItems.current = items;
   const shownItems = layout && !rail.collapsed ? sidebarItemsShown(items) : [];
   const canChange = layout?.personal.available === true;
+  // Each change waits its turn behind the sidebar's other edits (the rail's
+  // moves, the Meetings switch, Remove from sidebar), so none undoes another.
+  const send = (
+    compose: (
+      latest: { navOrder?: readonly string[] | null } | null,
+      items: readonly ResolvedSidebarItem[],
+    ) => SidebarLayoutChange[],
+  ) =>
+    updateFrom((latest, latestLayout) => ({
+      scope: "personal",
+      changes: compose(latest, latestLayout?.items ?? latestItems.current),
+    }));
   const change = (changes: SidebarLayoutChange[]) =>
-    void update({ scope: "personal", changes }).catch((error: unknown) =>
+    void send(() => changes).catch((error: unknown) =>
       toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
     );
   const remove = (item: ResolvedSidebarItem) => {
     // Removing a person's own item deletes it, and its place among the
     // entries with it; Undo puts both back.
-    const before = options?.navOrder ?? null;
-    const add = item.origin === "workspace" ? null : addBack(item, layout?.items ?? []);
-    // Read when Undo is clicked: the order may have changed since.
-    const undo: (() => SidebarLayoutChange[]) | null =
-      item.origin === "workspace"
-        ? () => [{ op: "show", itemId: item.id }]
-        : add &&
-          (() => [add(latestItems.current), ...restoreNavOrder(navOrder.current, before, item.id)]);
+    let undo: SidebarUndo | null = null;
     setRemoving((current) => new Set([...current, item.id]));
-    void update({ scope: "personal", changes: [{ op: "remove", itemId: item.id }] })
-      .then(() =>
+    void send((latest, current) => {
+      undo = undoOfRemoval(item, latest?.navOrder ?? null, current);
+      return [{ op: "remove", itemId: item.id }];
+    })
+      .then(() => {
+        const restore = undo;
         toast(`Removed ${item.label} from your sidebar`, {
-          ...(undo ? { action: { label: "Undo", onClick: () => change(undo()) } } : {}),
-        }),
-      )
+          ...(restore
+            ? {
+                action: {
+                  label: "Undo",
+                  onClick: () =>
+                    void send(restore).catch((error: unknown) =>
+                      toast.error("Couldn't change the sidebar", {
+                        description: userErrorText(error),
+                      }),
+                    ),
+                },
+              }
+            : {}),
+        });
+      })
       .catch((error: unknown) =>
         toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
       )
@@ -1187,7 +1296,8 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
     neighbors,
     groups,
     parentOf,
-    archive,
+    pinned: (appId) => listedApp(layout, appId)?.pinned,
+    avatar: (appId) => listedApp(layout, appId)?.avatar,
   };
   const shown = (key: string) => {
     const id = sidebarNavItemId(key);

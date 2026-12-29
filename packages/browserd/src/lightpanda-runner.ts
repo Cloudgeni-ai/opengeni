@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
-import type { AgentBrowserJsonCommand, AgentBrowserRunOptions } from "./runner";
+import type { AgentBrowserJsonCommand, AgentBrowserRunOptions } from "./runner/types";
 import type { ResolvedLightpandaBinary } from "./lightpanda-binary";
 import {
   HELPER_LEASE_TTL_MS,

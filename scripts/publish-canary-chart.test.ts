@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parse } from "yaml";
+import { YAML } from "bun";
 
 const source = readFileSync(
   new URL("../.github/workflows/publish-canary-chart.yml", import.meta.url),
   "utf8",
 );
-const workflow = parse(source);
+const workflow = YAML.parse(source);
 
 describe("manual canary chart publication", () => {
   test("retains only the exact hidden release outputs, never registry credentials", () => {

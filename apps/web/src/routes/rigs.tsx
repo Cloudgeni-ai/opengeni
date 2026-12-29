@@ -131,7 +131,7 @@ export function RigsRoute({ workspaceId, view }: { workspaceId: string; view?: "
       <LoadFailure
         title="Couldn't load sandbox environments"
         error={rigs.error}
-        onRetry={() => void rigs.refresh()}
+        onRetry={() => rigs.refresh()}
       />
     );
   } else if (empty) {

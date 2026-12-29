@@ -153,11 +153,13 @@ async function mountHost(
     workspaceName?: string;
     workspaceGone?: boolean;
     onOpenSettings?: () => void;
+    uploadOnStop?: boolean;
   } = {},
 ) {
   const { platform, recorders } = fakePlatform(server, {
     ...(options.chunks ? { chunks: options.chunks } : {}),
     ...(options.elapsedMilliseconds ? { elapsedMilliseconds: options.elapsedMilliseconds } : {}),
+    ...(options.uploadOnStop ? { uploadOnStop: true } : {}),
   });
   mounted = await renderComponent(
     <DesktopDictationHost
@@ -196,6 +198,31 @@ describe("DesktopDictationHost", () => {
     expect(app.last("d1")).toEqual({ dictationId: "d1", phase: "done", text: "hello voice" });
     // Taking the text deleted the dictation, as the composer does.
     expect(server.recordings.size).toBe(0);
+  });
+
+  test("a dictation cut short says so with its text, and the next one doesn't", async () => {
+    const app = fakeApp();
+    const server = new FakeServer();
+    const { recorders } = await mountHost(app, server);
+    await app.send({ kind: "start", dictationId: "d1", profileId: "default", language: null });
+    await waitFor(() => app.phases("d1").includes("recording"));
+    await act(async () => {
+      recorders[0]!.cutShort();
+      await settle();
+    });
+    await waitFor(() => app.phases("d1").includes("done"));
+    expect(app.last("d1")).toEqual({
+      dictationId: "d1",
+      phase: "done",
+      text: "hello voice",
+      notice: "Recording stopped early, so some of it may be missing.",
+    });
+
+    await app.send({ kind: "start", dictationId: "d2", profileId: "default", language: null });
+    await waitFor(() => app.phases("d2").includes("recording"));
+    await app.send({ kind: "stop", dictationId: "d2" });
+    await waitFor(() => app.phases("d2").includes("done"));
+    expect(app.last("d2")).toEqual({ dictationId: "d2", phase: "done", text: "hello voice" });
   });
 
   test("a failed transcription keeps the speech; Retry hears it again", async () => {
@@ -337,6 +364,42 @@ describe("DesktopDictationHost", () => {
       mounted = null;
     }
   });
+
+  test("storage that can't be reached is said in the app's window, and Cancel says the speech is kept", async () => {
+    const app = fakeApp();
+    const server = new FakeServer();
+    server.storageDown = true;
+    await mountHost(app, server, {
+      chunks: [new Uint8Array([1, 2]), new Uint8Array([3])],
+      elapsedMilliseconds: 6_000,
+      uploadOnStop: true,
+    });
+    await app.send({ kind: "start", dictationId: "d1", profileId: "default", language: null });
+    await waitFor(() => app.phases("d1").includes("recording"));
+    await app.send({ kind: "stop", dictationId: "d1" });
+    await waitFor(() => app.phases("d1").includes("transcribing"));
+    const warned = () =>
+      app.reports.find(
+        (report) =>
+          report.dictationId === "d1" && report.phase === "transcribing" && report.warning,
+      );
+    expect(warned()).toBeUndefined();
+    await waitFor(() => warned() !== undefined, 8_000);
+    expect(warned()).toEqual({
+      dictationId: "d1",
+      phase: "transcribing",
+      warning: "Can't reach file storage. Kept on this computer.",
+    });
+
+    await app.send({ kind: "cancel", dictationId: "d1" });
+    await waitFor(() => app.phases("d1").includes("cancelled"));
+    const cancelled = app.last("d1");
+    expect(cancelled?.phase).toBe("cancelled");
+    if (cancelled?.phase !== "cancelled") return;
+    expect([...(cancelled.audio?.bytes ?? [])]).toEqual([1, 2, 3]);
+    expect(cancelled.notice).toBe("Cancelled. Your speech is kept in Recent dictations.");
+    expect(app.phases("d1")).not.toContain("done");
+  }, 20_000);
 
   test("voice input turned off for the workspace fails a start at once", async () => {
     const app = fakeApp();

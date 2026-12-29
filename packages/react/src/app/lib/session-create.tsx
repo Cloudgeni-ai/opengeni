@@ -22,7 +22,6 @@ import {
   type AgentCapabilities,
   type CapabilityDescriptor,
   type FirstPartyMcpToolName,
-  type MachineView,
 } from "@opengeni/contracts";
 import type {
   AgentConfigRequest,
@@ -272,6 +271,10 @@ export type BuildCreateSessionRequestInput = {
   installedSkillIds?: string[] | undefined;
   /** Start the chat with an agent: it follows the agent's Instructions and shows its icon. */
   agent?: NewSessionAgent | undefined;
+  /** Its title, description and avatar (display only); an agent's avatar wins. */
+  profile?: CreateSessionRequest["profile"] | undefined;
+  /** Opaque metadata stored on the session (a guided setup's choices, for example). */
+  metadata?: Record<string, unknown> | undefined;
   startMode?: "realtime" | undefined;
   visibility?: "private" | "workspace" | undefined;
   omitWorkspaceResources?: boolean | undefined;
@@ -388,7 +391,14 @@ export function buildCreateSessionRequest(
     visibility: input.visibility ?? "workspace",
     instructions: input.instructions || undefined,
     ...(input.installedSkillIds?.length ? { installedSkillIds: input.installedSkillIds } : {}),
-    ...(input.agent ? { agentId: input.agent.id, profile: { avatar: input.agent.avatar } } : {}),
+    ...(input.agent
+      ? { agentId: input.agent.id, profile: { ...input.profile, avatar: input.agent.avatar } }
+      : input.profile
+        ? { profile: input.profile }
+        : {}),
+    ...(input.metadata && Object.keys(input.metadata).length > 0
+      ? { metadata: input.metadata }
+      : {}),
     resources,
     ...(tools === undefined ? {} : { tools }),
     ...(input.newSessionDraftToolPolicy?.excludedMcpServerIds !== undefined
@@ -763,32 +773,4 @@ export function managedBackendOptions(): ManagedBackendOption[] {
       chips: descriptorChips(descriptor),
     }));
   return [{ value: "", label: "Deployment default", chips: [] }, ...managed];
-}
-
-/** The capability chips for a connected (selfhosted) machine, reflecting the
- *  SELECTED machine's real capabilities — not the static descriptor.
- *  FileSystem/Terminal/Git are always available, so they show even before a
- *  machine is picked. The static descriptor *proclaims* DesktopStream, but that
- *  is consent-gated at enrollment and absent on a headless machine — so the
- *  "Desktop" chip is shown only when the picked machine actually has a display
- *  (`hasDisplay`). A headless machine therefore never shows "Desktop"; the caller
- *  surfaces a distinct "no display" indicator instead. */
-export function selfhostedCapabilityChips(machine?: MachineView | null): string[] {
-  const descriptor = CAPABILITY_DESCRIPTORS.selfhosted;
-  const chips: string[] = [];
-  if (descriptor.capabilities.FileSystem.available) {
-    chips.push("FileSystem");
-  }
-  if (descriptor.capabilities.Terminal.available) {
-    chips.push("Terminal");
-  }
-  if (descriptor.capabilities.Git.available) {
-    chips.push("Git");
-  }
-  // Per-machine truth, not the proclaimed static descriptor: only a machine that
-  // actually reports a display can offer the desktop stream.
-  if (machine?.hasDisplay) {
-    chips.push("Desktop");
-  }
-  return chips;
 }

@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
 import {
-  emptyClaudeUsage,
-  mergeClaudeUsage,
   parseClaudeUsageHeaders,
   parseClaudeUsageResponse,
 } from "../src/claude-subscription-usage";
@@ -190,54 +188,4 @@ test("the weekly Fable limit reads from its own key or the scoped limits list", 
   expect(parseClaudeUsageResponse(hostile, now)?.windows.map((window) => window.id)).toEqual([
     "seven_day",
   ]);
-});
-test("merging partial and out-of-order observations preserves each window's newest value", () => {
-  const first = parseClaudeUsageHeaders(
-    new Headers({
-      "anthropic-ratelimit-unified-5h-utilization": ".2",
-      "anthropic-ratelimit-unified-7d-utilization": ".5",
-    }),
-    now,
-  )!;
-  const later = parseClaudeUsageHeaders(
-    new Headers({ "anthropic-ratelimit-unified-5h-utilization": ".3" }),
-    new Date(now.getTime() + 1000),
-  )!;
-  const current = mergeClaudeUsage(mergeClaudeUsage(emptyClaudeUsage(1), first), later);
-  expect(current.windows.map((window) => window.usedPercent)).toEqual([30, 50]);
-  expect(mergeClaudeUsage(current, first)).toEqual(current);
-});
-
-test("dispatch statuses merge atomically and a later quota snapshot clears paid-fallback authority", () => {
-  const first = parseClaudeUsageHeaders(
-    new Headers({
-      "anthropic-ratelimit-unified-status": "rejected",
-      "anthropic-ratelimit-unified-overage-status": "allowed",
-      "anthropic-ratelimit-unified-representative-claim": "five_hour",
-    }),
-    now,
-    "claude-opus-5-5",
-  )!;
-  const newer = new Date(now.getTime() + 1000);
-  const denied = parseClaudeUsageHeaders(
-    new Headers({
-      "anthropic-ratelimit-unified-status": "rejected",
-    }),
-    newer,
-    "claude-opus-5-5",
-  )!;
-  let current = mergeClaudeUsage(mergeClaudeUsage(emptyClaudeUsage(1), first), denied);
-  expect(current.requestStatus).toMatchObject({ status: "rejected", overageStatus: null });
-  expect(mergeClaudeUsage(current, first)).toEqual(current);
-  current = mergeClaudeUsage(
-    current,
-    parseClaudeUsageResponse(
-      {
-        five_hour: { utilization: 100, resets_at: "2026-10-01T00:00:00Z" },
-      },
-      new Date(now.getTime() + 2000),
-    )!,
-  );
-  expect(current.requestStatus).toBeNull();
-  expect(mergeClaudeUsage(current, first)).toEqual(current);
 });

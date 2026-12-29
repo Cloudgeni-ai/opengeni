@@ -56,6 +56,9 @@ export const BillingCreditNotification = z.object({
   eventType: z.enum(BILLING_CREDIT_EVENT_TYPES),
   details: BillingCreditNotificationDetails,
   createdAt: z.iso.datetime(),
+  /** On `topup_failed`: no payment failed; automatic top-up was turned off
+   * because a payment was refunded or disputed. */
+  pauseReason: z.enum(["refund", "dispute"]).optional(),
   read: z.boolean(),
   action: z.object({ label: z.literal("Manage billing"), path: z.string() }),
 });

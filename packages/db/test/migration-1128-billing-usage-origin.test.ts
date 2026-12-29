@@ -10,7 +10,7 @@ import {
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "../src/index";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
+import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture/maintenance-probes";
 
 // Contract: the billing-origin migration runs after main's 1115 creator lock
 // on every database that already applied it (the migrator applies pending
@@ -105,8 +105,13 @@ test("upgrading after 1115 adds billing_origin to each exclusion list and keeps 
     expect(previous).not.toContain("'billing_origin'");
     expect(current).toContain("'billing_origin'");
     // Only the inserted name differs: 1115's creator_locked and the rest of
-    // main's current body survive.
-    expect(unwrapped(current).replaceAll(", 'billing_origin'", "")).toBe(unwrapped(previous));
+    // main's current body survive. 2184 and 2311 add their own columns after it.
+    expect(
+      unwrapped(current)
+        .replaceAll(", 'limited_credential'", "")
+        .replaceAll(", 'steers_any_turn'", "")
+        .replaceAll(", 'billing_origin'", ""),
+    ).toBe(unwrapped(previous));
   }
   for (const digest of ["scheduled_task_execution_digest", "set_scheduled_task_execution_digest"]) {
     expect(after.get(digest)).toContain("'creator_locked'");

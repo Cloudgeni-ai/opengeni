@@ -1,5 +1,5 @@
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
-import type { MediaGenerationResult } from "@opengeni/contracts";
+import { LIMITED_CREDENTIAL_CONTEXT_KEY, type MediaGenerationResult } from "@opengeni/contracts";
 import { type CanonicalVideoGenerationRequest, videoGenerationRequestDigest } from "@opengeni/core";
 import {
   addSessionSystemUpdateWithSourceMutation,
@@ -17,6 +17,7 @@ import {
   rescheduleVideoGenerationOperation,
   settleVideoGenerationFailure,
   settleVideoGenerationReady,
+  turnHasLimitedCredential,
   type VideoGenerationOperationWithReferences,
   cancelVideoGenerationBeforeSubmit,
   SUBSCRIPTION_CORE_XAI,
@@ -39,6 +40,7 @@ import {
 } from "./video-output-retention";
 import { decryptVideoGenerationCredential } from "./video-generation-credential";
 import {
+  XaiSubscriptionClientOutdatedError,
   XaiSubscriptionError,
   type XaiFetch,
   type XaiSubscriptionRequestContext,
@@ -535,6 +537,10 @@ async function deliverTerminalResult(
     return;
   }
   const payload = await terminalPayload(service, operation);
+  // The result keeps the limit of the turn that asked for the video.
+  const limited =
+    operation.turnId !== null &&
+    (await turnHasLimitedCredential(service.db, operation.workspaceId, operation.turnId));
   const result = await addSessionSystemUpdateWithSourceMutation(
     service.db,
     {
@@ -550,7 +556,10 @@ async function deliverTerminalResult(
           ? "The requested video is ready and available in the workspace."
           : payload.boundedPublicReason,
       payload,
-      lineage: { operationId: operation.id },
+      lineage: {
+        operationId: operation.id,
+        ...(limited ? { [LIMITED_CREDENTIAL_CONTEXT_KEY]: true } : {}),
+      },
     },
     async (tx, _wakeEventId, updateId) => {
       const marked = await markVideoGenerationTerminalUpdateInTransaction(tx, {
@@ -784,6 +793,9 @@ function withCreditsNote(
  * until someone fixes it, or this request, where rewording may help.
  */
 export function refusedVideoStartReason(error: unknown, fundingSource: string): string {
+  if (error instanceof XaiSubscriptionClientOutdatedError) {
+    return `SuperGrok needs a newer version of Opengeni to make videos, so no video was made. ${NOTHING_CHARGED} Trying again won't help until Opengeni is updated.`;
+  }
   const status =
     error instanceof GatewayVideoApiError || error instanceof XaiSubscriptionError
       ? (error.status ?? null)

@@ -164,6 +164,11 @@ skips sandbox enrollments, and machine routes list machines only.
   enrollment id in the lease envelope's `sessionState.providerState`, where
   the worker writes the provider state) or is warming, since a creator may be
   about to commit it (`computeSandboxNamed`).
+  Most sandboxes are in use, so the sweep first reads up to 200 of a workspace's
+  together (`computeSandboxesInUse`) and passes over
+  those the records name and a chat still uses. That read is never evidence of
+  an orphan: every other sandbox, and every one of a batch whose read failed,
+  gets the exact checks just before anything is done to it.
   The control service's own inventory is the record, so nothing is lost when Opengeni's
   rows go: a failed revoke deletes nothing, and a failed delete leaves a listed
   sandbox for the next pass. The sweep handles eight orphans at a time and
@@ -368,7 +373,7 @@ skips sandbox enrollments, and machine routes list machines only.
 - **Idle**: when the last holder releases a compute lease, nothing is
   captured or deleted. Compute sleeps the sandbox by its own rules and
   keeps memory and disk; Opengeni never drains a compute lease for being idle
-  (migration 0859 and the drain points in `packages/db/src/index.ts`). The
+  (migration 0859 and the drain points in `packages/db/src/sandbox/compute-groups.ts`). The
   next turn finds the same sandbox and its first request wakes it.
   Compute's own rules release the memory of a sleeping box: it stays paused
   in host RAM until the host needs that memory, or until three idle days
@@ -426,6 +431,16 @@ skips sandbox enrollments, and machine routes list machines only.
 
 Request windows on compute are at least 130 s, because the host holds a
 message up to 120 s while a sandbox wakes from disk.
+
+When no agent is connected, operations share a wake before sending anything.
+An agent cannot connect while the host is still fetching its disk. At the
+agent readiness deadline, or if the wake returns `unavailable` first, the
+runtime asks `GET /v1/sandboxes/{id}/state` once. Only `level: remote` with
+`step: fetch` lets it keep waiting for the same wake. It checks again at each
+readiness deadline, with no extension past nine minutes from the original
+wake (the control service's disk fetch allowance for creates). Neither a
+capacity wait nor a failed status read earns more time. A caller's own
+deadline and cancellation still apply. This does not retry a command.
 
 ## Desktop and terminal
 
@@ -503,7 +518,7 @@ limits; `docker login` lifts that.
 | `OPENGENI_COMPUTE_LARGE_VCPUS`, `..._LARGE_MEMORY_REQUEST_MIB`, `..._LARGE_CPU_REQUEST_MILLIS`, `..._LARGE_DISK_MIB` | The rest of the large shape: unset processors and disk keep their standard values, unset requests scale with the box |
 | `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` | How many new large boxes one organization can start while it runs that many (default 3; 0 for none). Wakes are not capped; the plan's running-box limit bounds them, where a large box counts as its factor (2 for twice the memory) |
 | `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` | The longest a running sandbox's disk grows to on demand (default `32768`; `0` turns growth off). See "Disks grow on demand" below |
-| `OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS` | How long create and wake wait for the agent |
+| `OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS` | How long create and wake wait for the agent; only an active remote disk fetch can extend a wake as described above |
 
 Defaults are unchanged. Boot fails with a list of the missing settings only
 when compute is the deployment backend, and building a compute client fails
@@ -554,7 +569,7 @@ large one and pay for it.
 - **Never refused.** A session asking where the large size is not offered is
   created at the standard size; the `session_create` receipt says so. A large
   create the control service refuses (`invalid`) or cannot place
-  (`no_capacity`, after its retries), or one past the cap, is made at the
+  (`no_capacity`, which the client asks once), or one past the cap, is made at the
   standard shape (keeping a longer large disk, so a workspace saved from a
   large box fits), and the chat is told once per sandbox that it has the
   standard size, never while it works on a Connected Machine. Because

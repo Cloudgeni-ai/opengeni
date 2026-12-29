@@ -5,14 +5,16 @@ import { ToolSearchIndex } from "../src/tool-discovery-ranking";
 import {
   catalogConnectCardRequest,
   connectCardReceiptFromResult,
-  LazyToolRuntime,
-  type ConnectableIntegration,
-  type ConnectableIntegrationLookup,
   type ConnectCardReceipt,
   type ConnectCardRequest,
-  type ConnectedToolAccount,
   type DiscoveryCardEvent,
-} from "../src/lazy-tool-transport";
+} from "../src/lazy-tool-transport/discovery-card";
+import { LazyToolRuntime } from "../src/lazy-tool-transport";
+import {
+  type ConnectableIntegration,
+  type ConnectableIntegrationLookup,
+} from "../src/lazy-tool-transport/connectable-integrations";
+import { type ConnectedToolAccount } from "../src/lazy-tool-transport/connected-accounts";
 
 // A search that clearly names one integration the person can connect shows its
 // Connect card itself, through the card tool, so the card never depends on the

@@ -1,8 +1,10 @@
 import {
   adminApprovalLink,
   connectSetupContinuesWithoutDialog,
+  connectSetupStatus,
   continueConnectSetup,
 } from "../../../connect-setup-model";
+import { moreAccessWording } from "../../../auth-needed-presentation";
 import {
   connectionServicePresentation,
   connectionServiceWording,
@@ -15,7 +17,6 @@ import {
   authorizeConnectAttempt,
   createBrowserConnectNavigation,
   type ConnectTransport,
-  type ConnectInstallationTarget,
   type ConnectAttempt,
 } from "@opengeni/connect";
 import { ConnectSetup, ConnectionLogo, isOwnerApprovalPending } from "../../../connect";
@@ -26,63 +27,33 @@ import { Button } from "../../../ui/button";
 import { selectGitHubConnectAccount } from "../../lib/github-connect-account";
 import { recordGitHubInstallRequest } from "../../lib/github-install-request";
 import {
+  cancelLeftover,
+  emptyDetailsAdvance,
+  nativeConnectApiInput,
+  sameScopes,
+  type NativeConnectRequest,
+} from "../../lib/native-connect-request";
+import {
   beginIntegrationConnect,
   connectAttemptOutcome,
   integrationClassFromConnectProvider,
   type IntegrationConnectTracker,
 } from "../../lib/integration-connect-analytics";
 
-export type NativeConnectRequest = {
-  scope: { workspaceId: string; transport: ConnectTransport };
-  providerId: string;
-  ownership: "personal" | "workspace";
-  returnUrl: string;
-  idempotencyKey: string;
-  reconnectAccountId?: string | undefined;
-  /** Additional provider access this reconnect asks for (incremental consent). */
-  requestedScopes?: string[] | undefined;
-  installationTarget?: ConnectInstallationTarget | undefined;
-  displayName?: string | undefined;
-  /**
-   * Replaces "Connect <name>", for a repair that names its fix ("Authorize acme").
-   * With a description, the setup drops its generic connection summary.
-   */
-  title?: string | undefined;
-  /**
-   * For a repair: the title when the provider can't be reached to start it
-   * ("GitHub couldn't be reached"). The dialog then offers Check again, which
-   * retries the same repair.
-   */
-  unreachableTitle?: string | undefined;
-  description?: string | undefined;
-  logoUrl?: string | undefined;
-  authorizeLabel?: string | undefined;
-  /**
-   * The provider's sign-in ends on a page that closes its popup instead of
-   * `returnUrl`, which would load a second copy of the app there.
-   */
-  finishInPopup?: true | undefined;
-};
+export { nativeConnectApiInput, type NativeConnectRequest };
 
-export function nativeConnectApiInput(request: NativeConnectRequest) {
-  return {
-    providerId: request.providerId,
-    ownership: request.ownership,
-    returnUrl: request.returnUrl,
-    ...(request.finishInPopup ? { finishInPopup: true as const } : {}),
-    idempotencyKey: request.idempotencyKey,
-    ...(request.reconnectAccountId ? { reconnectAccountId: request.reconnectAccountId } : {}),
-    ...(request.reconnectAccountId && request.requestedScopes?.length
-      ? { requestedScopes: [...request.requestedScopes] }
-      : {}),
-    ...(request.installationTarget ? { installationTarget: request.installationTarget } : {}),
-  };
-}
-
-function sameScopes(left: readonly string[] | undefined, right: readonly string[] | undefined) {
-  const a = [...new Set(left ?? [])].sort();
-  const b = [...new Set(right ?? [])].sort();
-  return a.length === b.length && a.every((scope, index) => scope === b[index]);
+/** The attempts a person can tell apart, newest first: identical leftovers are one choice. */
+function distinctAttempts(attempts: readonly ConnectAttempt[]): ConnectAttempt[] {
+  const seen = new Set<string>();
+  return attempts.filter((attempt) => {
+    const key = JSON.stringify([
+      attempt.installationTarget?.displayName ?? attempt.account?.label ?? null,
+      attempt.state,
+    ]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /**
@@ -129,6 +100,12 @@ export function NativeConnectSetup({
   const t = useOpenGeniText();
   const own = connectionServiceWording(t, request.providerId);
   const serviceName = own.name ?? request.displayName;
+  const service = connectionServicePresentation(
+    { id: request.providerId, label: serviceName ?? request.providerId },
+    t,
+  );
+  // The service itself ("Gmail"), where `displayName` can be an account's label.
+  const knownName = service.name;
   const [controller, setController] = useState<ConnectController | null>(null);
   const [approvalPending, setApprovalPending] = useState(false);
   // Starting setup failed; "unreachable" when the provider couldn't be asked.
@@ -138,6 +115,33 @@ export function NativeConnectSetup({
   const [retry, setRetry] = useState(0);
   const [pending, setPending] = useState<ConnectAttempt[]>([]);
   const [resumed, setResumed] = useState(false);
+  // An account the person already has is asked for more access: nothing here
+  // reads as connecting another one.
+  const moreAccess =
+    request.reconnectAccountId && request.requestedScopes?.length
+      ? moreAccessWording(t, { provider: knownName, scopes: request.requestedScopes })
+      : null;
+  // Follow one attempt to the step that needs the person: a details step with
+  // nothing to fill in is not one. Its failure shows in the setup itself.
+  const follow = async (
+    target: ConnectController,
+    open: Promise<ConnectAttempt>,
+  ): Promise<ConnectAttempt> => {
+    const attempt = await open;
+    const advance = emptyDetailsAdvance(attempt);
+    if (!advance) return attempt;
+    try {
+      return await target.advance(advance, crypto.randomUUID());
+    } catch {
+      return attempt;
+    }
+  };
+  const openAttempt = (target: ConnectController, open: () => Promise<ConnectAttempt>) => {
+    setPreparing(true);
+    void follow(target, open())
+      .catch(fail)
+      .finally(() => setPreparing(false));
+  };
   const heading = useRef<HTMLHeadingElement | null>(null);
   const opener = useRef<HTMLElement | null>(
     typeof document !== "undefined" && document.activeElement instanceof HTMLElement
@@ -198,11 +202,16 @@ export function NativeConnectSetup({
             // A pending reconnect resumes only if it asks for the same access.
             sameScopes(attempt.requestedScopes, request.requestedScopes),
         );
-        if (matches.length === 1) {
+        matches.sort((a, b) => b.expiresAt.localeCompare(a.expiresAt));
+        // Leftovers of one account's reconnect are the same setup: carry on
+        // with the newest and drop the rest.
+        if (matches.length === 1 || (request.reconnectAccountId && matches.length > 1)) {
+          const [newest, ...rest] = matches;
+          for (const earlier of rest) cancelLeftover(transport, workspaceId, earlier);
           setResumed(true);
-          await next.recover(matches[0]!.id);
-        } else if (matches.length > 1) setPending(matches);
-        else await next.begin(nativeConnectApiInput(request));
+          await follow(next, next.recover(newest!.id));
+        } else if (matches.length > 1) setPending(distinctAttempts(matches));
+        else await follow(next, next.begin(nativeConnectApiInput(request)));
       })
       .catch((error: unknown) => {
         if (live) setFailed(setupFailure(error));
@@ -283,14 +292,8 @@ export function NativeConnectSetup({
           className={`flex-row items-center gap-4 px-6 py-6 pr-12 text-left ${approvalPending ? "pb-2" : "border-b border-og-border"}`}
         >
           <ConnectionLogo
-            src={
-              request.logoUrl ??
-              connectionServicePresentation({
-                id: request.providerId,
-                label: serviceName ?? request.providerId,
-              }).logo
-            }
-            name={serviceName ?? request.providerId}
+            src={request.logoUrl ?? service.logo}
+            name={moreAccess ? knownName : (serviceName ?? request.providerId)}
           />
           <div className="min-w-0 space-y-1.5">
             <DialogTitle
@@ -301,6 +304,7 @@ export function NativeConnectSetup({
               {unreachable
                 ? request.unreachableTitle
                 : (request.title ??
+                  moreAccess?.title ??
                   `Connect ${serviceName ?? request.installationTarget?.displayName ?? request.providerId}`)}
             </DialogTitle>
             <DialogDescription
@@ -308,7 +312,8 @@ export function NativeConnectSetup({
                 approvalPending || unreachable ? "sr-only" : "text-sm leading-6 text-og-fg-muted"
               }
             >
-              {own.description ??
+              {moreAccess?.reason ??
+                own.description ??
                 request.description ??
                 "Authorize access to use this connection in Opengeni."}
             </DialogDescription>
@@ -350,14 +355,14 @@ export function NativeConnectSetup({
                       onClick={() => {
                         setPending([]);
                         setResumed(true);
-                        void controller.recover(attempt.id).catch(fail);
+                        openAttempt(controller, () => controller.recover(attempt.id));
                       }}
                     >
                       Resume{" "}
                       {attempt.installationTarget?.displayName ??
                         attempt.account?.label ??
                         attempt.providerId}{" "}
-                      — {attempt.state.replaceAll("_", " ")}
+                      — {connectSetupStatus(t)[attempt.state]}
                     </Button>
                   </li>
                 ))}
@@ -366,23 +371,19 @@ export function NativeConnectSetup({
                 variant="outline"
                 onClick={() => {
                   setPending([]);
-                  void controller.begin(nativeConnectApiInput(request)).catch(fail);
+                  openAttempt(controller, () => controller.begin(nativeConnectApiInput(request)));
                 }}
               >
-                {request.reconnectAccountId ? "Start over" : "Connect a different account"}
+                Connect a different account
               </Button>
             </section>
           )}
-          {resumed && controller && !preparing && !failed && (
+          {resumed && !moreAccess && controller && !preparing && !failed && (
             <Button
               variant="ghost"
               onClick={() => {
                 setResumed(false);
-                setPreparing(true);
-                void controller
-                  .begin(nativeConnectApiInput(request))
-                  .catch(fail)
-                  .finally(() => setPreparing(false));
+                openAttempt(controller, () => controller.begin(nativeConnectApiInput(request)));
               }}
             >
               {request.reconnectAccountId ? "Start over" : "Connect a different account"}
@@ -391,13 +392,18 @@ export function NativeConnectSetup({
           {controller && !preparing && !failed && pending.length === 0 && (
             <ConnectSetup
               className="og-connect"
-              authorizeLabel={request.authorizeLabel}
-              explained={!!request.title && !!request.description}
-              serviceName={serviceName ?? request.installationTarget?.displayName}
+              authorizeLabel={request.authorizeLabel ?? moreAccess?.actionLabel}
+              explained={!!moreAccess || (!!request.title && !!request.description)}
+              serviceName={
+                moreAccess ? knownName : (serviceName ?? request.installationTarget?.displayName)
+              }
               controller={controller}
               onRetry={() =>
-                controller.begin(
-                  nativeConnectApiInput({ ...request, idempotencyKey: crypto.randomUUID() }),
+                follow(
+                  controller,
+                  controller.begin(
+                    nativeConnectApiInput({ ...request, idempotencyKey: crypto.randomUUID() }),
+                  ),
                 )
               }
               {...(request.providerId === "github-app"

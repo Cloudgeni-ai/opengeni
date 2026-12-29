@@ -1,10 +1,16 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
-import { chromium, type Browser, type Page } from "playwright";
-import { freePort } from "@opengeni/testing/compose";
-import { startProcess, type StartedProcess } from "@opengeni/testing/process";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import {
+  BUILT_WEB_PREVIEW_TIMEOUT_MS,
+  startBuiltWebApp,
+  type BuiltWebPreview,
+} from "./built-web-preview";
+import {
+  connectionId,
+  personalAccount,
+  slackConsentUrl,
   slackFixtureResponse,
   workspaceId,
   siblingId,
@@ -14,28 +20,19 @@ import {
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const evidence = `${repoRoot}/.agent/evidence/slack-settings`;
 let browser: Browser;
-let web: StartedProcess;
+let web: BuiltWebPreview;
 let baseUrl: string;
 
 beforeAll(async () => {
-  const port = await freePort();
-  baseUrl = `http://127.0.0.1:${port}`;
   await mkdir(evidence, { recursive: true });
-  web = await startProcess(
-    ["bun", "run", "vite", "dev", "--port", String(port), "--strictPort", "--host", "127.0.0.1"],
-    {
-      cwd: `${repoRoot}/apps/web`,
-      env: { VITE_API_BASE_URL: "http://127.0.0.1:9" },
-      ready: async () => (await fetch(baseUrl).catch(() => null))?.ok === true,
-      timeoutMs: 45_000,
-    },
-  );
+  web = await startBuiltWebApp({ apiBaseUrl: "http://127.0.0.1:9" });
+  baseUrl = web.url;
   browser = await chromium.launch(
     process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
       ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
       : undefined,
   );
-}, 90_000);
+}, BUILT_WEB_PREVIEW_TIMEOUT_MS);
 afterAll(async () => {
   await Promise.allSettled([browser?.close(), web?.stop()]);
 }, 30_000);
@@ -339,6 +336,176 @@ test("workspace default machine saves once and schedules show its current name",
     await context.close();
   }
 }, 60_000);
+
+test("a member connects, reconnects and removes their own Slack account without the workspace bot", async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await serveConsent(context);
+  const page = await context.newPage();
+  const existing = personalAccount("00000000-0000-4000-8000-000000000822", "Community");
+  const added = personalAccount();
+  const connect: NonNullable<SlackFixtureState["connect"]> = { starts: [], attempt: null };
+  const slackTools = { enabled: false, enableRequests: [] as unknown[] };
+  const state: SlackFixtureState = {
+    installed: false,
+    routingSaves: 0,
+    disconnects: 0,
+    member: true,
+    accounts: [existing],
+    slackTools,
+    connect,
+  };
+  try {
+    await installApi(page, state);
+    await page.goto(`${baseUrl}/workspaces/${workspaceId}/plugins?integration=slack`);
+    const sheet = page.locator(slackPage);
+    const account = (name: string) => sheet.getByRole("button", { name, exact: true });
+    await account("Alex · Community").waitFor();
+    // Adding the workspace bot is for people who manage the workspace.
+    expect(await sheet.getByRole("button", { name: "Add Slack workspace" }).count()).toBe(0);
+
+    await sheet.getByRole("button", { name: "Add account", exact: true }).click();
+    await continueToSlack(context, page);
+    expect(connect.starts).toHaveLength(1);
+    expect(connect.starts[0]).toMatchObject({
+      providerId: "slack-personal",
+      ownership: "personal",
+    });
+    expect(connect.starts[0]).not.toHaveProperty("reconnectAccountId");
+    expect(slackTools.enableRequests).toEqual([]);
+    state.accounts = [existing, added];
+    completeAttempt(connect, added);
+    await account("Alex · Cloudgeni").waitFor();
+    // The tools follow every account this person has, never one exact account.
+    expect(slackTools.enableRequests).toEqual([
+      {
+        onlyIfUninstalled: true,
+        connectionRef: {
+          providerDomain: "slack.com",
+          kind: "oauth2",
+          subjectScope: "subject",
+          accountSelection: "all_eligible",
+        },
+      },
+    ]);
+
+    state.accounts = [existing, { ...added, status: "needs_reauth" }];
+    await page.reload();
+    await sheet.getByText("Only you · Reconnect needed", { exact: true }).waitFor();
+    await account("Alex · Cloudgeni").click();
+    await sheet.getByRole("button", { name: "Reconnect", exact: true }).click();
+    await continueToSlack(context, page);
+    expect(connect.starts).toHaveLength(2);
+    expect(connect.starts[1]).toMatchObject({
+      providerId: "slack-personal",
+      ownership: "personal",
+      reconnectAccountId: added.id,
+    });
+    state.accounts = [existing, added];
+    completeAttempt(connect, added);
+    await sheet.getByText("Connected", { exact: true }).waitFor();
+    // Reconnecting leaves the tools' existing setup alone.
+    expect(slackTools.enableRequests).toHaveLength(1);
+
+    await sheet.getByRole("button", { name: "Remove", exact: true }).click();
+    const confirmation = page.getByRole("dialog", { name: "Remove Alex · Cloudgeni?" });
+    await confirmation.getByText(/Your other Slack connections stay connected/).waitFor();
+    expect(state.deletedAccounts).toBeUndefined();
+    await confirmation.getByRole("button", { name: "Remove account", exact: true }).click();
+    await confirmation.waitFor({ state: "hidden" });
+    await account("Alex · Community").waitFor();
+    expect(await account("Alex · Cloudgeni").count()).toBe(0);
+    expect(state.deletedAccounts).toEqual([added.id]);
+  } finally {
+    await context.close();
+  }
+}, 90_000);
+
+test("an admin adds the Opengeni bot to Slack and reconnects that same bot", async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await serveConsent(context);
+  const page = await context.newPage();
+  const connect: NonNullable<SlackFixtureState["connect"]> = { starts: [], attempt: null };
+  const slackTools = { enabled: false, enableRequests: [] as unknown[] };
+  const state: SlackFixtureState = {
+    installed: false,
+    routingSaves: 0,
+    disconnects: 0,
+    slackTools,
+    connect,
+  };
+  const bot = { id: connectionId, label: "Cloudgeni" };
+  try {
+    await installApi(page, state);
+    await page.goto(`${baseUrl}/workspaces/${workspaceId}/plugins?integration=slack`);
+    const sheet = page.locator(slackPage);
+    await sheet.getByText("No Slack workspaces connected.", { exact: true }).waitFor();
+    await sheet.getByRole("button", { name: "Add Slack workspace", exact: true }).click();
+    await continueToSlack(context, page);
+    expect(connect.starts).toHaveLength(1);
+    expect(connect.starts[0]).toMatchObject({ providerId: "slack-bot", ownership: "workspace" });
+    expect(connect.starts[0]).not.toHaveProperty("reconnectAccountId");
+    state.installed = true;
+    completeAttempt(connect, bot);
+    await sheet.getByRole("button", { name: "Cloudgeni", exact: true }).click();
+
+    await sheet.getByRole("button", { name: "More actions for Cloudgeni", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Reconnect", exact: true }).click();
+    await continueToSlack(context, page);
+    expect(connect.starts).toHaveLength(2);
+    expect(connect.starts[1]).toMatchObject({
+      providerId: "slack-bot",
+      ownership: "workspace",
+      reconnectAccountId: connectionId,
+    });
+    completeAttempt(connect, bot);
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+    // The bot never turns on the tools that act as a person.
+    expect(slackTools.enableRequests).toEqual([]);
+  } finally {
+    await context.close();
+  }
+}, 90_000);
+
+/** Slack's consent page, which opens in its own tab. */
+async function serveConsent(context: BrowserContext) {
+  await context.route("https://slack.com/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>Consent</title><h1>Slack consent</h1>",
+    }),
+  );
+}
+
+async function continueToSlack(context: BrowserContext, page: Page) {
+  const [consent] = await Promise.all([
+    context.waitForEvent("page"),
+    page.getByRole("button", { name: "Continue to Slack", exact: true }).click(),
+  ]);
+  await consent.waitForURL(slackConsentUrl);
+  await consent.close();
+}
+
+/** The person approved in Slack; the open setup dialog learns it by polling. */
+function completeAttempt(
+  connect: NonNullable<SlackFixtureState["connect"]>,
+  account: { id: string; label?: string },
+) {
+  const attempt = connect.attempt!;
+  connect.attempt = {
+    ...attempt,
+    revision: 2,
+    state: "complete",
+    credentialsCommitted: true,
+    nextAction: { type: "none" },
+    account: {
+      id: account.id,
+      providerId: attempt.providerId,
+      label: account.label ?? "Alex · Cloudgeni",
+      ownership: attempt.ownership,
+      status: "connected",
+    },
+  };
+}
 
 async function installApi(page: Page, state: SlackFixtureState) {
   await page.route("http://127.0.0.1:9/**", async (route) => {

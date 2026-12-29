@@ -83,6 +83,8 @@ async function appActionTools(
     grant,
     sessionId: input.sessionId,
     turnId: claim.turn.id,
+    attemptId,
+    inWorkspaceOnly: false,
     access: { origin, dispatch: async (request) => await app.fetch(request) },
     authorize: async () => undefined,
   });

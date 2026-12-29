@@ -82,8 +82,9 @@ export const ACTION_PLAIN_STRING_MAPS: ReadonlyArray<{ path: RegExp; reason: str
     reason: "a data sync's SQL column names mapped to record paths, not a credential",
   },
   {
-    path: /^response\.requiredHeaders$/,
-    reason: "the content type and checksum headers a presigned upload must carry, not a credential",
+    path: /^response(\.parts\[\])?\.requiredHeaders$/,
+    reason:
+      "the content type and checksum headers a presigned upload (or one part of it) must carry, not a credential; the signature is in the URL",
   },
   {
     path: /\.failure\.detail$/,
@@ -105,6 +106,11 @@ export const ACTION_PLAIN_STRING_MAPS: ReadonlyArray<{ path: RegExp; reason: str
   {
     path: /\.entrySources\.(fallbackOrder|providers|rotation)$/,
     reason: "where each model account setting comes from (workspace or organization)",
+  },
+  {
+    path: /^response\.accounts$/,
+    reason:
+      "a tool catalog's digest per server of the account its tools use, only compared to notice a change; not a credential",
   },
 ];
 

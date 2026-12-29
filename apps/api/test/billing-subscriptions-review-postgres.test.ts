@@ -27,7 +27,8 @@ beforeAll(async () => {
   );
   if (!databaseFixture) throw new Error("real independent PostgreSQL required");
   shared = databaseFixture;
-  client = createDb(shared.appUrl, { max: 4, searchPath: shared.schema });
+  // One connection: a transaction that waits for a second one hangs its test.
+  client = createDb(shared.appUrl, { max: 1, searchPath: shared.schema });
   const catalog = await readSubscriptionPlanCatalog(client.db);
   for (const plan of catalog.plans)
     if (plan.key === "pro" || plan.key === "max") plan.stripePriceId = `price_${plan.key}`;

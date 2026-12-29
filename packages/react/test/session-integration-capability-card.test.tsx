@@ -346,7 +346,9 @@ test("a work sign-in the person gave up on offers IT approval help, here and in 
       "The card did not show the connected account",
     );
     expect(text()).not.toContain("Didn't get to finish signing in?");
-    expect(localStorage.length).toBe(0);
+    // The card forgets the earlier sign-in in an effect just after it shows
+    // the account as connected, so wait for that instead of racing it.
+    await waitFor(() => localStorage.length === 0, "The connected card kept the earlier sign-in");
   } finally {
     await after.unmount();
     localStorage.clear();

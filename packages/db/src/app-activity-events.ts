@@ -15,8 +15,6 @@ export const APP_ACTIVITY_EVENT_TYPES = [
   "app.record.removed",
   "app.sql.changed",
 ] as const;
-export type AppActivityEventType = (typeof APP_ACTIVITY_EVENT_TYPES)[number];
-
 /** Record data kept on a fact; larger records set `recordTruncated` instead. */
 export const APP_ACTIVITY_RECORD_BYTES = 4096;
 /** Facts one write transaction records at most (a batch has at most 100 operations). */
@@ -26,8 +24,10 @@ export type AppActivityScope = { accountId: string; workspaceId: string; siteId:
 
 /**
  * What caused a write: the person it ran for (null for none), the writer's
- * coarse kind, and the automation run behind it, whose chain depth the fact
- * carries so a loop of automations stops at the chain limit.
+ * coarse kind, the automation run behind it, whose chain depth the fact
+ * carries so a loop of automations stops at the chain limit, and whether a
+ * credential limited to selected workspaces made it, so work the fact starts
+ * keeps that limit.
  */
 export type AppActivityCause = {
   principal: string;
@@ -35,6 +35,7 @@ export type AppActivityCause = {
   automationId?: string | null | undefined;
   automationRunId?: string | null | undefined;
   chainDepth?: number | undefined;
+  limitedCredential?: boolean | undefined;
 };
 
 export type AppRecordChange = {
@@ -122,6 +123,7 @@ export async function recordAppRecordChangesInTransaction(
       if (!(await appActivityListening(savepoint, scope.workspaceId))) return 0;
       const subject = subjectOf(cause.principal);
       const depth = depthOf(cause);
+      const limited = cause.limitedCredential === true ? true : null;
       const runId = uuidOrNull(cause.automationRunId);
       const automationId = runId ? uuidOrNull(cause.automationId) : null;
       const rows = changes.slice(0, APP_ACTIVITY_FACTS_PER_WRITE).map((change) => {
@@ -140,12 +142,12 @@ export async function recordAppRecordChangesInTransaction(
         return sql`(${scope.workspaceId}::uuid, gen_random_uuid(), ${scope.accountId}::uuid,
           ${`app.record.${change.change}`}, clock_timestamp(), ${subject}, ${automationId}::uuid,
           ${runId}::uuid, ${depth}, ${JSON.stringify(data)}::jsonb, ${scope.siteId}::uuid,
-          ${reader}, ${ownerOnly})`;
+          ${reader}, ${ownerOnly}, ${limited}::boolean)`;
       });
       await savepoint.execute(
         sql`insert into workspace_activity_events (workspace_id, id, account_id, type,
             occurred_at, subject_id, automation_id, automation_run_id, chain_depth, data,
-            site_id, reader_subject_id, reader_owner_only)
+            site_id, reader_subject_id, reader_owner_only, limited_credential)
           values ${sql.join(rows, sql`, `)}`,
       );
       return rows.length;
@@ -183,11 +185,13 @@ export async function recordAppSqlChange(
       };
       await tx.execute(
         sql`insert into workspace_activity_events (workspace_id, id, account_id, type,
-            occurred_at, subject_id, automation_id, automation_run_id, chain_depth, data, site_id)
+            occurred_at, subject_id, automation_id, automation_run_id, chain_depth, data, site_id,
+            limited_credential)
           values (${scope.workspaceId}::uuid, gen_random_uuid(), ${scope.accountId}::uuid,
             'app.sql.changed', clock_timestamp(), ${subjectOf(cause.principal)},
             ${runId ? uuidOrNull(cause.automationId) : null}::uuid, ${runId}::uuid,
-            ${depthOf(cause)}, ${JSON.stringify(data)}::jsonb, ${scope.siteId}::uuid)`,
+            ${depthOf(cause)}, ${JSON.stringify(data)}::jsonb, ${scope.siteId}::uuid,
+            ${cause.limitedCredential === true ? true : null}::boolean)`,
       );
       return true;
     });

@@ -9,12 +9,9 @@ import {
   teamsTenantEnabled,
   teamsServiceUrl,
 } from "../src/integrations/teams-protocol";
-import {
-  registerTeamsBotRoutes,
-  drainTeamsBotOnce,
-  teamsReplyParts,
-  teamsTextParts,
-} from "../src/integrations/teams-bot";
+import { registerTeamsBotRoutes } from "../src/integrations/teams-bot/routes";
+import { drainTeamsBotOnce } from "../src/integrations/teams-bot/pump";
+import { teamsReplyParts, teamsTextParts } from "../src/integrations/teams-bot/replies";
 const tenant = "10000000-0000-4000-8000-000000000001";
 const actor = "10000000-0000-4000-8000-000000000002";
 const activity = () => ({

@@ -2,18 +2,18 @@ import { expect, test } from "bun:test";
 import { Manifest } from "@openai/agents/sandbox";
 import { ModalSandboxSession } from "@openai/agents-extensions/sandbox/modal";
 import type { ModalRouterProviderCommand } from "@opengeni/contracts";
-import { SandboxChannelAService, type ChannelASession } from "../src/sandbox/channel-a";
-import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal";
+import { SandboxChannelAService } from "../src/sandbox/channel-a";
+import { type ChannelASession } from "../src/sandbox/channel-a/types";
+import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal/session-policy";
 import {
   installModalCommandSession,
   type installModalCommandSession as InstallModalCommandSession,
 } from "../src/sandbox/providers/modal-command-session";
-import {
-  RoutingSandboxSession,
-  type RoutingSandboxProviderCallAdmission,
-  type RoutingRetainedProcess,
-} from "../src/sandbox/routing/routing-session";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import { type RoutingSandboxProviderCallAdmission } from "../src/sandbox/routing/routing-session/observations";
+import { type RoutingRetainedProcess } from "../src/sandbox/routing/routing-session/types";
 import { DirectSandboxOperationBudget } from "../src/sandbox/direct-operation-budget";
+import { WorkspaceTransferJobs } from "./support/workspace-transfer-fake";
 
 type Control = Parameters<typeof InstallModalCommandSession>[1];
 
@@ -21,14 +21,20 @@ const CONFINED = "__OPENGENI_FS_CONFINED_OK__";
 
 /** One native (unadmitted) Modal SDK process: the workspace confinement probe,
  * the placement-private stdin transfer, or its cleanup. */
-function nativeProcess(command: string[], staged: Map<string, string>) {
+function nativeProcess(
+  command: string[],
+  staged: Map<string, string>,
+  jobs: WorkspaceTransferJobs,
+) {
   const script = command.join(" ");
   const transfer = script.match(
     /dd bs=1 count=(\d+) [\s\S]*base64 "\$decode_flag" < '[^']+' > '([^']+)'/u,
   );
   const output = script.includes(CONFINED)
     ? CONFINED
-    : (script.match(/__OPENGENI_WORKSPACE_INSPECT_[0-9a-f]+_ABSENT__/u)?.[0] ?? "");
+    : (jobs.answer(script) ??
+      script.match(/__OPENGENI_WORKSPACE_INSPECT_[0-9a-f]+_ABSENT__/u)?.[0] ??
+      "");
   let received = "";
   let finish!: () => void;
   const done = new Promise<void>((resolve) => {
@@ -69,7 +75,7 @@ function nativeProcess(command: string[], staged: Map<string, string>) {
 
 /** The pinned Modal SDK session with Opengeni's production Modal policy and a
  * fake router control for admitted commands. */
-function modalSession(control: Control) {
+function modalSession(control: Control, jobs: WorkspaceTransferJobs) {
   const staged = new Map<string, string>();
   const nativeCommands: string[] = [];
   const sdk = installOpenGeniModalSnapshotPolicy(
@@ -86,7 +92,7 @@ function modalSession(control: Control) {
         poll: async () => 0,
         exec: async (command: string[]) => {
           nativeCommands.push(command.join(" "));
-          return nativeProcess(command, staged);
+          return nativeProcess(command, staged, jobs);
         },
       },
       modal: { version: () => "0.9.0" },
@@ -105,6 +111,7 @@ function importFixture(admitProviderCall?: RoutingSandboxProviderCallAdmission) 
   const starts: string[] = [];
   const commands = new Map<string, ModalRouterProviderCommand>();
   const settled: number[] = [];
+  const jobs = new WorkspaceTransferJobs();
   const control: Control = {
     start: async (args) => {
       starts.push(args.cmd);
@@ -123,8 +130,8 @@ function importFixture(admitProviderCall?: RoutingSandboxProviderCallAdmission) 
       if (value.kind !== "modal-router-v1" || waitMs > 50_000)
         throw new Error("Invalid Modal output read bounds");
       const cmd = starts[Number(value.execId.slice("exec-".length)) - 1]!;
-      const marker = cmd.match(/__OPENGENI_WORKSPACE_IMPORT_[0-9a-f]+_OK__/u)![0];
-      const text = `${marker}\tcreated`;
+      const text = jobs.answer(cmd);
+      if (text === null) throw new Error("expected a workspace transfer step");
       const command = structuredClone(value);
       command.streams.stdout.byteOffset += Buffer.byteLength(text);
       for (const stream of ["stdout", "stderr"] as const) {
@@ -141,7 +148,7 @@ function importFixture(admitProviderCall?: RoutingSandboxProviderCallAdmission) 
     readProbe: forbidden,
     write: forbidden,
   };
-  const { sdk, staged, nativeCommands } = modalSession(control);
+  const { sdk, staged, nativeCommands } = modalSession(control, jobs);
   const backend = { session: sdk, sandboxId: "sb-import", kind: "modal", activeEpoch: 0 };
   let generation = 0;
   const route = new RoutingSandboxSession({
@@ -167,7 +174,7 @@ function importFixture(admitProviderCall?: RoutingSandboxProviderCallAdmission) 
       settled.push(process.providerSessionId);
     },
   });
-  return { sdk, staged, nativeCommands, route, starts, settled };
+  return { sdk, staged, nativeCommands, route, starts, settled, jobs };
 }
 
 test("a browser download saves into a Modal sandbox workspace through the routed import", async () => {
@@ -202,13 +209,19 @@ test("a browser download saves into a Modal sandbox workspace through the routed
     });
     // The signed source reached the box only as staged private file content.
     const [[stagedPath, stagedContent]] = [...staged];
-    expect(stagedPath).toStartWith("/tmp/opengeni-private/workspace-imports/");
+    expect(stagedPath).toStartWith("/tmp/opengeni-private/workspace-transfers/staged-");
     expect(stagedContent).toContain("must-not-leak");
     expect([...starts, ...nativeCommands].join("\n")).not.toContain("must-not-leak");
-    // One admitted transfer; the confinement probe ran natively first, and the
-    // staged authority is removed afterwards.
-    expect(starts).toHaveLength(1);
+    // Two admitted commands: launching the transfer job (which puts its
+    // download in place itself and leaves a receipt) and removing the
+    // finished job; the confinement probe ran natively first, the job's
+    // status was read natively, and the staged authority is removed afterwards.
+    expect(starts).toHaveLength(2);
     expect(starts[0]).toContain("curl --config");
+    expect(starts[0]).toContain("_LAUNCHED__");
+    expect(starts[0]).toContain('"$dir/receipt"');
+    expect(starts[1]).toContain('rm -rf -- "$dir"');
+    expect(nativeCommands.some((cmd) => cmd.includes("_STATE__"))).toBeTrue();
     expect(nativeCommands[0]).toContain(CONFINED);
     expect(nativeCommands.some((cmd) => cmd.includes(`rm -f '${stagedPath}'`))).toBeTrue();
   } finally {
@@ -251,7 +264,7 @@ test("a direct import's nested provider calls never back off while its admission
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       },
     });
-    expect(starts).toHaveLength(1);
+    expect(starts).toHaveLength(2);
     expect(admissions[0]).toEqual({ op: "importWorkspaceFile", backoff: true });
     const nested = admissions.slice(1);
     expect(nested.length).toBeGreaterThan(0);

@@ -19,7 +19,7 @@ public class OpenGeniCallModule: Module {
   public func definition() -> ModuleDefinition {
     Name("OpenGeniCall")
 
-    Events("onCallEvent")
+    Events("onCallEvent", "onCallRecordingAudio", "onCallRecordingFrame")
 
     AsyncFunction("waitForProtectedData") { () async in
       await OpenGeniCallModule.waitForProtectedData()
@@ -108,6 +108,53 @@ public class OpenGeniCallModule: Module {
     // session. WebRTC's own device would open the microphone at once.
     Function("connectsBeforeAnswer") { () -> Bool in
       OpenGeniCallAudio.callAudioDeviceInstalled
+    }
+
+    // Recording the call for the chat's agent (see OpenGeniCallRecording):
+    // AAC chunks of the caller's microphone and JPEG frames of the shared
+    // track, as base64 events. Without the call audio device there are none.
+    Function("callRecordingCapabilities") { () -> [String: Bool] in
+      let backend = OpenGeniCallRecording.backend
+      return ["audio": backend?.recordsAudio ?? false, "frames": backend != nil]
+    }
+
+    Function("startCallRecordingAudio") { (timesliceMs: Int) -> Bool in
+      guard let backend = OpenGeniCallRecording.backend else { return false }
+      return backend.startAudio(timesliceMs: timesliceMs) { [weak self] data, milliseconds in
+        self?.sendEvent(
+          "onCallRecordingAudio",
+          ["data": data.base64EncodedString(), "durationMs": milliseconds])
+      }
+    }
+
+    Function("setCallRecordingAudioMuted") { (muted: Bool) in
+      OpenGeniCallRecording.backend?.setAudioMuted(muted)
+    }
+
+    AsyncFunction("stopCallRecordingAudio") { (promise: Promise) in
+      guard let backend = OpenGeniCallRecording.backend else { return promise.resolve(nil) }
+      backend.stopAudio { promise.resolve(nil) }
+    }
+
+    Function("startCallRecordingFrames") {
+      (trackId: String, intervalMs: Int, maxLongSide: Int, maxShortSide: Int) -> Bool in
+      guard let backend = OpenGeniCallRecording.backend,
+        let webrtc: NSObject = self.appContext?.nativeModule(named: "WebRTCModule"),
+        let tracks = webrtc.value(forKey: "localTracks") as? NSDictionary,
+        let track = tracks[trackId] as AnyObject?
+      else { return false }
+      return backend.startFrames(
+        track: track, intervalMs: intervalMs, maxLongSide: maxLongSide,
+        maxShortSide: maxShortSide
+      ) { [weak self] jpeg, signature in
+        var event: [String: Any] = ["data": jpeg.base64EncodedString()]
+        if let signature { event["signature"] = signature.base64EncodedString() }
+        self?.sendEvent("onCallRecordingFrame", event)
+      }
+    }
+
+    Function("stopCallRecordingFrames") {
+      OpenGeniCallRecording.backend?.stopFrames()
     }
   }
 }

@@ -3,11 +3,11 @@ import type { Tool } from "@openai/agents";
 
 import {
   COMMAND_FINISH_FLOOR_MS,
-  createTurnToolCancellationController,
   execCommandForegroundWait,
   looksLikeInputPrompt,
   modelWaitMs,
-} from "../src/sandbox/turn-tool-cancellation";
+} from "../src/sandbox/turn-tool-cancellation/model-wait";
+import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 
 const runContext = {} as never;
 
@@ -267,6 +267,10 @@ describe("cut-polling quiet return for servers, watchers and prompts", () => {
       "Overwrite file? [y/N] ",
       "Continue (yes/no) ",
       "line one\n\u001b[32m?\u001b[0m Pick a template: ",
+      "\u001b]0;my title\u0007$ ",
+      "\u001b]0;my title\u001b\\$ ",
+      "\u001b]8;;https://example.com\u001b\\docs\u001b]8;;\u001b\\ Continue? ",
+      "\u001b]133;A\u001b\\~/x > \u001b]133;B\u001b\\",
     ]) {
       expect(looksLikeInputPrompt(prompt)).toBe(true);
     }
@@ -281,6 +285,13 @@ describe("cut-polling quiet return for servers, watchers and prompts", () => {
     ]) {
       expect(looksLikeInputPrompt(notPrompt)).toBe(false);
     }
+  });
+
+  test("checks a long line of unfinished escape sequences in time proportional to its length", () => {
+    const output = "\u001b]".repeat(40_000);
+    const startedAt = performance.now();
+    expect(looksLikeInputPrompt(output)).toBe(false);
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
   });
 
   test("a dev server that printed ready returns at the default window, not the requested 4 minutes", async () => {

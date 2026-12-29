@@ -5,12 +5,22 @@ import {
   type AccessGrant,
   type Permission,
 } from "@opengeni/contracts";
-import { createValidatedScheduledTask } from "@opengeni/core";
-import { createDb, listScheduledTaskRuns, type DbClient } from "@opengeni/db";
+import { createValidatedScheduledTask, eventMatchesTrigger } from "@opengeni/core";
+import {
+  claimEventTriggerDispatch,
+  createDb,
+  createEventSource,
+  type DbClient,
+  eventOccurrenceProducerKey,
+  listScheduledTaskRuns,
+  markEventOccurrenceStarted,
+  recordEventDelivery,
+  setScheduledTaskEvents,
+} from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
 /**
@@ -106,7 +116,7 @@ async function fixture() {
     await sql`set local session_replication_role = replica`;
     await sql`update scheduled_tasks set action = ${sql.json(action)} where id = ${task.id}`;
   });
-  return { workspaceId: workspace!.id, taskId: task.id };
+  return { accountId: account!.id, workspaceId: workspace!.id, taskId: task.id };
 }
 
 test("a sync fire is queued for the executor and starts no chat", async () => {
@@ -136,6 +146,102 @@ test("a sync fire is queued for the executor and starts no chat", async () => {
     select count(*)::int as count from sessions where workspace_id = ${workspace.workspaceId}`;
   expect(sessions?.count).toBe(0);
   expect(wakes).toBe(0);
+}, 180_000);
+
+test("a sync fire keeps the limit of the event or person that started it", async () => {
+  const { accountId, workspaceId, taskId } = await fixture();
+  const scope = { accountId, workspaceId };
+  const subjectId = `user:${crypto.randomUUID()}`;
+  const { source } = await createEventSource(client.db, {
+    ...scope,
+    createdBySubjectId: subjectId,
+    ownerSubjectId: subjectId,
+    kind: "webhook",
+    adapter: "standard",
+    name: "Orders",
+    visibility: "workspace",
+    secretEncrypted: "encrypted-secret",
+  });
+  await setScheduledTaskEvents(client.db, {
+    ...scope,
+    taskId,
+    triggers: [
+      { sourceId: source.id, eventTypes: ["order.*"], conditions: [], includeOwnEvents: true },
+    ],
+  });
+  const eventKey = async (...limits: boolean[]) => {
+    const body = new TextEncoder().encode("{}");
+    await recordEventDelivery(client.db, {
+      ...scope,
+      sourceId: source.id,
+      status: "accepted",
+      reason: null,
+      dedupeKey: crypto.randomUUID(),
+      body,
+      bodyBytes: body.byteLength,
+      bodySha256: "0".repeat(64),
+      headers: {},
+      events: limits.map((limitedCredential) => ({
+        externalId: crypto.randomUUID(),
+        streamKey: "",
+        type: "order.created",
+        occurredAt: new Date(),
+        subject: null,
+        summary: "Order created",
+        url: null,
+        actor: { kind: "opengeni" as const, name: null },
+        data: { visibility: "workspace" },
+        dataTruncated: false,
+        gapBefore: false,
+        limitedCredential,
+      })),
+      match: eventMatchesTrigger,
+      settleMs: 0,
+    });
+    const { start } = await claimEventTriggerDispatch(client.db, workspaceId, taskId);
+    expect(start).toHaveLength(1);
+    await markEventOccurrenceStarted(client.db, workspaceId, start[0]!.id);
+    return eventOccurrenceProducerKey(start[0]!.id);
+  };
+  /** The queued run's mark, when first queued and when a retry queues it again. */
+  const queued = async (
+    start: { triggerType: "event"; producerKey: string } | { limitedCredential?: true },
+  ) => {
+    const marks = [];
+    const input = {
+      workspaceId,
+      taskId,
+      ...("triggerType" in start
+        ? start
+        : {
+            ...start,
+            triggerType: "manual" as const,
+            producerKey: `app-sync-limit:${crypto.randomUUID()}`,
+            agentRunUsageIdempotencyKey: `app-sync-limit:${crypto.randomUUID()}`,
+            initiator: { kind: "subject" as const, subjectId },
+          }),
+    };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(await scheduler().dispatchScheduledTaskRun(input)).toMatchObject({
+        action: "handed_off",
+      });
+      const rows = await shared.admin<{ limited_credential: boolean | null }[]>`
+        delete from app_sync_queue where task_id = ${taskId} returning limited_credential`;
+      expect(rows).toHaveLength(1);
+      marks.push(rows[0]!.limited_credential === true);
+    }
+    await shared.admin`update scheduled_task_runs set status = 'succeeded', completed_at = now()
+      where task_id = ${taskId}`;
+    return marks;
+  };
+  const event = async (...limits: boolean[]) =>
+    await queued({ triggerType: "event", producerKey: await eventKey(...limits) });
+
+  expect(await event(false)).toEqual([false, false]);
+  expect(await event(true)).toEqual([true, true]);
+  expect(await event(false, true)).toEqual([true, true]);
+  expect(await queued({})).toEqual([false, false]);
+  expect(await queued({ limitedCredential: true })).toEqual([true, true]);
 }, 180_000);
 
 test("a paused sync does not run", async () => {

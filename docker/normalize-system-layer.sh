@@ -13,6 +13,10 @@
 # fontconfig still finds them current at run time. The same package versions
 # then give the same layer digest in every build, cached or not, and nodes pull
 # the layer again only when a package changes.
+#
+# git's package carries three programs twice, in /usr/bin and in its exec
+# path. Identical copies become one file under both names, so the layer holds
+# each once.
 set -eu
 
 started="$1"
@@ -30,6 +34,12 @@ stamp() {
   find / -xdev \( "$@" -path /proc \) -prune \
     -o -newermt "$since" -exec touch -h -d @0 {} +
 }
+
+for program in git git-shell scalar; do
+  if cmp -s "/usr/bin/$program" "/usr/lib/git-core/$program"; then
+    ln -f "/usr/bin/$program" "/usr/lib/git-core/$program"
+  fi
+done
 
 find /var/log -xdev -type f -newermt "$since" -exec truncate -s 0 {} +
 rm -f /var/cache/ldconfig/aux-cache

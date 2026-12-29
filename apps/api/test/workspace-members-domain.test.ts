@@ -9,7 +9,7 @@ import {
   memberCanAdminister,
   resolveMemberSubjectId,
 } from "@opengeni/core";
-import { workspaceMembersResponse } from "../src/routes/workspaces";
+import { workspaceMembersResponse } from "../src/routes/workspaces/members";
 
 function member(
   overrides: Partial<WorkspaceMember> & Pick<WorkspaceMember, "subjectId">,

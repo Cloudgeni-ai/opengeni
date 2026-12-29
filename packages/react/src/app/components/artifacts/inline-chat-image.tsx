@@ -1,10 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { RetainedArtifactMetadata, RetainedArtifactReference } from "@opengeni/sdk";
+import {
+  isTransientImageLoadError,
+  useAutomaticImageRetry,
+  useImageLoadRecovery,
+} from "../../../lib/image-load-recovery";
 import { isRetainedImageContentType, useRetainedImageObjectUrl } from "../../../artifacts";
 import { createWorkspaceRetainedArtifactLoader, useLightboxOptional } from "../../../timeline";
 import { useAppContext } from "../../app-context";
 import { Button } from "../../../ui/button";
 import { Link } from "../../lib/navigation";
+import { isDeletedFileLoadError } from "../../lib/retained-artifact-load-error";
 import { DeferredChatMedia } from "../../../artifacts";
 import {
   cachedRetainedArtifactLoader,
@@ -70,20 +76,29 @@ function InlineChatImageBody({
       ? { client, workspaceId, accessKeyVersion, artifact }
       : null;
   });
-  const [error, setError] = useState(false);
+  // "transient": the server couldn't be reached; it is asked again by itself.
+  const [error, setError] = useState<false | "transient" | "deleted" | "final">(false);
   const [retry, setRetry] = useState(0);
+  const quietRetry = useRef(false);
+  useAutomaticImageRetry(error === "transient", () => {
+    quietRetry.current = true;
+    setRetry((v) => v + 1);
+  });
   useEffect(() => {
     let active = true;
-    setError(false);
+    const quiet = quietRetry.current;
+    quietRetry.current = false;
+    if (!quiet) setError(false);
     void cachedRetainedMetadata(retainedImageCache(client), scope, () =>
       client.getRetainedArtifact(workspaceId, artifactId),
     )
       .then((artifact) => {
         if (!active) return;
         if (!usableImage(artifact, artifactId)) {
-          setError(true);
+          setError("final");
           return;
         }
+        setError(false);
         setLoaded((current) =>
           current?.artifact === artifact &&
           current.client === client &&
@@ -93,8 +108,15 @@ function InlineChatImageBody({
             : { client, workspaceId, accessKeyVersion, artifact },
         );
       })
-      .catch(() => {
-        if (active) setError(true);
+      .catch((cause: unknown) => {
+        if (active)
+          setError(
+            isTransientImageLoadError(cause)
+              ? "transient"
+              : isDeletedFileLoadError(cause)
+                ? "deleted"
+                : "final",
+          );
       });
     return () => {
       active = false;
@@ -116,6 +138,12 @@ function InlineChatImageBody({
     setLoaded(null);
     setRetry((v) => v + 1);
   };
+  if (error === "deleted")
+    return (
+      <span role="status" className="max-w-full break-words p-2 text-sm text-og-fg-muted">
+        {alt ? `${alt} was deleted.` : "This image was deleted."}
+      </span>
+    );
   if (error)
     return (
       <span role="status" className="max-w-full break-words p-2 text-sm">
@@ -199,7 +227,7 @@ function LoadedImage({
 }) {
   const state = useRetainedImageObjectUrl(artifact, load);
   const lightbox = useLightboxOptional();
-  const [failed, setFailed] = useState(false);
+  const { failed, onError } = useImageLoadRecovery(state.kind === "ready" ? state.url : null);
   if (state.kind === "loading")
     return (
       <span role="status" className="p-2 text-xs text-og-fg-subtle">
@@ -231,7 +259,7 @@ function LoadedImage({
             ? "block h-auto max-h-[calc(100dvh-12rem)] w-full min-w-0 rounded-og-md object-contain"
             : "h-full w-full min-w-0 rounded-og-md object-contain"
       }
-      onError={() => setFailed(true)}
+      onError={onError}
     />
   );
   return lightbox && !thumbnail ? (

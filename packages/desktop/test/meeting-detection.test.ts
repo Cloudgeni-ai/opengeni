@@ -539,6 +539,15 @@ function detection(
 }
 
 describe("MeetingDetection", () => {
+  test("a helper that couldn't be started is tried again", async () => {
+    const { subject, helper, helpers } = detection();
+    // Node reports a failed start with "error" alone: no "exit" follows.
+    helper.emit("error", new Error("spawn EAGAIN"));
+    await Bun.sleep(1_200);
+    expect(helpers()).toBe(2);
+    subject.stop();
+  });
+
   test("asks on the card, and Record goes to the page that listens, with the window up", () => {
     const { subject, cards, log, call, revealed } = detection();
     const older = new FakePage(1);
@@ -1728,6 +1737,27 @@ async function after(answer: Promise<string | null>, ms: number) {
   return Promise.race([answer, new Promise((resolve) => setTimeout(() => resolve("pending"), ms))]);
 }
 
+describe("the card's window", () => {
+  test("lets its hidden page be throttled on Windows only, where it otherwise takes no press when shown again", async () => {
+    for (const platform of ["win32", "darwin", "linux"] as const) {
+      FakeBrowserWindow.made = [];
+      const view = new MeetingPromptCard({ platform, icon: () => null });
+      view.show(
+        {
+          kind: "record",
+          app: { id: "zoom", name: "Zoom", browser: false, title: "Zoom meeting" },
+        },
+        () => undefined,
+      );
+      expect(FakeBrowserWindow.made[0]!.options).toMatchObject({
+        focusable: false,
+        webPreferences: { backgroundThrottling: platform === "win32" },
+      });
+      view.destroy();
+    }
+  });
+});
+
 describe("the card's page", () => {
   test("a question to stop stays, however long; a note with nothing to do shows only its OK", async () => {
     const page = cardPage();
@@ -1903,6 +1933,30 @@ describe("Not now", () => {
     microphone([zoom], left + OFF_MIC_GAP_MS);
     microphone([zoom], left + OFF_MIC_GAP_MS + PROMPT_AFTER_MS);
     expect(cards.map((card) => card.prompt.kind)).toEqual(["record", "record"]);
+    subject.stop();
+  });
+
+  test("isn't asked again while Windows names the call's microphone user differently or loses it", () => {
+    const { subject, cards, call, microphone } = detection();
+    const folder = "C:\\Program Files\\WindowsApps\\MSTeams_24_x64__8wekyb3d8bbwe\\";
+    const teams = user({ pid: 400, name: "ms-teams.exe", path: `${folder}ms-teams.exe` });
+    const helper = user({
+      pid: 401,
+      name: "msedgewebview2.exe",
+      path: "C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\msedgewebview2.exe",
+      owners: [`${folder}ms-teams.exe`],
+    });
+    call(teams, 0);
+    expect(cards.map((card) => card.prompt.app.id)).toEqual(["teams"]);
+    cards[0]!.done("dismissed");
+    let now = 10_000;
+    for (let round = 0; round < 20; round += 1) {
+      microphone([helper], (now += 2_000));
+      microphone([], (now += ENDED_AFTER_MS + 1));
+      microphone([teams], (now += 500));
+      microphone([teams, helper], (now += PROMPT_AFTER_MS + 1));
+    }
+    expect(cards).toHaveLength(1);
     subject.stop();
   });
 

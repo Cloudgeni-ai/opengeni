@@ -20,7 +20,6 @@ import {
   delegatedTokenMinter,
   httpRejectionFactsFromEnvelope,
   httpRejectionFactsFromError,
-  normalizeRejectionMessage,
   readRejectionEnvelope,
   rejectedCallerLogAttributes,
   rejectedCredentialTelemetryKey,
@@ -326,7 +325,7 @@ describe("HTTP rejection telemetry", () => {
     ).toBe(
       rejectionFingerprint("Session 11111111-2222-4333-8444-555555555555 not found in 'Other'"),
     );
-    expect(normalizeRejectionMessage("limit 42 of 100")).toBe("limit 0 of 0");
+    expect(rejectionFingerprint("limit 42 of 100")).toBe(rejectionFingerprint("limit 7 of 9"));
     expect(rejectionFingerprint("workspace access denied")).not.toBe(
       rejectionFingerprint("organization is not available"),
     );

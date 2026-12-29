@@ -25,7 +25,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
 import { createApp } from "../src/app";
-import { chooseMcpAuthorizeScopes } from "../src/integrations/oauth-client";
+import { chooseMcpAuthorizeScopes } from "../src/integrations/oauth-client/scopes";
 import { builtInOAuthProfileFor, OFFICIAL_SLACK_MCP_URL } from "../src/integrations/oauth-profiles";
 
 let database: SharedTestDatabase;
@@ -238,6 +238,11 @@ describe("Slack API-backed personal OAuth", () => {
       await provider.callback(second.state);
       const secondAccount = (await provider.read(second.attempt.id)).account;
       expect(secondAccount.id).not.toBe(firstAccount.id);
+      // A finished sign-in names whose account it is, not the service's address.
+      expect([firstAccount.label, secondAccount.label]).toEqual([
+        "member · Internal",
+        "member · Community",
+      ]);
       const accounts = await listConnectionsMetadata(
         client.db,
         provider.identity.personalWorkspaceId,

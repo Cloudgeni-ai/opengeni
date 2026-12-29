@@ -81,6 +81,8 @@ fn short() -> &'static str {
 /// A running agent on a fresh state root, reached through its socket.
 struct Agent {
     client: Client,
+    /// The agent's own handle, for what the socket does not carry.
+    handle: compute_host::Handle,
     root: PathBuf,
     task: tokio::task::JoinHandle<()>,
     /// The cgroup that holds its VMs.
@@ -166,9 +168,12 @@ async fn restart_with<S: Store>(
         disk_reading: None,
         stream_idle: HostConfig::STREAM_IDLE,
         hand_off_unwakeable: HostConfig::HAND_OFF_UNWAKEABLE,
+        leaving_unwakeable: HostConfig::LEAVING_UNWAKEABLE,
+        leaves_within: HostConfig::LEAVES_WITHIN,
         guest_ports: Vec::new(),
         restore_notice_port: None,
         guest_checks: compute_host::GuestChecks::DEFAULT,
+        command_asks: compute_host::CommandAsks::DEFAULT,
         first_uid,
         network: None,
         busy: None,
@@ -193,6 +198,7 @@ async fn restart_with<S: Store>(
     let _ = std::fs::remove_file(&socket);
     let (handle, agent) = HostAgent::start(config, engine, store).await.unwrap();
     let serving = socket.clone();
+    let own = handle.clone();
     let task = tokio::spawn(async move {
         tokio::select! {
             result = serve(handle, &serving) => result.unwrap(),
@@ -207,6 +213,7 @@ async fn restart_with<S: Store>(
     }
     Agent {
         client: Client::new(&socket),
+        handle: own,
         root,
         task,
         cgroup,
@@ -470,6 +477,70 @@ async fn guest_processes_survive_repeated_saves_and_wakes() {
         5,
     )
     .await;
+}
+
+/// A machine going down (ADR 50): its agent saves the running guest
+/// first, the power going ends every VM process, and after the boot an
+/// agent on the same state wakes the guest from its memory image, its
+/// process still counting and its memory as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_saved_as_its_machine_goes_down_wakes_after_the_boot_with_its_processes() {
+    const UID: u32 = (1 << 30) + 7000;
+    let Some(lab) = lab() else { return };
+    let name = format!("g{}", short());
+    let id: Id = "00000000-0000-4000-8000-0000000000b9".parse().unwrap();
+    let agent = start(&lab, &name, UID, NoStore).await;
+    let config = SandboxConfig {
+        disk_mib: None,
+        scratch_disk: false,
+        reach: Vec::new(),
+        image: None,
+        vcpus: 2,
+        memory_mib: 512,
+        memory_request_mib: None,
+        cpu_request_millis: None,
+        sleep: SleepConfig::default(),
+        link: None,
+    };
+    let created = agent
+        .client
+        .call(&Request::Create { id, config })
+        .await
+        .unwrap();
+    assert!(matches!(created, Reply::Done), "{created:?}");
+    let setup = exec(&agent.client, id, SETUP).await;
+    let pid = field(&setup, "pid").to_owned();
+    let sum = field(&setup, "sum").to_owned();
+
+    let saves = agent
+        .handle
+        .save_before_going_down(Duration::from_secs(60))
+        .await;
+    assert_eq!(
+        (saves.saved, saves.left, saves.failed),
+        (1, 0, 0),
+        "{saves:?}"
+    );
+    wait_for(&agent.client, id, LevelName::Saved).await;
+    let cgroup = agent.cgroup.clone();
+    drop(agent);
+    // The power goes: whatever VM is left ends.
+    vms::end_vms(&cgroup);
+
+    let agent = restart_with(&lab, &name, UID, NoStore, Setup::default()).await;
+    wait_for(&agent.client, id, LevelName::Saved).await;
+    let output = exec(&agent.client, id, &check(&pid)).await;
+    assert_eq!(field(&output, "alive"), "yes", "{output}");
+    assert_eq!(field(&output, "was"), sum, "memory differs after the boot");
+    let removed = agent
+        .client
+        .call(&Request::Remove {
+            id,
+            generation: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(removed, Reply::Done), "{removed:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1328,6 +1399,8 @@ async fn saved_and_handed_off(agent: &Agent, id: Id, owner_epoch: u64) {
             owner_epoch,
             awake: false,
             keep_memory: false,
+            leaving: false,
+            once_stored: false,
         })
         .await
         .unwrap();

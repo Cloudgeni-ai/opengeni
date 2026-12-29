@@ -23,6 +23,7 @@ import { useOpenGeniText } from "@opengeni/react/messages";
 import type { ToolOutputPreview } from "@opengeni/react/session";
 import { useNativeToolRowsHere } from "./tool-rows";
 import { LabelText } from "./label-text";
+import { OutputText } from "./output-text";
 import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /**
@@ -254,6 +255,11 @@ export interface ActivityDisclosureProps {
   running?: boolean | undefined;
   preview?: ReactNode | undefined;
   /**
+   * The preview says how the call ended ("You declined this"), so it is never
+   * cut: it stays beside the title when both fit, else takes its own line.
+   */
+  outcomePreview?: boolean | undefined;
+  /**
    * A small trailing element (a thumbnail, an open action) shown in the right
    * gutter in place of the preview and chip while collapsed, as on web.
    */
@@ -282,6 +288,7 @@ export function ActivityDisclosure({
   titleMono,
   running,
   preview,
+  outcomePreview,
   media,
   chip: chipProp,
   failed,
@@ -361,7 +368,10 @@ export function ActivityDisclosure({
     );
   const previewNode =
     preview == null ? null : typeof preview === "string" ? (
-      <Text style={[previewStyle, { flexShrink: 1 }]} numberOfLines={1}>
+      <Text
+        style={[previewStyle, { flexShrink: 1 }]}
+        {...(outcomePreview ? {} : { numberOfLines: 1 })}
+      >
         {preview}
       </Text>
     ) : (
@@ -427,7 +437,8 @@ export function ActivityDisclosure({
   const hasBody = expandable && !staticRow && children != null;
   // At accessibility sizes the chevron and icon take their own line (each in a
   // box one title line tall) and the title wraps under them at full width.
-  const align = wrapping ? "flex-start" : "center";
+  const outcomeWraps = Boolean(outcomePreview) && !wrapping && !open && media == null;
+  const align = wrapping || outcomeWraps ? "flex-start" : "center";
   const firstLine = { height: scaled(TITLE_LINE_HEIGHT), justifyContent: "center" } as const;
   const trailing =
     media != null && !open ? (
@@ -467,7 +478,8 @@ export function ActivityDisclosure({
       style={{
         minHeight: ROW_MIN_HEIGHT,
         paddingHorizontal: 6,
-        paddingVertical: 10,
+        // A row that starts at the top keeps one line in the middle of its 44pt.
+        paddingVertical: outcomeWraps ? (ROW_MIN_HEIGHT - TITLE_LINE_HEIGHT) / 2 : 10,
         borderRadius: theme.radius.sm,
       }}
     >
@@ -479,14 +491,29 @@ export function ActivityDisclosure({
         style={
           wrapping
             ? { flexDirection: "column", alignItems: "flex-start", gap: 4, minWidth: 0 }
-            : { flexDirection: "row", alignItems: align, gap: 8, flex: 1, minWidth: 0 }
+            : outcomeWraps
+              ? // The outcome moves under the title only when the line can't hold both.
+                {
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  columnGap: 8,
+                  flex: 1,
+                  minWidth: 0,
+                }
+              : { flexDirection: "row", alignItems: align, gap: 8, flex: 1, minWidth: 0 }
         }
       >
-        <View style={wrapping ? { maxWidth: "100%" } : { flexShrink: 1, minWidth: 0 }}>
+        <View
+          style={wrapping || outcomeWraps ? { maxWidth: "100%" } : { flexShrink: 1, minWidth: 0 }}
+        >
           {titleNode}
         </View>
         {previewNode && !open && media == null ? (
-          <View style={wrapping ? { maxWidth: "100%" } : { flex: 1, minWidth: 0 }}>
+          <View
+            testID="activity-row-preview"
+            style={wrapping || outcomeWraps ? { maxWidth: "100%" } : { flex: 1, minWidth: 0 }}
+          >
             {previewNode}
           </View>
         ) : null}
@@ -657,11 +684,11 @@ export function TermBlock({
           {t("native.timeline.primitives.noOutput")}
         </Text>
       ) : (
-        <ScrollView style={{ maxHeight: 288 }} nestedScrollEnabled>
-          <Text selectable style={[mono, { color: theme.colors["fg-muted"] }]}>
-            {shown}
-          </Text>
-        </ScrollView>
+        <OutputText
+          text={shown}
+          style={[mono, { color: theme.colors["fg-muted"] }]}
+          maxHeight={288}
+        />
       )}
       {big && !full ? (
         <Pressable
@@ -713,19 +740,16 @@ export function PayloadBlock({
       >
         {label}
       </Text>
-      <ScrollView style={{ maxHeight: 256 }} nestedScrollEnabled>
-        <Text
-          selectable
-          style={{
-            ...fontStyle(theme, 400, "mono"),
-            fontSize: theme.size.xs,
-            lineHeight: 20,
-            color: failed ? theme.colors["status-failed"] : theme.colors["fg-muted"],
-          }}
-        >
-          {text}
-        </Text>
-      </ScrollView>
+      <OutputText
+        text={text}
+        style={{
+          ...fontStyle(theme, 400, "mono"),
+          fontSize: theme.size.xs,
+          lineHeight: 20,
+          color: failed ? theme.colors["status-failed"] : theme.colors["fg-muted"],
+        }}
+        maxHeight={256}
+      />
     </RuledBlock>
   );
 }

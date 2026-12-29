@@ -1242,7 +1242,13 @@ describe("Insights response contracts", () => {
     // Zod itself is shared baseline cost; the new subpath must avoid the much
     // larger root contract graph, rather than asserting a library-size guess.
     expect(bundle.length).toBeLessThan((await rootBuild.outputs[0]!.text()).length / 2);
-    const root = await Bun.file(new URL("../src/index.ts", import.meta.url)).text();
-    expect(root).not.toContain('from "./insights-usage"');
+    const sourceRoot = fileURLToPath(new URL("../src", import.meta.url));
+    const rootModules = ["index.ts", ...new Bun.Glob("*/**/*.ts").scanSync(sourceRoot)];
+    expect(rootModules.length).toBeGreaterThan(100);
+    for (const module of rootModules) {
+      expect(await Bun.file(`${sourceRoot}/${module}`).text()).not.toMatch(
+        /from "\.{1,2}\/insights-usage"/,
+      );
+    }
   });
 });

@@ -78,6 +78,12 @@ type OrgAgentCreateGrant = Pick<AccessGrant, "accountId" | "subjectId" | "permis
 export type OrgAgentCreateAuthority = {
   /** Save agents or versions from inline config, and widen the agent's tools or approvals. */
   manageAgents: boolean;
+  /**
+   * Read the organization's agents (`agents:read`): refusals of an agent that
+   * exists say why (not available in this workspace, version not published)
+   * instead of the generic `agent_not_found`. `manageAgents` implies it.
+   */
+  readAgents?: boolean;
 };
 
 function agentsManageRequired(message: string): OrgAgentSessionCreateError {
@@ -121,6 +127,35 @@ function notFound(): OrgAgentSessionCreateError {
     404,
     "agent_not_found",
     "No such agent here: it does not exist, was archived, or is not available in this workspace.",
+  );
+}
+
+/**
+ * Refusals of an agent that exists in the caller's organization but can't run
+ * here. They say why only to callers who may read the organization's agents
+ * (`agents:read` or `agents:manage`); everyone else gets {@link notFound}, so a
+ * workspace-only caller learns nothing it couldn't list.
+ */
+function existingAgentRefusal(
+  authority: OrgAgentCreateAuthority,
+  reason:
+    | { kind: "not_available" }
+    | { kind: "version_not_published"; version: number; publishedVersion: number | null },
+): OrgAgentSessionCreateError {
+  if (!(authority.readAgents === true || authority.manageAgents)) return notFound();
+  if (reason.kind === "not_available") {
+    return new OrgAgentSessionCreateError(
+      404,
+      "agent_not_available_in_workspace",
+      "This agent isn't available in this workspace. Add the workspace to the agent's Available in (Console, or workspaceIds through the API), or start the chat in a workspace your product manages.",
+    );
+  }
+  return new OrgAgentSessionCreateError(
+    404,
+    "agent_version_not_published",
+    reason.publishedVersion === null
+      ? `Version ${reason.version} can't run here: this agent has no published version yet, and unpublished versions run only in the Console test workspace. Publish a version first.`
+      : `Version ${reason.version} isn't this agent's published version, and only the published version runs outside the Console test workspace. Leave out version and config to run the published one.`,
   );
 }
 
@@ -238,8 +273,10 @@ async function prepare(
     return await bind(deps, grant, workspaceId, raw, request, agent, replayed, authority);
   }
   const inTestWorkspace = reach.managedSource === "console_test";
-  if (agent && (agent.archived || !(reach.managedSource !== null || reach.access)))
-    throw notFound();
+  if (agent?.archived) throw notFound();
+  if (agent && reach.managedSource === null && !reach.access) {
+    throw existingAgentRefusal(authority, { kind: "not_available" });
+  }
 
   let version: OrgAgentRuntimeVersion;
   if (request.config) {
@@ -318,7 +355,11 @@ async function prepare(
           !inTestWorkspace &&
           version.version !== saved.agent.publishedVersion
         ) {
-          throw notFound();
+          throw existingAgentRefusal(authority, {
+            kind: "version_not_published",
+            version: version.version,
+            publishedVersion: saved.agent.publishedVersion,
+          });
         }
         return await bind(deps, grant, workspaceId, raw, request, saved.agent, version, authority);
     }
@@ -326,7 +367,13 @@ async function prepare(
   if (!agent) throw notFound();
   let versionNumber: number;
   if (request.version !== undefined) {
-    if (request.version !== agent.publishedVersion && !inTestWorkspace) throw notFound();
+    if (request.version !== agent.publishedVersion && !inTestWorkspace) {
+      throw existingAgentRefusal(authority, {
+        kind: "version_not_published",
+        version: request.version,
+        publishedVersion: agent.publishedVersion,
+      });
+    }
     versionNumber = request.version;
   } else if (agent.publishedVersion !== null) {
     versionNumber = agent.publishedVersion;

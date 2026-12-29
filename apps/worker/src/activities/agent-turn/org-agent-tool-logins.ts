@@ -51,7 +51,7 @@ import {
   type OrgAgentCredentialOutcome,
   type OrgAgentCredentialSource,
 } from "@opengeni/observability";
-import type { UnavailableMcpConnector } from "./errors";
+import type { UnavailableMcpConnector } from "./errors/mcp-connectors";
 
 /** Refresh a stored OAuth login that expires within this window. */
 export const END_USER_LOGIN_REFRESH_WINDOW_MS = 5 * 60_000;

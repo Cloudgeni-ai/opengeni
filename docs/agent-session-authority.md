@@ -173,7 +173,7 @@ Authority never widens down a tree or through a side door:
   the ability to widen a top-level session.
 - A scheduled task created by an agent freezes the creating session's effective
   tools, permissions, and `{ agentAccess, endUser, memoryScope }` as its creator
-  policy (`packages/core/src/domain/scheduled-tasks.ts`, migration 0428), and
+  policy (`packages/core/src/domain/scheduled-tasks/`, migration 0428), and
   every session it generates uses that policy instead of deployment defaults.
   Only the task owner's signed-in access refresh re-freezes its tools and
   permissions, within that person's own grants; no agent can call it
@@ -212,5 +212,63 @@ Canonical implementation: `packages/runtime/src/operational-instructions.ts`
 (legacy sessions), `packages/runtime/src/agent-instructions/modules/subagents.ts`
 (sessions with an agent configuration and the subagents capability),
 `packages/core/src/session-authorization.ts`,
-`packages/db/src/session-control.ts`, `packages/db/src/index.ts`,
-`apps/api/src/routes/sessions.ts`, and `apps/api/src/mcp/server.ts`.
+`packages/db/src/session-control.ts`, `packages/db/src/sessions/list-filters.ts`,
+`apps/api/src/routes/sessions/`, and `apps/api/src/mcp/`.
+
+## When the person a turn works for has left
+
+A chat can go on after the person it works for was removed from the workspace,
+suspended, or revoked from the organization: a goal continues, or a child
+reports. The turn keeps naming that person for history, billing and
+subscriptions, but they
+[hold nothing here any more](organization-tenancy.md#what-a-turn-may-do-for-its-person),
+so the API and its tools (files, Knowledge, schedules, starting or using other
+chats) refuse every call, shared things included, and say that somebody with
+access must send a message in the chat to continue; `goal_complete`, `goal_pause` and `wait_for_input`
+still work. The rest of the turn goes on, and nothing in it holds the person's
+private things. The readers of private things keep this rule by themselves, also
+below the permission check:
+
+- Their personal Skills are not in the Skill index, and `skill_read`,
+  `skill_search` and `skill_checkout` don't find them.
+- Their [personal instructions](workspace-instruction-policies.md) are left out.
+- In a chat that learns for them, no Knowledge is read or written. A chat that
+  learns for the workspace holds only its shared Knowledge.
+- Their Only me schedules, with the prompt, Sites, agents and event sources, and
+  their own sidebar, read as if they didn't exist: in lists, details, a chat's
+  facts and by name. Only me documents, spreadsheets and presentations don't open
+  either. What the turn still makes belongs to the person, and is Only me where
+  it would have been.
+- A repository can't be watched through their own GitHub connection, and their
+  own event sources can't be added.
+- Their Only me files are neither listed nor opened by id. Files already in the
+  chat stay readable there, and files the chat still makes stay private to them.
+- A host or [credential provider](workspace-integrations.md) that gives the turn
+  credentials isn't told who they were, so it can't give their own. Workspace
+  credentials still work.
+- None of their personal documents are admitted to the turn.
+- MCP servers aren't told who they were either (`_meta.opengeni`), from the next
+  turn on.
+
+Nothing already sent to the model changes, nothing is deleted, and everything
+applies again once the person is back.
+
+Only work that is left goes on this way: a goal, a child's result or a
+compaction. New direction in their name does not. After a removal from only the
+workspace, a message of theirs that still waits is refused at the claim
+(`initiator_membership_required`) and runs once they are added again. An
+agent's message for them and their scheduled runs are refused for good. A chat
+that uses that person's own rig is still refused after such a removal, also for
+work that is left (`admit_session_attempt_personal_resources`).
+
+One rule decides this: the database function `opengeni_private.private_subject`
+(migration 2126), which `packages/db/src/private-subject.ts` puts in statements
+and the check on Only me documents calls. It answers with
+the person whose private things may be read, or null, inside the statement that
+already proves the live attempt, so it costs no extra round trip and access lost
+during a turn counts from the next tool call or API request. Readers of private
+things take that answer as a `PrivateSubjectId`; the raw person id of a turn
+does not type-check there. A new reader of private things should do the same.
+A request about something with an audience carries both (`AudienceSubjects`):
+`subjectId`, the person, for what they own, may change and are limited to, and
+`privateSubject` for what may be read.

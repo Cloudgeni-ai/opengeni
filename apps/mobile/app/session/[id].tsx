@@ -1,4 +1,5 @@
-import { compactModelPill } from "@opengeni/react/model-policy";
+import { compactModelPill, findPickerRow } from "@opengeni/react/model-policy";
+import { subscriptionAccountProvider } from "@opengeni/react/subscription-account-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { NativeMenu, type MenuAction, type MenuComponentRef } from "@/native-menu";
 import {
@@ -10,10 +11,10 @@ import {
 } from "@/chat-header";
 import { sessionDisplayTitle } from "@opengeni/react/session-list-model";
 import {
-  ADMIN_ACCESS_DURATIONS,
+  activeSessionAccess,
   ADMIN_ACCESS_GRANT_DESCRIPTION,
-  endsText,
-  type AdminAccessDuration,
+  WORKSPACE_ACCESS_GRANT_DESCRIPTION,
+  workspaceAccessApproval,
 } from "@opengeni/react/session-admin-access-model";
 import { useUnavailableModelReplacement } from "@opengeni/react-native";
 import {
@@ -31,11 +32,7 @@ import {
 } from "@opengeni/react-native/timeline";
 import { createWebMarkdownRenderer } from "@opengeni/react-native/timeline/markdown";
 import { createNativePreviewRenderers } from "@opengeni/react-native/timeline/previews";
-import {
-  openGeniConsolePath,
-  resolveOpenGeniLinkTarget,
-  type OpenGeniLinkTarget,
-} from "@opengeni/sdk";
+import { type OpenGeniLinkTarget } from "@opengeni/sdk";
 import { desktopAppReturnUrl } from "@opengeni/contracts/desktop-app";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { InteractiveAnswerStore } from "@opengeni/react/interactive-answer-model";
@@ -56,7 +53,9 @@ import {
 import { Alert, Linking, Platform, Pressable, Share, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
-import { useAiConsentGatedSession } from "@/ai-consent";
+import { useAiConsent, useAiConsentGatedSession } from "@/ai-consent";
+import { useChatWaitingCards } from "@/chat-cards";
+import { ChatDecisionCardLinks } from "@/chat-decision-cards";
 import { useChatSession } from "@/chat-session";
 import { BrandMark } from "@/brand-mark";
 import { useAgentCall } from "@/call";
@@ -73,14 +72,22 @@ import { useSessionComputeLabel } from "@/compute-label";
 import { useWorkspaceModelCatalog } from "@/model-catalog";
 import { readPendingPrompt, forgetPendingPrompt } from "@/pending-prompt";
 import { ComposerPlusMenu } from "@/new-session-options";
-import { useSessionFullAccess, type SessionFullAccess } from "@/session-full-access";
+import { SubscriptionAccountRow } from "@/subscription-account-row";
+import { SessionAccessEndedNotice } from "@/session-access-ended-notice";
+import { useSessionFullAccess } from "@/session-full-access";
+import {
+  FULL_ACCESS_REVOKE_ACTION,
+  fullAccessGrantOf,
+  fullAccessMenuAction,
+} from "@/session-full-access-menu";
 import { AppThemeProvider } from "@/theme";
 import { useComposerVoice } from "@/voice";
 import { openLinkFromApp } from "@/app-link-registry";
 import { appSessionPath } from "@/app-links";
 import { openOnWeb, webPaths, webUrl } from "@/web-links";
 import { ArtifactLinkCard } from "@/artifact-link-card";
-import { viewerParamsForLink, viewerPath } from "@/artifacts";
+import { viewerParamsForLink } from "@/artifacts";
+import { openChatLink } from "@/open-chat-link";
 import { voiceCommandForSession } from "@/voice-command-model";
 import { useVoiceCommands } from "@/voice-commands";
 
@@ -94,58 +101,6 @@ const OPEN_ON_WEB_ACTION = "opengeni.open-on-web";
 const COPY_LINK_ACTION = "opengeni.copy-link";
 /** The session menu item that mutes or unmutes this session's replies for the person. */
 const MUTE_REPLIES_ACTION = "opengeni.mute-replies";
-/** Session menu items for full access: a time limit to give it for, or turning it off. */
-const FULL_ACCESS_ACTION = "opengeni.full-access";
-const FULL_ACCESS_GRANT_PREFIX = "opengeni.full-access.grant:";
-const FULL_ACCESS_REVOKE_ACTION = "opengeni.full-access.revoke";
-
-/** The session menu's full access entry, as the web header's shield and ⋯ menu offer it. */
-function fullAccessMenuAction(access: SessionFullAccess | null): MenuAction[] {
-  if (!access) return [];
-  const durations = ADMIN_ACCESS_DURATIONS.map((each) => ({
-    id: `${FULL_ACCESS_GRANT_PREFIX}${each.value}`,
-    title: each.label,
-  }));
-  const { state } = access;
-  if (!state.active) {
-    return state.canGrant
-      ? [
-          {
-            id: FULL_ACCESS_ACTION,
-            title: "Give full access",
-            image: "checkmark.shield" as MenuAction["image"],
-            subactions: durations,
-          },
-        ]
-      : [];
-  }
-  const subactions: MenuAction[] = [
-    ...(state.canGrant
-      ? [{ id: `${FULL_ACCESS_ACTION}.change`, title: "Change time limit", subactions: durations }]
-      : []),
-    ...(state.canRevoke
-      ? [
-          {
-            id: FULL_ACCESS_REVOKE_ACTION,
-            title: "Turn off full access",
-            image: "xmark.shield" as MenuAction["image"],
-            attributes: { destructive: true },
-          },
-        ]
-      : []),
-  ];
-  return subactions.length > 0
-    ? [
-        {
-          id: FULL_ACCESS_ACTION,
-          title: `Full access · ${endsText(state.expiresAt)}`,
-          image: "checkmark.shield.fill" as MenuAction["image"],
-          subactions,
-        },
-      ]
-    : [];
-}
-
 /** Interactive answers remember picks and what was sent across app launches. */
 const answerStore: InteractiveAnswerStore = {
   get: (key) => AsyncStorage.getItem(key),
@@ -173,16 +128,18 @@ export default function SessionScreen() {
   }
   return (
     <AppThemeProvider>
-      <LiveSession
-        key={`${account?.id ?? "signed-out"}:${workspaceId}:${id}`}
-        client={client}
-        models={models}
-        baseUrl={account?.baseUrl ?? null}
-        sessionId={id}
-        subjectId={account?.subjectId ?? null}
-        workspaceId={workspaceId}
-        focusSequence={focusSequence}
-      />
+      <ChatDecisionCardLinks>
+        <LiveSession
+          key={`${account?.id ?? "signed-out"}:${workspaceId}:${id}`}
+          client={client}
+          models={models}
+          baseUrl={account?.baseUrl ?? null}
+          sessionId={id}
+          subjectId={account?.subjectId ?? null}
+          workspaceId={workspaceId}
+          focusSequence={focusSequence}
+        />
+      </ChatDecisionCardLinks>
     </AppThemeProvider>
   );
 }
@@ -340,40 +297,16 @@ function LiveSession(props: {
   const webBaseUrl = account?.baseUrl ?? null;
   // Agent images and previews resolve through this workspace; artifacts and Sites open in the app.
   const renderMarkdown = useMemo(() => {
-    const openResolvedLink = (target: OpenGeniLinkTarget, title?: string) => {
-      // Another chat opens here in the app, in the workspace the link names (or this one).
-      if (target.kind === "session") {
-        router.push(
-          appSessionPath(target.sessionId, target.workspaceId ?? props.workspaceId, null),
-        );
-        return;
-      }
-      // A meeting opens on the meeting screen, which shows the app's workspace;
-      // a chat from another workspace opens it on the web, in that workspace.
-      if (target.kind === "meeting") {
-        const workspace = target.workspaceId ?? props.workspaceId;
-        const path = openGeniConsolePath(target, workspace);
-        if (workspace === appWorkspaceId) router.push(`/meeting/${target.recordingId}`);
-        else if (webBaseUrl && path) openOnWeb(webBaseUrl, path);
-        return;
-      }
-      // Artifacts, Sites and files open in the app's viewer, titled by the
-      // card's name (a retained file's record has none).
-      const viewer = viewerParamsForLink(target, props.workspaceId);
-      if (viewer) router.push(viewerPath({ ...viewer, from: props.sessionId, title }));
-    };
-    const openLink = (target: OpenGeniLinkTarget, title?: string) => {
-      void resolveOpenGeniLinkTarget(props.client, target, props.workspaceId, {
+    const openLink = (target: OpenGeniLinkTarget, title?: string) =>
+      openChatLink(target, {
+        client: props.client,
+        workspaceId: props.workspaceId,
         sessionId: props.sessionId,
-      })
-        .then((resolved) => openResolvedLink(resolved, title))
-        .catch((error: unknown) =>
-          Alert.alert(
-            t("markdown.openArtifact"),
-            error instanceof Error ? error.message : String(error),
-          ),
-        );
-    };
+        appWorkspaceId,
+        webBaseUrl,
+        title,
+        failedTitle: t("markdown.openArtifact"),
+      });
     return createWebMarkdownRenderer({
       // Opengeni conversations open in the app; anything else in the browser.
       onLinkPress: (url) => {
@@ -401,6 +334,7 @@ function LiveSession(props: {
       }),
     });
   }, [props.client, props.workspaceId, props.sessionId, t, appWorkspaceId, webBaseUrl]);
+  const waitingCards = useChatWaitingCards(props.sessionId);
   const catalog = useWorkspaceModelCatalog(props.workspaceId);
   const computeLabel = useSessionComputeLabel(props.workspaceId, props.sessionId);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -428,6 +362,10 @@ function LiveSession(props: {
   const effort = policy?.reasoningEffort ?? session?.reasoningEffort ?? null;
   // The web composer's phone-width pill: compact model name, effort when it is a choice.
   const pill = model ? compactModelPill(t, props.models, model, effort ?? undefined) : null;
+  // The next turn's subscription, whose account the model sheet can switch, as on web.
+  const accountProvider = policy
+    ? subscriptionAccountProvider(policy.model, findPickerRow(catalog.rows, policy.model)?.catalog)
+    : null;
   const [pendingPrompt] = useState(() =>
     readPendingPrompt(props.client, props.workspaceId, props.sessionId),
   );
@@ -467,7 +405,10 @@ function LiveSession(props: {
     session ? session.parentSessionId === null : false,
   );
   const fullAccess = useSessionFullAccess(props.client, props.workspaceId, props.sessionId);
-  const fullAccessOn = fullAccess?.state.active === true;
+  const fullAccessReach = fullAccess
+    ? (activeSessionAccess(fullAccess.state)?.reach ?? null)
+    : null;
+  const fullAccessOn = fullAccessReach === "workspace" ? "workspace" : fullAccessReach !== null;
   const onFullAccessAction = useCallback(
     (event: string) => {
       if (!fullAccess) return;
@@ -479,33 +420,34 @@ function LiveSession(props: {
         void fullAccess.revoke().then((ok) => done(ok, "Couldn't turn off full access"));
         return;
       }
-      const duration = event.slice(FULL_ACCESS_GRANT_PREFIX.length) as AdminAccessDuration;
+      const chosen = fullAccessGrantOf(event);
+      if (!chosen) return;
+      const { reach, duration } = chosen;
+      const changesTime = fullAccessReach === reach;
       const give = () =>
         void fullAccess
-          .grant(duration)
+          .grant(reach, duration)
           .then((ok) =>
-            done(
-              ok,
-              fullAccess.state.active
-                ? "Couldn't change the time limit"
-                : "Couldn't give full access",
-            ),
+            done(ok, changesTime ? "Couldn't change the time limit" : "Couldn't give full access"),
           );
-      // Changing the time limit needs no second confirmation; turning it on does.
-      if (fullAccess.state.active) {
+      // Changing the time limit, or giving less, needs no second confirmation.
+      if (changesTime || fullAccessReach === "everywhere") {
         give();
         return;
       }
+      const inWorkspace = reach === "workspace";
       Alert.alert(
-        "Give this session your full access?",
-        `${ADMIN_ACCESS_GRANT_DESCRIPTION} You can turn it off at any time from this menu.`,
+        inWorkspace
+          ? "Give this chat full access in this workspace?"
+          : "Give this chat your full access?",
+        `${inWorkspace ? WORKSPACE_ACCESS_GRANT_DESCRIPTION : ADMIN_ACCESS_GRANT_DESCRIPTION} You can turn it off at any time from this chat's menu.`,
         [
           { text: "Cancel", style: "cancel" },
           { text: "Give full access", onPress: give },
         ],
       );
     },
-    [fullAccess],
+    [fullAccess, fullAccessReach],
   );
   const headerTitle = useCallback(
     () => (
@@ -613,7 +555,7 @@ function LiveSession(props: {
                           },
                         ]
                       : []),
-                    ...fullAccessMenuAction(fullAccess),
+                    ...fullAccessMenuAction(fullAccess?.state),
                     ...actions.map((action) => ({
                       id: action.key,
                       title: action.label,
@@ -680,7 +622,7 @@ function LiveSession(props: {
                     }
                     if (
                       nativeEvent.event === FULL_ACCESS_REVOKE_ACTION ||
-                      nativeEvent.event.startsWith(FULL_ACCESS_GRANT_PREFIX)
+                      fullAccessGrantOf(nativeEvent.event)
                     ) {
                       void Haptics.selectionAsync();
                       onFullAccessAction(nativeEvent.event);
@@ -730,6 +672,20 @@ function LiveSession(props: {
       workspaceId,
     ],
   );
+  // The approval card's second yes, for a change that full access here would let run.
+  const consent = useAiConsent();
+  const standingApproval = useMemo(
+    () =>
+      workspaceAccessApproval(
+        fullAccess?.state,
+        async (approval) => {
+          if (!(await consent.ensure())) return false;
+          await fullAccess!.approve(approval.id);
+        },
+        "this chat's menu",
+      ),
+    [consent, fullAccess],
+  );
   // Camera, photos and files, as the web composer's + offers them.
   const takePhoto = controller.attachments.takePhoto;
   const attachMenu = (
@@ -765,15 +721,33 @@ function LiveSession(props: {
         onCopy={(text) => void copyText(text)}
         onOpenSession={(sessionId) => router.push(`/session/${sessionId}`)}
         topBar={
-          parent ? (
-            <ParentChatLink
-              title={sessionDisplayTitle(parent)}
-              onPress={() => router.push(appSessionPath(parent.id, workspaceId, null))}
-            />
+          parent || fullAccess?.state.ended ? (
+            <>
+              {parent ? (
+                <ParentChatLink
+                  title={sessionDisplayTitle(parent)}
+                  onPress={() => router.push(appSessionPath(parent.id, workspaceId, null))}
+                />
+              ) : null}
+              {fullAccess ? (
+                <SessionAccessEndedNotice
+                  access={fullAccess}
+                  onAction={onFullAccessAction}
+                  onDismiss={() =>
+                    void fullAccess.dismissEnded().then((ok) => {
+                      if (!ok) Alert.alert("Couldn't dismiss this", "Try again in a moment.");
+                    })
+                  }
+                />
+              ) : null}
+            </>
           ) : undefined
         }
+        standingApproval={standingApproval}
+        waitingCards={waitingCards}
         bottomInset={insets.bottom}
         inChatConnect={inChatConnect}
+        accessAllowedIn="here"
         computeLabel={computeLabel}
         feedback={feedback}
         composer={{
@@ -782,6 +756,11 @@ function LiveSession(props: {
           // An empty composer calls this session, as its header button does.
           call: {
             active: onCall,
+            // Prepares this chat's call while the composer shows it.
+            sessionId: props.sessionId,
+            workspaceId,
+            // While the call is on, its button replaces Stop in this chat.
+            live: onCall && agentCall.live === true,
             onPress: () => {
               void Haptics.selectionAsync();
               agentCall.callSession(props.sessionId, workspaceId);
@@ -805,6 +784,9 @@ function LiveSession(props: {
               }
             />
           ) : null,
+          // The chat's model arrives with the chat: its pill's room is kept
+          // from the first paint, so a waiting approval doesn't move.
+          optionsPending: !pill,
         }}
       />
       {policy ? (
@@ -831,6 +813,17 @@ function LiveSession(props: {
           onEffortChange={composer.setReasoningEffort}
           onLatencyModeChange={composer.setLatencyMode}
           onSelectionFeedback={() => void Haptics.selectionAsync()}
+          footer={
+            accountProvider ? (
+              <SubscriptionAccountRow
+                client={props.client}
+                workspaceId={props.workspaceId}
+                sessionId={props.sessionId}
+                provider={accountProvider}
+                events={controller.events}
+              />
+            ) : null
+          }
         />
       ) : null}
     </>

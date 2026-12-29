@@ -1,5 +1,5 @@
 import { deriveSessionDisplayTitle, type Session as StoredSession } from "@opengeni/contracts";
-import type { SlackHomeBlock } from "./slack-bot";
+import type { SlackHomeBlock } from "./slack-bot/messages";
 
 /** App Home reads sessions without their Skill folders, which it never shows. */
 type Session = Omit<StoredSession, "skills">;

@@ -5,8 +5,8 @@ import {
   RecordingConflictError,
   RecordingForbiddenError,
   RecordingNotFoundError,
-  type RecordingActor,
-} from "./recordings";
+} from "./recordings/errors";
+import { type RecordingActor } from "./recordings/rows";
 import * as schema from "./schema";
 
 /**

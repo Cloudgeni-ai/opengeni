@@ -1,4 +1,5 @@
 import { voiceInputCreditBillingActive, type Settings } from "@opengeni/config";
+import { randomUUID } from "node:crypto";
 import { speechToTextProcessingResidency } from "./deployment";
 import { sideFeatureRegionRestrictedError } from "@opengeni/runtime";
 import { VOICE_INPUT_ACCEPTED_MIME_TYPES, type DictationModelOption } from "@opengeni/contracts";
@@ -549,6 +550,35 @@ export function createTranscriptionService(input: {
       outOfCredit.delete(creditKey(provider.id, request.workspaceId));
       const latencyMs = Math.round(performance.now() - startedAt);
       let creditCostMicros = 0;
+      const settles = charged && pricing && billingContext;
+      if (!settles) {
+        // Nobody is charged, but the provider measured and billed the call:
+        // record its usage now. Reporting never fails the dictation.
+        try {
+          await billing.recordUsage?.({
+            accountId: request.accountId,
+            workspaceId: request.workspaceId,
+            providerId: provider.id,
+            model: provider.model.model,
+            pricing,
+            usage: result.usage ?? null,
+            sourceId: billingContext?.sourceId ?? `voice_input:${randomUUID()}`,
+            audioSeconds: billingContext?.trustedDurationSeconds ?? audioSeconds,
+            ...(billingContext ? { attribution: billingContext.attribution } : {}),
+            processingResidency: speechToTextProcessingResidency(
+              input.settings,
+              deployment.route(provider.id),
+            ),
+          });
+        } catch (error) {
+          log("Voice input usage record failed", {
+            accountId: request.accountId,
+            workspaceId: request.workspaceId,
+            providerId: provider.id,
+            errorClass: error instanceof Error ? error.name : "UnknownError",
+          });
+        }
+      }
       const settle = async () => {
         if (charged && pricing && billingContext) {
           creditCostMicros = await settleWithoutFailing({

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { dbSearchPath, getSettings } from "@opengeni/config";
 import {
@@ -246,33 +246,6 @@ export function resolveLogoObjectStorage(
 
 export async function readSnapshotFile(path: string): Promise<unknown> {
   return JSON.parse(await readFile(path, "utf8"));
-}
-
-export async function writeCleanCatalogSnapshot(
-  path: string,
-  snapshot: unknown,
-): Promise<NormalizedCatalogSnapshot> {
-  const normalized = normalizeCatalogSnapshot(snapshot);
-  await writeFile(
-    path,
-    `${JSON.stringify(
-      {
-        generatedAt: normalized.generatedAt,
-        source: SOURCE,
-        cleanedAt: new Date().toISOString(),
-        cleaning: normalized.cleaning,
-        importRows: normalized.rows,
-        skipped: normalized.skipped,
-        quarantined: normalized.quarantined.map((item) => ({
-          row: item.row,
-          reason: item.reason,
-        })),
-      },
-      null,
-      2,
-    )}\n`,
-  );
-  return normalized;
 }
 
 export function normalizeCatalogSnapshot(

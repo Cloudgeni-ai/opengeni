@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { hiddenNavEntries, navEntryKey } from "./hidden-nav-entries";
+import { hiddenNavEntries, hiddenNavEntriesWith, navEntryKey } from "./hidden-nav-entries";
 import {
   groupedWorkspaceItems,
   navItemKey,
@@ -11,8 +11,8 @@ import {
 describe("navEntryKey", () => {
   test("every rail entry has a short, distinct key a saved order accepts", () => {
     const items = [true, false].flatMap((simplified) => [
-      ...primaryWorkspaceItems(simplified),
-      ...groupedWorkspaceItems(simplified).items,
+      ...primaryWorkspaceItems(simplified, true),
+      ...(groupedWorkspaceItems(simplified)?.items ?? []),
     ]);
     const byTarget = new Map(
       [...items, ...WORKSPACE_BROWSE_ITEMS].map((item) => [
@@ -40,12 +40,19 @@ describe("hiddenNavEntries", () => {
     ]);
   });
 
-  test("Apps hides alone; hiding Artifacts hides Apps too, as before", () => {
+  test("Apps hides alone; hiding Artifacts hides Apps too, as before; retired Get started hides nothing", () => {
     expect([...hiddenNavEntries(["apps"]).targets]).toEqual(["/workspaces/$workspaceId/apps"]);
     expect([...hiddenNavEntries(["artifacts", "get_started"]).targets]).toEqual([
       "/workspaces/$workspaceId/artifacts",
-      "/workspaces/$workspaceId/get-started",
       "/workspaces/$workspaceId/apps",
     ]);
+  });
+});
+
+describe("hiddenNavEntriesWith", () => {
+  test("is made from the hidden entries saved by then, so a Meetings pin in between stays", () => {
+    // Inbox and Meetings were hidden; pinning Meetings showed it before this saved.
+    expect(hiddenNavEntriesWith(["inbox"], "inbox", true)).toEqual([]);
+    expect(hiddenNavEntriesWith([], "agents", false)).toEqual(["agents"]);
   });
 });

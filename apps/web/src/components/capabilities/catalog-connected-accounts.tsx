@@ -281,7 +281,7 @@ export function CatalogConnectedAccounts({
         type="button"
         variant="outline"
         size="sm"
-        className="min-h-9"
+        className="min-h-9 pointer-coarse:min-h-11"
         disabled={busy}
         onClick={management.onAdd}
       >
@@ -311,7 +311,13 @@ export function CatalogConnectedAccounts({
           live="polite"
           action={
             onRetry ? (
-              <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="pointer-coarse:min-h-11"
+                onClick={onRetry}
+              >
                 Retry
               </Button>
             ) : undefined
@@ -397,7 +403,7 @@ export function CatalogConnectedAccounts({
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="min-h-9"
+                          className="min-h-9 pointer-coarse:min-h-11"
                           disabled={busy}
                           aria-label={`Reconnect ${label}`}
                           onClick={() => reconnect(account)}
@@ -411,7 +417,7 @@ export function CatalogConnectedAccounts({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="min-h-9 text-fg-muted"
+                          className="min-h-9 pointer-coarse:min-h-11 text-fg-muted"
                           disabled={busy}
                           aria-label={`Rename ${label}`}
                           onClick={() => setRenameTarget(account)}
@@ -425,7 +431,7 @@ export function CatalogConnectedAccounts({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="min-h-9 text-fg-muted hover:text-status-failed"
+                          className="min-h-9 pointer-coarse:min-h-11 text-fg-muted hover:text-status-failed"
                           disabled={busy}
                           aria-label={`Remove ${label}`}
                           onClick={() => setRemoveTarget({ account, label, origin: row.origin })}

@@ -11,7 +11,7 @@ import {
   listSessionsForSubject,
 } from "../../packages/db/src/index";
 import { withWorkspaceRls } from "../../packages/db/src/database";
-import { lockSessionEventWriteRows } from "../../packages/db/src/session-control";
+import { lockSessionEventWriteRows } from "../../packages/db/src/session-control/write-lock";
 
 // Disposable local diagnostic: what a session's Skill folders cost the hot
 // session reads on a realistic dataset. It seeds OPENGENI_BENCH_SESSIONS

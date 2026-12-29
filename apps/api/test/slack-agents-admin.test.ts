@@ -20,7 +20,7 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
-import { SlackBotProviderError } from "../src/integrations/slack-bot";
+import { SlackBotProviderError } from "../src/integrations/slack-bot/api";
 import { slackAgentIntroFailureStatus, slackAgentIntroText } from "../src/routes/slack-agents";
 
 const DELEGATION_SECRET = "slack-agents-admin-delegation-secret";

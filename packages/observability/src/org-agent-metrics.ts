@@ -9,6 +9,8 @@ import type { Observability } from "./index";
 export const ORG_AGENT_RESOLVE_OUTCOMES = [
   "resolved",
   "agent_not_found",
+  "agent_not_available_in_workspace",
+  "agent_version_not_published",
   "agent_not_published",
   "agent_version_not_found",
   "agent_managed_in_console",
@@ -20,8 +22,6 @@ export const ORG_AGENT_RESOLVE_OUTCOMES = [
   "error",
   "other",
 ] as const;
-export type OrgAgentResolveOutcome = (typeof ORG_AGENT_RESOLVE_OUTCOMES)[number];
-
 export const ORG_AGENT_CREDENTIAL_SOURCES = [
   "credential_provider",
   "end_user_store",

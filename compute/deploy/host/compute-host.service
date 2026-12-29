@@ -7,6 +7,14 @@
 # KillMode=process: stopping or restarting the agent ends the agent alone.
 # Its VMs and their pagers keep running and the next agent adopts them
 # (ADR 9), which is how the agent is upgraded.
+#
+# Stopped as the machine goes down (a power-off or restart, which systemd
+# stops this service for before the guard), the agent first saves every
+# sandbox's VM to this host's disk, for up to COMPUTE_GOING_DOWN_SAVE_SECS
+# (60 s unless host.env says), so that each wakes after the boot from its
+# memory image (ADR 50). TimeoutStopSec covers that budget and some 30 s
+# for the rest of its stop (the agent links, its last events and log
+# lines): raise it with the budget.
 [Unit]
 Description=Opengeni compute host agent
 Documentation=https://github.com/Cloudgeni-ai/opengeni/blob/main/compute/docs/operations.md
@@ -41,6 +49,7 @@ ExecStart=/opt/compute/current/compute-host --socket /run/compute-host.sock serv
 Restart=always
 RestartSec=1
 KillMode=process
+TimeoutStopSec=90s
 # The agent is what wakes sandboxes: under memory pressure it keeps its
 # working memory and gets the processor first.
 MemoryMin=256M

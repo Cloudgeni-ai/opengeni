@@ -185,7 +185,7 @@ function SegmentedControlRender<Value extends string = string>(
                       "text-og-2xs font-medium tabular-nums",
                       active
                         ? variant === "outlined"
-                          ? "text-og-accent/80"
+                          ? "text-og-accent"
                           : "text-og-fg-muted"
                         : "text-og-fg-subtle",
                     )}

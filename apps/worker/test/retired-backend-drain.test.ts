@@ -24,7 +24,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
 import type { ActivityServices } from "../src/activities/types";
-import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 
 const EPOCH = 9;
 const DAY_MS = 86_400_000;

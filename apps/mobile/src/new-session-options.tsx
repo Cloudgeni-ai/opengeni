@@ -8,8 +8,11 @@ import type {
   GitHubRepository,
   MachineView,
   ResourceRef,
+  SandboxBackend,
   SessionVisibility,
+  WorkspaceDefaultExecutionTarget,
 } from "@opengeni/sdk";
+import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
 import {
   fontStyle,
   Icon,
@@ -20,6 +23,14 @@ import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { useAccount } from "@/account";
+import {
+  defaultRunsOn,
+  managedSandboxOffered,
+  runsOnAttention,
+  runsOnMenu,
+  runsOnRequest,
+  type RunsOn,
+} from "@/runs-on";
 import { openOnWeb, webPaths } from "@/web-links";
 
 /** The repository resource web's composer attaches for a workspace GitHub repository. */
@@ -53,7 +64,8 @@ export interface NewSessionConnector {
 export interface NewSessionChoices {
   visibility: SessionVisibility;
   repositoryIds: number[];
-  targetSandboxId: string | null;
+  /** Where the person chose to run it; null follows the default placement. */
+  runsOn: RunsOn | null;
   /** The project (workspace channel); null is Default. */
   channelId: string | null;
   /** Connectors turned off for this chat; the rest follow the workspace defaults. */
@@ -63,7 +75,7 @@ export interface NewSessionChoices {
 const EMPTY_CHOICES: NewSessionChoices = {
   visibility: "workspace",
   repositoryIds: [],
-  targetSandboxId: null,
+  runsOn: null,
   channelId: null,
   excludedConnectorIds: [],
 };
@@ -78,9 +90,19 @@ export interface NewSessionOptions {
   selectedRepositoryIds: number[];
   toggleRepository(id: number): void;
   machines: MachineView[];
-  /** Null runs on the workspace's managed sandbox. */
-  targetSandboxId: string | null;
-  setTargetSandboxId(next: string | null): void;
+  /** The deployment's managed sandbox backend, when known. */
+  sandboxBackend: SandboxBackend | undefined;
+  /**
+   * Where the chat runs: the person's choice, else the default placement the
+   * server applies (their own default machine, then the workspace's). Null
+   * means the deployment default.
+   */
+  runsOn: RunsOn | null;
+  setRunsOn(next: RunsOn): void;
+  /** The person's own default placement, from the new-session draft (only while usable). */
+  setMemberDefault(next: WorkspaceDefaultExecutionTarget | null): void;
+  /** Why Send is held for where the chat would run (its machine is offline), or null. */
+  runsOnAttention: string | null;
   projects: Channel[];
   channelId: string | null;
   setChannelId(next: string | null): void;
@@ -97,6 +119,7 @@ export interface NewSessionOptions {
   request(): {
     visibility?: SessionVisibility;
     targetSandboxId?: string;
+    sandboxBackend?: SandboxBackend;
     channelId?: string;
     excludedMcpServerIds?: string[];
     resources: ResourceRef[];
@@ -111,12 +134,20 @@ export interface NewSessionOptions {
  * workspace.
  */
 export function useNewSessionOptions(workspaceId: string | null): NewSessionOptions {
-  const { client } = useAccount();
+  const t = useOpenGeniText();
+  const { client, config, workspace } = useAccount();
+  const sandboxBackend = config?.defaultSandboxBackend;
+  const workspaceSettings = workspace?.id === workspaceId ? workspace?.settings : undefined;
   const [state, setState] = useState<
-    NewSessionChoices & { workspaceId: string | null; visibilityChosen: boolean }
+    NewSessionChoices & {
+      workspaceId: string | null;
+      visibilityChosen: boolean;
+      memberDefault: WorkspaceDefaultExecutionTarget | null;
+    }
   >({
     workspaceId,
     visibilityChosen: false,
+    memberDefault: null,
     ...EMPTY_CHOICES,
   });
   const [catalog, setCatalog] = useState<{
@@ -125,6 +156,7 @@ export function useNewSessionOptions(workspaceId: string | null): NewSessionOpti
     defaultVisibility: SessionVisibility;
     repositories: GitHubRepository[];
     machines: MachineView[];
+    machinesLoaded: boolean;
     projects: Channel[];
     connectors: NewSessionConnector[];
   }>({
@@ -133,6 +165,7 @@ export function useNewSessionOptions(workspaceId: string | null): NewSessionOpti
     defaultVisibility: "workspace",
     repositories: [],
     machines: [],
+    machinesLoaded: false,
     projects: [],
     connectors: [],
   });
@@ -156,8 +189,11 @@ export function useNewSessionOptions(workspaceId: string | null): NewSessionOpti
         .catch(() => [] as GitHubRepository[]),
       client
         .listMachines(workspaceId)
-        .then((response) => response.machines.filter(selectableMachine))
-        .catch(() => [] as MachineView[]),
+        .then((response) => ({
+          machines: response.machines.filter(selectableMachine),
+          machinesLoaded: true,
+        }))
+        .catch(() => ({ machines: [] as MachineView[], machinesLoaded: false })),
       client.listChannels(workspaceId).catch(() => [] as Channel[]),
       client
         .listCapabilities(workspaceId)
@@ -173,13 +209,13 @@ export function useNewSessionOptions(workspaceId: string | null): NewSessionOpti
           ),
         )
         .catch(() => [] as NewSessionConnector[]),
-    ]).then(([tenancy, repositories, machines, projects, connectors]) => {
+    ]).then(([tenancy, repositories, fleet, projects, connectors]) => {
       if (current) {
         setCatalog({
           workspaceId,
           ...tenancy,
           repositories,
-          machines,
+          ...fleet,
           projects,
           connectors,
         });
@@ -193,19 +229,22 @@ export function useNewSessionOptions(workspaceId: string | null): NewSessionOpti
   const own =
     state.workspaceId === workspaceId
       ? state
-      : { workspaceId, ...EMPTY_CHOICES, visibilityChosen: false };
+      : { workspaceId, ...EMPTY_CHOICES, visibilityChosen: false, memberDefault: null };
   const ready = catalog.workspaceId === workspaceId;
   const repositories = ready ? catalog.repositories : [];
   const machines = ready ? catalog.machines : [];
+  const machinesLoaded = ready && catalog.machinesLoaded;
   const projects = ready ? catalog.projects : [];
   const connectors = ready ? catalog.connectors : [];
   const canCreatePrivate = ready && catalog.canCreatePrivate;
   const patch = useCallback(
-    (next: Partial<NewSessionChoices>) =>
+    (
+      next: Partial<NewSessionChoices> & { memberDefault?: WorkspaceDefaultExecutionTarget | null },
+    ) =>
       setState((current) => ({
         ...(current.workspaceId === workspaceId
           ? current
-          : { workspaceId, ...EMPTY_CHOICES, visibilityChosen: false }),
+          : { workspaceId, ...EMPTY_CHOICES, visibilityChosen: false, memberDefault: null }),
         ...next,
         ...(next.visibility !== undefined ? { visibilityChosen: true } : {}),
         workspaceId,
@@ -221,9 +260,13 @@ export function useNewSessionOptions(workspaceId: string | null): NewSessionOpti
   // Only a choice the person made is sent; otherwise the server's default
   // applies, so a failed capability read can never widen a private default.
   const visibilityChosen = canCreatePrivate && own.visibilityChosen;
-  const targetSandboxId = machines.some((machine) => machine.sandboxId === own.targetSandboxId)
-    ? own.targetSandboxId
-    : null;
+  // A chosen machine stays chosen even when it is offline or gone, so the
+  // composer can say so instead of quietly running the chat somewhere else.
+  // A managed choice on a deployment without managed sandboxes is no choice.
+  const chosenRunsOn =
+    own.runsOn?.kind === "managed" && !managedSandboxOffered(sandboxBackend) ? null : own.runsOn;
+  const runsOn = chosenRunsOn ?? defaultRunsOn(own.memberDefault, workspaceSettings);
+  const attention = ready ? runsOnAttention(t, { machines, machinesLoaded, runsOn }) : null;
   const selectedRepositoryIds = own.repositoryIds.filter((id) =>
     repositories.some((repo) => repo.id === id),
   );
@@ -237,7 +280,7 @@ export function useNewSessionOptions(workspaceId: string | null): NewSessionOpti
     ? {
         visibility,
         repositoryIds: selectedRepositoryIds,
-        targetSandboxId,
+        runsOn: chosenRunsOn,
         channelId,
         excludedConnectorIds,
       }
@@ -252,8 +295,11 @@ export function useNewSessionOptions(workspaceId: string | null): NewSessionOpti
     selectedRepositoryIds,
     toggleRepository: (id) => patch({ repositoryIds: toggle(own.repositoryIds, id) }),
     machines,
-    targetSandboxId,
-    setTargetSandboxId: (next) => patch({ targetSandboxId: next }),
+    sandboxBackend,
+    runsOn,
+    setRunsOn: (next) => patch({ runsOn: next }),
+    setMemberDefault: (next) => patch({ memberDefault: next }),
+    runsOnAttention: attention,
     projects,
     channelId,
     setChannelId: (next) => patch({ channelId: next }),
@@ -267,7 +313,7 @@ export function useNewSessionOptions(workspaceId: string | null): NewSessionOpti
     request: () => ({
       // An explicit Workspace must not silently fall back to an Only me default.
       ...(visibilityChosen ? { visibility } : {}),
-      ...(targetSandboxId ? { targetSandboxId } : {}),
+      ...runsOnRequest(chosenRunsOn, sandboxBackend),
       ...(channelId ? { channelId } : {}),
       ...(excludedConnectorIds.length > 0 ? { excludedMcpServerIds: excludedConnectorIds } : {}),
       resources: repositories
@@ -278,13 +324,42 @@ export function useNewSessionOptions(workspaceId: string | null): NewSessionOpti
     // Who can see it returns to the server's default.
     reset: () =>
       setState((current) => ({
-        ...(current.workspaceId === workspaceId ? current : { workspaceId, ...EMPTY_CHOICES }),
+        ...(current.workspaceId === workspaceId
+          ? current
+          : { workspaceId, ...EMPTY_CHOICES, memberDefault: null }),
         repositoryIds: [],
         excludedConnectorIds: [],
         visibility: EMPTY_CHOICES.visibility,
         visibilityChosen: false,
         workspaceId,
       })),
+  };
+}
+
+/**
+ * The composer's "Runs on" submenu, or null when there is nothing to choose
+ * (no Connected Machines, and the chat runs on the managed sandbox).
+ */
+export function runsOnMenuAction(
+  t: OpenGeniText,
+  options: Pick<NewSessionOptions, "machines" | "runsOn" | "sandboxBackend">,
+): MenuAction | null {
+  if (options.machines.length === 0 && options.runsOn?.kind !== "machine") return null;
+  const menu = runsOnMenu(t, {
+    machines: options.machines,
+    runsOn: options.runsOn,
+    backend: options.sandboxBackend,
+  });
+  return {
+    id: "runs-on",
+    title: `Runs on · ${menu.value}`,
+    image: "desktopcomputer",
+    subactions: menu.rows.map((row) => ({
+      id: `runs-on:${row.id}`,
+      title: row.title,
+      state: row.on ? ("on" as const) : ("off" as const),
+      attributes: { disabled: row.disabled },
+    })),
   };
 }
 
@@ -301,6 +376,7 @@ export function ComposerPlusMenu(props: {
   options?: NewSessionOptions | undefined;
 }) {
   const theme = useNativeTimelineTheme();
+  const t = useOpenGeniText();
   const { account, workspace } = useAccount();
   const options = props.options;
   const actions: MenuAction[] = [
@@ -354,27 +430,8 @@ export function ComposerPlusMenu(props: {
         })),
       });
     }
-    if (options.machines.length > 0) {
-      const machine = options.machines.find((each) => each.sandboxId === options.targetSandboxId);
-      sessionActions.push({
-        id: "runs-on",
-        title: `Runs on · ${machine?.name ?? "Managed sandbox"}`,
-        image: "desktopcomputer",
-        subactions: [
-          {
-            id: "runs-on:managed",
-            title: "Managed sandbox",
-            state: options.targetSandboxId === null ? "on" : "off",
-          },
-          ...options.machines.map((each) => ({
-            id: `runs-on:${each.sandboxId}`,
-            title: each.state === "online" ? each.name : `${each.name} (offline)`,
-            state: each.sandboxId === options.targetSandboxId ? ("on" as const) : ("off" as const),
-            attributes: { disabled: each.state !== "online" },
-          })),
-        ],
-      });
-    }
+    const runsOn = runsOnMenuAction(t, options);
+    if (runsOn) sessionActions.push(runsOn);
     if (options.connectors.length > 0) {
       const off = options.excludedConnectorIds.length;
       sessionActions.push({
@@ -432,7 +489,9 @@ export function ComposerPlusMenu(props: {
           options?.setChannelId(value === "default" ? null : value);
         else if (kind === "connector" && value) options?.toggleConnector(value);
         else if (kind === "runs-on" && value)
-          options?.setTargetSandboxId(value === "managed" ? null : value);
+          options?.setRunsOn(
+            value === "managed" ? { kind: "managed" } : { kind: "machine", sandboxId: value },
+          );
         else if (kind === "visibility" && (value === "private" || value === "workspace"))
           options?.setVisibility(value);
         else if (event === "more" && account && workspace)
@@ -497,7 +556,15 @@ function OptionChip(props: {
 
 /** The new chat's chosen options as chips above the field, each removable. */
 export function NewSessionOptionChips({ options }: { options: NewSessionOptions }) {
-  const machine = options.machines.find((each) => each.sandboxId === options.targetSandboxId);
+  const runsOn = options.runsOn;
+  const machine =
+    runsOn?.kind === "machine"
+      ? options.machines.find((each) => each.sandboxId === runsOn.sandboxId)
+      : undefined;
+  // Removing the machine runs the chat on the managed sandbox, where there is one.
+  const removeMachine = managedSandboxOffered(options.sandboxBackend)
+    ? () => options.setRunsOn({ kind: "managed" })
+    : undefined;
   const repos = useMemo(
     () => options.repositories.filter((repo) => options.selectedRepositoryIds.includes(repo.id)),
     [options.repositories, options.selectedRepositoryIds],
@@ -526,13 +593,7 @@ export function NewSessionOptionChips({ options }: { options: NewSessionOptions 
           onRemove={() => options.setVisibility("workspace")}
         />
       ) : null}
-      {machine ? (
-        <OptionChip
-          icon="server"
-          label={machine.name}
-          onRemove={() => options.setTargetSandboxId(null)}
-        />
-      ) : null}
+      {machine ? <OptionChip icon="server" label={machine.name} onRemove={removeMachine} /> : null}
       {off > 0 ? (
         <OptionChip icon="plug" label={`${off} connector${off === 1 ? "" : "s"} off`} />
       ) : null}

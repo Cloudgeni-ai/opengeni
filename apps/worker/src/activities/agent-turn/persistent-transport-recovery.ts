@@ -1,5 +1,5 @@
 import { isModelSocketTransportError } from "@opengeni/network/responses-websocket";
-import type { ProviderRecoveryResult } from "./errors";
+import type { ProviderRecoveryResult } from "./errors/provider-recovery";
 
 /** The existing durable step-recovery owner has already checked custody and
  * retry authority. The last existing retry slot is HTTP, rather than granting

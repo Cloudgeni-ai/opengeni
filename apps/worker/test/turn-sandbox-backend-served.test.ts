@@ -3,9 +3,9 @@ import type { Settings } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import { SANDBOX_BACKEND_NOT_SERVED_CODE, SandboxBackendNotServedError } from "@opengeni/runtime";
 import { assertTurnSandboxBackendServed } from "../src/activities/agent-turn/sandbox-route";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { classifySandboxLogicalProvisionFailure } from "../src/activities/agent-turn/sandbox-provision";
-import { SandboxProvisionStageError } from "../src/sandbox-resume";
+import { SandboxProvisionStageError } from "../src/sandbox-resume/readiness";
 
 function deployment(sandboxBackend: Settings["sandboxBackend"]): Settings {
   return testSettings({ sandboxBackend });

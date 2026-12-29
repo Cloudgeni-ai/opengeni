@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/xai-subscription",
-  "version": "6.56.1",
+  "version": "6.61.1",
   "description": "SuperGrok/xAI connected-subscription auth and transport. Pure HTTP, request context, quota/model metadata, and media helpers; no database dependency.",
   "license": "Apache-2.0",
   "repository": {
@@ -41,7 +41,7 @@
   },
   "devDependencies": {
     "tsup": "^8.5.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": ">=18"

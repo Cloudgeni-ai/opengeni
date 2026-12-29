@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createObservability, type Observability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
-import { measureTurnStartupPhase } from "../src/observability-metrics";
+import { measureTurnStartupPhase } from "../src/observability-metrics/turn-startup";
 
 test("a held dependency emits no completion before it settles", async () => {
   const o = createObservability(testSettings(), { component: "worker" });

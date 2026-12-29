@@ -12,6 +12,7 @@ const compiled = /^(?:\/\$bunfs\/|B:[\\/]~BUN[\\/])/i.test(import.meta.path);
 const LINUX_CUA_LIBRARIES: Readonly<Record<string, string>> = {
   "libX11.so.6": "libx11-6",
   "libXi.so.6": "libxi6",
+  "libXtst.so.6": "libxtst6",
   "libxkbcommon.so.0": "libxkbcommon0",
 };
 
@@ -42,7 +43,7 @@ export function missingLinuxLibraryError(error: unknown): InteractionControllerE
     "resource_unavailable",
     `this machine can't start computer use because the system ${
       missing.length === 1 ? "library" : "libraries"
-    } ${listed} can't be loaded. Computer use on Linux needs libX11, libXi and libxkbcommon. On Debian or Ubuntu, install with: sudo apt install ${Object.values(
+    } ${listed} can't be loaded. Computer use on Linux needs libX11, libXi, libXtst and libxkbcommon. On Debian or Ubuntu, install with: sudo apt install ${Object.values(
       LINUX_CUA_LIBRARIES,
     ).join(" ")}`,
   );

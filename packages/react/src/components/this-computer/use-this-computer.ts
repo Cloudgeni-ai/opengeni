@@ -33,13 +33,21 @@ export interface UseThisComputerResult {
    */
   stalled?: boolean;
   refresh(): void;
+  /**
+   * A screen that shows this computer is on the page until the returned
+   * function is called. Only then, and while the page is visible, the hook
+   * keeps reading while it waits to come online. The screens in this package
+   * do it themselves; your own use `useWatchThisComputer`.
+   */
+  watch?(): () => void;
   connect(options: { screenControl: boolean }): Promise<ThisComputerStatus | null>;
   pause(): Promise<void>;
   resume(): Promise<void>;
   disconnect(): Promise<void>;
   /**
    * Turns computer use on, doing whatever it takes: resumes a paused agent,
-   * restarts one that failed or is stuck connecting, registers this computer
+   * restarts one that failed or is stuck connecting (not when only asking the
+   * server failed: that is asked again), registers this computer
    * (again) when it never was, its registration is gone (e.g. removed from
    * Machines) or the server needs it connected again, and starts the agent. Then it asks for
    * each missing permission in turn (see `asking`), so turning on is one step.
@@ -77,6 +85,20 @@ export function useReadWhileUnknown(
     if (unknown) refresh?.();
   }, [unknown, refresh]);
 }
+
+/**
+ * For a screen that shows this computer: while it is on the page (and `shown`),
+ * the hook keeps reading while the computer waits to come online.
+ */
+export function useWatchThisComputer(
+  computer: Pick<UseThisComputerResult, "watch"> | null | undefined,
+  shown = true,
+): void {
+  const watch = computer?.watch;
+  useEffect(() => (shown ? watch?.() : undefined), [shown, watch]);
+}
+
+const pageVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
 
 /**
  * Where this computer stands for the workspace, kept current: the host says
@@ -209,11 +231,47 @@ export function useThisComputer(
     };
   }, [host, refresh, stopAsking, stopRetry]);
 
+  // Out of view nothing is read by the clock; back in view it reads at once.
+  const [visible, setVisible] = useState(pageVisible);
+  useEffect(() => {
+    if (!host || typeof document === "undefined") return;
+    const onVisibility = () => {
+      setVisible(pageVisible());
+      if (pageVisible()) refresh();
+    };
+    setVisible(pageVisible());
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [host, refresh]);
+
+  // The screens showing this computer now (see `watch`).
+  const watchers = useRef(0);
+  const [watched, setWatched] = useState(false);
+  const watch = useCallback(() => {
+    watchers.current += 1;
+    // The first to appear may follow a while without reading.
+    if (watchers.current === 1 && statusRef.current?.reconnecting) refreshRef.current();
+    setWatched(true);
+    let watching = true;
+    return () => {
+      if (!watching) return;
+      watching = false;
+      watchers.current -= 1;
+      if (watchers.current === 0) setWatched(false);
+    };
+  }, []);
+
   // A service outlives this desktop process; its state changes without the
   // hosted-child notifications (including pause/resume from another client).
+  // Nor does the host hear when the server sees this computer come online:
+  // while a screen shows that wait, it is read until it does.
   const pollMs =
     options.pollMs ??
-    (status?.management === "service" && status.state !== "not_connected" ? 5_000 : undefined);
+    (visible &&
+    ((status?.management === "service" && status.state !== "not_connected") ||
+      (watched && status?.state === "connected" && status.reconnecting))
+      ? 5_000
+      : undefined);
   useEffect(() => {
     if (!host || !pollMs) return;
     const timer = window.setInterval(refresh, pollMs);
@@ -359,6 +417,9 @@ export function useThisComputer(
         if (current.state === "connected" && current.errorCode === "reconnect_required") {
           return await host.connect(workspaceId, { screenControl: true });
         }
+        // The agent runs; only asking the server about it failed, and that was
+        // just done again. Restarting it would end what it is running.
+        if (current.serverUnread) return current;
         // Off is paused, and a connection that failed, or has been connecting
         // for too long, is started again (a running agent restarts, so it
         // retries now). One still connecting normally is left to finish.
@@ -421,6 +482,7 @@ export function useThisComputer(
       asking,
       stalled,
       refresh,
+      watch,
       connect,
       pause,
       resume,
@@ -439,6 +501,7 @@ export function useThisComputer(
       asking,
       stalled,
       refresh,
+      watch,
       connect,
       pause,
       resume,

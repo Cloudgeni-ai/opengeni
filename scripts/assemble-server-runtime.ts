@@ -73,6 +73,15 @@ export const WORKER_UNLOADED_FILES: Readonly<Record<string, (path: string) => bo
   "@llamaindex/liteparse": (path) => !path.includes("/") && /\.(?:node|so(?:\.\d+)*)$/u.test(path),
 };
 
+/**
+ * ExcelJS ships four browser bundles directly in dist/, most of its size. Its
+ * main entry (excel.js) loads lib/; dist/es5, its build for old runtimes,
+ * stays because the package documents importing it.
+ */
+export const API_UNLOADED_FILES: Readonly<Record<string, (path: string) => boolean>> = {
+  exceljs: (path) => /^dist\/[^/]+\.js$/u.test(path),
+};
+
 const databaseCommands = [
   "migrate",
   "provision-roles",
@@ -80,6 +89,7 @@ const databaseCommands = [
   "lifecycle-fact-backfill",
   "connection-oauth-client-backfill",
   "session-content-compaction",
+  "pooler-agent",
 ] as const;
 
 /**
@@ -149,6 +159,28 @@ export const API_RUNTIME_SCRIPT_COMMANDS = [
   { script: "catalog:import", path: "scripts/import-integrations-catalog.ts" },
   // The opengeni-ops Update Model Catalog workflow.
   { script: "model-catalog:upsert", path: "scripts/upsert-model-catalog.ts" },
+  // Workspace archive retirement (docs/workspace-archive-storage.md), run by
+  // an operator from /app in an API pod before and while enabling it.
+  {
+    script: "operator:sandbox-archive-retirement-dry-run",
+    path: "scripts/operator/sandbox-archive-retirement-dry-run.ts",
+  },
+  {
+    script: "operator:sandbox-archive-retirement-summary",
+    path: "scripts/operator/sandbox-archive-retirement-summary.ts",
+  },
+  // Workspace capture objects no reader can reach
+  // (docs/workspace-capture-storage.md), run by an operator from /app.
+  {
+    script: "operator:workspace-capture-storage-sweep",
+    path: "scripts/operator/workspace-capture-storage-sweep.ts",
+  },
+  // Technical events that moved to files, back in the database
+  // (docs/session-storage-lifecycle.md), run by an operator from /app.
+  {
+    script: "operator:restore-technical-events",
+    path: "scripts/operator/restore-technical-events.ts",
+  },
 ] as const;
 
 /**
@@ -264,13 +296,15 @@ export async function assembleServerRuntime(root: string, role: "api" | "worker"
     role === "api" ? API_RUNTIME_EXTERNALS : WORKER_RUNTIME_EXTERNALS,
     role === "worker"
       ? { unloadedDependencies: WORKER_UNLOADED_DEPENDENCIES, unloadedFiles: WORKER_UNLOADED_FILES }
-      : {},
+      : { unloadedFiles: API_UNLOADED_FILES },
   );
   if (role === "api") {
     // The byte-verified native bootstrap uses bare package imports at runtime.
     // Its package graph must remain resolvable independently of the API bundle.
     packages.push(
-      ...(await copyRuntimeDependencies(root, destination, ".", ["@opengeni/artifact-tool"])),
+      ...(await copyRuntimeDependencies(root, destination, ".", ["@opengeni/artifact-tool"], {
+        unloadedFiles: API_UNLOADED_FILES,
+      })),
     );
   }
   const processDirectory = join(root, `apps/${role}/dist/process`);

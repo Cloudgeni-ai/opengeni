@@ -86,6 +86,82 @@ describe("approvalsDecidable", () => {
   });
 });
 
+describe("a second way to approve", () => {
+  const label = "Allow, and stop asking";
+  const render = async (
+    review: ToolActionReview,
+    offered: boolean,
+    onStanding: () => Promise<void | false>,
+    calls: string[],
+  ) => {
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => review,
+        onApprove: async () => void calls.push("approve"),
+        onReject: noDecision,
+        standingApproval: {
+          label,
+          description: "Later changes here run without asking.",
+          offered: () => offered,
+          onApprove: onStanding,
+        },
+      }),
+    );
+    await act(async () => {});
+    return () =>
+      [...mounted!.container.querySelectorAll("button")].find(
+        (button) => button.textContent === label,
+      );
+  };
+
+  test("shows only for an action it is offered for that can be approved", async () => {
+    for (const [offered, availableActions, shown] of [
+      [true, ["approve", "reject"], true],
+      [false, ["approve", "reject"], false],
+      [true, ["reject"], false],
+    ] as const) {
+      const choice = await render(
+        { ...savedReview(), availableActions: [...availableActions] },
+        offered,
+        async () => {},
+        [],
+      );
+      expect(Boolean(choice())).toBe(shown);
+      await mounted!.unmount();
+      mounted = null;
+    }
+  });
+
+  test("a press approves through it, and never through the ordinary Approve too", async () => {
+    const calls: string[] = [];
+    const choice = await render(
+      savedReview(),
+      true,
+      async () => void calls.push("standing"),
+      calls,
+    );
+    await act(async () => choice()!.click());
+    expect(calls).toEqual(["standing"]);
+  });
+
+  test("a failure keeps the action waiting", async () => {
+    const calls: string[] = [];
+    const choice = await render(
+      savedReview(),
+      true,
+      async () => {
+        throw new Error("offline");
+      },
+      calls,
+    );
+    await act(async () => choice()!.click());
+    expect(calls).toEqual([]);
+    expect(choice()).toBeDefined();
+    expect(approveEnabled(mounted!.container)).toBe(true);
+  });
+});
+
 describe("ApprovalSurface", () => {
   test.each(["host", "missing", "404", "denied", "failed"] as const)(
     "an opt-in compact read hides arguments only while pending (%s)",
@@ -735,6 +811,64 @@ describe("ApprovalSurface: an action whose account lacks access", () => {
     expect(order).toEqual([`allow:conn-1:${modify}`, "approve:approval-1"]);
   });
 
+  test("where the host says what the press does, that stands above the buttons", async () => {
+    const line = "Google will ask you to allow Opengeni to organize your Gmail (one time).";
+    const notice = () => mounted!.container.querySelector("[data-og-review-notice]")!;
+    const surface = (accessAllowedIn?: "here") =>
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onAllowAccess: async () => true,
+        accessAllowedIn,
+        onApprove: noDecision,
+        onReject: noDecision,
+      });
+    mounted = await renderComponent(surface());
+    await settle();
+    expect(notice().textContent).toBe(line);
+    expect(notice().closest("footer")).toBeNull();
+    await mounted.unmount();
+    mounted = await renderComponent(surface("here"));
+    await settle();
+    expect(notice().textContent).toBe(`${line} The action goes ahead as soon as you allow it.`);
+    expect(notice().closest("footer")).not.toBeNull();
+  });
+
+  test("trying a failed approval again does not ask for access that was just allowed", async () => {
+    const order: string[] = [];
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onAllowAccess: async () => {
+          order.push("allow");
+          return true;
+        },
+        onApprove: async () => {
+          order.push("approve");
+          if (order.filter((step) => step === "approve").length === 1) throw new Error("Offline");
+        },
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    await act(async () => {
+      approveButton()!.click();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(order).toEqual(["allow", "approve"]);
+    const again = [...mounted.container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Try again"),
+    );
+    await act(async () => {
+      again!.click();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(order).toEqual(["allow", "approve", "approve"]);
+  });
+
   test("access the person didn't allow leaves the action waiting, unapproved", async () => {
     let approved = 0;
     mounted = await renderComponent(
@@ -780,7 +914,9 @@ describe("ApprovalSurface: an action whose account lacks access", () => {
     });
     await settle();
     expect(approved).toBe(0);
-    expect(mounted.container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+    expect(mounted.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Your browser blocked the sign-in window.",
+    );
     expect(approveButton()?.hasAttribute("disabled")).toBe(false);
   });
 
@@ -1339,5 +1475,246 @@ describe("ApprovalSurface: approve or decline all", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(sent).toEqual(["a"]);
+  });
+});
+
+/*
+ * A current review may offer only Decline (`availableActions: ["reject"]`) for
+ * the host's own reasons. That says nothing about the action's age: the card
+ * says why only from what the review states. "Couldn't be recovered" belongs
+ * to the surface's own fallback, when it has neither a review nor arguments.
+ */
+describe("ApprovalSurface: a review that offers only Decline", () => {
+  const OLD = "couldn't be recovered";
+  const declineOnly = (overrides: Partial<ToolActionReview> = {}): ToolActionReview => ({
+    ...savedReview("Archive the River Park project?"),
+    consequence: "Its files stay, but nobody can edit them.",
+    availableActions: ["reject"],
+    reason: "Archiving needs a workspace admin.",
+    ...overrides,
+  });
+  const buttons = () => [...mounted!.container.querySelectorAll("button")];
+  const buttonNamed = (label: string) => buttons().find((value) => value.textContent === label);
+  const text = () => mounted!.container.textContent ?? "";
+  const settle = async () => {
+    for (let index = 0; index < 4; index++) await act(async () => await Promise.resolve());
+  };
+
+  type Case = {
+    loader: (value: PendingApproval) => Promise<ToolActionReview | null>;
+    approval?: PendingApproval;
+    shows: string[];
+    hides: string[];
+    approve: boolean;
+  };
+  const cases: Record<string, Case> = {
+    "a current host review": {
+      loader: async () => declineOnly(),
+      shows: ["Archive the River Park project?", "Archiving needs a workspace admin."],
+      hides: [OLD, "can't be approved here"],
+      approve: false,
+    },
+    "a current review with no reason": {
+      loader: async () => declineOnly({ reason: "" }),
+      shows: ["This action can't be approved here. You can decline it."],
+      hides: [OLD],
+      approve: false,
+    },
+    // A server review's coded reason says why it asks first, not why it can't
+    // be approved: the neutral line explains, the policy reason stays beside it.
+    "a server review with a coded policy reason": {
+      loader: async () =>
+        declineOnly({
+          reason: "This action asks first by default.",
+          reasonCode: "asks_by_default",
+        }),
+      shows: [
+        "This action can't be approved here. You can decline it.",
+        "This action asks first by default.",
+      ],
+      hides: [OLD],
+      approve: false,
+    },
+    "an account owner's action": {
+      loader: async () => declineOnly({ approvedBy: "account_owner", accountOwnerLabel: "Sam" }),
+      shows: ["Only Sam can approve this"],
+      hides: [OLD],
+      approve: false,
+    },
+    "a normal review": {
+      loader: async () => savedReview(),
+      shows: ["Update project"],
+      hides: [OLD, "can't be approved here"],
+      approve: true,
+    },
+    "a loader with no review (null)": {
+      loader: async () => null,
+      shows: ["project-1"],
+      hides: [OLD],
+      approve: true,
+    },
+    "a loader with no review (404)": {
+      loader: async () => {
+        throw new OpenGeniApiError(404, "Review not found");
+      },
+      shows: ["project-1"],
+      hides: [OLD],
+      approve: true,
+    },
+    "a failed read": {
+      loader: async () => {
+        throw new OpenGeniApiError(503, "Unavailable");
+      },
+      shows: ["Try again"],
+      hides: [OLD],
+      approve: false,
+    },
+    "an older call whose arguments are gone, with no review": {
+      approval: { id: approval.id, name: approval.name },
+      loader: async () => {
+        throw new OpenGeniApiError(404, "Review not found");
+      },
+      shows: [OLD],
+      hides: [],
+      approve: false,
+    },
+  };
+  test.each(Object.keys(cases))("%s", async (name) => {
+    const { loader, approval: value = approval, shows, hides, approve } = cases[name]!;
+    const declined: string[] = [];
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [value],
+        loadReview: loader,
+        onApprove: noDecision,
+        onReject: (decided) => {
+          declined.push(decided.id);
+        },
+      }),
+    );
+    await settle();
+    for (const words of shows) expect(text()).toContain(words);
+    for (const words of hides) expect(text()).not.toContain(words);
+    expect(approveEnabled(mounted.container)).toBe(approve);
+    // Every card can decline, and declines this approval.
+    await act(async () => buttonNamed("Decline")!.click());
+    expect(declined).toEqual([approval.id]);
+  });
+
+  test("Try again after a failed read shows the Decline-only review", async () => {
+    let calls = 0;
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => {
+          if (++calls === 1) throw new OpenGeniApiError(503, "Unavailable");
+          return declineOnly();
+        },
+        onApprove: noDecision,
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    await act(async () => buttonNamed("Try again")!.click());
+    await settle();
+    expect(calls).toBe(2);
+    expect(text()).toContain("Archiving needs a workspace admin.");
+    expect(text()).not.toContain(OLD);
+  });
+
+  test("a new loader reads a Decline-only review again; Approve waits meanwhile", async () => {
+    const reads: string[] = [];
+    const second = deferred<ToolActionReview>();
+    const firstLoader = async () => {
+      reads.push("first");
+      return declineOnly({ reason: "Read by the first loader." });
+    };
+    const secondLoader = () => {
+      reads.push("second");
+      return second.promise;
+    };
+    const render = (loadReview: (value: PendingApproval) => Promise<ToolActionReview>) =>
+      createElement(ApprovalSurface, {
+        approvals: [structuredClone(approval)],
+        loadReview,
+        onApprove: noDecision,
+        onReject: noDecision,
+      });
+    mounted = await renderComponent(render(firstLoader));
+    await settle();
+    expect(text()).toContain("Read by the first loader.");
+    await mounted.rerender(render(secondLoader));
+    await settle();
+    expect(reads).toEqual(["first", "second"]);
+    expect(text()).toContain("Loading action details");
+    expect(text()).not.toContain("Read by the first loader.");
+    expect(approveEnabled(mounted.container)).toBe(false);
+    await act(async () => second.resolve(declineOnly({ reason: "Read by the second loader." })));
+    await settle();
+    expect(text()).toContain("Read by the second loader.");
+    expect(text()).not.toContain(OLD);
+  });
+
+  test("in a stack, its own card says the host's reason; Approve all leaves it out and Decline all includes it", async () => {
+    const item = (id: string): PendingApproval => ({
+      id,
+      name: "projects.update",
+      arguments: { projectId: id },
+    });
+    const approved: string[] = [];
+    const declined: string[] = [];
+    const render = (selectedApprovalId?: string) =>
+      createElement(ApprovalSurface, {
+        approvals: [item("a"), item("only-decline"), item("b")],
+        loadReview: async (value) =>
+          value.id === "only-decline"
+            ? declineOnly({ id: value.id })
+            : { ...savedReview(`Update ${value.id}`), id: value.id },
+        onApprove: (value) => {
+          approved.push(value.id);
+        },
+        onReject: (value) => {
+          declined.push(value.id);
+        },
+        ...(selectedApprovalId ? { selectedApprovalId } : {}),
+      });
+    mounted = await renderComponent(render("only-decline"));
+    await settle();
+    expect(text()).toContain("Archiving needs a workspace admin.");
+    expect(text()).not.toContain(OLD);
+    expect(approveEnabled(mounted.container)).toBe(false);
+    expect(buttonNamed("Approve all 2")).not.toBeUndefined();
+    await act(async () => buttonNamed("Approve all 2")!.click());
+    await settle();
+    expect(approved).toEqual(["a", "b"]);
+    expect(declined).toEqual([]);
+  });
+
+  test("Decline all in a stack declines the Decline-only review too", async () => {
+    const item = (id: string): PendingApproval => ({
+      id,
+      name: "projects.update",
+      arguments: { projectId: id },
+    });
+    const declined: string[] = [];
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [item("a"), item("only-decline")],
+        loadReview: async (value) =>
+          value.id === "only-decline"
+            ? declineOnly({ id: value.id })
+            : { ...savedReview(`Update ${value.id}`), id: value.id },
+        onApprove: noDecision,
+        onReject: (value) => {
+          declined.push(value.id);
+        },
+      }),
+    );
+    await settle();
+    // One action it could approve: no Approve all, but Decline all for both.
+    expect(buttons().some((value) => value.textContent?.startsWith("Approve all"))).toBe(false);
+    await act(async () => buttonNamed("Decline all")!.click());
+    await settle();
+    expect(declined).toEqual(["a", "only-decline"]);
   });
 });

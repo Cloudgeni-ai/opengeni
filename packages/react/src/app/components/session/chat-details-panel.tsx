@@ -32,15 +32,16 @@ import { useWorkspaceModelCatalog } from "../../lib/use-workspace-model-catalog"
 import { latestTurnEndSequence } from "../../lib/session-active-turn";
 import { formatCreditAmount } from "../../lib/onboarding-use-case";
 import { hasAccountPermission, hasWorkspacePermission } from "../../lib/permissions";
+import { useNextTurnModel } from "../../lib/next-turn-model";
+import {
+  subscriptionAccountProvider,
+  subscriptionProviderPresentation,
+} from "../../lib/subscription-provider";
 import { cn } from "../../lib/utils";
 import type { Session } from "../../types";
 import { useCreditBalance, type CreditBalance } from "../credits/use-credit-balance";
 import { useOwnUsageState } from "../usage/usage-entry";
 import { useSessionRunsOn } from "./sandbox-switcher";
-import {
-  subscriptionAccountProvider,
-  subscriptionProviderPresentation,
-} from "./subscription-account";
 import { SubscriptionUsageLeft } from "./subscription-account-indicator";
 
 export type ChatDetailsRow = {
@@ -389,10 +390,13 @@ function ChatUsageRow({ session, events }: { session: Session; events: readonly 
     pollIntervalMs: 60_000,
     includeServingModel: true,
   });
-  const modelId = (!lastStarted.loading && lastStarted.policy?.model) || session.model;
+  const lastModelId = (!lastStarted.loading && lastStarted.policy?.model) || session.model;
+  // The same account as the header's menu: the next message's.
+  const modelId = useNextTurnModel(session.id, lastModelId);
   const catalog = useWorkspaceModelCatalog(session.workspaceId);
-  const row = findPickerRow(catalog.rows, modelId);
-  const provider = subscriptionAccountProvider(modelId, row?.catalog);
+  const provider = modelId
+    ? subscriptionAccountProvider(modelId, findPickerRow(catalog.rows, modelId)?.catalog)
+    : null;
   // Re-read after each turn, as the composer does, so the allowance stays current.
   const { summary: allowance, settled: allowanceSettled } = useOwnUsageState(
     session.workspaceId,
@@ -403,6 +407,7 @@ function ChatUsageRow({ session, events }: { session: Session; events: readonly 
   // for a moment before one of them.
   const settled =
     allowanceSettled &&
+    modelId !== null &&
     !lastStarted.loading &&
     (catalog.models.length > 0 || catalog.error !== null || !catalog.loading);
   const accountId =

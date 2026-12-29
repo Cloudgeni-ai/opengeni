@@ -1,6 +1,7 @@
 // Migrations 1725-1729: app sidebar badges. A collection's badge rule counts
 // matching records (kept on write in site_data_badge_matches) and marks the
 // app changed since each person last opened it; mute is per person.
+import { ownPrivateSubject } from "../src/private-subject";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
@@ -177,7 +178,7 @@ test("counts follow agent writes with the app closed; opening clears the dot; mu
   await recordSiteOpened(client.db, {
     workspaceId: scope.workspaceId,
     subjectId: "p1",
-    viewer: { subjectId: "p1" },
+    viewer: { privateSubject: ownPrivateSubject("p1") },
     siteId,
   });
   expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ count: 2, dot: false });
@@ -211,7 +212,7 @@ test("counts follow agent writes with the app closed; opening clears the dot; mu
   await recordSiteOpened(client.db, {
     workspaceId: scope.workspaceId,
     subjectId: "p1",
-    viewer: { subjectId: "p1" },
+    viewer: { privateSubject: ownPrivateSubject("p1") },
     siteId,
   });
   await data.write(
@@ -226,7 +227,7 @@ test("counts follow agent writes with the app closed; opening clears the dot; mu
   const muted = await setSiteSidebarState(client.db, {
     workspaceId: scope.workspaceId,
     subjectId: "p1",
-    viewer: { subjectId: "p1" },
+    viewer: { privateSubject: ownPrivateSubject("p1") },
     siteId,
     badgeMuted: true,
   });
@@ -237,7 +238,7 @@ test("counts follow agent writes with the app closed; opening clears the dot; mu
   await setSiteSidebarState(client.db, {
     workspaceId: scope.workspaceId,
     subjectId: "p1",
-    viewer: { subjectId: "p1" },
+    viewer: { privateSubject: ownPrivateSubject("p1") },
     siteId,
     pinned: true,
   });
@@ -246,7 +247,7 @@ test("counts follow agent writes with the app closed; opening clears the dot; mu
     await setSiteSidebarState(client.db, {
       workspaceId: scope.workspaceId,
       subjectId: "p1",
-      viewer: { subjectId: "p1" },
+      viewer: { privateSubject: ownPrivateSubject("p1") },
       siteId,
       badgeMuted: false,
     }),
@@ -296,7 +297,7 @@ test("counts and dots cover only records the person can read, in apps they can s
   await recordSiteOpened(client.db, {
     workspaceId: scope.workspaceId,
     subjectId: "p1",
-    viewer: { subjectId: "p1" },
+    viewer: { privateSubject: ownPrivateSubject("p1") },
     siteId,
   });
   await data.write(as("p2"), [{ op: "insert", collection: "tasks", data: { done: false } }], {
@@ -450,7 +451,7 @@ test("badge writes, opens and mutes hint the session-list channel with the app i
     await setSiteSidebarState(client.db, {
       workspaceId: scope.workspaceId,
       subjectId: "p1",
-      viewer: { subjectId: "p1" },
+      viewer: { privateSubject: ownPrivateSubject("p1") },
       siteId,
       badgeMuted: true,
     });
@@ -522,7 +523,7 @@ test("the dot keeps someone else's change past the person's own write; refreshes
     recordSiteOpened(client.db, {
       workspaceId: scope.workspaceId,
       subjectId,
-      viewer: { subjectId },
+      viewer: { privateSubject: ownPrivateSubject(subjectId) },
       siteId,
     });
   await open("p1");
@@ -579,7 +580,7 @@ test("an open during a write waits for it, so it never acknowledges an uncommitt
     recordSiteOpened(client.db, {
       workspaceId: scope.workspaceId,
       subjectId: "p1",
-      viewer: { subjectId: "p1" },
+      viewer: { privateSubject: ownPrivateSubject("p1") },
       siteId,
     });
   await open();

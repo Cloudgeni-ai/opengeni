@@ -138,6 +138,7 @@ Within Console, for an owner, admin, Viewer or Editor:
 | Shared session | Listed and readable | Cost and counts only |
 | Private session of a product end user (`external_user:` owner) | Listed and readable | Cost and counts only |
 | Private ("Only me") chat of an Opengeni account | Never shown | Never shown |
+| Private Slack conversation (a direct message with the bot) | Never shown | Never shown |
 | Sub-agent session | Not listed; its cost counts toward its root session | Cost only |
 | Site visitor conversation | Never shown | Never shown |
 
@@ -320,7 +321,8 @@ Those routes answer 404 while the flag is off, which is how Console knows.
 - **Sessions** lists the agent's chats with their version; "Changed by this
   chat" marks chats that added or overrode settings, and opening one shows
   each change beside the agent's value, with a link to the session.
-- A code-managed agent opens read-only. An owner can switch it to Console
+- A code-managed agent opens read-only, except Available in, which owners and
+  admins change (deploys never set it). An owner can switch it to Console
   management (audited); code deploys of it are refused afterwards.
 
 Viewers see these pages read-only, and Editors can't edit tool servers (see

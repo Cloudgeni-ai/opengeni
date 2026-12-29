@@ -1,4 +1,5 @@
 import type { ResolvedModelProvider, Settings } from "@opengeni/config";
+import { withModelProviderConnections } from "@opengeni/network";
 import {
   assertInferenceResidencyForRequest,
   inferenceResidencyRequirement,
@@ -66,7 +67,7 @@ export async function runEmbeddingsCall(
   const send = organizationDirectProviderFetch(
     provider,
     settings,
-    options.fetch ?? globalThis.fetch,
+    options.fetch ?? withModelProviderConnections(globalThis.fetch),
   );
   const url = new URL(`${provider.baseUrl.replace(/\/+$/u, "")}/embeddings`);
   for (const [name, value] of Object.entries(provider.defaultQuery ?? {}))

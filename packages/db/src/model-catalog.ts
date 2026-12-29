@@ -26,6 +26,12 @@ export type WorkspaceProviderCustomModel = {
   providerKind: WorkspaceCustomModelProviderKind;
   upstreamModelId: string;
   label: string | null;
+  /**
+   * The model's own live definition (`ModelDefinitionSchema` in
+   * @opengeni/config), validated before it is stored; null when it keeps
+   * the deployment and compiled definition.
+   */
+  definition: Record<string, unknown> | null;
   version: number;
   createdBySubjectId: string;
   retiredAt?: Date | null;
@@ -157,31 +163,6 @@ export async function withWorkspaceProviderCustomModelReadLock<T>(
   });
 }
 
-/** Compatibility wrapper for existing Vercel AI Gateway admission callers. */
-export async function withWorkspaceGatewayCustomModelReadLock<T>(
-  db: Database,
-  input: { accountId: string; workspaceId: string },
-  fn: (db: Database) => Promise<T>,
-): Promise<T> {
-  return await withWorkspaceProviderCustomModelReadLock(
-    db,
-    { ...input, providerKind: "vercel_gateway" },
-    fn,
-  );
-}
-
-export async function withWorkspaceOpenRouterCustomModelReadLock<T>(
-  db: Database,
-  input: { accountId: string; workspaceId: string },
-  fn: (db: Database) => Promise<T>,
-): Promise<T> {
-  return await withWorkspaceProviderCustomModelReadLock(
-    db,
-    { ...input, providerKind: "openrouter" },
-    fn,
-  );
-}
-
 async function withWorkspaceProviderCustomModelWriteLock<T>(
   db: Database,
   input: {
@@ -242,6 +223,27 @@ export async function seedWorkspaceClaudeDefaultModels(
   });
 }
 
+/** JSON with object keys sorted, so equal definitions compare equal whatever their key order. */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.entries(item as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : item,
+  );
+}
+
+/** Whether two stored model definitions are the same definition. */
+export function sameModelDefinition(
+  left: Record<string, unknown> | null | undefined,
+  right: Record<string, unknown> | null | undefined,
+): boolean {
+  return canonicalJson(left ?? null) === canonicalJson(right ?? null);
+}
+
 /**
  * Request digest recorded for a seeded default model. Each seed uses a fresh
  * operation ID, so no client request ever replays against it.
@@ -262,6 +264,7 @@ function mapCustomModel(
     providerKind: row.providerKind,
     upstreamModelId: row.upstreamModelId,
     label: row.label,
+    definition: row.definition ?? null,
     version: row.version,
     createdBySubjectId: row.createdBySubjectId,
     retiredAt: row.retiredAt,
@@ -462,17 +465,6 @@ export async function lockActiveWorkspaceGatewayCustomModelForAdmission(
   return model ? asGatewayCustomModel(model) : null;
 }
 
-export async function lockActiveWorkspaceOpenRouterCustomModelForAdmission(
-  db: Database,
-  input: { accountId: string; workspaceId: string; upstreamModelId: string },
-): Promise<WorkspaceOpenRouterCustomModel | null> {
-  const model = await lockActiveWorkspaceProviderCustomModelForAdmission(db, {
-    ...input,
-    providerKind: "openrouter",
-  });
-  return model ? asOpenRouterCustomModel(model) : null;
-}
-
 type ReplayWorkspaceProviderCustomModelCreateResult =
   | { outcome: "missing" }
   | { outcome: "conflict" }
@@ -558,6 +550,8 @@ type CreateWorkspaceProviderCustomModelInput = {
   workspaceId: string;
   upstreamModelId: string;
   label?: string | null;
+  /** The model's own live definition, validated by the caller (part of `requestHash`). */
+  definition?: Record<string, unknown>;
   operationId: string;
   requestHash: string;
   createdBySubjectId: string;
@@ -638,6 +632,7 @@ export async function createWorkspaceProviderCustomModel(
         providerKind: input.providerKind,
         upstreamModelId: input.upstreamModelId,
         label: input.label ?? null,
+        ...(input.definition !== undefined ? { definition: input.definition } : {}),
         createOperationId: input.operationId,
         createRequestHash: input.requestHash,
         createdBySubjectId: input.createdBySubjectId,
@@ -645,6 +640,58 @@ export async function createWorkspaceProviderCustomModel(
       .returning();
     if (!row) throw new Error("workspace custom model write returned no row");
     return mapCustomModel(row);
+  });
+}
+
+/**
+ * Set (or with null, clear) a workspace custom model's own live definition,
+ * validated by the caller. Compare-and-set on `expectedVersion`; repeating
+ * the write that produced the current version returns it.
+ */
+export async function setWorkspaceProviderCustomModelDefinition(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    providerKind: WorkspaceCustomModelProviderKind;
+    customModelId: string;
+    expectedVersion: number;
+    definition: Record<string, unknown> | null;
+  },
+): Promise<
+  | { outcome: "success"; model: WorkspaceProviderCustomModel }
+  | { outcome: "not_found" }
+  | { outcome: "conflict" }
+> {
+  return await withWorkspaceProviderCustomModelWriteLock(db, input, async (scopedDb) => {
+    const models = schema.workspaceGatewayCustomModels;
+    const [current] = await scopedDb
+      .select()
+      .from(models)
+      .where(
+        and(
+          eq(models.accountId, input.accountId),
+          eq(models.workspaceId, input.workspaceId),
+          eq(models.providerKind, input.providerKind),
+          eq(models.id, input.customModelId),
+          isNull(models.retiredAt),
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (!current) return { outcome: "not_found" as const };
+    const unchanged = sameModelDefinition(current.definition, input.definition);
+    if (current.version === input.expectedVersion + 1 && unchanged)
+      return { outcome: "success" as const, model: mapCustomModel(current) };
+    if (current.version !== input.expectedVersion) return { outcome: "conflict" as const };
+    const [row] = await scopedDb
+      .update(models)
+      .set({ definition: input.definition, version: current.version + 1, updatedAt: new Date() })
+      .where(and(eq(models.id, current.id), eq(models.version, current.version)))
+      .returning();
+    return row
+      ? { outcome: "success" as const, model: mapCustomModel(row) }
+      : { outcome: "conflict" as const };
   });
 }
 

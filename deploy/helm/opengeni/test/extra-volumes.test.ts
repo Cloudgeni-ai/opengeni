@@ -8,6 +8,7 @@ const helm = Bun.which("helm");
 type Volume = { name: string; [key: string]: unknown };
 type Pod = {
   volumes?: Volume[];
+  initContainers?: Array<{ name: string; volumeMounts?: Volume[] }>;
   containers: Array<{ name: string; volumeMounts?: Volume[] }>;
 };
 type Deployment = {
@@ -35,7 +36,7 @@ async function render(values: Record<string, unknown> = {}): Promise<Map<string,
         expect(document.errors).toEqual([]);
         return document.toJS() as Deployment;
       })
-      .filter((manifest) => manifest.kind === "Deployment")
+      .filter((manifest) => ["Deployment", "StatefulSet"].includes(manifest?.kind))
       .map((manifest) => [
         manifest.metadata.labels["app.kubernetes.io/component"],
         manifest.spec.template.spec,
@@ -62,13 +63,19 @@ function hooks(name: string) {
 }
 
 describe("additive workload volume hooks", () => {
-  test("all six public hooks have empty defaults", async () => {
+  test("all eight public hooks have empty defaults", async () => {
     const values = Bun.YAML.parse(await readFile(resolve(chart, "values.yaml"), "utf8")) as {
       api: ReturnType<typeof hooks>;
       worker: ReturnType<typeof hooks>;
       observability: { collector: ReturnType<typeof hooks> };
+      postgres: ReturnType<typeof hooks>;
     };
-    for (const workload of [values.api, values.worker, values.observability.collector]) {
+    for (const workload of [
+      values.api,
+      values.worker,
+      values.observability.collector,
+      values.postgres,
+    ]) {
       expect(workload.extraVolumes).toEqual([]);
       expect(workload.extraVolumeMounts).toEqual([]);
     }
@@ -138,5 +145,25 @@ describe("additive workload volume hooks", () => {
       if (["api", "worker-control", "worker-turns", "otel-collector"].includes(component)) continue;
       expect(JSON.stringify(pod)).not.toContain("-tls");
     }
+  });
+
+  test.skipIf(!helm)("gives PostgreSQL and its upgrade step a second disk", async () => {
+    const before = (await render({ postgres: { enabled: true } })).get("postgres")!;
+    const disk = {
+      name: "fast-disk",
+      hostPath: { path: "/mnt/fast-disk/postgres", type: "Directory" },
+    };
+    const mount = { name: "fast-disk", mountPath: "/mnt/fast-disk/postgres" };
+    const after = (
+      await render({
+        postgres: { enabled: true, extraVolumes: [disk], extraVolumeMounts: [mount] },
+      })
+    ).get("postgres")!;
+    expect(after.volumes).toEqual([...before.volumes!, disk]);
+    const server = (pod: Pod) => pod.containers.find(({ name }) => name === "postgres")!;
+    const upgrade = (pod: Pod) =>
+      pod.initContainers!.find(({ name }) => name === "postgres-data-version")!;
+    for (const container of [server, upgrade])
+      expect(container(after).volumeMounts).toEqual([...container(before).volumeMounts!, mount]);
   });
 });

@@ -4,13 +4,18 @@ import { DEFAULT_SANDBOX_PLAN_LIMITS } from "@opengeni/config";
 import type { Database, NoTurnWarmLease } from "@opengeni/db";
 import {
   resetSandboxFleetState,
+  type SandboxOrganizationBoxLimitReason,
   SandboxOrganizationBoxLimitError,
   SandboxLeaseTransitionError,
 } from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
-import { isLazySandboxProvisionRetryable } from "../src/activities/agent-turn/sandbox-provision";
-import { initializeWorkerOutcomeMetrics } from "../src/observability-metrics";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import {
+  classifySandboxLogicalProvisionFailure,
+  isLazySandboxProvisionRetryable,
+} from "../src/activities/agent-turn/sandbox-provision";
+import { initializeWorkerOutcomeMetrics } from "../src/observability-metrics/worker-outcomes";
+import { SandboxProvisionStageError } from "../src/sandbox-resume/readiness";
 import {
   observeUnpaidSandboxFleet,
   organizationHasComputeBounds,
@@ -304,6 +309,92 @@ describe("free compute bounds: turns refused by the plan", () => {
       2,
     );
     expect(isLazySandboxProvisionRetryable(fenced)).toBe(false);
+  });
+});
+
+describe("a sandbox refused for a missing card, as a provision failure", () => {
+  const cardRequired = {
+    category: "card_required",
+    stage: "lease_admission",
+    code: "sandbox_card_required",
+    expected: false,
+    retryable: false,
+  } as const;
+  const refusal = (reason: SandboxOrganizationBoxLimitReason) =>
+    new SandboxOrganizationBoxLimitError("ws", "group", 0, reason);
+
+  test("has its own category, also behind the establish wrappers", () => {
+    const error = refusal("card_required");
+    for (const failure of [
+      error,
+      new Error("sandbox establishment failed", { cause: error }),
+      new SandboxProvisionStageError("create", error),
+      new SandboxProvisionStageError("resume", new Error("resume failed", { cause: error })),
+    ]) {
+      expect(classifySandboxLogicalProvisionFailure("modal", failure)).toEqual(cardRequired);
+      expect(isLazySandboxProvisionRetryable(failure)).toBe(false);
+    }
+  });
+
+  test("is never read from text or from an untyped code", () => {
+    const message = refusal("card_required").message;
+    for (const failure of [
+      new Error(message),
+      new Error("sandbox_card_required"),
+      Object.assign(new Error(message), {
+        name: "SandboxOrganizationBoxLimitError",
+        code: "sandbox_card_required",
+        reason: "card_required",
+      }),
+      { code: "sandbox_card_required", message },
+      "sandbox_card_required",
+    ]) {
+      expect(classifySandboxLogicalProvisionFailure("modal", failure)).toMatchObject({
+        category: "unknown",
+        stage: "unknown",
+        code: "unknown",
+      });
+    }
+  });
+
+  test("leaves every other plan and capacity refusal where it was", () => {
+    for (const reason of [
+      "running",
+      "person_running",
+      "closed",
+      "daily_budget",
+      "young_running",
+      "young_box_time",
+      "young_turnless",
+      "fleet_busy",
+      "fleet_daily_budget",
+    ] as const) {
+      expect(classifySandboxLogicalProvisionFailure("modal", refusal(reason))).toEqual({
+        category: "unknown",
+        stage: "unknown",
+        code: "unknown",
+        expected: false,
+        retryable: false,
+      });
+    }
+    expect(
+      classifySandboxLogicalProvisionFailure(
+        "modal",
+        new SandboxLeaseTransitionError(
+          "group",
+          1,
+          "organization_sandbox_capacity",
+          "modal",
+          null,
+          "cold",
+          2,
+        ),
+      ),
+    ).toMatchObject({
+      category: "drain_capture_wait",
+      code: "organization_sandbox_capacity",
+      expected: true,
+    });
   });
 });
 

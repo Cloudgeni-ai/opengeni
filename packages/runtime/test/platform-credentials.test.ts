@@ -26,11 +26,7 @@ import { join } from "node:path";
 
 import { getSettings, stableSandboxEnvironmentForRun } from "@opengeni/config";
 
-import {
-  codemodeTokenSeedCommand,
-  gitProviderTokenRefreshCommand,
-  repositoryCloneCommand,
-} from "../src/index";
+import { codemodeTokenSeedCommand, repositoryCloneCommand } from "../src/index";
 import { gitSessionEnvironmentLines, gitSessionKey } from "../src/sandbox/git-session";
 import {
   defaultCodemodeManifestTokenFile,
@@ -39,6 +35,7 @@ import {
   SANDBOX_CODEMODE_TOKEN_FILE,
   SANDBOX_PLATFORM_CREDENTIALS_DIR,
 } from "../src/sandbox/platform-credentials";
+import { gitProviderTokenWriteCommand } from "./git-provider-token-fixture";
 import { isolatedGitEnvironment } from "./isolated-git-home-fixture";
 
 const roots: string[] = [];
@@ -290,7 +287,7 @@ describe("platform credential directory", () => {
     plantLegacyState(target);
     const result = run(
       target,
-      gitProviderTokenRefreshCommand({ github: "ghs-new", gitlab: "glpat-new" }),
+      gitProviderTokenWriteCommand({ github: "ghs-new", gitlab: "glpat-new" }),
       oldBoxEnvironment(target),
     );
     expect(result.stderr).toBe("");
@@ -324,7 +321,7 @@ describe("platform credential directory", () => {
   test("on a box created after the change, a workspace restored from an older archive is cleaned too", () => {
     const target = box();
     plantLegacyState(target);
-    const result = run(target, gitProviderTokenRefreshCommand({ github: "ghs-new" }), {
+    const result = run(target, gitProviderTokenWriteCommand({ github: "ghs-new" }), {
       ...newBoxEnvironment(target),
     });
     expect(result.status).toBe(0);
@@ -341,7 +338,7 @@ describe("platform credential directory", () => {
     const elsewhere = join(local.root, "cwd");
     mkdirSync(elsewhere);
     expect(
-      run(local, gitProviderTokenRefreshCommand({ github: "ghs-new" }), oldBoxEnvironment(local), {
+      run(local, gitProviderTokenWriteCommand({ github: "ghs-new" }), oldBoxEnvironment(local), {
         cwd: elsewhere,
       }).status,
     ).toBe(0);
@@ -354,7 +351,7 @@ describe("platform credential directory", () => {
     mkdirSync(linked.legacy, { recursive: true });
     symlinkSync(outside, join(linked.legacy, "git-credentials"));
     expect(
-      run(linked, gitProviderTokenRefreshCommand({ github: "ghs-new" }), oldBoxEnvironment(linked))
+      run(linked, gitProviderTokenWriteCommand({ github: "ghs-new" }), oldBoxEnvironment(linked))
         .status,
     ).toBe(0);
     expect(readFileSync(join(outside, "github-token"), "utf8")).toBe("ghs-someone-else");
@@ -369,7 +366,7 @@ describe("platform credential directory", () => {
     expect(
       run(
         linkedChat,
-        gitProviderTokenRefreshCommand({ github: "ghs-new" }),
+        gitProviderTokenWriteCommand({ github: "ghs-new" }),
         oldBoxEnvironment(linkedChat),
       ).status,
     ).toBe(0);
@@ -386,7 +383,7 @@ describe("platform credential directory", () => {
     expect(
       run(
         fileLink,
-        gitProviderTokenRefreshCommand({ github: "ghs-new" }),
+        gitProviderTokenWriteCommand({ github: "ghs-new" }),
         oldBoxEnvironment(fileLink),
       ).status,
     ).toBe(0);
@@ -397,7 +394,7 @@ describe("platform credential directory", () => {
     // is still the one in use, so it is neither moved nor removed.
     const unset = box();
     plantLegacyState(unset);
-    expect(run(unset, gitProviderTokenRefreshCommand({ github: "ghs-new" })).status).toBe(0);
+    expect(run(unset, gitProviderTokenWriteCommand({ github: "ghs-new" })).status).toBe(0);
     expect(readFileSync(join(unset.legacy, "git-token"), "utf8")).toBe("ghs-new");
     expect(existsSync(unset.credentials)).toBe(false);
     expect(existsSync(join(unset.legacy, "git-credentials", "github-token"))).toBe(true);
@@ -411,7 +408,7 @@ describe("platform credential directory", () => {
     symlinkSync(planted, target.credentials);
     const result = run(
       target,
-      gitProviderTokenRefreshCommand({ github: "ghs-new" }),
+      gitProviderTokenWriteCommand({ github: "ghs-new" }),
       oldBoxEnvironment(target),
     );
     // On an older box and on a new one alike, the writer refuses it rather
@@ -419,7 +416,7 @@ describe("platform credential directory", () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("is not a directory owned by this user");
     expect(existsSync(join(target.legacy, "git-token"))).toBe(false);
-    const fresh = run(target, gitProviderTokenRefreshCommand({ github: "ghs-new" }), {
+    const fresh = run(target, gitProviderTokenWriteCommand({ github: "ghs-new" }), {
       ...newBoxEnvironment(target),
     });
     expect(fresh.status).not.toBe(0);
@@ -508,7 +505,7 @@ describe("platform credential directory", () => {
       target,
       `export OPENGENI_CODEMODE_TOKEN_SEED=ogd_new\n${codemodeTokenSeedCommand({
         tokenFile: `${SANDBOX_PLATFORM_CREDENTIALS_DIR}/codemode-tokens/${CODEMODE_HASH}`,
-      })}\n${gitProviderTokenRefreshCommand({ github: "ghs-new" })}`,
+      })}\n${gitProviderTokenWriteCommand({ github: "ghs-new" })}`,
       oldBoxEnvironment(target),
     );
     expect(result.status).toBe(0);
@@ -519,7 +516,7 @@ describe("platform credential directory", () => {
     // Once that worker has stopped, a later setup removes them.
     for (const file of live) age(file, STALE_MINUTES);
     expect(
-      run(target, gitProviderTokenRefreshCommand({ github: "ghs-new" }), oldBoxEnvironment(target))
+      run(target, gitProviderTokenWriteCommand({ github: "ghs-new" }), oldBoxEnvironment(target))
         .status,
     ).toBe(0);
     expect(

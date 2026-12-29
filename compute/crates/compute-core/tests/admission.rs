@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use compute_core::{
-    Action, Admission, At, Capacity, Durability, Failure, HoldId, Host, HostPolicy, Input, Level,
-    MemoryPolicy, Notice, OpId, Outcome, Priority, Resource, SandboxId, Size, SleepPolicy,
-    SleepRules, State, Step, StepLimits,
+    Action, Admission, At, Capacity, CreateRoom, Durability, Failure, HoldId, Host, HostPolicy,
+    Input, Level, MemoryPolicy, Notice, OpId, Outcome, Priority, Resource, SandboxId, Size,
+    SleepPolicy, SleepRules, State, Step, StepLimits,
 };
 
 const GIB: u64 = 1 << 30;
@@ -213,6 +213,10 @@ fn a_wake_no_room_can_be_made_for_is_refused_with_what_it_needs() {
         let (_, op) = rig.drive_until(actions, id);
         rig.finish(id, op);
     }
+    assert_eq!(
+        rig.host.wake_room(rig.now, SandboxId(3)),
+        CreateRoom::Short(Resource::Memory, GIB, 0)
+    );
     let actions = rig.touch(3);
     assert_eq!(started(&actions), []);
     assert_eq!(host_full(&actions, 3), Some((GIB, 0)));
@@ -259,6 +263,7 @@ fn idle_saved_vms_end_at_once_for_a_wake_least_recently_used_first() {
     rig.resident(1, GIB);
     rig.resident(2, GIB);
     rig.at(5);
+    assert_eq!(rig.host.wake_room(rig.now, SandboxId(3)), CreateRoom::Fits);
     let actions = rig.touch(3);
     assert!(host_full(&actions, 3).is_none());
     let ends = started(&actions);

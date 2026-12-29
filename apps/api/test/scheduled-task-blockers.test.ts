@@ -35,6 +35,7 @@ function facts(
   overrides: {
     task?: Partial<ScheduledTaskBlockerFacts["task"]>;
     review?: ScheduledTaskBlockerFacts["review"];
+    chatsNotToNotify?: string[];
   } = {},
 ): ScheduledTaskBlockerFacts {
   return {
@@ -47,12 +48,14 @@ function facts(
       deleted: false,
       runMode: "reusable_session",
       reusableSessionId: chatId,
+      ownerSubjectId: "user:55555555-5555-4555-8555-555555555555",
       updatedAt: edited,
       schedule: hourly,
       events: null,
       ...overrides.task,
     },
     review: overrides.review ?? null,
+    chatsNotToNotify: overrides.chatsNotToNotify ?? [],
     // Newest first, like the database read.
     runs: [...runs].reverse(),
   };
@@ -188,6 +191,23 @@ describe("decideScheduledTaskBlocker", () => {
     expect(decision.message).toContain("The last 3 scheduled runs were skipped");
   });
 
+  test("runs a newer one replaced neither make nor break a failure streak", () => {
+    const replaced = () => run("skipped", { error: "scheduled_replaced_by_newer_run" });
+    const failed = () => run("failed", { error: "scheduled_turn_failed" });
+    const waiting = Array.from({ length: SCHEDULED_TASK_BLOCKER_STREAK * 2 }, replaced);
+    expect(decideScheduledTaskBlocker(facts(waiting))).toMatchObject({ kind: "none" });
+    const mixed = Array.from({ length: SCHEDULED_TASK_BLOCKER_STREAK }, () => [
+      replaced(),
+      failed(),
+    ]).flat();
+    expect(decideScheduledTaskBlocker(facts(mixed.slice(2)))).toMatchObject({ kind: "none" });
+    expect(decideScheduledTaskBlocker(facts(mixed))).toMatchObject({
+      kind: "block",
+      state: "notified",
+      reason: "scheduled_turn_failed",
+    });
+  });
+
   test("a previous run's paused chat tells the owner at once, in that chat, and only once", () => {
     const previousChat = "55555555-5555-4555-8555-555555555555";
     const newChatEachRun = {
@@ -262,6 +282,351 @@ describe("decideScheduledTaskBlocker", () => {
     if (decision.kind !== "block") throw new Error("expected a block");
     expect(decision.reason).not.toBe("scheduled_session_waiting_capacity");
     expect(decision.message).not.toContain("waiting for a model account");
+  });
+
+  test("a turn no subscription plan can run pauses at once, even after the owner was told", () => {
+    const planBlocked = {
+      code: "subscription_account_refused",
+      recoveryHint: "user" as const,
+      waitReason: null,
+      refusal: "entitlement",
+      model: "gpt-5.5",
+    };
+    const failed = run("failed", { error: "scheduled_turn_failed", turnFailure: planBlocked });
+    const decision = decideScheduledTaskBlocker(facts([run("succeeded"), failed]));
+    expect(decision).toMatchObject({
+      kind: "block",
+      state: "paused",
+      reason: "subscription_plan_excludes_model",
+      blockedRunId: failed.id,
+      notice: { payload: { title: "Schedule paused itself" } },
+    });
+    if (decision.kind !== "block") throw new Error("expected a block");
+    expect(decision.message).toBe(
+      "Its model isn't in the plan of any subscription it can use. Choose another model or connect a subscription whose plan includes it, then resume the schedule.",
+    );
+    // An owner already told about earlier failed runs is told again, now that
+    // the run says only a person can fix it.
+    const earlier = run("failed", { error: "scheduled_turn_failed" });
+    const later = run("failed", { error: "scheduled_turn_failed", turnFailure: planBlocked });
+    expect(
+      decideScheduledTaskBlocker(
+        facts([earlier, later], {
+          task: { schedule: daily },
+          review: review("notified", earlier.id),
+        }),
+      ),
+    ).toMatchObject({ kind: "block", state: "paused", reason: "subscription_plan_excludes_model" });
+  });
+
+  test("a turn failure that may clear by itself never pauses the schedule", () => {
+    const user = { recoveryHint: "user" as const, waitReason: null };
+    for (const turnFailure of [
+      // The one account it ran on refused; a later run may get another.
+      { ...user, code: "subscription_account_refused", refusal: "entitlement", model: null },
+      { ...user, code: "subscription_account_refused", refusal: "sign_in", model: null },
+      { ...user, code: "subscription_account_refused", refusal: "forbidden", model: null },
+      { ...user, code: "subscription_account_refused", refusal: "access_lost", model: null },
+      { ...user, code: "codex_plan_entitlement", refusal: null, model: "gpt-5.5" },
+      // Its producer does not say a person must act.
+      {
+        code: "subscription_account_refused",
+        recoveryHint: null,
+        waitReason: null,
+        refusal: "entitlement",
+        model: "gpt-5.5",
+      },
+      {
+        code: "codex_usage_limit_reached",
+        recoveryHint: "reset" as const,
+        waitReason: null,
+        refusal: null,
+        model: null,
+      },
+      {
+        code: "provider_rate_limited",
+        recoveryHint: "wait" as const,
+        waitReason: "rate_limited",
+        refusal: null,
+        model: null,
+      },
+    ]) {
+      const failed = run("failed", { error: "scheduled_turn_failed", turnFailure });
+      expect(
+        decideScheduledTaskBlocker(
+          facts([run("succeeded"), failed], { task: { schedule: daily } }),
+        ),
+      ).toMatchObject({ kind: "block", state: "notified" });
+      expect(decideScheduledTaskBlocker(facts([run("succeeded"), failed]))).toMatchObject({
+        kind: "none",
+      });
+    }
+  });
+
+  test("a failed run's notice says what stopped it, what to do and what became of its event", () => {
+    const failed = (
+      turnFailure: Partial<NonNullable<ScheduledTaskBlockerRun["turnFailure"]>> & { code: string },
+      overrides: Partial<ScheduledTaskBlockerRun> = {},
+    ) =>
+      run("failed", {
+        error: "scheduled_turn_failed",
+        turnFailure: {
+          recoveryHint: "user",
+          waitReason: null,
+          refusal: null,
+          model: null,
+          ...turnFailure,
+        },
+        ...overrides,
+      });
+    const message = (runs: ScheduledTaskBlockerRun[], task = {}) => {
+      const decision = decideScheduledTaskBlocker(
+        facts(runs, { task: { schedule: { type: "manual" }, ...task } }),
+      );
+      expect(decision).toMatchObject({ kind: "block" });
+      if (decision.kind !== "block") throw new Error("expected a block");
+      // The chat's notice, the inbox and the automation page say the same.
+      expect(String(decision.notice?.payload.body)).toStartWith(decision.message);
+      return decision.message;
+    };
+    const events = { events: { once: false, completed: false } };
+    expect(
+      message(
+        [
+          failed(
+            { code: "subscription_account_refused", refusal: "access_lost" },
+            { event: true, sessionId: chatId },
+          ),
+        ],
+        events,
+      ),
+    ).toBe(
+      "The last run failed because it isn't allowed to use the model account it was given. Choose another model for it. A scheduled or event run can't use anyone's personal account in a shared workspace. It runs again when the next event arrives. The event that started it may not have been handled and isn't tried again.",
+    );
+    expect(
+      message([
+        failed({ code: "subscription_capacity_unavailable", waitReason: "no_eligible_capacity" }),
+      ]),
+    ).toContain("failed because no connected account had capacity for its model. Connect another");
+    // A refusal or reason a newer worker added still reads as its general cause.
+    expect(message([failed({ code: "subscription_account_refused", refusal: "new" })])).toContain(
+      "because its model account can't be used.",
+    );
+    // A failure this release doesn't word keeps the general text, never the code.
+    expect(message([failed({ code: "something_new" })])).toContain(
+      "Open the latest run to see why.",
+    );
+    // Closed for hours, for a day or until there is credit: only the run says which.
+    expect(message([failed({ code: "sandbox_compute_unavailable" })])).toContain(
+      "Open the latest run to see why.",
+    );
+    // A run refused before it started did nothing with its event, paused or not.
+    expect(
+      message(
+        [
+          run("failed", {
+            error: "scheduled_model_unavailable",
+            admissionRefusal: { reason: "scheduled_model_unavailable", retryable: false },
+            event: true,
+            sessionId: chatId,
+          }),
+        ],
+        events,
+      ),
+    ).toEndWith("The event that started it wasn't handled and isn't tried again.");
+  });
+
+  const cardRequired = (overrides: Partial<ScheduledTaskBlockerRun> = {}) =>
+    run("failed", {
+      error: "scheduled_turn_failed",
+      turnFailure: {
+        code: "sandbox_card_required",
+        recoveryHint: "user",
+        waitReason: null,
+        refusal: null,
+        model: null,
+      },
+      ...overrides,
+    });
+  test("a scheduled run stopped for want of a verified card says who can verify one and where", () => {
+    // Told, never paused: the next run works once the card is verified.
+    expect(
+      decideScheduledTaskBlocker(facts([cardRequired()], { task: { schedule: daily } })),
+    ).toMatchObject({
+      kind: "block",
+      state: "notified",
+      message:
+        "The last scheduled run failed because the organization needs a verified card to use sandboxes. The organization's owner can verify one on the web, under Billing in the organization settings. The schedule keeps trying.",
+    });
+  });
+
+  test("an event's run stopped for want of a verified card says the same and what became of the event", () => {
+    expect(
+      decideScheduledTaskBlocker(
+        facts([cardRequired({ event: true, sessionId: chatId })], {
+          task: { schedule: { type: "manual" }, events: { once: false, completed: false } },
+        }),
+      ),
+    ).toMatchObject({
+      kind: "block",
+      state: "notified",
+      message:
+        "The last run failed because the organization needs a verified card to use sandboxes. The organization's owner can verify one on the web, under Billing in the organization settings. It runs again when the next event arrives. The event that started it may not have been handled and isn't tried again.",
+    });
+  });
+
+  test("a chat its owner can't use never pauses the schedule", () => {
+    const unusable = run("failed", {
+      error: "scheduled_target_chat_unavailable",
+      admissionRefusal: {
+        version: 1,
+        reason: "scheduled_target_chat_unavailable",
+        retryable: false,
+      },
+    });
+    expect(
+      decideScheduledTaskBlocker(facts([unusable], { task: { schedule: daily } })),
+    ).toMatchObject({ kind: "block", state: "notified" });
+  });
+
+  const cardPause =
+    "The last 3 scheduled runs failed because the organization had no verified card and its free sandbox time was used up. The organization's owner can verify one on the web, under Billing in the organization settings. Then resume the automation.";
+  const usedUp = () => true;
+  const onEvents = {
+    task: { schedule: { type: "manual" }, events: { once: false, completed: false } },
+  };
+
+  test("three runs in a row stopped for want of a verified card pause the schedule once the free time is used up", () => {
+    const runs = [run("succeeded"), cardRequired(), cardRequired(), cardRequired()];
+    // The owner may already have been told that the runs fail.
+    for (const before of [null, review("notified", runs[1]!.id)]) {
+      const input = facts(runs, { review: before });
+      expect(decideScheduledTaskBlocker(input, usedUp)).toMatchObject({
+        kind: "block",
+        state: "paused",
+        reason: "sandbox_card_required",
+        message: cardPause,
+        blockedRunId: runs[3]!.id,
+        blockedSince: runs[3]!.createdAt,
+        reviewedRunId: runs[3]!.id,
+        notice: { sessionId: chatId, payload: { title: "Schedule paused itself" } },
+      });
+      // Time left, unknown, or a caller that can't tell: never paused.
+      const other = decideScheduledTaskBlocker(input, () => false);
+      expect(other).toEqual(decideScheduledTaskBlocker(input));
+      expect(other.kind === "block" ? other.state : other.kind).toBe(before ? "none" : "notified");
+    }
+  });
+
+  test("an automation started by events pauses the same way and says what happens to events", () => {
+    const failed = () => cardRequired({ event: true, sessionId: chatId });
+    const decision = decideScheduledTaskBlocker(
+      facts([failed(), failed(), failed()], onEvents),
+      usedUp,
+    );
+    expect(decision).toMatchObject({ kind: "block", state: "paused" });
+    expect(decision.kind === "block" && decision.message).toBe(
+      "The last 3 runs failed because the organization had no verified card and its free sandbox time was used up. The organization's owner can verify one on the web, under Billing in the organization settings. Then resume the automation. The 3 events that started them may not have been handled and aren't tried again. Events that arrive while it is paused aren't handled.",
+    );
+  });
+
+  test("the free time is asked about only after three card failures in a row since the last edit", () => {
+    const other = run("failed", { error: "scheduled_turn_failed" });
+    const lookAlike = run("failed", {
+      error: "scheduled_turn_failed",
+      turnFailure: {
+        code: "something_else",
+        recoveryHint: "sandbox_card_required",
+        waitReason: "sandbox_card_required",
+        refusal: "sandbox_card_required",
+        model: "sandbox_card_required",
+      },
+    });
+    const two = () => [cardRequired(), cardRequired()];
+    const never: Record<string, ScheduledTaskBlockerFacts> = {
+      "two failures": facts(two()),
+      "a success between": facts([cardRequired(), run("succeeded"), ...two()]),
+      "another failure between": facts([cardRequired(), other, ...two()]),
+      "another failure last": facts([cardRequired(), ...two(), other]),
+      "the code only in other fields": facts([...two(), lookAlike]),
+      "a skip between": facts([
+        cardRequired(),
+        run("skipped", { error: "insufficient_credits" }),
+        ...two(),
+      ]),
+      "a run still going": facts([cardRequired(), ...two(), run("queued")]),
+      "one before the last edit or resume": facts([
+        cardRequired({ createdAt: new Date(edited.getTime() - 1) }),
+        ...two(),
+      ]),
+      "already paused": facts([cardRequired(), ...two()], { task: { status: "paused" } }),
+      deleted: facts([cardRequired(), ...two()], { task: { deleted: true } }),
+      "no later run": facts([cardRequired(), ...two()], {
+        task: { schedule: { ...hourly, endAt: edited.toISOString() } },
+      }),
+      "one event only": facts([cardRequired(), ...two()], {
+        task: { schedule: { type: "manual" }, events: { once: true, completed: true } },
+      }),
+    };
+    for (const [name, input] of Object.entries(never)) {
+      let asked = 0;
+      const decision = decideScheduledTaskBlocker(input, () => {
+        asked += 1;
+        return true;
+      });
+      expect([name, asked]).toEqual([name, 0]);
+      expect([name, decision.kind === "block" && decision.state === "paused"]).toEqual([
+        name,
+        false,
+      ]);
+    }
+    // A run that only gave way to a newer one is no attempt.
+    expect(
+      decideScheduledTaskBlocker(
+        facts([
+          cardRequired(),
+          run("skipped", { error: "scheduled_replaced_by_newer_run" }),
+          ...two(),
+        ]),
+        usedUp,
+      ),
+    ).toMatchObject({ kind: "block", state: "paused", reason: "sandbox_card_required" });
+  });
+
+  test("a run a tool server refused says so and what to check, for a schedule and an event", () => {
+    const refused = (overrides: Partial<ScheduledTaskBlockerRun> = {}) =>
+      run("failed", {
+        error: "scheduled_turn_failed",
+        turnFailure: {
+          code: "mcp_server_access_refused",
+          recoveryHint: "user",
+          waitReason: null,
+          refusal: null,
+          model: null,
+        },
+        ...overrides,
+      });
+    // Told, never paused: the next run works once the server lets it in.
+    expect(
+      decideScheduledTaskBlocker(facts([refused()], { task: { schedule: daily } })),
+    ).toMatchObject({
+      kind: "block",
+      state: "notified",
+      message:
+        "The last scheduled run failed because a tool server it needs refused access. Check the sign-in or permissions for that server. The schedule keeps trying.",
+    });
+    expect(
+      decideScheduledTaskBlocker(
+        facts([refused({ event: true, sessionId: chatId })], {
+          task: { schedule: { type: "manual" }, events: { once: false, completed: false } },
+        }),
+      ),
+    ).toMatchObject({
+      kind: "block",
+      state: "notified",
+      message:
+        "The last run failed because a tool server it needs refused access. Check the sign-in or permissions for that server. It runs again when the next event arrives. The event that started it may not have been handled and isn't tried again.",
+    });
   });
 
   test("a daily, weekly or one-time schedule tells the owner on its first failed run", () => {

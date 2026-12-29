@@ -49,7 +49,7 @@ beforeAll(async () => {
 const { defaultToolRegistry, ActivityRail, TimelineComputeLabelProvider } =
   await import("../src/timeline");
 const { MessageTimeline } = await import("../src");
-const { TimelineRow } = await import("../src/components/message-timeline");
+const { TimelineRow } = await import("../src/components/message-timeline/row");
 
 test("chat rows use the authored Skill title and only preview provider reasoning in English", async () => {
   const reasoning = "Checking the document";
@@ -197,13 +197,13 @@ test("connector tool rows show the connector's logo and a short label", async ()
     <MessageTimeline
       events={events}
       resolveProviderLogo={(domain) =>
-        domain === "issues.example.test" ? "/logos/issues.svg" : null
+        domain === "issues.example.test" ? "https://logos.example.test/issues.svg" : null
       }
     />,
   );
   await flush();
   const logo = withLogo.container.querySelector<HTMLImageElement>("img[data-og-connector-logo]");
-  expect(logo?.getAttribute("src")).toBe("/logos/issues.svg");
+  expect(logo?.getAttribute("src")).toBe("https://logos.example.test/issues.svg");
   expect(withLogo.container.textContent).toContain("List issues");
   expect(withLogo.container.textContent).not.toContain("Issues —");
   await withLogo.unmount();
@@ -723,7 +723,8 @@ describe("structured human-input history", () => {
 
     const text = r.container.textContent ?? "";
     expect(text).toContain("Agent asked");
-    expect(text).toContain("You answered");
+    expect(text).toContain("Answered");
+    expect(text).not.toContain("You answered");
     expect(text).toContain("Environment");
     expect(text).toContain("Customer sandbox eu-42");
     expect(text).toContain("Verification");
@@ -800,7 +801,7 @@ describe("structured human-input history", () => {
       expect(r.container.querySelector("[data-human-input-history]")).toBeNull();
       const text = r.container.textContent ?? "";
       expect(text).not.toContain("Agent answered");
-      expect(text).not.toContain("You answered");
+      expect(text).not.toContain("Answered");
       expect(text).not.toContain("Agent asked");
       expect(text).toContain("Landing it on main and release/2026.10.");
 
@@ -855,7 +856,8 @@ describe("structured human-input history", () => {
         expect(history).not.toBeNull();
         expect(history!.hasAttribute("data-og-agent-answered")).toBe(false);
         expect(history!.textContent).toContain("Agent asked");
-        expect(history!.textContent).toContain("You answered");
+        expect(history!.textContent).toContain("Answered");
+        expect(history!.textContent).not.toContain("You answered");
         expect(history!.textContent).toContain("main and release/2026.10");
         expect(history!.querySelector(".justify-end")).not.toBeNull();
       } finally {
@@ -938,7 +940,7 @@ describe("structured human-input history", () => {
     const row = r.container.querySelector('[data-human-input-history="request-agent"]');
     expect(row?.hasAttribute("data-og-agent-answered")).toBe(true);
     expect(row?.textContent).toContain("Region → eu-north");
-    expect(row?.textContent).not.toContain("You answered");
+    expect(row?.textContent).not.toContain("Answered");
     await r.unmount();
   });
 
@@ -1992,11 +1994,11 @@ describe("published file presentation", () => {
     const item = toolItem({ name: "sandbox_file_publish", output: receipt() });
     const Renderer = defaultToolRegistry.resolve(item);
     const downloads: Array<{ href: string; filename: string }> = [];
-    const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
-      function (this: HTMLAnchorElement) {
-        downloads.push({ href: this.href, filename: this.download });
-      },
-    );
+    const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloads.push({ href: this.href, filename: this.download });
+    });
     let loads = 0;
     const r = await renderComponent(
       <Renderer
@@ -3345,7 +3347,9 @@ describe("MessageTimeline — settled turn folding", () => {
       timelineEvent("agent.message.completed", { text: "All finished." }),
     ];
     const r = await renderComponent(<MessageTimeline events={midTurn} status="running" />);
-    await flush();
+    // One frame passes, clearing the initial bulk-paint marker, so the
+    // completion below arrives live.
+    await flush(16);
     // Two live/settling cluster chips before turn.completed.
     expect(turnSummaryTriggers(r.container).length).toBeGreaterThanOrEqual(1);
 
@@ -4521,7 +4525,8 @@ describe("StartupPhaseRow", () => {
     ];
     const r = await renderComponent(<MessageTimeline events={compacting} status="running" />);
     try {
-      await flush();
+      // One frame passes, so the retried request below arrives live.
+      await flush(16);
       expect(r.container.textContent).toContain("Compacting conversation first");
       expect(r.container.textContent).not.toContain("Runtime/model preparation failed");
       expect(r.container.querySelectorAll('[data-status="failed"]')).toHaveLength(0);

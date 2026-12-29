@@ -94,7 +94,7 @@ describe("public realtime React demo browser acceptance", () => {
     await primary.click();
     await expectPhase(primary, "connecting");
     await capture(page, "03-starting-desktop.png");
-    await expectLabel(primary, "End voice conversation");
+    await expectLabel(primary, "End call");
     await expectPhase(primary, "listening");
     expect(await existing.getByTestId("realtime-mute-controls").count()).toBe(1);
     await capture(page, "04-active-desktop.png");
@@ -138,11 +138,13 @@ describe("public realtime React demo browser acceptance", () => {
     await page.keyboard.press("Escape");
 
     await page.getByRole("button", { name: "Simulate reconnect" }).click();
-    await expectLabel(primary, "Retry voice connection");
     await expectPhase(primary, "reconnecting");
+    await expectLabel(primary, "End call");
     await capture(page, "07-reconnecting-desktop.png");
-    await primary.click();
-    await expectLabel(primary, "End voice conversation");
+    await openPicker(existing);
+    await page.getByRole("menuitem", { name: "Retry connection" }).click();
+    await expectPhase(primary, "listening");
+    await expectLabel(primary, "End call");
 
     await primary.click();
     await expectPhase(primary, "stopping");
@@ -169,7 +171,7 @@ describe("public realtime React demo browser acceptance", () => {
     expect(createdSessionId).not.toBe("3f6e1a2b-4c5d-4e6f-8a9b-0c1d2e3f4a5b");
     await expectLabel(
       page.locator("[data-realtime-existing-composer]").getByTestId("realtime-primary-action"),
-      "End voice conversation",
+      "End call",
     );
     await capture(page, "09-realtime-first-created-desktop.png");
 
@@ -205,7 +207,13 @@ describe("public realtime React demo browser acceptance", () => {
     expect(contract.every((entry) => entry.optionsLabel === "Choose voice model and options")).toBe(
       true,
     );
-    expect(contract.every((entry) => entry.primaryClass?.includes("rounded-l-og-md"))).toBe(true);
+    // In a call the button follows the call's round frame.
+    for (const entry of contract) {
+      expect(entry.primaryClass?.split(" ")).toContain(
+        entry.primaryLabel === "End call" ? "rounded-full" : "rounded-l-og-md",
+      );
+      expect(entry.primaryClass?.split(" ")).toContain("rounded-r-none");
+    }
     expect(failures).toEqual([]);
     await context.close();
   }, 90_000);
@@ -292,7 +300,7 @@ describe("public realtime React demo browser acceptance", () => {
       const menu = page.getByRole("menu", { name: "Voice settings" });
       expect(await menu.textContent()).toContain("Listening");
       expect(await menu.textContent()).not.toMatch(/Eleven|model|diagnostics/i);
-      await menu.getByRole("menuitem", { name: "End voice conversation" }).tap();
+      await menu.getByRole("menuitem", { name: "End call" }).tap();
       await expectLabel(existing.getByTestId("realtime-primary-action"), "Start voice");
       expect(failures).toEqual([]);
     } finally {

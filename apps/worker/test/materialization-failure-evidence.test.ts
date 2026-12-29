@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { RoutingSandboxSession, SandboxMaterializationVerificationError } from "@opengeni/runtime";
-import { agentRunFailurePayload, safeErrorDiagnostic } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { safeErrorDiagnostic } from "../src/activities/agent-turn/errors/diagnostics";
 
 test("keeps exact verification evidence in the durable failure, outside public logs", () => {
   const diagnostic = {

@@ -119,6 +119,7 @@ export const SECTION_KEYS = [
   // Chat
   "chat-approvals",
   "chat-app-actions",
+  "chat-full-access",
   "chat-questions",
   "chat-connect",
   "chat-answers",
@@ -149,6 +150,7 @@ export const SECTION_KEYS = [
   "page-meetings",
   "page-meeting-reminders",
   "page-dictation",
+  "page-decision-cards",
   "page-knowledge",
   "page-personal-instructions",
   "page-org-people",
@@ -808,6 +810,14 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./chat-app-actions"),
   },
   {
+    key: "chat-full-access",
+    group: "Chat",
+    title: "Full access for a chat",
+    purpose: "Let a chat's agent change things without asking: here, or everywhere the person can.",
+    usedOn: "Chat header, approval card, composer and Preferences",
+    load: () => import("./chat-full-access"),
+  },
+  {
     key: "chat-questions",
     group: "Chat",
     title: "Agent questions",
@@ -1096,10 +1106,10 @@ export const SECTIONS: readonly SectionMeta[] = [
   {
     key: "page-enable",
     group: "Pages",
-    title: "Get started and Enable",
+    title: "Enable and first run",
     purpose:
-      "Production Get started showcase, Enable page and first-run question with an in-memory API fixture.",
-    usedOn: "Get started; Agents and Capabilities > Ready-made",
+      "Production Enable page and first-run questions (how you'll use it, your first agent) with an in-memory API fixture.",
+    usedOn: "Onboarding; Agents and Capabilities > Ready-made",
     load: () => import("./page-enable"),
   },
   {
@@ -1160,6 +1170,14 @@ export const SECTIONS: readonly SectionMeta[] = [
     purpose: "Dictate into any app with a shortcut, and find recent dictations again.",
     usedOn: "Desktop app: Settings → Computer use",
     load: () => import("./page-dictation"),
+  },
+  {
+    key: "page-decision-cards",
+    group: "Pages",
+    title: "Decision cards",
+    purpose: "Answer what waits on the person, one card at a time.",
+    usedOn: "Inbox on web and desktop",
+    load: () => import("./page-decision-cards"),
   },
   {
     key: "page-knowledge",

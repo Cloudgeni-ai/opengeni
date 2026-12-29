@@ -276,6 +276,12 @@ export type SessionWaitSource = {
     onEvents: (events: SessionEvent[]) => void | Promise<void>,
   ) => Promise<() => void>;
   /**
+   * Live-fanout recovery signal (a reconnect or a NATS cluster route change,
+   * either of which can drop events); the wait then re-reads durable state.
+   * Returns the function that stops listening.
+   */
+  subscribeRecovery?: ((onRecovery: () => void) => () => void) | undefined;
+  /**
    * Re-run target authorization for the sessions about to be returned after a
    * wait (parity with SSE re-authorization). Throws to refuse the result.
    */
@@ -427,6 +433,9 @@ export async function waitForSessionChanges(input: SessionWaitInput): Promise<Se
     // Subscribe first, then read: an event committed between the read and the
     // subscription would otherwise be missed until the deadline re-check. A
     // failed subscription degrades to pre-check plus deadline re-check.
+    if (input.source.subscribeRecovery) {
+      unsubscribes.push(input.source.subscribeRecovery(signalWake));
+    }
     for (const sessionId of subscribedSessionIds) {
       try {
         const unsubscribe = await input.source.subscribe(sessionId, (events) => {

@@ -13,11 +13,11 @@ import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { requireAccessGrantAuthorization, type AccessGrantAuthorization } from "../src/access";
+import { frozenScheduledTaskCreatorPolicy } from "../src/domain/scheduled-tasks/create";
 import {
-  frozenScheduledTaskCreatorPolicy,
   SCHEDULED_TASK_PAUSED_TRIGGER_MESSAGE,
   triggerScheduledTaskForGrant,
-} from "../src/domain/scheduled-tasks";
+} from "../src/domain/scheduled-tasks/trigger";
 import type { SessionWorkflowClient } from "../src/dependencies";
 import { planScheduledTaskOpenGeniTools } from "../src/domain/scheduled-task-access";
 
@@ -106,7 +106,9 @@ async function manuallyTrigger(callingGrant: AccessGrant, suppliedRestriction = 
       agentRunUsageIdempotencyKey: "manual-fixture",
       triggerWorkflowId: "manual-fixture",
       initiator: { kind: "subject", subjectId: callingGrant.subjectId },
-      ...(suppliedRestriction ? { credentialRestriction: "developer_setup" as const } : {}),
+      ...(suppliedRestriction
+        ? { credentialRestriction: "developer_setup" as const, limitedCredential: true as const }
+        : {}),
     },
   );
   return accepted;
@@ -411,6 +413,14 @@ describe("scheduled task frozen setup restriction", () => {
     expect(
       (await manuallyTrigger({ ...grant, principalKind: "service" }, true))?.credentialRestriction,
     ).toBeUndefined();
+  });
+
+  test("a run asked for with a limited credential says so, and only then", async () => {
+    const limited = { ...grant, metadata: { ...grant.metadata, limitedCredential: true } };
+    expect((await manuallyTrigger(limited))?.limitedCredential).toBe(true);
+    for (const caller of [grant, { ...grant, principalKind: "service" as const }]) {
+      expect(await manuallyTrigger(caller, true)).not.toHaveProperty("limitedCredential");
+    }
   });
 
   test("a paused schedule is refused visibly instead of being triggered into a silent no-op", async () => {

@@ -5,15 +5,19 @@ import {
   createCodexRealtimeController,
   projectSessionRealtimeLifecycle,
 } from "../src/codex-realtime-controller";
-import { createAzureLiveTransportStarter } from "../src/azure-live-transport";
+import {
+  createAzureLiveTransportStarter,
+  createGptLiveTransportStarter,
+} from "../src/azure-live-transport";
 import { CODEX_REALTIME_V3_PENDING_MAX_BYTES } from "../src/codex-realtime-v3";
 import type { SessionRealtimeLifecycleProjection } from "../src/codex-realtime-lifecycle";
-import { OpenGeniApiError } from "../src/errors";
+import { OpenGeniAllowanceExhaustedError, OpenGeniApiError } from "../src/errors";
 import type {
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
   SessionEvent,
   SessionRealtimeMode,
+  SessionRealtimeStopInstruction,
   SyncSessionRealtimeLedgerRequest,
   SyncSessionRealtimeLedgerResponse,
 } from "../src/types";
@@ -23,6 +27,15 @@ const REALTIME_ID = "33333333-3333-4333-8333-333333333333";
 const CONNECTION_ID = "44444444-4444-4444-8444-444444444444";
 const OFFER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
 const ANSWER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
+
+/**
+ * The person's words starting to arrive on the current connection. A provider
+ * conversation relays only what the person said in it, so a delegation needs
+ * them first.
+ */
+function personSpeaking(text = "delegate once"): string {
+  return JSON.stringify({ type: "input_transcript.added", item: { id: "input-item", text } });
+}
 
 function mode(overrides: Partial<SessionRealtimeMode> = {}): SessionRealtimeMode {
   return {
@@ -520,6 +533,128 @@ describe("Codex realtime browser controller", () => {
       if (phase !== "begin") expect(browser.calls).toContain("track.stop");
     },
   );
+  describe("a ring whose prepared connection fails", () => {
+    const ring = { callId: "11111111-1111-4111-8111-111111111111", device: "phone" } as const;
+
+    /** The first ring's connection fails when told to, and its end waits for `endAnswers`. */
+    async function failingRing() {
+      const begun: unknown[] = [];
+      let microphones = 0;
+      let connections = 0;
+      let ending = false;
+      let connectionFails!: () => void;
+      const failure = new Promise<never>((_, reject) => {
+        connectionFails = () => reject(new Error("provider failed"));
+      });
+      let endAnswers!: () => void;
+      const ended = new Promise<void>((resolve) => {
+        endAnswers = resolve;
+      });
+      let current = mode({ state: "preparing" });
+      const browser = browserFixture();
+      const controller = createCodexRealtimeController({
+        workspaceId: WORKSPACE_ID,
+        sessionId: SESSION_ID,
+        storage: storageFixture(),
+        remoteAudio: browser.remoteAudio,
+        createPeerConnection: () => browserFixture().peer,
+        getUserMedia: async () => {
+          microphones += 1;
+          const track = { kind: "audio", enabled: true, stop: () => (microphones -= 1) };
+          return {
+            getAudioTracks: () => [track],
+            getTracks: () => [track],
+          } as unknown as MediaStream;
+        },
+        ...noIntervals(),
+        client: {
+          beginSessionRealtime: async (_w, _s, request) => {
+            begun.push(request.incomingCall);
+            current = mode({
+              state:
+                request.incomingCall && !request.incomingCall.answered ? "preparing" : "active",
+              operationId: request.operationId,
+              browserInstanceId: request.browserInstanceId,
+              leaseExpiresAt: new Date(Date.now() + 40_000).toISOString(),
+            });
+            return { mode: current, replay: false };
+          },
+          negotiateCodexRealtimeWebrtc: async () => {
+            connections += 1;
+            if (connections === 1) await failure;
+            return {
+              sdp: ANSWER,
+              version: "v3",
+              model: "gpt-live-1-boulder-alpha",
+              connectionId: CONNECTION_ID,
+              connectionEpoch: 1,
+              startupFenceSequence: 0,
+              modeVersion: 1,
+              replay: false,
+            };
+          },
+          activateCodexRealtimeConnection: async () => ({ mode: current, replay: false }),
+          syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+          heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
+          endSessionRealtime: async () => {
+            const call = current;
+            ending = true;
+            await ended;
+            return { mode: { ...call, state: "ended" }, replay: false };
+          },
+        },
+      });
+      void controller.prepareIncoming!(ring).catch(() => undefined);
+      await eventually(() => connections === 1, "the ring did not connect");
+      return {
+        controller,
+        begun,
+        fails: async () => {
+          connectionFails();
+          await eventually(() => ending, "the failed ring was not ended");
+        },
+        endAnswers: async () => {
+          endAnswers();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        },
+        microphones: () => microphones,
+      };
+    }
+
+    test("starts nothing when the person hangs up after answering", async () => {
+      const call = await failingRing();
+      const answering = call.controller.start();
+      await call.fails();
+      const stopping = call.controller.stop();
+      await call.endAnswers();
+      await Promise.all([answering, stopping]);
+      expect(call.controller.snapshot()).toMatchObject({ status: "idle", mode: null });
+      expect(call.begun).toHaveLength(1);
+      expect(call.microphones()).toBe(0);
+    });
+
+    test("still connects when the person has answered", async () => {
+      const call = await failingRing();
+      const answering = call.controller.start();
+      await call.fails();
+      await call.endAnswers();
+      await answering;
+      expect(call.controller.snapshot().status).toBe("active");
+      expect(call.begun).toHaveLength(2);
+      call.controller.close();
+    });
+
+    test("does not answer the next ring", async () => {
+      const call = await failingRing();
+      await call.fails();
+      const next = { ...ring, callId: "22222222-2222-4222-8222-222222222222" };
+      void call.controller.prepareIncoming!(next).catch(() => undefined);
+      await call.endAnswers();
+      expect(call.begun.at(-1)).toEqual(next);
+      expect(call.controller.snapshot().mode?.state).toBe("preparing");
+      call.controller.close();
+    });
+  });
   test("ring preparation owns only one local peer and survives an empty lifecycle until disposal", async () => {
     const browser = rotatingBrowserFixture();
     const controller = createCodexRealtimeController({
@@ -1406,6 +1541,7 @@ describe("Codex realtime browser controller", () => {
     });
 
     await controller.start();
+    await controller.ingestProviderEvent(personSpeaking());
     await expect(controller.ingestProviderEvent(delegation("delegation-original"))).rejects.toThrow(
       "first connection lost before durable sync",
     );
@@ -1437,6 +1573,136 @@ describe("Codex realtime browser controller", () => {
     expect(replayed?.entries).toEqual([original]);
     expect(contextReads).toBe(1);
     expect(controller.snapshot().bridge).toMatchObject({ pendingInbound: 0, ignoredEventCount: 1 });
+    await controller.stop();
+  });
+
+  test("a due rotation waits out a delegation held for the person's words, and the replacement relays nothing of it", async () => {
+    const browser = rotatingBrowserFixture();
+    const timers = timerFixture();
+    const syncRequests: SyncSessionRealtimeLedgerRequest[] = [];
+    let current = mode();
+    let uuid = 300;
+    let clock = Date.parse("2026-07-29T07:00:00.000Z");
+    const delegation = (id: string, text: string) =>
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: `event-${id}`,
+        item: { id, type: "delegation", target: "client", content: [{ type: "input_text", text }] },
+      });
+    const controller = createCodexRealtimeController({
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      storage: storageFixture(),
+      remoteAudio: browser.remoteAudio,
+      randomUUID: () => `23000000-0000-4000-8000-${String(++uuid).padStart(12, "0")}`,
+      createPeerConnection: browser.createPeerConnection,
+      getUserMedia: browser.getUserMedia,
+      connectionRotationIntervalMs: 900,
+      now: () => new Date(clock),
+      reconnectBackoffMs: [10, 20],
+      ...timers,
+      client: {
+        beginSessionRealtime: async (_workspaceId, _sessionId, request) => {
+          current = mode({
+            operationId: request.operationId,
+            browserInstanceId: request.browserInstanceId,
+          });
+          return { mode: current, replay: false };
+        },
+        negotiateCodexRealtimeWebrtc: async (_workspaceId, _sessionId, request) => {
+          const connectionEpoch = request.rotate
+            ? current.connectionEpoch + 1
+            : current.connectionEpoch;
+          return {
+            sdp: ANSWER,
+            version: "v3",
+            model: "gpt-live-1-boulder-alpha",
+            connectionId: `24000000-0000-4000-8000-${String(connectionEpoch).padStart(12, "0")}`,
+            connectionEpoch,
+            startupFenceSequence: 0,
+            modeVersion: current.version,
+            replay: false,
+          };
+        },
+        activateCodexRealtimeConnection: async (
+          _workspaceId,
+          _sessionId,
+          _realtimeId,
+          _connectionId,
+          request,
+        ) => {
+          const rotated = request.connectionEpoch !== current.connectionEpoch;
+          current = mode({
+            ...current,
+            version: current.version + (rotated ? 1 : 0),
+            connectionEpoch: request.connectionEpoch,
+          });
+          return { mode: current, replay: false };
+        },
+        heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
+        syncSessionRealtimeLedger: async (_workspaceId, _sessionId, _realtimeId, request) => {
+          syncRequests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+        endSessionRealtime: async () => ({
+          mode: mode({
+            ...current,
+            state: "ended",
+            version: current.version + 1,
+            endedAt: "2026-07-29T07:01:00.000Z",
+            endReason: "user_stop",
+          }),
+          replay: false,
+        }),
+      },
+    });
+    const delegationCalls = () =>
+      syncRequests
+        .flatMap((request) => request.entries ?? [])
+        .filter((entry) => entry.kind === "delegation_call");
+
+    await controller.start();
+    // The first connection relays its starting conversation before the person
+    // says anything.
+    await controller.ingestProviderEvent(delegation("held-delegation", "Ship the release"));
+    expect(controller.snapshot().bridge?.unheardDelegationRefusals).toBe(0);
+
+    // The rotation falls due while it is held: not a quiet moment.
+    clock += 3_000;
+    timers.runTimeout(900);
+    expect(controller.snapshot().connectionGeneration).toBe(1);
+    timers.runTimeout(500);
+    expect(controller.snapshot().connectionGeneration).toBe(1);
+
+    // Nothing the person said covered it: refused, and the voice is told.
+    timers.runTimeout(3_000);
+    expect(controller.snapshot().bridge).toMatchObject({
+      unheardDelegationRefusals: 1,
+      lastIgnoredEventType: "delegation.created.unheard",
+    });
+    expect(browser.peers[0]!.sent.map((payload) => JSON.parse(payload))).toContainEqual(
+      expect.objectContaining({
+        type: "delegation.context.append",
+        delegation_item_id: "held-delegation",
+      }),
+    );
+
+    // Once the conversation settles, the rotation goes ahead.
+    clock += 3_000;
+    timers.runTimeout(500);
+    timers.runTimeout(0);
+    await eventually(
+      () =>
+        controller.snapshot().status === "active" &&
+        controller.snapshot().connectionGeneration === 2,
+      "rotation did not promote the replacement",
+    );
+    expect(delegationCalls()).toEqual([]);
+
+    // The replacement relays what the person says in it.
+    await controller.ingestProviderEvent(personSpeaking("What is the status?"));
+    await controller.ingestProviderEvent(delegation("spoken-delegation", "What is the status?"));
+    expect(delegationCalls().map((entry) => entry.delegationItemId)).toEqual(["spoken-delegation"]);
     await controller.stop();
   });
 
@@ -1565,6 +1831,7 @@ describe("Codex realtime browser controller", () => {
     const first = createController();
     await first.start();
     await first.ingestProviderEvent(providerStarted("startup-first"));
+    await first.ingestProviderEvent(personSpeaking());
     await expect(first.ingestProviderEvent(delegation("delegation-original"))).rejects.toThrow(
       "first browser closed before durable sync",
     );
@@ -1729,6 +1996,7 @@ describe("Codex realtime browser controller", () => {
     const recovered = createController();
     await recovered.observeLifecycle(null);
     await recovered.ingestProviderEvent(providerStarted("startup-recovered"));
+    await recovered.ingestProviderEvent(personSpeaking("delegate across reload"));
     await recovered.ingestProviderEvent(delegation("delegation-after-reload"));
 
     const call = syncRequests.at(-1)?.entries?.find((entry) => entry.kind === "delegation_call");
@@ -2054,7 +2322,8 @@ describe("Codex realtime browser controller", () => {
   });
 
   function refusalController(options: {
-    heartbeatStop?: boolean;
+    heartbeatStop?: boolean | SessionRealtimeStopInstruction;
+    beginRefusal?: Error;
     negotiateRefusal?: boolean;
     negotiateTerminal?: boolean;
     negotiateIncompatible?: boolean;
@@ -2077,6 +2346,7 @@ describe("Codex realtime browser controller", () => {
       ...timers,
       client: {
         beginSessionRealtime: async (_workspaceId, _sessionId, request) => {
+          if (options.beginRefusal) throw options.beginRefusal;
           if (options.beginConflict) {
             throw new OpenGeniApiError(
               409,
@@ -2151,10 +2421,13 @@ describe("Codex realtime browser controller", () => {
             ? {
                 mode: current,
                 replay: false,
-                stop: {
-                  code: "insufficient_credits",
-                  message: "Live voice needs credits. Add credits to continue.",
-                },
+                stop:
+                  options.heartbeatStop === true
+                    ? {
+                        code: "insufficient_credits",
+                        message: "Live voice needs credits. Add credits to continue.",
+                      }
+                    : options.heartbeatStop,
               }
             : { mode: current, replay: false },
         syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
@@ -2251,6 +2524,34 @@ describe("Codex realtime browser controller", () => {
       // The server's text stays for logs.
       error: "Connected Codex subscription is not compatible with realtime V3.",
     });
+  });
+
+  test("a used-up allowance keeps its code, scope and reset on every try", async () => {
+    const resetsAt = "2027-01-01T00:00:00.000Z";
+    const message = "The member usage allowance is exhausted.";
+    const refused = new OpenGeniAllowanceExhaustedError(
+      402,
+      JSON.stringify({ code: "allowance_exhausted", message, scope: "member", resetsAt }),
+    );
+    expect(codexRealtimeFailureCode(refused)).toBe("allowance_exhausted");
+    const expected = {
+      status: "error",
+      mode: null,
+      error: message,
+      failureCode: "allowance_exhausted",
+      refusal: { code: "allowance_exhausted", message, scope: "member", resetsAt },
+    };
+    // First the running call is ended, then the next try is refused at once.
+    const options: Parameters<typeof refusalController>[0] = {
+      heartbeatStop: { code: "allowance_exhausted", message, scope: "member", resetsAt },
+    };
+    const { controller } = refusalController(options);
+    await controller.start();
+    await controller.heartbeat();
+    expect(controller.snapshot()).toMatchObject(expected);
+    options.beginRefusal = refused;
+    await controller.start();
+    expect(controller.snapshot()).toMatchObject(expected);
   });
 
   test("a refused start records the session's coded reason, and the next start clears it", async () => {
@@ -2969,7 +3270,8 @@ describe("Codex realtime browser controller", () => {
       status: "recovering",
       diagnostic: { kind: "reconnect", recoverable: true },
     });
-    expect(timers.timeoutDelays()).toEqual([10]);
+    // The next try, and the end of a call that stays without a session.
+    expect(timers.timeoutDelays()).toEqual([10, 180_000]);
     await controller.stop();
   });
 
@@ -3028,6 +3330,7 @@ describe("Codex realtime browser controller", () => {
     });
 
     await controller.start();
+    await controller.ingestProviderEvent(personSpeaking());
     await controller.ingestProviderEvent(
       JSON.stringify({
         type: "delegation.created",
@@ -3047,7 +3350,8 @@ describe("Codex realtime browser controller", () => {
       status: "recovering",
       bridge: { fatal: { code: "replay_journal_failed" }, pendingInbound: 0 },
     });
-    expect(timers.timeoutDelays()).toEqual([0]);
+    // The next try, and the end of a call that stays without a session.
+    expect(timers.timeoutDelays()).toEqual([0, 180_000]);
     await controller.stop();
   });
 
@@ -3584,7 +3888,12 @@ describe("reply audio without a host audio element", () => {
  * provider delivery are recorded from sync requests, and every outbound row no
  * connection has delivered is returned.
  */
-function quietRotationCall(options: { rotationMaxDeferralMs?: number } = {}) {
+function quietRotationCall(
+  options: {
+    rotationMaxDeferralMs?: number;
+    callRecording?: Parameters<typeof createCodexRealtimeController>[0]["callRecording"];
+  } = {},
+) {
   const browser = rotatingBrowserFixture();
   const timers = timerFixture();
   let clock = Date.parse("2026-07-29T07:00:00.000Z");
@@ -3605,6 +3914,7 @@ function quietRotationCall(options: { rotationMaxDeferralMs?: number } = {}) {
     ...(options.rotationMaxDeferralMs === undefined
       ? {}
       : { connectionRotationMaxDeferralMs: options.rotationMaxDeferralMs }),
+    ...(options.callRecording ? { callRecording: options.callRecording } : {}),
     now: () => new Date(clock),
     reconnectBackoffMs: [10, 20],
     ...timers,
@@ -3724,6 +4034,126 @@ const assistantTurnDone = (id: string) =>
     turn: { id, role: "assistant", transcript: "a finished reply" },
   });
 
+describe("call recording state", () => {
+  test("the snapshot says the call records, then interrupted while uploads fail, and clears at the end", async () => {
+    let failCompletes = false;
+    let audioSink: {
+      audio(chunk: { bytes: Uint8Array; startMs: number; durationMs: number }): void;
+    } | null = null;
+    const call = quietRotationCall({
+      callRecording: {
+        client: {
+          createCallRecording: async (_workspaceId, _sessionId, _realtimeId, request) => ({
+            recording: { id: request.recordingId, tracks: [] } as never,
+            elapsedMilliseconds: request.startedMillisecondsAgo ?? 0,
+            created: true,
+          }),
+          createRecordingUploads: async (_workspaceId, _recordingId, request) => ({
+            uploads: request.chunks.map((chunk) => ({
+              chunkNumber: chunk.chunkNumber,
+              uploaded: false,
+              url: null,
+              headers: {},
+            })) as never,
+          }),
+          completeRecordingChunks: async (_workspaceId, _recordingId, request) =>
+            failCompletes
+              ? { uploaded: [], missing: request.chunkNumbers, refused: [] }
+              : { uploaded: request.chunkNumbers, missing: [], refused: [] },
+        },
+        sources: {
+          audio: (_microphone, sink) => {
+            audioSink = sink;
+            return { mimeType: "audio/webm", stop: async () => undefined };
+          },
+        },
+      },
+    });
+    expect(call.controller.snapshot().recording ?? null).toBeNull();
+    await call.controller.start();
+    await eventually(
+      () => call.controller.snapshot().recording === "recording",
+      "the call never showed as recording",
+    );
+    failCompletes = true;
+    for (let chunk = 0; chunk < 4; chunk += 1) {
+      audioSink!.audio({ bytes: new Uint8Array(8), startMs: chunk * 5_000, durationMs: 5_000 });
+    }
+    // The recorder backs off for real between attempts (1 s, then 2 s).
+    for (
+      let waited = 0;
+      waited < 6_000 && call.controller.snapshot().recording !== "interrupted";
+      waited += 25
+    ) {
+      await new Promise((done) => setTimeout(done, 25));
+    }
+    expect(call.controller.snapshot().recording).toBe("interrupted");
+    await call.controller.stop();
+    expect(call.controller.snapshot().recording ?? null).toBeNull();
+  });
+
+  test("uploads that go through publish nothing: listeners hear only a new recording state", async () => {
+    let audioSink: {
+      audio(chunk: { bytes: Uint8Array; startMs: number; durationMs: number }): void;
+    } | null = null;
+    let confirmed = 0;
+    const call = quietRotationCall({
+      callRecording: {
+        client: {
+          createCallRecording: async (_workspaceId, _sessionId, _realtimeId, request) => ({
+            recording: { id: request.recordingId, tracks: [] } as never,
+            elapsedMilliseconds: request.startedMillisecondsAgo ?? 0,
+            created: true,
+          }),
+          createRecordingUploads: async (_workspaceId, _recordingId, request) => ({
+            uploads: request.chunks.map((chunk) => ({
+              chunkNumber: chunk.chunkNumber,
+              uploaded: false,
+              url: null,
+              headers: {},
+            })) as never,
+          }),
+          completeRecordingChunks: async (_workspaceId, _recordingId, request) => {
+            confirmed += request.chunkNumbers.length;
+            return { uploaded: request.chunkNumbers, missing: [], refused: [] };
+          },
+        },
+        sources: {
+          audio: (_microphone, sink) => {
+            audioSink = sink;
+            return { mimeType: "audio/webm", stop: async () => undefined };
+          },
+        },
+      },
+    });
+    await call.controller.start();
+    await eventually(
+      () => call.controller.snapshot().recording === "recording",
+      "the call never showed as recording",
+    );
+    let heard = 0;
+    const unsubscribe = call.controller.subscribe(() => {
+      heard += 1;
+    });
+    const baseline = heard;
+    for (let chunk = 0; chunk < 4; chunk += 1) {
+      audioSink!.audio({ bytes: new Uint8Array(8), startMs: chunk * 5_000, durationMs: 5_000 });
+      const expected = chunk + 1;
+      // The recorder's upload pump runs on real timers.
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        if (confirmed === expected) break;
+        await new Promise((done) => setTimeout(done, 25));
+      }
+      expect(confirmed).toBe(expected);
+    }
+    expect(heard).toBe(baseline);
+    expect(call.controller.snapshot().recording).toBe("recording");
+    unsubscribe();
+    await call.controller.stop();
+  });
+});
+
 describe("planned connection rotation", () => {
   test("waits while the voice is speaking and rotates once the conversation settles", async () => {
     const call = quietRotationCall();
@@ -3799,5 +4229,356 @@ describe("planned connection rotation", () => {
     expect(call.browser.peers[1]!.sent.join("\n")).not.toContain("first update of the call");
     expect(call.browser.peers[0]!.sent).toHaveLength(1);
     await call.controller.stop();
+  });
+});
+
+describe("live video on a GPT-Live call", () => {
+  function videoTrack() {
+    const calls: string[] = [];
+    const track = new EventTarget() as MediaStreamTrack;
+    Object.defineProperties(track, {
+      kind: { value: "video" },
+      stop: { value: () => calls.push("stop") },
+    });
+    return { track, calls, end: () => track.dispatchEvent(new Event("ended")) };
+  }
+
+  function videoCall(model: SessionRealtimeMode["model"], video: boolean) {
+    const browser = rotatingBrowserFixture();
+    const replaced: Array<MediaStreamTrack | null> = [];
+    const createPeerConnection = () => {
+      const peer = browser.createPeerConnection();
+      Object.defineProperty(peer, "addTransceiver", {
+        value: () => ({
+          sender: {
+            replaceTrack: async (track: MediaStreamTrack | null) => {
+              replaced.push(track);
+            },
+          },
+        }),
+      });
+      return peer;
+    };
+    let current = mode({ model });
+    const heartbeats: Array<boolean | undefined> = [];
+    const controller = createCodexRealtimeController({
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      model,
+      storage: storageFixture(),
+      getUserMedia: browser.getUserMedia,
+      video,
+      startTransport: createGptLiveTransportStarter({
+        model: model as CodexRealtimeWebrtcResponse["model"],
+        video,
+        createPeerConnection,
+        remoteAudio: browser.remoteAudio,
+      }),
+      ...timerFixture(),
+      client: {
+        beginSessionRealtime: async (_w, _s, request) => {
+          current = mode({
+            ...current,
+            operationId: request.operationId,
+            browserInstanceId: request.browserInstanceId,
+          });
+          return { mode: current, replay: false };
+        },
+        negotiateCodexRealtimeWebrtc: async (_w, _s, request) => ({
+          sdp: ANSWER,
+          version: "v3",
+          model: model as CodexRealtimeWebrtcResponse["model"],
+          connectionId: "76000000-0000-4000-8000-000000000001",
+          connectionEpoch: request.expectedConnectionEpoch,
+          startupFenceSequence: 0,
+          modeVersion: current.version,
+          replay: false,
+        }),
+        activateCodexRealtimeConnection: async () => ({ mode: current, replay: false }),
+        heartbeatSessionRealtime: async (_w, _s, _r, request) => {
+          heartbeats.push(request.videoActive);
+          return { mode: current, replay: false };
+        },
+        syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+        endSessionRealtime: async () => ({
+          mode: mode({ ...current, state: "ended" }),
+          replay: false,
+        }),
+      },
+    });
+    const instructions = () =>
+      (browser.peers[0]?.sent ?? [])
+        .map((payload) => JSON.parse(payload) as { type: string; content?: string })
+        .filter((event) => event.type === "session.instructions.append");
+    // Ending a call waits for the provider to confirm it closed.
+    const stop = async () => {
+      const stopping = controller.stop();
+      browser.peers[0]?.events.dispatchEvent(
+        new MessageEvent("message", { data: JSON.stringify({ type: "session.closed" }) }),
+      );
+      await stopping;
+    };
+    return { controller, browser, replaced, heartbeats, instructions, stop };
+  }
+
+  test("the caller shares a camera, the model is told, and the server hears it for billing", async () => {
+    const call = videoCall("opengeni-openai/gpt-live-1.2", true);
+    await call.controller.start();
+    expect(call.controller.snapshot().video).toEqual({
+      available: true,
+      source: null,
+      track: null,
+    });
+    // Nothing about video reaches the model before the caller shares.
+    expect(call.instructions()).toEqual([]);
+
+    const camera = videoTrack();
+    await call.controller.setVideoSource!({ track: camera.track, kind: "camera" });
+    expect(call.replaced).toEqual([camera.track]);
+    expect(call.controller.snapshot().video).toEqual({
+      available: true,
+      source: "camera",
+      track: camera.track,
+    });
+    await eventually(() => call.heartbeats.includes(true), "sharing was not reported");
+    expect(call.instructions().map((event) => event.content)).toEqual([
+      expect.stringContaining("sharing their camera"),
+    ]);
+
+    // The browser's own stop button ends the track: sharing stops everywhere.
+    camera.end();
+    await eventually(() => call.replaced.length === 2, "sharing did not stop");
+    expect(call.replaced[1]).toBeNull();
+    expect(camera.calls).toContain("stop");
+    await eventually(() => call.heartbeats.at(-1) === false, "stop was not reported");
+    expect(call.controller.snapshot().video).toEqual({
+      available: true,
+      source: null,
+      track: null,
+    });
+    expect(call.instructions().at(-1)?.content).toContain("stopped sharing video");
+    await call.stop();
+  });
+
+  test("switching cameras replaces the track and stops the one it replaces", async () => {
+    const call = videoCall("opengeni-openai/gpt-live-1.2", true);
+    await call.controller.start();
+    const back = videoTrack();
+    const front = videoTrack();
+    await call.controller.setVideoSource!({ track: back.track, kind: "camera" });
+    await call.controller.setVideoSource!({ track: front.track, kind: "camera" });
+    expect(back.calls).toContain("stop");
+    expect(front.calls).not.toContain("stop");
+    expect(call.replaced).toEqual([back.track, front.track]);
+    expect(call.controller.snapshot().video?.track).toBe(front.track);
+    await call.stop();
+  });
+
+  test("ending the call releases a shared camera", async () => {
+    const call = videoCall("opengeni-openai/gpt-live-1.2", true);
+    await call.controller.start();
+    const camera = videoTrack();
+    await call.controller.setVideoSource!({ track: camera.track, kind: "camera" });
+    await call.stop();
+    expect(camera.calls).toContain("stop");
+    expect(call.controller.snapshot().video).toEqual({
+      available: false,
+      source: null,
+      track: null,
+    });
+  });
+
+  test("a voice-only model refuses video and never reports it", async () => {
+    const call = videoCall("opengeni-openai/gpt-live-1.1", false);
+    await call.controller.start();
+    expect(call.controller.snapshot().video).toEqual({
+      available: false,
+      source: null,
+      track: null,
+    });
+    const camera = videoTrack();
+    await expect(
+      call.controller.setVideoSource!({ track: camera.track, kind: "camera" }),
+    ).rejects.toThrow("does not take live video");
+    // The refused track is not left running.
+    expect(camera.calls).toContain("stop");
+    expect(call.replaced).toEqual([]);
+    expect(call.heartbeats.every((value) => value === undefined)).toBe(true);
+    await call.stop();
+  });
+});
+
+describe("Instant Connect in the controller", () => {
+  async function startWith(options: { instantConnect: boolean; startTransport: boolean }) {
+    const browser = browserFixture();
+    Object.defineProperties(browser.peer, {
+      addTransceiver: { value: () => ({ sender: { replaceTrack: async () => undefined } }) },
+      iceGatheringState: { value: "complete" },
+    });
+    const timers = timerFixture();
+    const prepares: unknown[] = [];
+    const transports: Array<{ connectionTicket?: unknown; dataChannelId?: unknown }> = [];
+    let current = mode({ model: "opengeni-openai/gpt-live-1.2" });
+    const controller = createCodexRealtimeController({
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      model: "opengeni-openai/gpt-live-1.2",
+      storage: storageFixture(),
+      createPeerConnection: () => browser.peer,
+      getUserMedia: async () => browser.media,
+      prepareWebrtc: true,
+      instantConnect: options.instantConnect,
+      preNegotiatedDataChannel: true,
+      ...(options.startTransport
+        ? {
+            startTransport: async (input: {
+              connectionTicket?: unknown;
+              dataChannelId?: unknown;
+            }) => {
+              transports.push({
+                connectionTicket: input.connectionTicket,
+                dataChannelId: input.dataChannelId,
+              });
+              throw new Error("transport unavailable in this test");
+            },
+          }
+        : {}),
+      reconnectBackoffMs: [10],
+      ...timers,
+      client: {
+        prepareSessionRealtimeWebrtcConnection: async (_w, _s, request) => {
+          prepares.push(request);
+          return { ticket: "sealed", expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
+        },
+        beginSessionRealtime: async (_w, _s, request) => {
+          current = mode({
+            ...current,
+            operationId: request.operationId,
+            browserInstanceId: request.browserInstanceId,
+          });
+          return { mode: current, replay: false };
+        },
+        negotiateCodexRealtimeWebrtc: async () => {
+          throw new Error("negotiation unavailable in this test");
+        },
+        activateCodexRealtimeConnection: async () => ({ mode: current, replay: false }),
+        heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
+        syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+        endSessionRealtime: async () => ({
+          mode: mode({ ...current, state: "ended" }),
+          replay: false,
+        }),
+      },
+    });
+    try {
+      await controller.prepare?.();
+      if (options.instantConnect && options.startTransport) {
+        await eventually(() => prepares.length === 1, "not prepared");
+      }
+      await controller.start().catch(() => undefined);
+      if (options.startTransport) {
+        await eventually(() => transports.length === 1, "transport not started");
+      }
+      return { prepares, transports, browser };
+    } finally {
+      controller.close();
+    }
+  }
+
+  test("prepares the offer's connection and starts the transport with its ticket", async () => {
+    const { prepares, transports } = await startWith({
+      instantConnect: true,
+      startTransport: true,
+    });
+    expect(prepares).toEqual([
+      { model: "opengeni-openai/gpt-live-1.2", sdp: OFFER, dataChannelId: 4 },
+    ]);
+    expect(transports).toEqual([
+      { connectionTicket: { ticket: "sealed", sdp: OFFER }, dataChannelId: 4 },
+    ]);
+  });
+
+  test("without Instant Connect it prepares nothing and starts without a ticket", async () => {
+    const { prepares, transports } = await startWith({
+      instantConnect: false,
+      startTransport: true,
+    });
+    expect(prepares).toEqual([]);
+    expect(transports).toEqual([{ connectionTicket: undefined, dataChannelId: 4 }]);
+  });
+
+  test("the connected-Codex transport never prepares a connection or pre-negotiates", async () => {
+    const { prepares } = await startWith({ instantConnect: true, startTransport: false });
+    expect(prepares).toEqual([]);
+  });
+
+  test("refreshes the prepared connection when asked, and a release lets the next prepare start over", async () => {
+    const browsers: Array<ReturnType<typeof browserFixture>> = [];
+    const prepares: Array<{ ticket?: string | undefined }> = [];
+    const controller = createCodexRealtimeController({
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      model: "opengeni-openai/gpt-live-1.2",
+      storage: storageFixture(),
+      createPeerConnection: () => {
+        const browser = browserFixture();
+        Object.defineProperties(browser.peer, {
+          addTransceiver: { value: () => ({ sender: { replaceTrack: async () => undefined } }) },
+          iceGatheringState: { value: "complete" },
+        });
+        browsers.push(browser);
+        return browser.peer;
+      },
+      getUserMedia: async () => browserFixture().media,
+      startTransport: async () => {
+        throw new Error("no call in this test");
+      },
+      prepareWebrtc: true,
+      instantConnect: true,
+      preNegotiatedDataChannel: true,
+      reconnectBackoffMs: [10],
+      ...timerFixture(),
+      client: {
+        prepareSessionRealtimeWebrtcConnection: async (_w, _s, request) => {
+          prepares.push(request);
+          return {
+            ticket: `sealed-${prepares.length}`,
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          };
+        },
+        beginSessionRealtime: async () => {
+          throw new Error("no call in this test");
+        },
+        negotiateCodexRealtimeWebrtc: async () => {
+          throw new Error("no call in this test");
+        },
+        activateCodexRealtimeConnection: async () => {
+          throw new Error("no call in this test");
+        },
+        heartbeatSessionRealtime: async () => {
+          throw new Error("no call in this test");
+        },
+        syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+        endSessionRealtime: async () => {
+          throw new Error("no call in this test");
+        },
+      },
+    });
+    try {
+      await controller.prepare?.();
+      await eventually(() => prepares.length === 1, "not prepared");
+      controller.refreshPreparation?.();
+      await eventually(() => prepares.length === 2, "not refreshed");
+      expect(prepares[1]?.ticket).toBe("sealed-1");
+      controller.releasePreparation?.();
+      expect(browsers[0]?.calls).toContain("peer.close");
+      await controller.prepare?.();
+      await eventually(() => prepares.length === 3, "not prepared again");
+      expect(browsers).toHaveLength(2);
+      expect(browsers[1]?.calls).not.toContain("peer.close");
+      expect(prepares[2]?.ticket).toBeUndefined();
+    } finally {
+      controller.close();
+    }
   });
 });

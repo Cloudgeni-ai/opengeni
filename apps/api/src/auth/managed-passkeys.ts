@@ -15,6 +15,7 @@ import { APIError } from "better-auth/api";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { trustedBrowserOrigins } from "../http/browser-mutation-origin";
+import type { ApiRouteDeps } from "@opengeni/core";
 
 /**
  * WebAuthn ceremonies for managed accounts: passkey sign-in, account creation
@@ -616,5 +617,14 @@ export async function listManagedPasskeyCredentials(
     db,
     sql`select credential_id as "credentialId", transports from auth_passkeys
       where user_id = ${authUserId} order by created_at, id`,
+  );
+}
+
+/** Whether this deployment offers passkey sign-in in the browser. */
+export function managedPasskeySignInOffered(deps: Pick<ApiRouteDeps, "settings">): boolean {
+  return (
+    deps.settings.productAccessMode === "managed" &&
+    deps.settings.managedAuthSessionSetMode === "legacy" &&
+    managedPasskeysAvailable(deps.settings)
   );
 }

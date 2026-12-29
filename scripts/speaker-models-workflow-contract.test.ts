@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parse } from "yaml";
+import { YAML } from "bun";
 import {
   SPEAKER_MODELS_MANIFEST_DIGEST,
   SPEAKER_MODELS_REPOSITORY,
@@ -36,7 +36,7 @@ type Workflow = {
 };
 
 function workflow(name: string): Workflow {
-  return parse(readFileSync(resolve(root, ".github/workflows", name), "utf8")) as Workflow;
+  return YAML.parse(readFileSync(resolve(root, ".github/workflows", name), "utf8")) as Workflow;
 }
 
 const REUSABLE = "./.github/workflows/publish-speaker-models.yml";

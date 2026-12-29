@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parse } from "yaml";
+import { YAML } from "bun";
 import { readFileSync } from "node:fs";
 import {
   candidateManifest,
@@ -136,7 +136,7 @@ describe("registry dependency export smoke", () => {
   test("CI exercises regression; release checks registry closure only after publication reconciliation", () => {
     type Workflow = { jobs: Record<string, { steps: Array<{ name?: string; run?: string }> }> };
     const workflows = join(import.meta.dir, "../.github/workflows");
-    const ci = parse(readFileSync(join(workflows, "ci.yml"), "utf8")) as Workflow;
+    const ci = YAML.parse(readFileSync(join(workflows, "ci.yml"), "utf8")) as Workflow;
     expect(
       ci.jobs["package-contracts"]!.steps.some(
         (step) =>
@@ -144,7 +144,7 @@ describe("registry dependency export smoke", () => {
           step.run?.includes("scripts/test-registry-dependency-exports.test.ts"),
       ),
     ).toBe(true);
-    const publication = parse(
+    const publication = YAML.parse(
       readFileSync(join(workflows, "publish-packages.yml"), "utf8"),
     ) as Workflow;
     const steps = publication.jobs.publish!.steps;

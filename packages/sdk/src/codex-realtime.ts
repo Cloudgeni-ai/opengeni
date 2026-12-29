@@ -4,7 +4,14 @@ import type {
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
 } from "./types";
+import {
+  createRealtimeOutputLevelMeter,
+  type RealtimeOutputLevelMeter,
+} from "./realtime-output-level";
+import type { SpokenStopVoice } from "./realtime-spoken-stop";
 import type { PreparedRealtimeWebrtc } from "./realtime-webrtc-preparation";
+import { createRealtimeEventsChannel } from "./realtime-webrtc-preparation";
+import type { RealtimeConnectionTicket } from "./realtime-connection-ticket";
 
 export type CodexRealtimeNegotiator = (
   request: CodexRealtimeWebrtcRequest,
@@ -40,6 +47,17 @@ export type AcquireCodexRealtimeMicrophoneOptions = {
 export type StartCodexRealtimeWebrtcOptions = {
   /** A caller-owned local offer, consumed once; microphone capture still starts at admission. */
   prepared?: PreparedRealtimeWebrtc | undefined;
+  /**
+   * A connection prepared in advance for `prepared`'s offer (Instant
+   * Connect). The call starts with the exact SDP it was prepared for, and the
+   * server answers without contacting the provider when it still matches.
+   */
+  connectionTicket?: RealtimeConnectionTicket | undefined;
+  /**
+   * Pre-negotiate the events channel of a new offer with this id (WARP),
+   * only where the model's route takes one. A prepared offer keeps its own.
+   */
+  dataChannelId?: number | undefined;
   negotiate: CodexRealtimeNegotiator;
   /** Exact configured provider model expected from the server broker. */
   expectedModel?: CodexRealtimeWebrtcResponse["model"];
@@ -66,6 +84,12 @@ export type StartCodexRealtimeWebrtcOptions = {
   /** Reuse a caller-owned microphone across transparent connection rotations. */
   media?: MediaStream | undefined;
   /**
+   * Connect without sending the microphone: the audio section carries no track
+   * until `setMicrophoneTrack` attaches one. For a connection that is to take
+   * over from one the person is still talking to.
+   */
+  holdMicrophone?: boolean | undefined;
+  /**
    * Audio element that plays the provider's remote WebRTC track. Without one,
    * this low-level transport leaves the track to the caller; the realtime
    * controllers always supply one (see `defaultRealtimeRemoteAudio`).
@@ -73,6 +97,12 @@ export type StartCodexRealtimeWebrtcOptions = {
   remoteAudio?: HTMLAudioElement | undefined;
   /** Replacement transports defer taking over the shared audio element until promotion. */
   activateRemoteAudio?: boolean | undefined;
+  /**
+   * Negotiate a send-only video section (for models that take live video),
+   * so `setVideoTrack` can share a camera or screen mid-call without
+   * renegotiating. A prepared offer must have been prepared with video too.
+   */
+  video?: boolean | undefined;
   /** Consume muted incoming-call audio before acceptance to keep playout current. */
   primeRemoteAudio?: boolean | undefined;
   onAudibleOutputState?: ((state: CodexRealtimeAudibleOutputState) => void) | undefined;
@@ -94,8 +124,40 @@ export type CodexRealtimeWebrtcSession = {
   setOutputMuted(muted: boolean): void;
   activateRemoteAudio(): void;
   retryAudibleOutput(): Promise<boolean>;
+  /**
+   * Silence the voice for the person, apart from their own mute. Its loudness
+   * (0..1) can still be read where the platform allows it, and is null
+   * elsewhere. Only where the call has the spoken stop.
+   */
+  quietOutput?: { set(quiet: boolean): void; level(): number | null };
+  /** What a spoken stop needs of this connection; absent where it can't be had. */
+  spokenStop?: SpokenStopVoice;
+  /**
+   * Send this microphone track on the connection, or no sound with null.
+   * Absent where the runtime can't exchange tracks without renegotiating;
+   * resolves false when the track could not be exchanged.
+   */
+  setMicrophoneTrack?(track: MediaStreamTrack | null): Promise<boolean>;
+  /**
+   * Send a video track (a camera or a screen) on the negotiated video
+   * section, or stop sending with null. Absent when the connection has no
+   * video section; resolves false when the track could not be attached.
+   */
+  setVideoTrack?(track: MediaStreamTrack | null): Promise<boolean>;
+  /**
+   * Tell the voice model what the caller shares now (`null`: nothing), so it
+   * tells the live view apart from earlier frames. Transports whose model
+   * takes no video leave it out.
+   */
+  announceVideo?(source: "camera" | "screen" | null): void;
   /** Gracefully finish provider output before sealing the durable ledger. */
   drain?(): Promise<void>;
+  /**
+   * Whether the provider sends sound all the time just now, silence included,
+   * so that a call whose sound stops arriving has died. Transports that don't
+   * know leave it out, and the connection's own state decides alone.
+   */
+  sendsContinuously?(): boolean;
   /**
    * Whether reply audio the transport buffered itself is still playing. Only
    * transports that play buffered audio after the provider finished a turn
@@ -119,7 +181,8 @@ export async function startCodexRealtimeWebrtc(
   const prepared = options.prepared?.claim();
   const peerConnection =
     prepared?.peerConnection ?? (options.createPeerConnection ?? defaultPeerConnection)();
-  const events = prepared?.events ?? peerConnection.createDataChannel("oai-events");
+  const dataChannelId = prepared ? prepared.dataChannelId : options.dataChannelId;
+  const events = prepared?.events ?? createRealtimeEventsChannel(peerConnection, dataChannelId);
   try {
     options.onEventsCreated?.(events);
   } catch (error) {
@@ -137,6 +200,8 @@ export async function startCodexRealtimeWebrtc(
   const remoteTracks = new Set<MediaStreamTrack>();
   let remoteAudioActive = options.activateRemoteAudio ?? true;
   let outputMuted = false;
+  let outputQuiet = false;
+  let levelMeter: RealtimeOutputLevelMeter | null = null;
   let audibleOutput: CodexRealtimeAudibleOutputState = "inactive";
   let audioAttempt = 0;
 
@@ -146,12 +211,22 @@ export async function startCodexRealtimeWebrtc(
     options.onAudibleOutputState?.(next);
   };
 
+  // The person's own mute turns the tracks off. While the voice is only kept
+  // quiet they stay on, or their loudness could not be read.
+  const tracksEnabled = (): boolean => remoteAudioActive && !outputMuted;
+  const applyOutput = (): void => {
+    remoteTracks.forEach((track) => {
+      track.enabled = tracksEnabled();
+    });
+    if (options.remoteAudio) options.remoteAudio.muted = !tracksEnabled() || outputQuiet;
+  };
+
   const playRemoteAudio = async (): Promise<boolean> => {
     const remoteAudio = options.remoteAudio;
     const stream = remoteStream;
     if (stopped || !remoteAudioActive || !remoteAudio || !stream) return false;
     remoteAudio.autoplay = true;
-    remoteAudio.muted = outputMuted;
+    remoteAudio.muted = outputMuted || outputQuiet;
     if (remoteAudio.srcObject !== stream) remoteAudio.srcObject = stream;
     const attempt = ++audioAttempt;
     publishAudibleOutput("pending");
@@ -171,7 +246,7 @@ export async function startCodexRealtimeWebrtc(
   const onRemoteTrack = (event: RTCTrackEvent): void => {
     if (stopped || event.track.kind !== "audio") return;
     remoteTracks.add(event.track);
-    event.track.enabled = remoteAudioActive && !outputMuted;
+    event.track.enabled = tracksEnabled();
     const stream = event.streams[0];
     if (!stream) return;
     remoteStream = stream;
@@ -216,6 +291,8 @@ export async function startCodexRealtimeWebrtc(
   events.addEventListener("close", onChannelClose);
   events.addEventListener("error", onChannelError);
   let audioTracks: MediaStreamTrack[] = [];
+  let microphoneSender: RTCRtpSender | null = prepared?.sender ?? null;
+  let videoSender: RTCRtpSender | null = prepared?.videoSender ?? null;
   const onMicrophoneEnded = (): void => {
     if (!stopped) options.onMicrophoneEnded?.();
   };
@@ -223,6 +300,8 @@ export async function startCodexRealtimeWebrtc(
     if (stopped) return;
     stopped = true;
     audioAttempt += 1;
+    levelMeter?.close();
+    levelMeter = null;
     options.signal?.removeEventListener("abort", stop);
     if (options.remoteAudio) peerConnection.removeEventListener("track", onRemoteTrack);
     peerConnection.removeEventListener("connectionstatechange", onConnectionState);
@@ -275,14 +354,31 @@ export async function startCodexRealtimeWebrtc(
     }
     for (const track of audioTracks) {
       track.addEventListener?.("ended", onMicrophoneEnded);
-      if (!prepared?.sender) peerConnection.addTrack(track, media!);
+      if (!prepared?.sender && !options.holdMicrophone)
+        microphoneSender = peerConnection.addTrack(track, media!);
+    }
+    if (options.holdMicrophone && !microphoneSender) {
+      microphoneSender = peerConnection.addTransceiver("audio", { direction: "sendrecv" }).sender;
+    }
+    if (
+      options.video &&
+      !videoSender &&
+      !prepared?.sender &&
+      typeof peerConnection.addTransceiver === "function"
+    ) {
+      // Before the offer, so the provider accepts video from the start; the
+      // section sends nothing until a track is attached.
+      videoSender = peerConnection.addTransceiver("video", { direction: "sendonly" }).sender;
     }
     let localSdp: string;
     if (prepared?.sender && prepared.sdp) {
       // The sendrecv audio section already exists; replacing its null track
       // does not renegotiate SDP or open the microphone before Answer.
-      await prepared.sender.replaceTrack(audioTracks[0]!);
-      localSdp = peerConnection.localDescription?.sdp ?? prepared.sdp;
+      if (!options.holdMicrophone) await prepared.sender.replaceTrack(audioTracks[0]!);
+      // A connection prepared in advance is for the SDP it was prepared with
+      // (the same offer, perhaps without candidates gathered since).
+      localSdp =
+        options.connectionTicket?.sdp ?? peerConnection.localDescription?.sdp ?? prepared.sdp;
     } else {
       const offer = await peerConnection.createOffer();
       if (offer.type !== "offer" || !offer.sdp) {
@@ -305,6 +401,10 @@ export async function startCodexRealtimeWebrtc(
         sdp: localSdp,
         version: "v3",
         ...(options.voice === undefined ? {} : { voice: options.voice }),
+        ...(dataChannelId === undefined ? {} : { dataChannelId }),
+        ...(options.connectionTicket && prepared?.sender && prepared.sdp
+          ? { connectionTicket: options.connectionTicket.ticket }
+          : {}),
       },
       { signal: options.signal },
     );
@@ -334,20 +434,58 @@ export async function startCodexRealtimeWebrtc(
       audibleOutputState: () => audibleOutput,
       setOutputMuted: (muted) => {
         outputMuted = muted;
-        remoteTracks.forEach((track) => {
-          track.enabled = remoteAudioActive && !muted;
-        });
-        if (options.remoteAudio) options.remoteAudio.muted = !remoteAudioActive || muted;
+        applyOutput();
       },
       activateRemoteAudio: () => {
         if (stopped || remoteAudioActive) return;
         remoteAudioActive = true;
         remoteTracks.forEach((track) => {
-          track.enabled = !outputMuted;
+          track.enabled = tracksEnabled();
         });
         if (remoteStream) void playRemoteAudio();
       },
       retryAudibleOutput: playRemoteAudio,
+      ...(answer.spokenStop === true && options.remoteAudio
+        ? {
+            quietOutput: {
+              set: (quiet: boolean) => {
+                if (stopped) return;
+                outputQuiet = quiet;
+                applyOutput();
+                if (quiet && remoteStream)
+                  levelMeter ??= createRealtimeOutputLevelMeter(remoteStream);
+              },
+              level: () => levelMeter?.read() ?? null,
+            },
+          }
+        : {}),
+      ...(typeof microphoneSender?.replaceTrack === "function" &&
+      typeof peerConnection.addTransceiver === "function"
+        ? {
+            setMicrophoneTrack: async (track: MediaStreamTrack | null): Promise<boolean> => {
+              if (stopped || !microphoneSender) return false;
+              try {
+                await microphoneSender.replaceTrack(track);
+                return true;
+              } catch {
+                return false;
+              }
+            },
+          }
+        : {}),
+      ...(videoSender
+        ? {
+            setVideoTrack: async (track: MediaStreamTrack | null): Promise<boolean> => {
+              if (stopped || !videoSender) return false;
+              try {
+                await videoSender.replaceTrack(track);
+                return true;
+              } catch {
+                return false;
+              }
+            },
+          }
+        : {}),
       stop,
     };
   } catch (error) {

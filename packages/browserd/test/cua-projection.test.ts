@@ -417,6 +417,102 @@ test("file dialog places, folders and files open on invoke and are not edited", 
   expect(actions.get("s:3")).toContain("invoke");
 });
 
+test("a list's rows and a file dialog's file names are selected without opening them", () => {
+  const row = (index: number, selected: boolean) => ({
+    element_index: index,
+    element_token: `s:${index}`,
+    parent_index: 1,
+    role: "AXRow",
+    selected,
+    actions: ["AXShowDefaultUI", "AXShowAlternateUI"],
+  });
+  const nodes = projectElements(
+    [
+      { element_index: 0, element_token: "s:0", role: "AXSheet", label: "Open", actions: [] },
+      { element_index: 1, element_token: "s:1", parent_index: 0, role: "AXOutline", actions: [] },
+      // List view: the name sits in a cell of a row that reports its selection.
+      row(2, false),
+      { element_index: 3, parent_index: 2, role: "AXCell", actions: [] },
+      {
+        element_index: 4,
+        element_token: "s:4",
+        parent_index: 3,
+        role: "AXTextField",
+        value: "pick-me.conf",
+        actions: ["AXOpen", "AXShowMenu", "AXConfirm"],
+      },
+      row(5, true),
+      // Column view: the name sits in a group of a list; the group reports no
+      // selection to set, so the list selects it.
+      { element_index: 6, element_token: "s:6", parent_index: 0, role: "AXList", actions: [] },
+      { element_index: 7, parent_index: 6, role: "AXGroup", actions: [] },
+      {
+        element_index: 8,
+        element_token: "s:8",
+        parent_index: 7,
+        role: "AXTextField",
+        value: "other.conf",
+        actions: ["AXOpen", "AXShowMenu"],
+      },
+      // Column view as CUA usually lists it: the group is left out, so the
+      // name's parent is the list.
+      {
+        element_index: 11,
+        element_token: "s:11",
+        parent_index: 6,
+        role: "AXTextField",
+        value: "beta.txt",
+        actions: ["AXOpen", "AXShowMenu", "AXConfirm"],
+      },
+      // A field in a list that does not open on invoke is not an item name.
+      {
+        element_index: 12,
+        element_token: "s:12",
+        parent_index: 6,
+        role: "AXTextField",
+        value: "search",
+        actions: ["AXConfirm"],
+      },
+      // A button in a selectable row presses.
+      {
+        element_index: 9,
+        element_token: "s:9",
+        parent_index: 2,
+        role: "AXButton",
+        label: "Info",
+        actions: ["AXPress"],
+      },
+      // A row that does not say whether it is selected is not offered it.
+      {
+        element_index: 10,
+        element_token: "s:10",
+        parent_index: 1,
+        role: "AXRow",
+        actions: [],
+      },
+    ],
+    "macos",
+  );
+  const byRef = new Map(nodes.map((node) => [node.ref, node]));
+  expect(byRef.get("s:2")?.actions).toEqual(["select"]);
+  expect(byRef.get("s:2")?.states).toEqual([]);
+  expect(byRef.get("s:5")?.states).toEqual(["selected"]);
+  expect(byRef.get("s:4")?.actions).toEqual(["invoke", "show_menu", "focus", "select"]);
+  expect(byRef.get("s:8")?.actions).toEqual(["invoke", "show_menu", "focus", "select"]);
+  expect(byRef.get("s:11")?.actions).toEqual(["invoke", "show_menu", "focus", "select"]);
+  expect(byRef.get("s:12")?.actions).not.toContain("select");
+  // The list itself is not an item.
+  expect(byRef.get("s:6")?.actions).not.toContain("select");
+  expect(byRef.get("s:9")?.actions).not.toContain("select");
+  expect(byRef.get("s:10")?.actions).toEqual([]);
+  // Only macOS selects through the row's own selection.
+  const windows = projectElements(
+    [{ element_index: 0, element_token: "w:0", role: "AXRow", selected: false, actions: [] }],
+    "windows",
+  );
+  expect(windows[0]?.actions).toEqual([]);
+});
+
 test("Chrome tabs are named without their live memory usage", () => {
   const tab = (index: number, label: string) => ({
     element_index: index,

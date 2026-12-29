@@ -1,6 +1,8 @@
 import { LoaderCircleIcon } from "lucide-react";
 import {
+  createContext,
   forwardRef,
+  useContext,
   useLayoutEffect,
   useRef,
   useState,
@@ -24,6 +26,27 @@ export const decisionCardClass =
 
 /** Padding for the card's own sections. */
 export const decisionCardPad = "px-4 @md/decision:px-5";
+
+/**
+ * How a question or an approval looks inside something that is itself the card
+ * (the stack of decision cards): that card's surface, padding, type and button
+ * sizes. It then fills the room it is given, and what it asks scrolls above its
+ * buttons. The card around it also shows that an answer is on its way, and
+ * offers what isn't an answer.
+ */
+export type DecisionFrame = {
+  surface: string;
+  pad: string;
+  title: string;
+  footer: string;
+  button: string;
+  /** The second way to approve scrolls with the text: there is no room for it at the buttons. */
+  standingScrolls?: boolean | undefined;
+};
+const Frame = createContext<DecisionFrame | null>(null);
+export const DecisionFrameProvider = Frame.Provider;
+/** Null everywhere else: these cards then draw their own surface. */
+export const useDecisionFrame = (): DecisionFrame | null => useContext(Frame);
 
 /** The small square beside the heading: an app logo or an icon. */
 export function DecisionMark({
@@ -61,7 +84,8 @@ export function DecisionMark({
  * `pair` (an approval's Decline and Approve) keeps the buttons side by side
  * at every width, equal and 44 px tall, the primary (last child) on the
  * trailing side; its `lead` sits on its own line above them while the card
- * is narrow.
+ * is narrow. On a wide card a long lead wraps in the room the buttons leave;
+ * when the labels leave it too little, the buttons take the next line.
  *
  * `inline` (a question's Skip, Back and Next) keeps one row at every width:
  * the lead at the start, the buttons at their own width at the end. It
@@ -80,6 +104,19 @@ export function DecisionActions({
   pair?: boolean | undefined;
   inline?: boolean | undefined;
 }) {
+  const frame = useDecisionFrame();
+  if (frame)
+    return (
+      <div className={cn("flex min-w-0 flex-col gap-3", className)}>
+        {lead ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
+        ) : null}
+        {/* Two share the row evenly; of three, each takes the room its name needs. */}
+        <div className="flex min-w-0 gap-2.5 [&>button]:min-w-0 [&>button]:flex-1 [&:has(>button:nth-child(3))>button]:w-auto [&:has(>button:nth-child(3))>button]:flex-auto [&:has(>button:nth-child(3))>button]:px-2.5">
+          {children}
+        </div>
+      </div>
+    );
   if (inline)
     return (
       <div
@@ -99,17 +136,17 @@ export function DecisionActions({
     return (
       <div
         className={cn(
-          "flex min-w-0 flex-col gap-2 @md/decision:flex-row @md/decision:items-center",
+          "flex min-w-0 flex-col gap-2 @md/decision:flex-row @md/decision:flex-wrap @md/decision:items-center",
           className,
         )}
         data-og-decision-pair=""
       >
         {lead ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @md/decision:mr-auto">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @md/decision:grow @md/decision:basis-28">
             {lead}
           </div>
         ) : null}
-        <div className="grid min-w-0 auto-cols-fr grid-flow-col gap-2 @md/decision:ml-auto @md/decision:flex @md/decision:justify-end [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:text-center @md/decision:[&>button]:min-w-28">
+        <div className="grid min-w-0 auto-cols-fr grid-flow-col gap-2 @md/decision:ml-auto @md/decision:flex @md/decision:justify-end [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:text-center [&>button]:wrap-anywhere @max-md/decision:[&>button]:px-2 @md/decision:[&>button]:min-w-28">
           {children}
         </div>
       </div>
@@ -165,13 +202,14 @@ export const DecisionButton = forwardRef<HTMLButtonElement, DecisionButtonProps>
     { kind = "secondary", busy = false, className, children, type = "button", ...rest },
     ref,
   ) {
+    const frame = useDecisionFrame();
     return (
       <button
         ref={ref}
         // oxlint-disable-next-line react/button-has-type -- forwarded, defaults to "button"
         type={type}
         aria-busy={busy || undefined}
-        className={decisionButtonClass(kind, className)}
+        className={decisionButtonClass(kind, cn(frame?.button, className))}
         {...rest}
       >
         {busy ? (
@@ -215,6 +253,8 @@ export function ClampedText({
   const refocusToggle = useRef(false);
   const [open, setOpen] = useState(false);
   const [overflows, setOverflows] = useState(false);
+  // The card around it scrolls, so what the person answers is there in full.
+  const whole = useDecisionFrame() !== null;
   useLayoutEffect(() => {
     if (!refocusToggle.current) return;
     refocusToggle.current = false;
@@ -250,6 +290,7 @@ export function ClampedText({
     node.scrollTop = 0;
     setOpen(true);
   };
+  if (whole) return <span className={cn("block min-w-0", className)}>{children}</span>;
   if (inline) {
     const toggle = (
       <button
@@ -289,7 +330,7 @@ export function ClampedText({
         </span>
         {overflows && !open ? (
           // Over the end of the last line, fading the text it covers.
-          <span className="absolute right-0 bottom-0 bg-[linear-gradient(to_right,transparent,var(--color-og-surface-1)_1.5rem)] pl-8">
+          <span className="absolute right-0 bottom-0 bg-[linear-gradient(to_right,transparent,var(--og-color-surface-1)_1.5rem)] pl-8">
             {toggle}
           </span>
         ) : null}

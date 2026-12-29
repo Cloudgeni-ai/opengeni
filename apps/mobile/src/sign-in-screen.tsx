@@ -15,7 +15,7 @@ import { DEFAULT_SERVER_URL, useAccount } from "@/account";
 import { normalizeServerUrl, serverLabel, type StoredAccount } from "@/account-store";
 import { signInSwitchChoices, type SignInSwitchChoice } from "@/account-switching";
 import { BrandMark } from "@/brand-mark";
-import { isPublicIosApp, openOpengeniPrivacyPolicy } from "@/store-review";
+import { isStoreApp, openOpengeniPrivacyPolicy } from "@/store-review";
 import { InitialTile } from "@/ui";
 
 /**
@@ -270,7 +270,7 @@ export function SignInScreen({
         {choices.length > 0 ? (
           <SwitchAccountList choices={choices} onPick={switchAccount} disabled={busy} />
         ) : null}
-        {isPublicIosApp() ? (
+        {isStoreApp() ? (
           <Pressable
             accessibilityRole="link"
             onPress={openOpengeniPrivacyPolicy}

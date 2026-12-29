@@ -10,7 +10,7 @@
 
 import type { ToolDisplayMetadata } from "@opengeni/sdk";
 import { type OpenGeniText } from "../messages/runtime";
-import { toolActionTitle } from "../tool-action-wording";
+import { toolActionTitleInWords } from "../tool-action-wording";
 import { builtInToolStepLabel, type ToolStepPhase } from "./tool-steps";
 
 /** Leaf tool name after the first `__` server boundary (or the whole name). */
@@ -54,8 +54,7 @@ export function toolDisplayName(
     .trim()
     .replace(/^batch\s+(?=\S)/i, "");
   const title =
-    toolActionTitle(t, display?.toolName ?? mcpToolLeaf(name)) ??
-    display?.title ??
+    toolActionTitleInWords(t, display?.toolName ?? mcpToolLeaf(name), display?.title) ??
     (phrase ? phrase.charAt(0).toUpperCase() + phrase.slice(1) : name);
   // Older events carry the full "Connector — Personal: account · Only me" route
   // label for every account route without saying whether there were several.

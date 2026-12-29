@@ -39,3 +39,12 @@ images = {
 # endpoint or a private LiteLLM gateway reached through a private DNS zone
 # linked to the virtual network (README, Private destinations).
 # host_args = "--reach llm.internal.example.com:443 --reach <vault>.vault.azure.net:443"
+
+# Optional: hosts only, for an Opengeni that already runs on AKS (README,
+# Control plane on AKS). With host_subnet_id the hosts are private: in your
+# subnet, with no public IP (README, Private hosts).
+# existing_control = {
+#   url        = "https://compute.internal.example.com:8443"
+#   dial_cidrs = ["10.60.0.0/20"]
+# }
+# host_subnet_id = "/subscriptions/<subscription id>/resourceGroups/<group>/providers/Microsoft.Network/virtualNetworks/<network>/subnets/<subnet>"

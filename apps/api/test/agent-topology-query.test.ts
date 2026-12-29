@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { agentTopologyQuery, encodeAgentTopologyCursor } from "../src/routes/sessions";
+import { agentTopologyQuery, encodeAgentTopologyCursor } from "../src/routes/sessions/list-query";
 
 const PARENT_ID = "00000000-0000-4000-8000-000000000001";
 const CURSOR = {

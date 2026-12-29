@@ -39,14 +39,14 @@ describe("makeResumeBoxById", () => {
 
   test("rejects a resume envelope for a different backend", async () => {
     const resume = makeResumeBoxById({ backendId: "modal" });
-    expect(
+    await expect(
       resume({ backend: "docker", resumeState: { sandboxId: "sb-cross" } }),
     ).rejects.toBeInstanceOf(SandboxResumeError);
   });
 
   test("rejects a backend without deserialize and resume support", async () => {
     const resume = makeResumeBoxById({ backendId: "modal" });
-    expect(
+    await expect(
       resume({ backend: "modal", resumeState: { sandboxId: "sb-unsupported" } }),
     ).rejects.toBeInstanceOf(SandboxResumeError);
   });

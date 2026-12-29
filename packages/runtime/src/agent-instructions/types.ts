@@ -76,6 +76,11 @@ export type AgentPromptResources = {
    */
   commandCompletionDelivery?: boolean | undefined;
   /**
+   * The chat can put a question on a decision card. Decides where the agent is
+   * told to ask; omitted keeps prompts unchanged.
+   */
+  decisionCards?: boolean | undefined;
+  /**
    * `false` when the session's Skill index is empty, so with Skills read-only
    * there is no Skill to read. Omitted keeps Skill guidance unchanged.
    */

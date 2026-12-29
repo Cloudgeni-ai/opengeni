@@ -14,12 +14,12 @@ import {
   transactionallyAuthorizeEditableArtifactActor,
   type PersistedEditableArtifactActor,
 } from "./editable-artifacts";
+import { assertAgentCommandAuthorityInTransaction } from "./session-control/agent-authority";
 import {
-  assertAgentCommandAuthorityInTransaction,
   canonicalSessionCommandHash,
-  lockSessionEventWriteRows,
   reserveSessionCommandReceipt,
-} from "./session-control";
+} from "./session-control/command-receipts";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import * as schema from "./schema";
 
 /** Versioned, server-owned metadata. Malformed persisted data fails closed. */

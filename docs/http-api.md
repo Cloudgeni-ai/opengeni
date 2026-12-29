@@ -58,7 +58,7 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
   organization's owners and admins: agents and their versions (`GET|POST`,
   `GET|PATCH /:agentId`, `PUT /:agentId/draft`, `GET /:agentId/versions[/:version]`,
   `POST /:agentId/publish`, `GET /:agentId/publish-operations`,
-  `GET /:agentId/movable-chats` (`agents:manage`), `POST /:agentId/archive`, owner-only
+  `GET /:agentId/movable-chats`, `POST /:agentId/archive`, owner-only
   `POST /:agentId/management`), code deploys (`GET /by-key/:key`,
   `PUT /by-key/:key/apply`), tool servers (`/tool-servers[/:key[/tools]]`),
   chats and usage per agent (`GET /:agentId/sessions|usage`, also
@@ -66,6 +66,8 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
   test chats (`POST /:agentId/test-chats`, `idempotencyKey` to start once;
   the tester's own chat through `GET /:agentId/test-chats/:sessionId[/events]`
   and `POST /:agentId/test-chats/:sessionId/messages|approvals/:approvalId|control`).
+  Organization keys need `agents:read` to read and `agents:manage` to change;
+  `movable-chats` needs both, and reading test chats needs `agents:manage`.
   Tool server writes and
   publishing with `moveRunningChats` need a key for all workspaces. See
   [`agents.md` § Console agents](agents.md#console-agents)
@@ -93,9 +95,8 @@ the page's workspaces are read, so the request costs the same however many
 workspaces the caller has. Without any of them the route returns the
 historical complete array for older clients. SDK: `listWorkspacesPage({ limit,
 cursor })` returns one page (an older API's array is a single last page), and
-`listWorkspaces()` still reads the complete array in one request: until the
-database grants the bounded organization page (migration 1917), each
-organization page reads the organization's whole inventory.
+`listWorkspaces()` follows the pages and returns every workspace, newest
+first. An older API's array, on any of its requests, is the whole answer.
 
 `GET /v1/workspaces/:workspaceId/sessions?view=page&sessionIds=<id>,<id>`
 selects up to 200 known sessions (SDK: `listSessionSummaryPage(workspaceId,
@@ -128,6 +129,21 @@ moves above the cursor: dedupe rows by `scheduledTaskId` and reread the first
 page on change, as for any activity-ordered list. On a folded page, a row's
 `scheduledTaskId` is set only for the scheduler's runs; unfolded pages keep
 the `metadata.scheduledTaskId` value, which any chat can carry.
+
+`GET /v1/workspaces/:workspaceId/sessions?view=project_chats&channelIds=<ids>&limit=<n>`
+(SDK: `listProjectChats`) returns the newest chats of several projects in one
+request, for sidebars that preview every project. `channelIds` takes 1 to 40
+comma-separated project ids and `limit` 1 to 5 chats per project (5 when
+omitted); anything outside those limits is a 400, and other list filters are
+ignored. The response is `{ available, projects: [{ channelId, sessions,
+nextCursor }] }` in the order asked for. Each project's `sessions` are the first
+rows of its own list with `view=page&projection=summary&parentSessionId=null&scheduledRuns=group&includePinned=false`,
+under the same access rules, and `nextCursor` continues that list. A project
+that is empty, unknown or hidden from the caller has no chats. Check support
+before using the answer: an older server ignores the view and returns its plain
+array of sessions, and a server still building the index for this read, or a
+caller it is not offered to, gets `available: false`. In both cases read each
+project's own list instead; the SDK method reports both as `available: false`.
 
 ### Changing a session's model settings
 
@@ -175,8 +191,12 @@ create accepts `keepLive: true` too. Sessions carry `retention` (`keepLive` and
 the archive state); messages to an archived session return 409
 `SESSION_ARCHIVED_READ_ONLY`. The session list accepts
 `contentArchivedOnly=true` to list only archived sessions, and
-`GET /v1/config/client` reports `sessionArchive: { enabled, idleDays }` when the
-deployment archives idle sessions. `PUT
+`GET /v1/config/client` reports `sessionArchive: { enabled, idleDays,
+maxIdleDays }` when the deployment archives idle sessions: its standard idle days
+and the most a workspace may choose with `sessionArchiveIdleDays` in its settings
+(422 above it, null follows the standard).
+`GET /v1/workspaces/:workspaceId/session-archive-preview?idleDays=N` counts the
+chats already idle that long. `PUT
 /v1/workspaces/:workspaceId/sessions/:sessionId/archive` with
 `{ "archived": true }` archives a chat for everyone (`sessions:control`; any
 principal with it, including a workspace or organization API key that is not a
@@ -188,7 +208,9 @@ work is settling, 409 `session_archive_restore_root` for a sub-chat). A restored
 chat whose work the Archive stopped is idle and resumed again, so it takes new
 messages. 409 `session_archive_blocked`
 lists what keeps a chat live, including sub-chats still in use
-(`active_sub_chat`), which `confirmActiveSubChats` archives too. See
+(`active_sub_chat`), which `confirmActiveSubChats` archives too, and chats marked
+keep-live (`keep_live`), which `confirmKeepLive` archives when a person asked for
+it; they stay marked. See
 [`session-storage-lifecycle.md`](session-storage-lifecycle.md).
 
 Session create accepts `unattended: true` for a session no person will follow
@@ -254,6 +276,11 @@ Session goals support `GET`, `PATCH`, and idempotent `DELETE` on
 session unless the client opts in with `?absent=null` (200 `null`). See
 [`goals.md`](goals.md).
 
+The `agentSetup` session metadata key is reserved for the Agents page's
+guided setup ([Agent setup kept on its chat](agents.md#agent-setup-kept-on-its-chat)):
+a chat created with it, and every chat it starts, works under that setup's
+Can use floor. Don't use the key for anything else.
+
 Scheduled tasks add `GET /v1/workspaces/:workspaceId/scheduled-tasks/attention`
 (failed runs and schedules blocked by an unusable account) and the owner-only
 `POST .../scheduled-tasks/:taskId/refresh-access`; see
@@ -297,7 +324,7 @@ proxy forwards neither the routes nor the create field.
 - `GET /v1/workspaces/:workspaceId/github/connect`
 - `GET /v1/workspaces/:workspaceId/github/repositories`
 - `POST /v1/workspaces/:workspaceId/github/repositories/sync`
-- `POST /v1/workspaces/:workspaceId/github/installations/select`
+- `GET /v1/workspaces/:workspaceId/github/installations/select`
 - `POST /v1/workspaces/:workspaceId/github/installations` (legacy, `410 Gone`)
 - `DELETE /v1/workspaces/:workspaceId/github/installations/:installationId`
 - `POST /v1/workspaces/:workspaceId/github/app-manifest`
@@ -313,13 +340,25 @@ See [`github-app.md`](github-app.md) for the authority contract.
 - `POST /v1/workspaces/:workspaceId/document-bases`
 - `GET /v1/workspaces/:workspaceId/document-bases/:baseId/documents`
 - `POST /v1/workspaces/:workspaceId/document-bases/:baseId/documents`
-- `POST /v1/workspaces/:workspaceId/document-bases/:baseId/search`
 - `POST /v1/workspaces/:workspaceId/document-bases/:baseId/documents/:documentId/reindex`
-- `POST /v1/workspaces/:workspaceId/knowledge/search`
-- `GET /v1/workspaces/:workspaceId/knowledge/memories`
-- `POST /v1/workspaces/:workspaceId/knowledge/memories`
-- `GET /v1/workspaces/:workspaceId/knowledge/memories/:memoryId`
-- `PATCH /v1/workspaces/:workspaceId/knowledge/memories/:memoryId`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/search`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/prepare-save`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/review`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId/history`
+- `GET /v1/workspaces/:workspaceId/knowledge/entries/:entryId/reach`
+- `PUT /v1/workspaces/:workspaceId/knowledge/entries/:entryId/reach`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/review`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/restore`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/archive`
+- `POST /v1/workspaces/:workspaceId/knowledge/entries/:entryId/file/download-url`
+- `GET /v1/workspaces/:workspaceId/knowledge/review-groups`
+- `POST /v1/workspaces/:workspaceId/knowledge/drops`
+- `POST /v1/workspaces/:workspaceId/knowledge/files/:fileId/prepare`
+
+The former `knowledge/memories` routes answer `410` `memory_replaced`.
 
 See [`knowledge.md`](knowledge.md).
 

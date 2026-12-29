@@ -4,6 +4,7 @@ import {
   applyModelCatalogDocument,
   configuredModels,
   DEFAULT_OPENROUTER_MODEL_ID,
+  OPENGENI_OPENROUTER_MODELS,
   withCodexCatalogProvider,
   type Settings,
 } from "@opengeni/config";
@@ -29,9 +30,11 @@ import {
   saveActorNewSessionDraft,
 } from "../src/application/new-session-drafts";
 import {
+  assertReasoningEffortOffered,
   clampReasoningEffortForConfiguredModel,
   creditsDefaultSessionModel,
   fitInheritedReasoningEffort,
+  fitSavedReasoningEffort,
   loadWorkspaceClaudeSubscriptionReadiness,
   resolveDefaultSessionModel,
   resolveDefaultSessionModelForSelections,
@@ -39,7 +42,7 @@ import {
   withAgentReasoningEffort,
   selectDefaultSessionModel,
 } from "../src/default-session-model";
-import { createSessionForRequest } from "../src/domain/sessions";
+import { createSessionForRequest } from "../src/domain/sessions/create";
 import { resolveWorkspaceModelSelection } from "../src/model-catalog";
 
 test("scoped grants choose a funded credit model without overriding saved choices", () => {
@@ -132,6 +135,7 @@ test("an already-read catalog balance needs no second ledger read, including an 
 function hostedSettings(overrides: Partial<Settings> = {}): Settings {
   return testSettings({
     openrouterApiKey: "openrouter-test-key",
+    resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
     openaiModel: DEFAULT_OPENROUTER_MODEL_ID,
     openaiAllowedModels: "gpt-6-astra,gpt-6-sol,gpt-6-luna",
     billingMode: "stripe",
@@ -452,6 +456,30 @@ describe("default model precedence", () => {
         source: "deployment",
       });
     }
+  });
+
+  test("a chosen effort the model does not offer is refused, and a saved one is fitted", () => {
+    const settings = testSettings({
+      bedrockRegion: "eu-north-1",
+      openaiAllowedModels: "bedrock/eu.anthropic.claude-sonnet-4-6",
+      supergrokSubscriptionEnabled: true,
+    });
+    const sonnet = "bedrock/eu.anthropic.claude-sonnet-4-6";
+    expect(() => assertReasoningEffortOffered(settings, sonnet, "xhigh")).toThrow(
+      `model "${sonnet}" does not offer reasoning effort "xhigh" (it offers: low, medium, high, max)`,
+    );
+    expect(() => assertReasoningEffortOffered(settings, "supergrok/grok-4.7", "max")).toThrow(
+      "it offers: low, medium, high, xhigh",
+    );
+    expect(fitSavedReasoningEffort(settings, sonnet, "xhigh")).toBe("high");
+    expect(fitSavedReasoningEffort(settings, "supergrok/grok-4.7", "max")).toBe("xhigh");
+    // What runs today without being offered is still accepted, and unchanged.
+    for (const effort of ["none", "minimal", "low", "max"] as const) {
+      expect(() => assertReasoningEffortOffered(settings, sonnet, effort)).not.toThrow();
+      expect(fitSavedReasoningEffort(settings, sonnet, effort)).toBe(effort);
+    }
+    expect(() => assertReasoningEffortOffered(settings, sonnet, undefined)).not.toThrow();
+    expect(() => assertReasoningEffortOffered(settings, "not-configured", "max")).not.toThrow();
   });
 
   test("a connected SuperGrok subscription is used when it is the only one", () => {

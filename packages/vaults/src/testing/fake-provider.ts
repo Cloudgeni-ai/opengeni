@@ -10,6 +10,7 @@ import {
   type VaultProviderContext,
   type VaultProviderErrorCode,
 } from "../provider";
+import { loginForPasskey } from "../passkey-logins";
 
 export interface FakeProviderSeedField {
   externalFieldId?: string;
@@ -40,6 +41,8 @@ export interface FakeProviderSeed {
   capabilities?: Partial<VaultProviderCapabilities>;
   /** Every call fails with this code (auth, outage and rate-limit tests). */
   failWith?: VaultProviderErrorCode | null;
+  /** Logins also take new passkeys (with `capabilities.passkeys`). */
+  savesPasskeys?: boolean;
   /** Archived items stay listed, marked with `archivedAt`, as some providers do. */
   listArchived?: boolean;
 }
@@ -53,7 +56,8 @@ export interface FakeProviderCall {
     | "archiveItem"
     | "createVault"
     | "readPasskeys"
-    | "updatePasskeySignCount";
+    | "updatePasskeySignCount"
+    | "savePasskey";
   connectionId: string | null;
   externalVaultId?: string;
   externalItemId?: string;
@@ -132,6 +136,8 @@ function vaultMeta(vault: FakeVault): ProviderVault {
     itemCount: vault.items.filter((item) => !item.archived).length,
   };
 }
+
+const nameStem = (name: string) => name.replace(/(?: \(\d+\))+$/, "").toLowerCase();
 
 /**
  * In-memory `VaultProvider` for tests and local development. Values are
@@ -277,7 +283,7 @@ export function createFakeVaultProvider(
           category: null,
           websites: [],
           fields: [],
-          passkeys: [],
+          passkeys: (input.passkeys ?? []).map((passkey) => ({ ...passkey })),
           version: 0,
           archived: false,
           archivedAt: null,
@@ -290,12 +296,18 @@ export function createFakeVaultProvider(
       item.category = input.category ?? null;
       item.websites = [...input.websites];
       for (const change of input.fields) {
-        const existing = item.fields.find(
-          (field) =>
-            (change.externalFieldId !== undefined &&
-              field.externalFieldId === change.externalFieldId) ||
-            (change.externalFieldId === undefined && field.name === change.name),
+        const existing = item.fields.find((field) =>
+          change.externalFieldId === undefined
+            ? field.name === change.name
+            : field.externalFieldId === change.externalFieldId,
         );
+        if (change.externalFieldId === undefined && existing)
+          throw new VaultProviderError(
+            "provider_conflict",
+            `the item already has a field named "${change.name}"`,
+          );
+        if (change.externalFieldId !== undefined && !existing)
+          throw new VaultProviderError("provider_not_found", "field not found");
         if (change.remove) {
           if (existing) item.fields.splice(item.fields.indexOf(existing), 1);
           continue;
@@ -305,7 +317,9 @@ export function createFakeVaultProvider(
           ? btoa(Array.from(change.file.bytes, (byte) => String.fromCharCode(byte)).join(""))
           : change.value;
         if (existing) {
-          existing.name = change.name;
+          // A name that differs only in its number is no rename.
+          if (change.renamed || nameStem(existing.name) !== nameStem(change.name))
+            existing.name = change.name;
           existing.kind = change.kind;
           if (value !== undefined) existing.value = value;
         } else {
@@ -395,6 +409,74 @@ export function createFakeVaultProvider(
             item.version += 1;
             item.updatedAt = now();
             vault.contentVersion += 1;
+          },
+        }
+      : {}),
+    ...(capabilities.passkeys && seed.savesPasskeys
+      ? {
+          async savePasskey(
+            ctx: VaultProviderContext,
+            externalVaultId: string,
+            input: {
+              passkey: ProviderPasskey;
+              name: string;
+              websites: string[];
+              notOn?: readonly string[];
+            },
+          ) {
+            charge(
+              ctx,
+              { op: "savePasskey", connectionId: ctx.connectionId, externalVaultId },
+              "write",
+            );
+            const vault = writableVault(externalVaultId);
+            const { passkey } = input;
+            const logins = vault.items.filter((item) => item.type === "login" && !item.archived);
+            let item = logins.find((candidate) =>
+              candidate.passkeys.some(({ credentialId }) => credentialId === passkey.credentialId),
+            );
+            if (item) return { externalItemId: item.externalItemId };
+            item = loginForPasskey(
+              logins
+                .filter(({ externalItemId }) => !input.notOn?.includes(externalItemId))
+                .map((login) => ({
+                  websites: login.websites,
+                  username: login.fields.find(({ name }) => name === "username")?.value ?? null,
+                  hasPasskey: login.passkeys.length > 0,
+                  login,
+                })),
+              passkey,
+            )?.login;
+            if (!item) {
+              item = {
+                externalItemId: fakeId("fi"),
+                name: input.name,
+                type: "login",
+                category: null,
+                websites: [...input.websites],
+                fields: passkey.userName
+                  ? [
+                      {
+                        externalFieldId: fakeId("ff"),
+                        name: "username",
+                        kind: "text",
+                        value: passkey.userName,
+                      },
+                    ]
+                  : [],
+                passkeys: [],
+                version: 0,
+                archived: false,
+                archivedAt: null,
+                updatedAt: now(),
+              };
+              vault.items.push(item);
+            }
+            item.passkeys.push({ ...passkey });
+            item.version += 1;
+            item.updatedAt = now();
+            vault.contentVersion += 1;
+            return { externalItemId: item.externalItemId };
           },
         }
       : {}),

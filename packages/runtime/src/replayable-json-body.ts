@@ -1,7 +1,12 @@
 import OpenAI, { type APIError } from "openai";
 import type { APIPromise } from "openai/core/api-promise";
 import { types as utilTypes } from "node:util";
-import { hasResponsesTurn, markResponsesPrefixReady } from "@opengeni/network/responses-websocket";
+import {
+  hasResponsesTurn,
+  jsonBodySource,
+  markResponsesPrefixReady,
+  rememberJsonBodySource,
+} from "@opengeni/network/responses-websocket";
 import {
   createJsonSafeSummary,
   createJsonSafeWarning,
@@ -12,6 +17,7 @@ import {
   sdkModelTransportAdmissionFetch,
 } from "./model-preparation-diagnostics";
 import { unwrappedErrorBody } from "./provider-quota";
+import { responsesAudioInputBody } from "./responses-audio-input";
 
 const TARGET_CHUNK_CHARS = 64 * 1024;
 const LARGE_STRING_SOURCE_CHARS = 32 * 1024;
@@ -28,19 +34,12 @@ type ReplayableRequestInit = RequestInit & {
   [REPLAYABLE_REQUEST_BODY_FACTORY]?: () => ReadableStream<Uint8Array>;
 };
 
-/** The JSON object each replayable body stream encodes, by stream identity. */
-const replayableBodySources = new WeakMap<object, unknown>();
-
 /**
  * The object a request body stream encodes, when the stream is one this
  * client produced; lets a transport check read a field without consuming or
  * buffering the body. A replaced or wrapped stream is not recognized.
  */
-export function replayableJsonBodySource(body: unknown): { source: unknown } | null {
-  return body !== null && typeof body === "object" && replayableBodySources.has(body)
-    ? { source: replayableBodySources.get(body) }
-    : null;
-}
+export const replayableJsonBodySource = jsonBodySource;
 
 type OpenAIPostOptions = NonNullable<Parameters<OpenAI["post"]>[1]>;
 type ResolvedOpenAIPostOptions = Awaited<OpenAIPostOptions>;
@@ -92,21 +91,26 @@ export class ReplayableJsonBody implements AsyncIterable<Uint8Array> {
 
   createStream(): ReadableStream<Uint8Array> {
     const iterator = this[Symbol.asyncIterator]();
-    const stream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          const next = await iterator.next();
-          if (next.done) controller.close();
-          else controller.enqueue(next.value);
-        } catch (error) {
-          controller.error(error);
-        }
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          try {
+            const next = await iterator.next();
+            if (next.done) controller.close();
+            else controller.enqueue(next.value);
+          } catch (error) {
+            controller.error(error);
+          }
+        },
+        async cancel(reason) {
+          await iterator.return?.(reason).catch(() => undefined);
+        },
       },
-      async cancel(reason) {
-        await iterator.return?.(reason).catch(() => undefined);
-      },
-    });
-    replayableBodySources.set(stream, this.source);
+      // Encode only when read. A socket sends from the source object, and a
+      // stream that read ahead would keep a whole encoded item until the answer ends.
+      { highWaterMark: 0 },
+    );
+    rememberJsonBodySource(stream, this.source);
     return stream;
   }
 }
@@ -163,6 +167,12 @@ export class ReplayableJsonOpenAI extends OpenAI {
         }
       }
       if (path.split("?", 1)[0]?.endsWith("/responses")) {
+        // Recording audio excerpts travel as audio input files until here.
+        const resolvedBody = prepared.body;
+        if (isJsonRecordBody(resolvedBody)) {
+          const audio = responsesAudioInputBody(resolvedBody);
+          if (audio) prepared = { ...prepared, body: audio };
+        }
         markResponsesPrefixReady();
         // The durable worker owns one step budget for sockets and HTTP alike.
         // SDK retries must not silently multiply that budget, even on attempt one.
@@ -196,9 +206,8 @@ export class ReplayableJsonOpenAI extends OpenAI {
       };
     }
     const request = built.req as ReplayableRequestInit;
-    if (request.body && typeof request.body === "object") {
-      replayableBodySources.set(request.body, replayable.source);
-    }
+    // The SDK's own stream over this body reads ahead; send ours instead.
+    request.body = replayable.createStream();
     request[REPLAYABLE_REQUEST_BODY_FACTORY] = () => replayable.createStream();
     return built;
   }

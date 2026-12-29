@@ -10,7 +10,7 @@
 // `@opengeni/desktop/preload/screen-picker`. The Opengeni desktop shell uses
 // the same picker and handler on its own bridge.
 
-import { app, BrowserWindow, desktopCapturer, screen, shell } from "electron";
+import { app, BaseWindow, desktopCapturer, screen, shell } from "electron";
 
 import type { DesktopPlatform } from "../contract";
 import { MacAppShots } from "./app-shots/mac";
@@ -28,6 +28,15 @@ export {
   type SteppingWindow,
 } from "./app-shots/screen-picker";
 
+/**
+ * Every window of the app. An app that builds a window from a `BaseWindow`
+ * and `WebContentsView`s is left out of `BrowserWindow.getAllWindows()`, which
+ * lists only `BrowserWindow`s; `BaseWindow.getAllWindows()` lists both.
+ */
+export function appWindows(): BaseWindow[] {
+  return BaseWindow.getAllWindows();
+}
+
 export interface CreateScreenPickerOptions {
   /**
    * Where the app remembers that it asked for Screen Recording once (macOS
@@ -37,8 +46,7 @@ export interface CreateScreenPickerOptions {
   dataDir?: string;
   /**
    * The media source ids of the app's own windows, which are never listed
-   * or captured. Every window of the app (`BrowserWindow.getAllWindows()`)
-   * by default.
+   * or captured. Every window of the app (`appWindows()`) by default.
    */
   ownSourceIds?: () => readonly string[];
   /**
@@ -86,9 +94,8 @@ export function createScreenPicker(options: CreateScreenPickerOptions = {}): Scr
     getSources: (sourceOptions) => desktopCapturer.getSources(sourceOptions),
     displays: () => screen.getAllDisplays(),
     ownSourceIds:
-      options.ownSourceIds ??
-      (() => BrowserWindow.getAllWindows().map((window) => window.getMediaSourceId())),
-    stepAside: options.stepAside ?? (() => stepAside(BrowserWindow.getAllWindows(), platform)),
+      options.ownSourceIds ?? (() => appWindows().map((window) => window.getMediaSourceId())),
+    stepAside: options.stepAside ?? (() => stepAside(appWindows(), platform)),
     mac,
     ...(mac ? { requestPermission: () => mac.requestPermission("screenRecording") } : {}),
     log,

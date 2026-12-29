@@ -51,7 +51,8 @@ function spawn(argv: readonly string[], cwd: string, env: Record<string, string 
     stdout: "pipe",
     stderr: "pipe",
   });
-  return { exit: child.exitCode, stdout: child.stdout, stderr: child.stderr.toString() };
+  // exitCode is null when a signal ended the process; no allowed exit matches -1.
+  return { exit: child.exitCode ?? -1, stdout: child.stdout, stderr: child.stderr.toString() };
 }
 
 export async function regenerateMerge(options: RegenerateMergeOptions): Promise<Regeneration> {

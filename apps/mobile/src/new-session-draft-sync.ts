@@ -7,6 +7,7 @@ import type { NativeFileAttachmentsResult } from "@opengeni/react-native";
 import type { LatencyMode, OpenGeniClient, ReasoningEffort, ResourceRef } from "@opengeni/sdk";
 import { useMemo } from "react";
 import { gitHubRepositoryResource, type NewSessionOptions } from "@/new-session-options";
+import { runsOnFromDraftOptions, runsOnRequest } from "@/runs-on";
 
 /**
  * The home composer's draft, saved to the server like web's new-session
@@ -50,7 +51,8 @@ export function useHomeDraftSync(input: {
     selectedProjectChannelId: choices.channelId,
     options: {
       ...(options.ready && options.visibilityChosen ? { visibility: choices.visibility } : {}),
-      ...(choices.targetSandboxId ? { targetSandboxId: choices.targetSandboxId } : {}),
+      // Only a place the person chose is saved; otherwise every device shows the default.
+      ...runsOnRequest(choices.runsOn, options.sandboxBackend),
       ...(choices.excludedConnectorIds.length > 0
         ? { excludedMcpServerIds: choices.excludedConnectorIds }
         : {}),
@@ -63,14 +65,15 @@ export function useHomeDraftSync(input: {
     // Read only once the lists a restored draft refers to are known.
     resourceHydrationReady: Boolean(input.workspaceId && input.model && options.ready),
     suspendAutosave: input.suspend || !input.model,
-    onApplyRemote: (remote) => {
+    onApplyRemote: (remote, _history, memberDefault) => {
       input.setText(remote.text);
       if (remote.modelProvided && remote.model) {
         input.applyModel(remote.model, remote.reasoningEffort, remote.latencyMode);
       }
+      options.setMemberDefault(memberDefault ?? null);
       options.apply({
         ...(remote.options.visibility ? { visibility: remote.options.visibility } : {}),
-        targetSandboxId: remote.options.targetSandboxId ?? null,
+        runsOn: runsOnFromDraftOptions(remote.options),
         channelId: remote.selectedProjectChannelId ?? null,
         excludedConnectorIds: remote.options.excludedMcpServerIds ?? [],
         repositoryIds: remote.resources.flatMap((resource: ResourceRef) =>

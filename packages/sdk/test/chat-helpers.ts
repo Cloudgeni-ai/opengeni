@@ -22,6 +22,8 @@ export type FakeServerOptions = {
   authorizeSession?: ((user: string | null, sessionId: string) => boolean) | undefined;
   reply?: ((input: ScriptInput) => ScriptedEvent[]) | undefined;
   continuation?: ((input: ContinuationInput) => ScriptedEvent[]) | undefined;
+  /** The event the API already kept for a settled question, returned as is. */
+  settled?: ((clientEventId: string | null) => SessionEvent | null) | undefined;
   source?: string | undefined;
 };
 
@@ -189,7 +191,12 @@ export function fakeServer(options: FakeServerOptions = {}): FakeServer {
         return json(runTurn(state, String(payload.text ?? ""), "message").accepted);
       }
       const turnId = pendingTurn.get(sessionId) ?? `turn-${state.turns}`;
+      const clientEventId = typeof body.clientEventId === "string" ? body.clientEventId : null;
+      const earlier =
+        type === "user.humanInputResponse" ? (options.settled?.(clientEventId) ?? null) : null;
+      if (earlier) return json(earlier);
       const accepted = append(state, { type, payload }, turnId);
+      accepted.clientEventId = clientEventId;
       for (const scripted of continuation({ type, payload, turnId }))
         append(state, scripted, turnId);
       return json(accepted);

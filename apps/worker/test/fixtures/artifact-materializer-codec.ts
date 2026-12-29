@@ -18,6 +18,9 @@ if (argument === "--opengeni-materializer-identity-v1") {
     const stalled = existsSync(stallFile) ? Number(readFileSync(stallFile, "utf8")) : 0;
     if (stalled < Number(process.env.FIXTURE_IDENTITY_STALL_COUNT ?? 1)) {
       writeFileSync(stallFile, String(stalled + 1));
+      // Keep the process alive until the caller kills it: since Bun 1.5 a
+      // top-level await that can never settle exits the process (code 13).
+      setInterval(() => {}, 60_000);
       await new Promise(() => {});
     }
   }

@@ -5,9 +5,9 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   INTEGRATIONS_FALLBACK_PATH,
   oauthStateFailureReturn,
-  oauthStateTtlMs,
   workspaceIntegrationsPath,
-} from "../src/integrations/oauth-client";
+} from "../src/integrations/oauth-client/state";
+import { oauthStateTtlMs } from "../src/integrations/oauth-state-reference";
 
 const secret = "oauth-state-failure-return-secret";
 const settings = testSettings({ integrationsStateSecret: secret }) as Settings;

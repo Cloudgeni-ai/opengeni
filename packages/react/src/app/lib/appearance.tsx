@@ -10,10 +10,19 @@ import {
   useMemo,
   useContext,
   useEffect,
+  useLayoutEffect,
   useState,
   type ReactNode,
 } from "react";
 import { appearanceStylesheet } from "../../appearance-theme";
+
+// The theme is applied before the browser paints, so a page that changes it
+// (a signed-out page following the system) never shows a frame in the old
+// one. On a server render there is nothing to apply.
+const useIsomorphicLayoutEffect =
+  typeof window === "undefined"
+    ? (_effect: () => unknown, _deps: unknown[]) => {}
+    : useLayoutEffect;
 
 export type Appearance = "light" | "dark" | "system";
 export const APPEARANCE_KEY = "opengeni.appearance";
@@ -91,6 +100,11 @@ type AppearanceContextValue = {
   updateSettings: (change: Partial<AppearanceSettings>) => void;
   /** Settings that arrived from the person's account on another device. */
   replaceSettings: (settings: AppearanceSettings) => void;
+  /**
+   * Shows the system's light or dark until the returned release runs, without
+   * changing or saving the person's choice (see `useSystemAppearance`).
+   */
+  followSystem: () => () => void;
 };
 
 const AppearanceContext = createContext<AppearanceContextValue>({
@@ -100,6 +114,7 @@ const AppearanceContext = createContext<AppearanceContextValue>({
   settings: DEFAULT_APPEARANCE_SETTINGS,
   updateSettings: () => {},
   replaceSettings: () => {},
+  followSystem: () => () => {},
 });
 
 export function AppearanceProvider({
@@ -134,8 +149,11 @@ export function AppearanceProvider({
   const [systemDark, setSystemDark] = useState(
     () => typeof window !== "undefined" && window.matchMedia(SYSTEM_DARK_QUERY).matches,
   );
+  // Pages that show the system's look whatever the person chose.
+  const [systemFollowers, setSystemFollowers] = useState(0);
+  const shownAppearance = systemFollowers > 0 ? "system" : appearance;
   const resolvedTheme =
-    hostTheme ?? (appearance === "system" ? (systemDark ? "dark" : "light") : appearance);
+    hostTheme ?? (shownAppearance === "system" ? (systemDark ? "dark" : "light") : shownAppearance);
 
   useEffect(() => {
     const media = window.matchMedia(SYSTEM_DARK_QUERY);
@@ -155,7 +173,7 @@ export function AppearanceProvider({
     };
   }, []);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (scope === "local") return;
     const root = document.documentElement;
     const changed = root.dataset.ogTheme !== undefined && root.dataset.ogTheme !== resolvedTheme;
@@ -178,8 +196,18 @@ export function AppearanceProvider({
 
   // The desktop app follows, so window materials and controls match the page.
   useEffect(() => {
-    desktopBridge?.setAppearance(appearance);
-  }, [appearance]);
+    desktopBridge?.setAppearance(shownAppearance);
+  }, [shownAppearance]);
+
+  const followSystem = useCallback(() => {
+    setSystemFollowers((count) => count + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      setSystemFollowers((count) => count - 1);
+    };
+  }, []);
 
   const setAppearance = useCallback((value: Appearance) => {
     updateAppearance(value);
@@ -230,8 +258,17 @@ export function AppearanceProvider({
       settings,
       updateSettings,
       replaceSettings,
+      followSystem,
     }),
-    [appearance, resolvedTheme, setAppearance, settings, updateSettings, replaceSettings],
+    [
+      appearance,
+      resolvedTheme,
+      setAppearance,
+      settings,
+      updateSettings,
+      replaceSettings,
+      followSystem,
+    ],
   );
 
   return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;
@@ -239,4 +276,14 @@ export function AppearanceProvider({
 
 export function useAppearance() {
   return useContext(AppearanceContext);
+}
+
+/**
+ * While the calling page is shown, the app looks like the system (light or
+ * dark, following changes). The person's saved choice is kept and comes back
+ * when the page goes, for example after signing in. A host theme still wins.
+ */
+export function useSystemAppearance(): void {
+  const { followSystem } = useContext(AppearanceContext);
+  useIsomorphicLayoutEffect(() => followSystem(), [followSystem]);
 }

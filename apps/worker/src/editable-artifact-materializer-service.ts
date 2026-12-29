@@ -1,4 +1,5 @@
 import {
+  assertDatabaseUrl,
   dbSearchPath,
   getArtifactMaterializerSettings,
   type ArtifactMaterializerSettings,
@@ -46,6 +47,7 @@ import {
 import {
   createDevelopmentEditableArtifactProcessLauncher,
   createLinuxEditableArtifactProcessLauncher,
+  readLinuxEditableArtifactChildLimits,
 } from "./editable-artifact-materializer-launcher";
 
 export type EditableArtifactRuntimeAuthority =
@@ -160,6 +162,7 @@ export async function createProductionEditableArtifactMaterializerService(
         fileSizeLimitBytes: options.fileSizeLimitBytes,
       });
   const searchPath = dbSearchPath(options.settings);
+  assertDatabaseUrl(options.databaseUrl, "OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_URL");
   const dbClient = createDb(options.databaseUrl, {
     serviceName: "artifact-materializer",
     ...(searchPath ? { searchPath } : {}),
@@ -671,35 +674,7 @@ export function readEditableArtifactMaterializerSidecarEnvironment(
       60_000,
     ),
     maxAttempts: integer(environment, "OPENGENI_ARTIFACT_MATERIALIZER_MAX_ATTEMPTS", 20, 1, 1_000),
-    memoryLimitBytes: integer(
-      environment,
-      "OPENGENI_ARTIFACT_MATERIALIZER_MEMORY_BYTES",
-      512 * 1024 * 1024,
-      64 * 1024 * 1024,
-      8 * 1024 * 1024 * 1024,
-    ),
-    cpuTimeLimitMs: integer(
-      environment,
-      "OPENGENI_ARTIFACT_MATERIALIZER_CPU_MS",
-      60_000,
-      1_000,
-      3_600_000,
-    ),
-    fileDescriptorLimit: integer(
-      environment,
-      "OPENGENI_ARTIFACT_MATERIALIZER_OPEN_FILES",
-      64,
-      16,
-      4_096,
-    ),
-    processLimit: integer(environment, "OPENGENI_ARTIFACT_MATERIALIZER_PROCESSES", 64, 1, 1_024),
-    fileSizeLimitBytes: integer(
-      environment,
-      "OPENGENI_ARTIFACT_MATERIALIZER_FILE_BYTES",
-      512 * 1024 * 1024,
-      1024 * 1024,
-      8 * 1024 * 1024 * 1024,
-    ),
+    ...readLinuxEditableArtifactChildLimits(environment),
     wallTimeoutMs: integer(
       environment,
       "OPENGENI_ARTIFACT_MATERIALIZER_WALL_MS",

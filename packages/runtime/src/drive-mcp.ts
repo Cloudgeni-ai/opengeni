@@ -19,7 +19,9 @@ import {
   connectorAttachmentFileName,
   type ConnectorFileMaterializationRequest,
 } from "./connector-attachments";
-import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session";
+import { mcpErrorFields } from "./mcp/setup-errors";
+import { MCP_MAX_TOOL_RESULT_BYTES, mcpSerializedSizeBytes } from "./mcp-network";
+import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 import {
   NANGO_DRIVE_MAX_DOWNLOAD_BYTES,
   NANGO_DRIVE_MAX_INLINE_BYTES,
@@ -182,12 +184,25 @@ type ParsedCall = {
 function inputError(text: string): DriveToolResult {
   return { isError: true, content: [{ type: "text", text }] };
 }
+const MAX_PERMISSION_PAGES = 20;
+/** Room below the tool-result limit for what callers wrap around a result. */
+const PERMISSIONS_RESULT_MAX_BYTES = MCP_MAX_TOOL_RESULT_BYTES - 16 * 1024;
+/** One tool call's requests: together they renew the sign-in at most once. */
+type DriveCall = {
+  readonly toolName: string;
+  /** Only reads are sent again after a 401. */
+  readonly replaySafe: boolean;
+  readonly signal?: AbortSignal | undefined;
+  renewed: boolean;
+};
+
 export class DriveMcpServer implements LocalMcpBridgeServer {
   readonly bridge = DRIVE_MCP_BRIDGE_DESCRIPTOR;
   readonly cacheToolsList = false;
   readonly name: string;
   /** Absent when Drive is routed through Nango: reads then come from Drive REST. */
   private readonly remote: MCPServer | null;
+  private loggedOverlap = false;
   constructor(
     private readonly config: DriveMcpBridgeConfig,
     private readonly context: DriveMcpBridgeContext,
@@ -208,7 +223,27 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
   }
   async listTools() {
     if (!this.remote) return nangoDriveTools();
-    return mergeDriveMcpTools(await this.remote.listTools());
+    const remote = await this.remote.listTools();
+    this.logUnreviewedOverlap(remote);
+    return mergeDriveMcpTools(remote);
+  }
+  /** Google added a tool we also define: say so once, so someone compares the two. */
+  private logUnreviewedOverlap(remote: readonly { name: string }[]): void {
+    if (this.loggedOverlap) return;
+    const names = remote
+      .map((tool) => tool.name)
+      .filter((name) => Object.hasOwn(definitions, name) && !REVIEWED_OVERLAPS.has(name));
+    if (names.length === 0) return;
+    this.loggedOverlap = true;
+    console.warn("[mcp] Google Drive now lists a tool Opengeni also defines; keeping Opengeni's", {
+      ...mcpErrorFields(undefined, "mcp_tool_name_overlap"),
+      // Opengeni's own tool names, never remote text.
+      toolNames: [...new Set(names)].sort(),
+    });
+  }
+  /** Through Nango every tool is Opengeni's; otherwise only the extensions are. */
+  definesTool(name: string): boolean {
+    return !this.remote || Object.hasOwn(definitions, name);
   }
   async callTool(
     name: string,
@@ -343,19 +378,16 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
       request.headers = { "content-type": "application/json" };
     }
     const read = readNames.has(tool);
-    const credential = await this.resolve(name, url);
-    if (credential.status === "auth_needed") return reconnectResult();
-    options?.signal?.throwIfAborted();
-    let response: Response;
-    try {
-      response = await this.send(name, url, request, credential, options?.signal);
-      if (!read && response.status >= 500) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new DriveMutationOutcomeUnknown();
-      }
-    } catch (error) {
-      if (!read) throw new DriveMutationOutcomeUnknown();
-      throw new Error("Google Drive request failed", { cause: error });
+    const sent = await this.request(
+      { toolName: name, replaySafe: read, signal: options?.signal, renewed: false },
+      url,
+      request,
+    );
+    if (!sent) return reconnectResult();
+    const { response } = sent;
+    if (!read && response.status >= 500) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new DriveMutationOutcomeUnknown();
     }
     if (response.status === 204) {
       await response.body?.cancel().catch(() => undefined);
@@ -370,18 +402,71 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
     }
     return {
       ...(response.ok ? {} : { isError: true }),
-      content: [{ type: "text", text: JSON.stringify(payload) }],
+      content: [
+        { type: "text", text: JSON.stringify(payload) },
+        ...(sent.note ? [{ type: "text" as const, text: sent.note }] : []),
+      ],
       structuredContent: payload,
     };
   }
-  private async resolve(toolName: string, url: URL) {
+  /**
+   * Sends one request. When Google answers 401 the sign-in is renewed once per
+   * tool call, and a read is sent once more with it. A write is never sent
+   * again: its 401 is returned as is, and the next call uses the new sign-in.
+   * Null means the person has to reconnect.
+   */
+  private async request(
+    call: DriveCall,
+    url: URL,
+    request: RequestInit,
+  ): Promise<{
+    response: Response;
+    credential: OkCredential;
+    /** What to do about a refused write, shown after Google's answer. */
+    note?: string;
+  } | null> {
+    const credential = await this.resolve(call.toolName, url);
+    if (credential.status === "auth_needed") return null;
+    call.signal?.throwIfAborted();
+    const response = await this.send(call, url, request, credential);
+    if (response.status !== 401 || call.renewed) return { response, credential };
+    call.renewed = true;
+    if (!call.replaySafe) {
+      // Read first: the request's time limit or a cancel during the refresh
+      // would otherwise lose Google's answer.
+      const body = await readResponseJsonBounded(
+        response,
+        8 * 1024 * 1024,
+        "Google Drive response",
+      ).catch(() => ({ error: { code: 401 } }));
+      const answer = { response: Response.json(body, { status: 401 }), credential };
+      if (call.signal?.aborted) return answer;
+      const renewed = await this.resolve(call.toolName, url, true).catch(() => null);
+      if (renewed?.status === "auth_needed") return { ...answer, note: RECONNECT_TEXT };
+      // Nango renews its own sign-ins, so a forced refresh there changes nothing.
+      if (!renewed || renewed.proxy) return answer;
+      return {
+        ...answer,
+        note: "The Google Drive sign-in has been renewed. Check whether the change was made, and try again if not.",
+      };
+    }
+    await response.body?.cancel().catch(() => undefined);
+    call.signal?.throwIfAborted();
+    const renewed = await this.resolve(call.toolName, url, true);
+    if (renewed.status === "auth_needed") return null;
+    if (renewed.connectionId !== credential.connectionId)
+      throw new Error("Google Drive account changed during this request");
+    call.signal?.throwIfAborted();
+    return { response: await this.send(call, url, request, renewed), credential: renewed };
+  }
+  private async resolve(toolName: string, url: URL, forceRefresh = false) {
     const credential = await this.context.resolveCredential({
       workspaceId: this.context.workspaceId,
       serverId: this.context.serverId,
       connectionRef: this.config.connectionRef!,
       destinationUrl: url.toString(),
       toolName,
-      forceRefresh: false,
+      forceRefresh,
       acceptedTransports: NANGO_PROXY_TRANSPORTS,
       ...(this.context.subjectId ? { subjectId: this.context.subjectId } : {}),
     });
@@ -398,28 +483,30 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
       throw new Error("Google Drive authority is no longer valid");
     return credential;
   }
-  private async send(
-    toolName: string,
-    url: URL,
-    request: RequestInit,
-    credential: OkCredential,
-    signal?: AbortSignal,
-  ) {
-    return await sendWithCredential(
-      this.context.fetchImpl ?? fetch,
-      url,
-      {
-        ...request,
-        headers: { ...((request.headers as Record<string, string> | undefined) ?? {}) },
-        redirect: "error",
-        signal: AbortSignal.any([AbortSignal.timeout(30000), ...(signal ? [signal] : [])]),
-      },
-      credential,
-      {
-        ...(this.context.recordNangoUsage ? { recorder: this.context.recordNangoUsage } : {}),
-        toolName,
-      },
-    );
+  private async send(call: DriveCall, url: URL, request: RequestInit, credential: OkCredential) {
+    try {
+      return await sendWithCredential(
+        this.context.fetchImpl ?? fetch,
+        url,
+        {
+          ...request,
+          headers: { ...((request.headers as Record<string, string> | undefined) ?? {}) },
+          redirect: "error",
+          signal: AbortSignal.any([
+            AbortSignal.timeout(30000),
+            ...(call.signal ? [call.signal] : []),
+          ]),
+        },
+        credential,
+        {
+          ...(this.context.recordNangoUsage ? { recorder: this.context.recordNangoUsage } : {}),
+          toolName: call.toolName,
+        },
+      );
+    } catch (error) {
+      if (!call.replaySafe) throw new DriveMutationOutcomeUnknown();
+      throw new Error("Google Drive request failed", { cause: error });
+    }
   }
   private async callRestRead(
     name: NangoDriveReadName,
@@ -430,18 +517,18 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
     const parsed = parseNangoDriveRead(name, args);
     if (!parsed.ok) return inputError(parsed.error);
     const input = parsed.input;
+    const call: DriveCall = {
+      toolName: name,
+      replaySafe: true,
+      signal: options?.signal,
+      renewed: false,
+    };
     const getJson = async (
       url: URL,
     ): Promise<{ ok: boolean; payload: Record<string, unknown> } | null> => {
-      const credential = await this.resolve(name, url);
-      if (credential.status === "auth_needed") return null;
-      options?.signal?.throwIfAborted();
-      let response: Response;
-      try {
-        response = await this.send(name, url, { method: "GET" }, credential, options?.signal);
-      } catch (error) {
-        throw new Error("Google Drive request failed", { cause: error });
-      }
+      const sent = await this.request(call, url, { method: "GET" });
+      if (!sent) return null;
+      const { response } = sent;
       const payload = await readResponseJsonBounded<Record<string, unknown>>(
         response,
         8 * 1024 * 1024,
@@ -455,8 +542,9 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
     }
     const fileId = String(input.fileId);
     if (name === "get_file_permissions") {
-      const result = await getJson(nangoDrivePermissionsUrl(fileId));
-      return result ? jsonResult(result.payload, result.ok) : reconnectResult();
+      return await collectPermissions((pageToken) =>
+        getJson(nangoDrivePermissionsUrl(fileId, pageToken)),
+      );
     }
     const metadata = await getJson(nangoDriveMetadataUrl(fileId));
     if (!metadata) return reconnectResult();
@@ -471,10 +559,9 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
       typeof input.exportMimeType === "string" ? input.exportMimeType : undefined,
     );
     if (!(target instanceof URL)) return inputError(target.error);
-    const credential = await this.resolve(name, target);
-    if (credential.status === "auth_needed") return reconnectResult();
-    options?.signal?.throwIfAborted();
-    const response = await this.send(name, target, { method: "GET" }, credential, options?.signal);
+    const sent = await this.request(call, target, { method: "GET" });
+    if (!sent) return reconnectResult();
+    const { response, credential } = sent;
     if (!response.ok) {
       const payload = await readResponseJsonBounded<Record<string, unknown>>(
         response,
@@ -557,10 +644,11 @@ export class DriveMcpServer implements LocalMcpBridgeServer {
 }
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 type OkCredential = Extract<ResolveConnectionCredentialResult, { status: "ok" }>;
+const RECONNECT_TEXT = "Reconnect Google Drive to authorize this operation.";
 function reconnectResult(): DriveToolResult {
   return {
     isError: true,
-    content: [{ type: "text", text: "Reconnect Google Drive to authorize this operation." }],
+    content: [{ type: "text", text: RECONNECT_TEXT }],
   };
 }
 function jsonResult(payload: Record<string, unknown>, ok = true): DriveToolResult {
@@ -569,6 +657,47 @@ function jsonResult(payload: Record<string, unknown>, ok = true): DriveToolResul
     content: [{ type: "text", text: JSON.stringify(payload) }],
     structuredContent: payload,
   };
+}
+/**
+ * A shared-drive file lists at most 100 permissions per page. A list too long
+ * to return whole says so first, so cutting a long result cannot hide it. An
+ * error on any page is the answer: part of a list never passes for all of it.
+ */
+async function collectPermissions(
+  getPage: (
+    pageToken?: string,
+  ) => Promise<{ ok: boolean; payload: Record<string, unknown> } | null>,
+): Promise<DriveToolResult> {
+  let permissions: unknown[] = [];
+  const incomplete = () =>
+    jsonResult({
+      incomplete: true,
+      note: `This list is incomplete. It shows the first ${permissions.length} entries, and others may have access too. The file's sharing settings in Google Drive show everyone.`,
+      permissions,
+    });
+  const seen = new Set<string>();
+  let pageToken: string | undefined;
+  for (let page = 0; page < MAX_PERMISSION_PAGES; page += 1) {
+    const result = await getPage(pageToken);
+    if (!result) return reconnectResult();
+    const { nextPageToken: next, ...payload } = result.payload;
+    if (!result.ok || (page === 0 && !next)) return jsonResult(payload, result.ok);
+    const all = Array.isArray(payload.permissions)
+      ? [...permissions, ...payload.permissions]
+      : permissions;
+    // Page 1 is returned whatever its size, as a one-page list is.
+    if (
+      page > 0 &&
+      mcpSerializedSizeBytes(jsonResult({ permissions: all })) > PERMISSIONS_RESULT_MAX_BYTES
+    )
+      return incomplete();
+    permissions = all;
+    if (!next) return jsonResult({ permissions });
+    if (typeof next !== "string" || seen.has(next)) return incomplete();
+    seen.add(next);
+    pageToken = next;
+  }
+  return incomplete();
 }
 async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array | null> {
   const reader = response.body?.getReader();
@@ -616,14 +745,23 @@ export function isNangoDriveConfig(config: DriveMcpBridgeConfig): boolean {
   );
 }
 
+/**
+ * Google's tools of these names were compared with ours on 2026-12-23. Its
+ * `update_file` takes `title` instead of `name` and can also move a file and
+ * change its sharing controls, so a saved approval for ours must not reach it.
+ */
+const REVIEWED_OVERLAPS: ReadonlySet<string> = new Set(["trash_file", "update_file"]);
+
+/**
+ * Google's tools, then Opengeni's. A name in both lists is always Opengeni's:
+ * calls to it already run our code (`callToolResult`), and people's saved
+ * permissions were given for our tool's arguments and effects.
+ */
 export function mergeDriveMcpTools<T extends { name: string }>(remote: T[]) {
-  // Never shadow a future official tool with different arguments/semantics.
-  const collisions = remote.filter((tool) => Object.hasOwn(definitions, tool.name));
-  if (collisions.length)
-    throw new Error(
-      `Drive tool extension collision: ${collisions.map((tool) => tool.name).join(", ")}`,
-    );
-  return [...remote, ...structuredClone(DRIVE_EXTRA_TOOLS)];
+  return [
+    ...remote.filter((tool) => !Object.hasOwn(definitions, tool.name)),
+    ...structuredClone(DRIVE_EXTRA_TOOLS),
+  ];
 }
 
 /** Every tool Drive offers through Nango: the REST reads plus the extensions. */

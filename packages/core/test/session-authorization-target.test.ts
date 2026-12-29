@@ -47,9 +47,9 @@ function targetFacts(
 
 let facts: ReturnType<typeof spyOn<typeof database, "getSessionAuthorizationFacts">>;
 let fullSession: ReturnType<typeof spyOn<typeof database, "getSession">>;
-const authorizeSession = mock(
-  async (): Promise<SessionAuthorizationDecision> => ({ allowed: true }),
-);
+const authorizeSession = mock(async (): Promise<SessionAuthorizationDecision> => ({
+  allowed: true,
+}));
 const deps = {
   db,
   sessionAuthorization: {

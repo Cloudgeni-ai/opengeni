@@ -1,8 +1,7 @@
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import {
-  normalizeOrganizationAccessPolicy,
+  readStoredOrganizationAccessPolicy,
   type OrganizationWorkspaceScope,
-  type Permission,
 } from "@opengeni/contracts";
 import { rawRows, withRlsContext, type Database } from "./database";
 import * as schema from "./schema";
@@ -170,14 +169,16 @@ export function organizationApiKeyPolicyProjection(
     row.workspaceScope === "selected" ? { kind: "selected", workspaceIds } : { kind: "all" };
   // A selected scope whose workspaces were all deleted reaches nothing.
   // Never rewrite legacy storage here.
-  const normalized = normalizeOrganizationAccessPolicy({
-    preset: "custom",
-    permissions: row.permissions as Permission[],
+  const policy = readStoredOrganizationAccessPolicy({
+    permissions: row.permissions,
     workspaceScope,
   });
   return {
     permissionMode: row.permissionMode,
     workspaceScope,
-    policy: normalized,
+    policy,
+    // An explicit key is stored without the narrow names its broad ones
+    // include; readers see them, as they do in its policy.
+    ...(row.permissionMode === "explicit" ? { permissions: policy.permissions } : {}),
   };
 }

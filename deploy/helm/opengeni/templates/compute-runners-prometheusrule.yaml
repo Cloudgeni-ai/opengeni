@@ -1,0 +1,98 @@
+{{- /*
+Alerts for the runner pools: one no replica of which leads, and those whose
+warm template no longer follows its branch. Such a template breaks nothing:
+jobs only get slower, so nobody notices by them. Each pool's limit is two of
+its intervals and the time one refresh is given, which one missed refresh
+stays under and two do not.
+*/ -}}
+{{- $cr := .Values.computeRunners }}
+{{- if and $cr.pools ($cr.metrics).port ((.Values.observability).serviceMonitor).enabled ((.Values.observability).prometheusRule).enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1") }}
+{{- $environment := default "production" (index .Values.config "OPENGENI_ENVIRONMENT") }}
+{{- $scope := printf "namespace=%s,release=%s" (toJson .Release.Namespace) (toJson .Release.Name) }}
+{{- $runbook := "https://github.com/Cloudgeni-ai/opengeni/blob/main/compute/docs/operations.md#a-warm-template-that-is-old" }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "opengeni.computeRunners.name" . }}
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: compute-runners
+    {{- with ((.Values.observability).prometheusRule).labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with ((.Values.observability).prometheusRule).annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  groups:
+    - name: opengeni.compute-runners.rules
+      labels:
+        namespace: {{ .Release.Namespace | quote }}
+        environment: {{ $environment | quote }}
+        release: {{ .Release.Name | quote }}
+      rules:
+        {{- range $cr.pools }}
+        {{- $of := printf "%s,pool=%s" $scope (toJson .name) }}
+        - alert: OpenGeniRunnerPoolNoLeader
+          # absent() gives no labels here, so the rule names the pool itself.
+          expr: |
+            absent(compute_runners_leader{ {{- $of }}} == 1)
+          for: 15m
+          labels:
+            severity: warning
+            pool: {{ .name | quote }}
+          annotations:
+            summary: 'No replica of a runner pool says that it leads, or none answers Prometheus.'
+            headline: {{ printf "Runner pool %s has no leader" .name | quote }}
+            user_impact: 'Without a leader the pool starts no runners, so its jobs wait. If only the metrics are missing, its jobs run, but the pool''s other alerts cannot fire.'
+            next_step: 'Check the pool''s pods and their logs for why none holds the session with GitHub, and that Prometheus reaches their metrics port.'
+            runbook_url: "https://github.com/Cloudgeni-ai/opengeni/blob/main/compute/docs/operations.md#a-runner-pool-without-a-leader"
+        {{- if (.warm).repo }}
+        {{- $limit := add (mul 2 (int64 (.warm.everySeconds | default 3600))) (int64 (.warm.withinSeconds | default 3600)) }}
+        {{- $ended := printf "sum by (result) (increase(compute_runners_warm_refreshes_total{%s}[%ds])) > 0.5" $of $limit }}
+        {{- $results := printf "{{ with query %s }}{{ range $i, $r := sortByLabel \"result\" . }}{{ if $i }}, {{ end }}{{ printf \"%%.0f\" $r.Value }} {{ $r.Labels.result }}{{ end }}{{ else }}none started{{ end }}" ($ended | quote) }}
+        - alert: OpenGeniRunnerTemplateOld
+          # The window bridges the time without a leader while the pool's
+          # service restarts.
+          expr: |
+            max by (pool) (max_over_time(compute_runners_warm_template_behind_seconds{ {{- $of }}}[10m])) > {{ $limit }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A runner pool''s warm template has lacked commits of its branch for longer than two refreshes and the time one is given.'
+            headline: 'Runner pool {{ "{{ $labels.pool }}" }} uses an old warm template'
+            value: {{ printf "{{ $value | humanizeDuration }} behind; refreshes in that time: %s" $results | quote }}
+            user_impact: 'Its jobs still run, but slower: each fetches and builds what changed since the template was made.'
+            next_step: 'Read the pool''s log for why refreshes failed or ran out of time. If none started, look for a builder that compute had no room for, or a pool whose every place is taken.'
+            runbook_url: {{ $runbook }}
+        - alert: OpenGeniRunnerTemplateMissing
+          expr: |
+            max by (pool) (max_over_time(compute_runners_warm_template_missing{ {{- $of }}}[30m])) == 1
+          for: {{ $limit }}s
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A runner pool that should keep a warm template has had none for longer than two refreshes and the time one is given.'
+            headline: 'Runner pool {{ "{{ $labels.pool }}" }} has no warm template'
+            value: {{ printf "refreshes in that time: %s" $results | quote }}
+            user_impact: 'Its jobs start from the base template, without the repository or anything built, so they are slow.'
+            next_step: 'Read the pool''s log for why refreshes failed or ran out of time. If none started, look for a builder that compute had no room for, or a pool whose every place is taken.'
+            runbook_url: {{ $runbook }}
+        - alert: OpenGeniRunnerBranchUnread
+          # The least in the window: one good reading starts it over.
+          expr: |
+            max by (pool) (min_over_time(compute_runners_warm_branch_unread{ {{- $of }}}[30m])) == 1
+          for: {{ $limit }}s
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A runner pool has not been able to read the branch its warm template follows for longer than two refreshes and the time one is given.'
+            headline: 'Runner pool {{ "{{ $labels.pool }}" }} cannot read its branch'
+            user_impact: 'Its warm template is not refreshed, so its jobs get slower as the branch moves.'
+            next_step: 'Read the pool''s log for what GitHub answered. Check that its token or app may still read the repository''s contents, and that the repository and the branch have not been renamed.'
+            runbook_url: {{ $runbook }}
+        {{- end }}
+        {{- end }}
+{{- end }}

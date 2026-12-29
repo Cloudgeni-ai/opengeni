@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 
 // The Prometheus metric names Opengeni compute emits, read from their
 // sources, so the Compute dashboard and the chart's compute alerts can only
-// query metrics that exist: the control service's, as its text format writes
-// them, and the hosts', from the list the control service passes on
+// query metrics that exist: the control service's and the runner pools', as
+// their text format writes them, and the hosts', from the list the control service passes on
 // (compute-protocol's host_metrics), as Prometheus's OTLP receiver names
 // them: dots become underscores, the unit a suffix, counters end in _total
 // and histograms are _bucket, _sum and _count.
@@ -40,8 +40,14 @@ function hostNames(): string[] {
   return names;
 }
 
+/** The runner pools', as their text format writes them. */
+function runnerNames(): string[] {
+  const runners = readFileSync(new URL("compute-runners/src/metrics.rs", sources), "utf8");
+  return [...runners.matchAll(/"(compute_runners_[a-z_]+)"/g)].map((match) => match[1]!);
+}
+
 export function computeMetricNames(): Set<string> {
-  return new Set([...controlNames(), ...hostNames()]);
+  return new Set([...controlNames(), ...hostNames(), ...runnerNames()]);
 }
 
 const notMetrics = new Set([

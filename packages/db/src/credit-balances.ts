@@ -24,6 +24,7 @@ import {
   type PaidCreditTotals,
 } from "./paid-credit";
 import * as schema from "./schema";
+import { evaluateSignupRules } from "./signup-decisions";
 
 /** Read totals and grant remainders from one database snapshot. */
 type CreditBalanceSnapshot = BillingBalance & { creditPolicyRevision?: number };
@@ -583,7 +584,8 @@ async function receiptMetadata(
   });
 }
 
-/** A won dispute returns as paid credit what its hold took from paid credit. */
+/** A won dispute or failed refund returns as paid credit what its hold or
+ * refund took from paid credit. */
 async function releasedPaidMicros(
   tx: Database,
   input: {
@@ -596,7 +598,7 @@ async function releasedPaidMicros(
   const [hold] = await rawRows<{ paid: string | null }>(
     tx,
     sql`select metadata->>'paidCreditMicros' as paid from ${schema.creditLedgerEntries}
-      where account_id = ${input.accountId} and type = 'credit_dispute_hold'
+      where account_id = ${input.accountId} and type in ('credit_dispute_hold', 'credit_refund')
         and source_type is not distinct from ${input.sourceType ?? null}
         and source_id is not distinct from ${input.sourceId ?? null}
       order by created_at, id limit 1`,
@@ -762,10 +764,8 @@ export async function getSpendableCreditBalance(
   // only for admission, never for settlement of an already-dispatched call.
   await withAccountRls(db, accountId, async (tx) => {
     // A model-call admission: the signup checks record this organization's
-    // first use (migration 1493). Transaction-local.
-    await tx.execute(
-      sql`select pg_catalog.set_config('opengeni.signup_usage_admission', 'on', true)`,
-    );
+    // first use (migration 1493).
+    await evaluateSignupRules(tx, accountId, { admission: true });
     await tx.execute(sql`select free_plan_credit_eligible(${accountId}::uuid)`);
   });
   const balance = await getBillingBalance(db, accountId, policyRevision, settlementAt);

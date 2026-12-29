@@ -32,6 +32,18 @@ a template that names it, and a name that starts new sandboxes from it.
   OCI image another host's build was recorded for first, which nothing
   ever uses. A database from before gets a record for each build and for
   each image a pointer still names.
+- **An image stored and never recorded gets its record from the
+  collector.** A host stores an image before the service records it, and
+  the service records it only while it still asks, so one it stopped
+  asking about first (a replica restarted, a capture's caller went away,
+  another build of the OCI image was recorded first) was kept for ever.
+  Amended 2026-12-19: each look for unused images first records every
+  image a pointer still names that has no record and was stored more
+  than a day before (`UNRECORDED_FOR`), or at a time not known. It is
+  then forgotten like any other image nothing uses. A day is far longer
+  than any host answers with an image it stored, so none that may still
+  be recorded is taken; a use recorded after keeps it, and one recorded
+  once it is claimed is refused.
 - **The record of its builds goes with the image.** A name that uses its
   OCI image again, as a rollback does, finds nothing built: it starts from
   the image it used last while a host builds a new one.

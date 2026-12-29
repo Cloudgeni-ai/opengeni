@@ -1,5 +1,12 @@
-import { sql } from "drizzle-orm";
-import { rawRows, setSubjectRlsContext, withRlsContext, type Database } from "./database";
+import { type SQL, sql } from "drizzle-orm";
+import {
+  callInRlsScope,
+  isTransactionHandle,
+  rawRows,
+  setSubjectRlsContext,
+  withRlsContext,
+  type Database,
+} from "./database";
 import { currentCreditDebitAttribution } from "./credit-debit-attribution";
 
 /** All amounts are integer USD micros, never dollars or floating-point credits. */
@@ -126,6 +133,68 @@ export function validateWorkspaceAllowanceConfig(config: WorkspaceAllowanceConfi
   }
 }
 
+function allowanceCommandCall(input: Scope & Record<string, unknown>): SQL {
+  return sql`usage_allowance_command(${JSON.stringify(input)}::jsonb)`;
+}
+
+type PersonalWorkspacePolicyRow = {
+  personal_monthly_credits?: string | null;
+  personal_unbilled_usage?: string | null;
+};
+
+/** The organization's per-person policy, for a Personal workspace; else no row. */
+function personalWorkspacePolicySelect(scope: Scope): SQL {
+  return sql`select preferences.personal_workspace_monthly_credits as personal_monthly_credits,
+      preferences.personal_workspace_unbilled_usage as personal_unbilled_usage
+    from organization_privacy_preferences preferences
+    where preferences.account_id = ${scope.accountId}::uuid
+      and (preferences.personal_workspace_monthly_credits is not null
+        or preferences.personal_workspace_unbilled_usage = 'list_price')
+      and get_workspace_kind(${scope.accountId}::uuid, ${scope.workspaceId}::uuid) = 'personal'`;
+}
+
+function personalWorkspacePolicy(
+  row: PersonalWorkspacePolicyRow | undefined,
+): Pick<RawUsage, "personalMonthlyCredits" | "personalUnbilledUsage"> {
+  const credits = row?.personal_monthly_credits;
+  return {
+    personalMonthlyCredits: credits === null || credits === undefined ? null : Number(credits),
+    personalUnbilledUsage: row?.personal_unbilled_usage === "list_price" ? "list_price" : "ignore",
+  };
+}
+
+/**
+ * The `check` read, made before every model request: the counters in one
+ * statement, and beside it the organization's policy, which can share a read
+ * transaction with the other reads of the same admission. Two independent
+ * settings, so nothing depends on reading them in one statement.
+ */
+async function readAllowanceCheck(
+  db: Database,
+  input: Scope & Record<string, unknown> & { action: "check" },
+): Promise<RawUsage> {
+  // One connection cannot run two nested scopes side by side.
+  if (isTransactionHandle(db)) return await command<RawUsage>(db, input);
+  const [counters, policy] = await Promise.allSettled([
+    callInRlsScope<RawUsage>(db, input, allowanceCommandCall(input)),
+    withRlsContext(
+      db,
+      input,
+      async (scoped) =>
+        personalWorkspacePolicy(
+          (
+            await rawRows<PersonalWorkspacePolicyRow>(scoped, personalWorkspacePolicySelect(input))
+          )[0],
+        ),
+      { sharedRead: true },
+    ),
+  ]);
+  if (counters.status === "rejected") throw counters.reason;
+  if (policy.status === "rejected") throw policy.reason;
+  if (!counters.value) throw new Error("Usage allowance command returned no result");
+  return { ...counters.value, ...policy.value };
+}
+
 async function command<T>(db: Database, input: Scope & Record<string, unknown>): Promise<T> {
   if (
     ["set", "clear", "member", "grant"].includes(String(input.action)) &&
@@ -159,41 +228,21 @@ async function command<T>(db: Database, input: Scope & Record<string, unknown>):
         }
         if (typeof input.actorSubjectId === "string")
           await setSubjectRlsContext(scoped, input.actorSubjectId);
-        const commandCall = sql`usage_allowance_command(${JSON.stringify(input)}::jsonb)`;
+        const commandCall = allowanceCommandCall(input);
         // Reads also take the organization's per-person limit for Personal
         // workspaces, and what it counts, in the same statement (see
         // personalWorkspaceConfig).
-        const [row] = await rawRows<{
-          result: T;
-          personal_monthly_credits?: string | null;
-          personal_unbilled_usage?: string | null;
-        }>(
+        const [row] = await rawRows<{ result: T } & PersonalWorkspacePolicyRow>(
           scoped,
           read
-            ? sql`select ${commandCall} as result,
-                personal.personal_workspace_monthly_credits as personal_monthly_credits,
-                personal.personal_workspace_unbilled_usage as personal_unbilled_usage
-              from (select 1) one left join lateral (
-                select preferences.personal_workspace_monthly_credits,
-                  preferences.personal_workspace_unbilled_usage
-                from organization_privacy_preferences preferences
-                where preferences.account_id = ${input.accountId}::uuid
-                  and (preferences.personal_workspace_monthly_credits is not null
-                    or preferences.personal_workspace_unbilled_usage = 'list_price')
-                  and get_workspace_kind(${input.accountId}::uuid, ${input.workspaceId}::uuid) = 'personal'
-              ) personal on true`
+            ? sql`select ${commandCall} as result, personal.*
+              from (select 1) one left join lateral (${personalWorkspacePolicySelect(input)}) personal
+                on true`
             : sql`select ${commandCall} as result`,
         );
         if (!row) throw new Error("Usage allowance command returned no result");
         if (!read) return row.result;
-        const credits = row.personal_monthly_credits;
-        return {
-          ...(row.result as object),
-          personalMonthlyCredits:
-            credits === null || credits === undefined ? null : Number(credits),
-          personalUnbilledUsage:
-            row.personal_unbilled_usage === "list_price" ? "list_price" : "ignore",
-        } as T;
+        return { ...(row.result as object), ...personalWorkspacePolicy(row) } as T;
       },
       undefined,
       mutation ? "none" : "shared",
@@ -458,7 +507,7 @@ export async function checkWorkspaceAllowance(
     fundedWithoutCredits?: boolean;
   },
 ): Promise<AllowanceExhausted | null> {
-  const raw = await command<RawUsage>(db, {
+  const raw = await readAllowanceCheck(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
     ...(input.subjectId ? { subjectId: input.subjectId } : {}),

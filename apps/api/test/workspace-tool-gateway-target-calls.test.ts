@@ -50,7 +50,12 @@ const fixtures = new Map<Database, Fixture>();
 mock.module("@opengeni/core", () => ({
   ...core,
   siteViewerForGrant: async (...args: Parameters<typeof real.siteViewerForGrant>) =>
-    fixtures.has(args[0]) ? { subjectId: args[1].subjectId } : real.siteViewerForGrant(...args),
+    fixtures.has(args[0])
+      ? {
+          subjectId: args[1].subjectId,
+          privateSubject: dbModule.ownPrivateSubject(args[1].subjectId),
+        }
+      : real.siteViewerForGrant(...args),
   resolveWorkspaceCatalogSettings: async (
     ...args: Parameters<typeof real.resolveWorkspaceCatalogSettings>
   ) =>
@@ -127,7 +132,9 @@ mock.module("@opengeni/db", () => ({
       ],
     });
   },
-  getWorkspaceSiteSessionOrigin: (...args: Parameters<typeof real.getWorkspaceSiteSessionOrigin>) =>
+  getWorkspaceSiteSessionOrigin: (
+    ...args: Parameters<typeof real.getWorkspaceSiteSessionOrigin>
+  ) =>
     fixtures.has(args[0]) ? Promise.resolve(null) : real.getWorkspaceSiteSessionOrigin(...args),
   listConnectorToolPermissionPolicies: (
     ...args: Parameters<typeof real.listConnectorToolPermissionPolicies>
@@ -189,14 +196,14 @@ mock.module("../src/mcp/server", () => ({
   },
 }));
 const {
-  callWorkspaceToolGatewayForCaller,
   prepareAttestedWorkspaceToolGateway,
   prepareWorkspaceToolGatewayForGrant,
   prepareWorkspaceToolGateway,
-  ToolReviewAuthNeededError,
   workspaceToolGatewayAttestationScope,
-  workspaceToolGatewayServerTiming,
-} = await import("../src/workspace-tool-gateway");
+} = await import("../src/workspace-tool-gateway/prepare");
+const { callWorkspaceToolGatewayForCaller, workspaceToolGatewayServerTiming } =
+  await import("../src/workspace-tool-gateway/call");
+const { ToolReviewAuthNeededError } = await import("../src/workspace-tool-gateway/errors");
 const { createWorkspaceToolGatewayCatalogAttestations } =
   await import("../src/workspace-tool-gateway-attestations");
 const {
@@ -372,6 +379,8 @@ function createFixture(
     unrelatedConnectors?: number;
     firstParty?: boolean;
     onRequest?: (method: string | null) => Promise<void>;
+    /** More settings MCP servers, without a connection. */
+    extraServers?: Array<{ id: string; url: string; setupTimeoutMs?: number }>;
   } = {},
 ) {
   const delayMs = input.delayMs ?? 0;
@@ -419,6 +428,7 @@ function createFixture(
       ...(input.firstParty
         ? [{ id: "opengeni", url: "http://127.0.0.1:9/mcp", cacheToolsList: false }]
         : []),
+      ...(input.extraServers ?? []).map((server) => ({ ...server, cacheToolsList: false })),
     ],
   });
   const deps = { db: database, settings } as ApiRouteDeps;
@@ -2262,6 +2272,7 @@ describe("Site tool consent", () => {
             reviewed.push({ identity, args });
             if (fail === true) throw new Error("the draft is gone");
             if (fail) throw fail;
+            if (args.unread) return { affected: { facts: [], unread: [args.unread as string] } };
             return { protectedFields: ["raw"], email };
           },
         }),
@@ -2306,6 +2317,17 @@ describe("Site tool consent", () => {
       );
       expect(bare.review).toBeNull();
       expect(reviewed).toHaveLength(1);
+      const unread = (label: string) =>
+        describeWorkspaceSiteToolConsent(
+          f.deps,
+          targetAuthorization(),
+          { ...site, identity: canonical, arguments: { unread: label } },
+          reviewing,
+        );
+      // An email whose recipients are unknown is never asked about; a call the
+      // frame says nothing more about anyway keeps its own wording.
+      await expectHttpStatus(unread("Recipients"), 422, "site_tool_review_unavailable");
+      expect((await unread("Event")).review).toBeNull();
       // A provider that cannot read what the call would do refuses.
       fail = true;
       await expectHttpStatus(
@@ -2956,6 +2978,60 @@ describe("Site tool readiness and typed failures", () => {
       f.close();
     }
   });
+
+  test("the called server failing to connect on the call route is a retryable 503, never a raw 500", async () => {
+    // Accepts connections and never answers, so the client's first request to
+    // it (its version negotiation probe) times out.
+    const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    // Nothing listens on this port, so connecting is refused.
+    const freed = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const refusedPort = freed.port;
+    freed.stop(true);
+    const f = createFixture({
+      extraServers: [
+        { id: "silent", url: `http://127.0.0.1:${silent.port}/mcp`, setupTimeoutMs: 1_000 },
+        { id: "refused", url: `http://127.0.0.1:${refusedPort}/mcp`, setupTimeoutMs: 1_000 },
+      ],
+    });
+    try {
+      for (const serverId of ["silent", "refused"]) {
+        // The production call route: the called tool's own server is required.
+        const error = await callWorkspaceToolGatewayForCaller(
+          f.deps,
+          authorizationFor(subjectId),
+          {
+            identity: { serverId, toolName: "ping" },
+            arguments: {},
+            catalogDigest: "0".repeat(64),
+          },
+          {
+            prepare: async (deps, authorization, options = {}) => {
+              const { allowedIdentities, ...rest } = options;
+              return await prepareWorkspaceToolGatewayForGrant(
+                deps,
+                (authorization as AccessGrantAuthorization).grant,
+                allowedIdentities,
+                rest,
+              );
+            },
+            resolveOrigin: async () => null,
+          },
+        ).then(
+          () => null,
+          (caught: unknown) => caught,
+        );
+        expect(error).toMatchObject({
+          status: 503,
+          retryable: true,
+          outcomeUnknown: false,
+          details: { code: "tool_server_unreachable" },
+        });
+      }
+    } finally {
+      silent.stop(true);
+      f.close();
+    }
+  }, 30_000);
 
   test("after admission only the transport's own refused request is not-sent; other connection errors stay unknown", async () => {
     const f = createFixture();

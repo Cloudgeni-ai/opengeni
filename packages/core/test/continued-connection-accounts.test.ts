@@ -20,7 +20,7 @@ import {
   type DbClient,
 } from "@opengeni/db";
 import { seedSenderConnections } from "../../db/test/sender-connection-fixture";
-import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions";
+import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions/accept-message";
 import { freezeConnectionAccounts } from "../src/domain/personal-connection-delegations";
 import { resolveContinuedConnectionAccounts } from "../src/domain/session-connection-accounts";
 

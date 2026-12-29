@@ -1724,8 +1724,9 @@ describe("release image workflow contract", () => {
         /push: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}/g,
       ),
     ).toHaveLength(9);
-    // The app runtime smoke test runs the pushed canary by digest.
-    expect(images.match(/:canary-sha-\{0\}', github\.sha\)/g)).toHaveLength(9);
+    // The app runtime smoke test runs the pushed canary by digest, and the
+    // materializer's launcher start-up check runs its pushed canary.
+    expect(images.match(/:canary-sha-\{0\}', github\.sha\)/g)).toHaveLength(10);
     expect(images).not.toMatch(/format\('ghcr\.io\/cloudgeni-ai\/opengeni-[^']+:sha-\{0\}'/);
     // Nine roles plus the never-pushed batch API image.
     expect(images.split(`org.opencontainers.image.revision=${exactCiSource}`).length - 1).toBe(10);
@@ -2449,12 +2450,17 @@ describe("release image workflow contract", () => {
     expect(agentRelease).toContain(
       'ditto -c -k --keepParent "${{ matrix.asset }}" "$NOTARY_ARCHIVE"',
     );
-    expect(agentRelease).toContain(
-      'rcodesign notary-submit --api-key-path /tmp/asc.json --wait "$NOTARY_ARCHIVE"',
-    );
+    // Submits once, asks again after a failed status request, and passes only
+    // what Apple accepted (scripts/notarize-apple-archive.test.ts).
+    for (const archive of ['"$NOTARY_ARCHIVE"', '"OpenGeni-Agent.app.zip"']) {
+      expect(agentRelease).toContain(
+        `bash scripts/notarize-apple-archive.sh /tmp/asc.json ${archive}`,
+      );
+    }
     expect(agentRelease).not.toContain(
-      'rcodesign notary-submit --api-key-path /tmp/asc.json --wait "${{ matrix.asset }}"',
+      'notarize-apple-archive.sh /tmp/asc.json "${{ matrix.asset }}"',
     );
+    expect(agentRelease).not.toContain("rcodesign notary-");
     const macHelperBuild = agentRelease.slice(
       agentRelease.indexOf("Build interaction helpers (macOS universal)"),
       agentRelease.indexOf("Intel cargo test (macOS coverage)"),
@@ -2652,7 +2658,7 @@ ${parser}`,
       {
         jobName: "artifact-materializer-image",
         name: "Build artifact materializer image",
-        fingerprint: "d48fd8d6def9eef0220db58e7accfcca977aa6e78bd55c3b3fe33292e3e49656",
+        fingerprint: "455cdc5a5b4540aa1f630f7170387ac39c142f4c93327b39bb89fcde1d59e71f",
       },
       {
         jobName: "artifact-outbox-dispatcher-image",

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   applyQuotaObservation,
   authorizationIneligibility,
@@ -15,11 +16,14 @@ import {
   isAuthorizationIneligibility,
   isCacheWarm,
   mapReasoningLevel,
+  modelListRecheckAt,
   modelPermitted,
   quotaCapacity,
   quotaBlockClaim,
   quotaObservationApplies,
+  quotaAfterLimitsCleared,
   quotaAfterRateLimitReset,
+  quotaLimitsClearedAt,
   rankConnections,
   spreadHash,
   storedQuotaDocument,
@@ -532,6 +536,57 @@ describe("shared quota model", () => {
     ).toBe(reset);
     // Nothing left to invalidate: unchanged.
     expect(quotaAfterRateLimitReset(reset, NOW + 1)).toBe(reset);
+  });
+
+  test("limits the provider cleared end only the older blocks that name nothing else", () => {
+    const until = NOW + 3_600_000;
+    const claim = (windowIds: string[], observedAt = NOW - 2_000) => ({
+      until,
+      observedAt,
+      windowIds,
+    });
+    const before = quota({
+      windows: [
+        { id: "five_hour", usedPercent: 100, resetsAt: until, status: "exhausted" },
+        { id: "seven_day", usedPercent: 98, resetsAt: until, status: "ok" },
+      ],
+      modelCooldowns: { cleared: until, both: until, later: until, unexplained: until },
+      modelCooldownClaims: {
+        cleared: claim(["five_hour"]),
+        both: claim(["five_hour", "seven_day_opus"]),
+        later: claim(["five_hour"], NOW + 1),
+      },
+      exhaustedUntil: until,
+      exhaustedKind: "quota",
+      exhaustedClaim: claim(["five_hour"]),
+      providerDetails: { limits: { observedAt: NOW - 1_000, value: [] } },
+    });
+    const after = quotaAfterLimitsCleared(before, { windowIds: ["five_hour"], at: NOW });
+    expect(after.windows).toEqual([
+      { id: "five_hour", usedPercent: null, resetsAt: null, status: "unknown" },
+      before.windows[1]!,
+    ]);
+    expect(Object.keys(after.modelCooldowns)).toEqual(["both", "later", "unexplained"]);
+    expect(Object.keys(storedQuotaDocument(after).modelCooldownClaims ?? {})).toEqual([
+      "both",
+      "later",
+    ]);
+    expect(after).toMatchObject({ exhaustedUntil: null, exhaustedKind: null, observedAt: NOW });
+    expect(quotaCapacity(after, NOW)).toEqual({ kind: "available" });
+    // The instant survives later observations, next to the other details.
+    const next = applyQuotaObservation(
+      { refreshGeneration: 1, quota: after },
+      quota({ observedAt: NOW + 5_000 }),
+    )!;
+    expect(quotaLimitsClearedAt(next)).toBe(NOW);
+    expect(Object.keys(next.providerDetails ?? {}).sort()).toEqual(["limits", "limitsCleared"]);
+    // A quota observed after the reset keeps what it says about its windows.
+    const newer = quotaAfterLimitsCleared(
+      { ...before, observedAt: NOW + 1 },
+      { windowIds: ["five_hour"], at: NOW },
+    );
+    expect(newer.windows).toEqual(before.windows);
+    expect(newer.observedAt).toBe(NOW + 1);
   });
 
   test("SUB-ELIG-06: an observation from an older credential generation never replaces the current quota", () => {
@@ -1254,18 +1309,30 @@ describe("provider details", () => {
 });
 
 describe("package boundary", () => {
-  test("the policy package imports nothing but its own modules and uses no clock or randomness", () => {
+  /** The published wait reasons, imported as types only: the one module from outside. */
+  const PUBLISHED_WAIT_REASONS = "@opengeni/contracts/subscription-capacity-wait";
+
+  test("the policy package imports only its own modules and the published wait-reason types, and uses no clock or randomness", () => {
     const source = join(import.meta.dir, "..", "src");
     for (const file of readdirSync(source)) {
       const text = readFileSync(join(source, file), "utf8");
       for (const match of text.matchAll(/(?:from|import)\s+["']([^"']+)["']/g)) {
+        if (match[1] === PUBLISHED_WAIT_REASONS) continue;
         expect({ file, module: match[1] }).toEqual({
           file,
           module: expect.stringMatching(/^\.\//),
         });
       }
+      // Type-only, so the built package never loads it.
+      expect(text).not.toMatch(/\bimport\s+(?!type\s)[^;]*from\s+["']@opengeni\//);
       expect(text).not.toMatch(/\bimport\(|\brequire\(|\bfetch\(|Date\.now|Math\.random/);
     }
+    // And that module imports nothing itself, so the package stays self-contained.
+    const published = readFileSync(
+      fileURLToPath(import.meta.resolve(PUBLISHED_WAIT_REASONS)),
+      "utf8",
+    );
+    expect([...published.matchAll(/(?:from|import)\s+["']([^"']+)["']/g)]).toEqual([]);
   });
 
   test("placement never imports the reference model, and the reference model imports nothing", () => {
@@ -2031,5 +2098,41 @@ describe("subscription review regressions", () => {
               if (oracle.kind === "run" && decision.kind === "run")
                 expect(oracle.connectionId).toBe(decision.connectionId);
             }
+  });
+});
+
+describe("model-list rechecks for a waiting turn", () => {
+  const listed = (slugs: string[], expiresAt = NOW + 60_000) => ({
+    observedModelSlugs: slugs,
+    modelCatalogObservedAt: NOW - 1_000,
+    modelCatalogExpiresAt: expiresAt,
+  });
+  const usedUp = quota({
+    windows: [{ id: "primary", usedPercent: 100, resetsAt: null, status: "exhausted" }],
+  });
+
+  test("a list counts only while it alone keeps a usable account from the model", () => {
+    // Used up: a new list cannot make it serve, so its expiry is no recheck.
+    const exhausted = connection("used-up", "codex", { quota: usedUp, ...listed(["a"]) });
+    expect(modelListRecheckAt(input({ connections: [exhausted] }))).toBeNull();
+    // Capacity, but its list lacks the model: the list's expiry is the recheck.
+    const lacking = connection("lacks", "codex", {
+      entitledModelIds: [],
+      ...listed(["other"], NOW + 30_000),
+    });
+    expect(modelListRecheckAt(input({ connections: [exhausted, lacking] }))).toBe(NOW + 30_000);
+    // Lacking the model and also used up, excluded by the account, or with
+    // no fresh list: none of these is blocked by its list alone.
+    for (const blocked of [
+      connection("both", "codex", { entitledModelIds: [], quota: usedUp, ...listed(["other"]) }),
+      connection("excluded", "codex", {
+        entitledModelIds: [],
+        excludedModelIds: ["codex/a"],
+        ...listed(["other"]),
+      }),
+      connection("expired", "codex", { entitledModelIds: [], ...listed(["other"], NOW) }),
+    ]) {
+      expect(modelListRecheckAt(input({ connections: [blocked] }))).toBeNull();
+    }
   });
 });

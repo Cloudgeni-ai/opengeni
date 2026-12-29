@@ -48,7 +48,7 @@ import type {
   UpdateBrowserIdentityRequest,
   VerifyAuthRunRequest,
 } from "@opengeni/contracts";
-import type { CodemodeCallOptions, CodemodeClient } from "./index";
+import type { CodemodeCallOptions, CodemodeClient } from "./client";
 import { environmentCodemodeClient, type CodemodeClientProvider } from "./environment";
 import { CodemodeArtifactCollection } from "./artifacts";
 import { materializeCodemodeImages, type CodemodeLocalImage } from "./images";

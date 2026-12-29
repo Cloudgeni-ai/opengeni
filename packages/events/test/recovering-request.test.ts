@@ -11,6 +11,7 @@ function transport() {
     headers?: { get(name: string): string };
   }> = [];
   const reconnects = new Set<(status: Status) => void>();
+  const recoveries = new Set<() => void>();
   let publishError: unknown;
   const connection = {
     options: {},
@@ -41,11 +42,20 @@ function transport() {
     publications,
     subscriptions,
     reconnects,
-    onReconnect(callback: (status: Status) => void) {
-      reconnects.add(callback);
-      return () => {
-        reconnects.delete(callback);
-      };
+    recoveries,
+    observe: {
+      statuses(callback: (status: Status) => void) {
+        reconnects.add(callback);
+        return () => {
+          reconnects.delete(callback);
+        };
+      },
+      recoveries(callback: () => void) {
+        recoveries.add(callback);
+        return () => {
+          recoveries.delete(callback);
+        };
+      },
     },
     emit(subject: string, data = new Uint8Array([7]), code?: number) {
       // `prefix.*` matches exactly one more token, as NATS does.
@@ -67,7 +77,7 @@ describe("replay-safe request reconnect notifications", () => {
       "exact.delivery",
       new Uint8Array(),
       { timeout: 60_000, resendOn: "exact.hello" },
-      fixture.onReconnect,
+      fixture.observe,
     );
     for (const observer of fixture.reconnects) {
       observer({
@@ -87,6 +97,7 @@ describe("replay-safe request reconnect notifications", () => {
     await expect(pending).rejects.toMatchObject({ code: "PERMISSIONS_VIOLATION" });
     expect(fixture.subscriptions.size).toBe(0);
     expect(fixture.reconnects.size).toBe(0);
+    expect(fixture.recoveries.size).toBe(0);
   });
 
   test("a local publish failure releases its listeners immediately", async () => {
@@ -98,11 +109,12 @@ describe("replay-safe request reconnect notifications", () => {
         "exact.delivery",
         new Uint8Array(),
         { timeout: 60_000, resendOn: "exact.hello" },
-        fixture.onReconnect,
+        fixture.observe,
       ),
     ).rejects.toMatchObject({ code: "MAX_PAYLOAD_EXCEEDED" });
     expect(fixture.subscriptions.size).toBe(0);
     expect(fixture.reconnects.size).toBe(0);
+    expect(fixture.recoveries.size).toBe(0);
   });
   test("resends on responder or requester recovery, each copy with its own reply subject", async () => {
     const fixture = transport();
@@ -112,13 +124,17 @@ describe("replay-safe request reconnect notifications", () => {
       "exact.delivery",
       payload,
       { timeout: 60_000, resendOn: "exact.hello" },
-      fixture.onReconnect,
+      fixture.observe,
     );
     expect([...fixture.subscriptions.keys()]).toContain("exact.hello");
     fixture.emit("other.hello");
     expect(fixture.publications).toHaveLength(1);
     fixture.emit("exact.hello");
+    // A bare reconnect status no longer resends by itself: the bus signals
+    // recovery (reconnect or cluster route change) once subscriptions are back.
     for (const reconnect of fixture.reconnects) reconnect({ type: "reconnect", data: "" });
+    expect(fixture.publications).toHaveLength(2);
+    for (const recover of fixture.recoveries) recover();
     expect(fixture.publications).toHaveLength(3);
     expect(
       fixture.publications.every(
@@ -137,6 +153,7 @@ describe("replay-safe request reconnect notifications", () => {
     expect((await pending).data).toEqual(new Uint8Array([7]));
     expect(fixture.subscriptions.size).toBe(0);
     expect(fixture.reconnects.size).toBe(0);
+    expect(fixture.recoveries.size).toBe(0);
   });
 
   test("responder recovery never resets a slow operation's deadline", async () => {
@@ -146,13 +163,14 @@ describe("replay-safe request reconnect notifications", () => {
       "exact.delivery",
       new Uint8Array(),
       { timeout: 30, resendOn: "exact.hello" },
-      fixture.onReconnect,
+      fixture.observe,
     );
     const check = expect(pending).rejects.toMatchObject({ code: "TIMEOUT" });
     fixture.emit("exact.hello");
     await check;
     expect(fixture.subscriptions.size).toBe(0);
     expect(fixture.reconnects.size).toBe(0);
+    expect(fixture.recoveries.size).toBe(0);
   });
 
   for (const recovered of [false, true]) {
@@ -163,7 +181,7 @@ describe("replay-safe request reconnect notifications", () => {
         "exact.delivery",
         new Uint8Array(),
         { timeout: 60_000, resendOn: "exact.hello", headers: { "Opengeni-Answer-If-Full": "1" } },
-        fixture.onReconnect,
+        fixture.observe,
       );
       if (recovered) fixture.emit("exact.hello");
       expect(fixture.publications).toHaveLength(recovered ? 2 : 1);
@@ -185,7 +203,7 @@ describe("replay-safe request reconnect notifications", () => {
         "exact.delivery",
         new Uint8Array(),
         { timeout: 60_000, resendOn: "exact.hello" },
-        fixture.onReconnect,
+        fixture.observe,
       );
       if (recovered) fixture.emit("exact.hello");
       fixture.emit(fixture.publications[0]!.reply, new Uint8Array(), 503);
@@ -201,7 +219,7 @@ describe("replay-safe request reconnect notifications", () => {
       "exact.delivery",
       new Uint8Array(),
       { timeout: 60_000, resendOn: "exact.hello" },
-      fixture.onReconnect,
+      fixture.observe,
     );
     fixture.failPublish(Object.assign(new Error("too large"), { code: "MAX_PAYLOAD_EXCEEDED" }));
     fixture.emit("exact.hello");

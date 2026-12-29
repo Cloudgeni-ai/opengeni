@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { SessionRealtimeConflictError } from "@opengeni/db";
 import { ApiHttpError } from "../src/http/api-error";
-import { sessionRealtimeHttpError } from "../src/routes/sessions";
+import { sessionRealtimeHttpError } from "../src/routes/sessions/realtime";
 
 describe("session realtime conflict responses", () => {
   test("say what a person can do instead of naming internal ownership state", () => {

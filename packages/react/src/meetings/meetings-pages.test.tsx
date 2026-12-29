@@ -2340,7 +2340,7 @@ describe("Transcription model picker", () => {
   });
 
   test("transcribing again prices every recorded track, since each is billed on its own", async () => {
-    const { transcribeAgainEstimate } = await import("./meeting-detail-page");
+    const { transcribeAgainEstimate } = await import("./meeting-detail-page/transcribe-again");
     const hour = 3_600_000;
     const track = (trackNumber: number, durationMilliseconds: number, chunkCount = 10) => ({
       trackNumber,
@@ -2703,6 +2703,58 @@ describe("Live transcript", () => {
       expect(view.container.textContent).not.toContain("Uploading");
     } finally {
       await view.unmount();
+    }
+  });
+
+  test("the recorder lays itself out by its own width, not the window's", async () => {
+    // A host side panel or split view gives the recorder a phone's width in a
+    // wide window: viewport breakpoints would squeeze the name field to
+    // nothing there, so every responsive rule queries the recorder's container.
+    const { RecorderPanel } = await import("./recorder-panel");
+    const recorder = (state: "idle" | "recording") =>
+      ({
+        state,
+        recordingId: state === "recording" ? "r1" : null,
+        title: null,
+        elapsedMilliseconds: 61_000,
+        tracks: [],
+        upload: state === "recording" ? { created: true } : null,
+        error: null,
+        live: null,
+        supported: true,
+        systemAudioSupported: true,
+        systemAudioKind: "display",
+        recovered: [],
+        uploads: {},
+        retryUpload: () => false,
+        start: async () => {},
+        pause: () => {},
+        resume: () => {},
+        stop: async () => {},
+        discard: async () => {},
+        rename: async () => {},
+        levels: () => ({}),
+      }) as unknown as Parameters<typeof RecorderPanel>[0]["recorder"];
+    for (const state of ["idle", "recording"] as const) {
+      const view = await render(
+        <RecorderPanel recorder={recorder(state)} onOpenNotes={() => {}} />,
+      );
+      try {
+        const container = view.container.querySelector(".\\@container\\/recorder");
+        expect(container).not.toBeNull();
+        const classes = [...view.container.querySelectorAll("[class]")].flatMap((element) =>
+          // Layout only: the shared input's text size follows the device.
+          [...element.classList].filter((name) => /(^|:)(max-)?(sm|md|lg|xl):(?!text-)/.test(name)),
+        );
+        expect(classes).toEqual([]);
+        if (state === "idle") {
+          // The name keeps its own line rather than shrinking beside the choices.
+          const input = container!.querySelector("input")!;
+          expect(input.parentElement!.className).toContain("flex-[1_1_16rem]");
+        }
+      } finally {
+        await view.unmount();
+      }
     }
   });
 
@@ -3072,6 +3124,15 @@ describe("Live transcript", () => {
     expect(
       recorderErrorText({ code: "upload_failed", message: "Chunk index out of range." }).body,
     ).toContain("The server refused the audio: Chunk index out of range.");
+  });
+
+  test("a recording that ended by itself says that the earlier audio is kept", async () => {
+    const { recorderErrorText } = await import("./recorder-panel");
+    const error = { code: "capture_failed", message: "boom" } as const;
+    expect(recorderErrorText(error, "display", undefined, true, true).body).toBe(
+      "This device couldn't go on recording. Anything saved before that is kept.",
+    );
+    expect(recorderErrorText(error).body).toBe("boom");
   });
 
   test("turns from one track read as one turn, in time order", async () => {

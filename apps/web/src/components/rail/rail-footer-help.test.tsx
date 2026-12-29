@@ -240,4 +240,34 @@ describe("rail footer account menu", () => {
       await nothing();
     }
   });
+
+  test("Help & feedback lists Keyboard shortcuts with its key, but not on a phone", async () => {
+    const config = {
+      managed: false,
+      analytics: false,
+      documentationUrl: docs,
+      shortcutKey: "Ctrl+/",
+    };
+    const desktop = await renderOpenAccountMenu(config);
+    try {
+      const rows = await openSubmenu("Help & feedback");
+      expect(rows).toHaveLength(2);
+      expect(rows[1]).toBe("Keyboard shortcutsCtrl+/");
+    } finally {
+      await desktop();
+    }
+    document.body.replaceChildren();
+    const original = navigator.userAgent;
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile",
+    });
+    const phone = await renderOpenAccountMenu(config);
+    try {
+      expect(await openSubmenu("Help & feedback")).toHaveLength(1);
+    } finally {
+      await phone();
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: original });
+    }
+  });
 });

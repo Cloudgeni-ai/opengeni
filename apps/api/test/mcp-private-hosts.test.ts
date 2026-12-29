@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import * as network from "@opengeni/network";
 import { testSettings } from "@opengeni/testing/settings";
 import { refreshOAuthConnectionCredential, type ConnectionCredentialForBroker } from "@opengeni/db";
-import { inspectMcpAuthentication } from "../src/integrations/oauth-client";
+import { inspectMcpAuthentication } from "../src/integrations/oauth-client/discovery";
 
 const resource = "https://admin-api.example.com/mcp";
 const metadata = "https://admin-api.example.com/.well-known/oauth-protected-resource";

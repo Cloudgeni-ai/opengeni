@@ -4,11 +4,14 @@ import { act, useMemo, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { FailedSessionActions } from "./failed-session-actions";
 import { FailureRecoveryBoundary } from "./failure-recovery-boundary";
+import { machineTurnedOffMessage } from "@opengeni/contracts/machine-access";
+import { CLAUDE_REFUSAL_MESSAGE } from "@opengeni/contracts/provider-refusal";
 import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import {
   createFailedSessionRetry,
   type FailedSessionRetryInput,
 } from "../../lib/failed-session-retry";
+import { SessionUiFeaturesProvider } from "../../lib/session-ui-features";
 
 mock.module("../../lib/navigation", () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="#fixture">{children}</a>,
@@ -871,6 +874,84 @@ test("unsupported model directs to existing picker; a changed model permits reco
   expect(container.querySelector("button")!.textContent).toBe("Retry");
 });
 
+test("a coded unavailable model offers Reconnect for the customer's connection, never Retry", async () => {
+  const recorded = "This model connection changed; reconnect and select its model";
+  const coded = {
+    ...failure,
+    reason: recorded,
+    recordedDetail: recorded,
+    failureCode: "model_unavailable",
+    failureOrigin: "customer_provider",
+  };
+  const headline = () =>
+    container.querySelector('[data-testid="failed-session-banner"] span')!.textContent;
+  const container = await render(
+    <FailedSessionBanner
+      failure={coded}
+      actions={actions}
+      workspaceId="workspace-1"
+      canConnectModel
+      canChooseModel
+    />,
+  );
+  expect(headline()).toBe("This model isn’t available. Choose another below.");
+  expect(container.querySelector("details")!.textContent).toBe(`Details${recorded}`);
+  expect(container.querySelector("button")).toBeNull();
+  expect([...container.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
+    "Reconnect",
+  ]);
+  // A platform model, or a viewer who can't connect models: the picker below is the one remedy.
+  for (const props of [
+    { failure: { ...coded, failureOrigin: "platform" }, canConnectModel: true },
+    { failure: coded, canConnectModel: false },
+  ]) {
+    await act(async () =>
+      root!.render(
+        <FailedSessionBanner
+          {...props}
+          actions={actions}
+          workspaceId="workspace-1"
+          canChooseModel
+        />,
+      ),
+    );
+    expect(headline()).toBe("This model isn’t available. Choose another below.");
+    expect(container.querySelector("button")).toBeNull();
+    expect(container.querySelector("a")).toBeNull();
+  }
+  // Another model selected: Retry runs the turn on it.
+  await act(async () =>
+    root!.render(
+      <FailedSessionBanner
+        failure={coded}
+        actions={actions}
+        workspaceId="workspace-1"
+        canConnectModel
+        canChooseModel
+        modelChanged
+      />,
+    ),
+  );
+  expect(headline()).toBe("The previous model isn’t available.");
+  expect(container.querySelector("a")).toBeNull();
+  expect(container.querySelector("button")!.textContent).toBe("Retry");
+  // Uncoded, the same text keeps today's banner: the generic headline and Retry.
+  await act(async () =>
+    root!.render(
+      <FailedSessionBanner
+        failure={{ ...failure, reason: recorded, recordedDetail: recorded }}
+        actions={actions}
+        workspaceId="workspace-1"
+        canConnectModel
+        canChooseModel
+      />,
+    ),
+  );
+  expect(headline()).toBe("The session stopped unexpectedly.");
+  expect(container.querySelector("a")).toBeNull();
+  expect(container.querySelector("button")!.textContent).toBe("Retry");
+});
+
 test("safety refusal preserves draft and has no recovery action", async () => {
   const container = await render(
     <>
@@ -880,6 +961,28 @@ test("safety refusal preserves draft and has no recovery action", async () => {
   );
   expect(container.querySelector("button")).toBeNull();
   expect(container.querySelector("textarea")!.value).toBe("My draft");
+});
+
+test("a Claude refusal gives advice in the app, and an embed keeps the generic line", async () => {
+  const refused = {
+    ...failure,
+    reason: CLAUDE_REFUSAL_MESSAGE,
+    recordedDetail: CLAUDE_REFUSAL_MESSAGE,
+    safetyRefusal: true,
+    providerRefusal: { category: "synthetic_policy", explanation: "Synthetic explanation." },
+  };
+  const banner = <FailedSessionBanner failure={refused} actions={actions} />;
+  const container = await render(
+    <SessionUiFeaturesProvider preset="app">{banner}</SessionUiFeaturesProvider>,
+  );
+  expect(container.textContent).toContain("Narrow the task, or start a new chat.");
+  expect(container.querySelector("details")!.textContent).toContain("Synthetic explanation.");
+  expect(container.querySelector("button")).toBeNull();
+  await act(async () =>
+    root!.render(<SessionUiFeaturesProvider preset="embed">{banner}</SessionUiFeaturesProvider>),
+  );
+  expect(container.textContent).toContain("The model provider declined this request.");
+  expect(container.textContent).not.toMatch(/Claude refused|Synthetic|synthetic/);
 });
 
 test("billing offers at most one authorized action and never Retry", async () => {
@@ -1075,6 +1178,7 @@ test("a Codex usage limit shows when it resets and a Continue at reset switch in
       "Your ChatGPT/Codex subscription usage limit has been reached. Access resets in about 72h.",
   };
   const codexUsage = {
+    headline: "Codex usage limit reached.",
     resetText: "Resets Sat 14:05.",
     continueAtReset: false,
     onContinueAtResetChange: (next: boolean) => changes.push(next),
@@ -1114,6 +1218,7 @@ test("the Codex usage notice is one line with when it resets and the Continue at
   const { CodexUsageNotice } = await import("./codex-usage-notice");
   const changes: boolean[] = [];
   const choice = {
+    headline: "Codex usage limit reached.",
     resetText: "Reset time unknown.",
     continueAtReset: true,
     onContinueAtResetChange: (next: boolean) => changes.push(next),
@@ -1187,6 +1292,21 @@ test("a chat its owner's machine isn't allowed for offers Allow in place of Retr
     "This chat has ended. Start a new chat to use a repository.",
   );
   expect(buttons()[0]!.textContent).toBe("Allow for this chat");
+  await act(async () => root?.unmount());
+  document.body.replaceChildren();
+
+  // Turned off in this workspace: it says so, and Allow is still there.
+  const turnedOff = await render(
+    <FailedSessionBanner
+      failure={{ ...machineFailure, reason: machineTurnedOffMessage("studio-mac") }}
+      actions={actions}
+      allowMachine={{ machineName: "Studio Mac", onAllow }}
+    />,
+  );
+  expect(turnedOff.querySelector('[data-testid="failed-session-banner"] span')!.textContent).toBe(
+    "“Studio Mac” is turned off in this workspace, so this chat can’t use it.",
+  );
+  expect(turnedOff.querySelector("button")!.textContent).toBe("Allow for this chat");
 });
 
 const cardVerificationStatus = { canVerify: true, verified: false };

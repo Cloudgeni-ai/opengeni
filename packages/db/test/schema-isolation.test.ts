@@ -54,6 +54,65 @@ function applicationUrl(database: BlankTestDatabase): string {
   return url.toString();
 }
 
+// Routines that look in `public` and never in the installation's own schema,
+// each with the reason it needs nothing from there.
+const PUBLIC_ONLY_SEARCH_PATHS: Record<string, string> = {
+  "opengeni_private.company_brain_memory_selections_valid":
+    "validates a JSON value; names no object",
+  "opengeni_private.model_context_contributions_valid": "validates a JSON value; names no object",
+  "opengeni_private.normalize_api_key_credential_kind": "only changes NEW; names no object",
+  "opengeni.fence_background_command_launch_identity":
+    "builds its table names from TG_TABLE_SCHEMA",
+};
+
+type RoutineSource = { name: string; searchPath: string | null; body: string };
+
+// Routines of an installation in `schema` that would use `public` instead. The
+// path must name `schema` before `public`, and a body may not name `public`.
+function routinesThatNamePublic(
+  routines: RoutineSource[],
+  schema: string,
+): { searchPath: string[]; body: string[] } {
+  const searchPath: string[] = [];
+  const body: string[] = [];
+  for (const routine of routines) {
+    const path = (routine.searchPath ?? "")
+      .split(",")
+      .map((entry) => entry.trim().replace(/^"(.*)"$/, "$1"));
+    const own = path.indexOf(schema);
+    const shared = path.indexOf("public");
+    if (shared >= 0 && (own < 0 || own > shared)) searchPath.push(routine.name);
+    const code = routine.body.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
+    if (/(?<![\w.])(?:public|"public")\s*\.\s*["\w%]/i.test(code)) body.push(routine.name);
+  }
+  return { searchPath: searchPath.sort(), body: body.sort() };
+}
+
+test("the check for routines that name public tells the four cases apart", () => {
+  const routine = (name: string, searchPath: string | null, body: string) => ({
+    name,
+    searchPath,
+    body,
+  });
+  expect(
+    routinesThatNamePublic(
+      [
+        routine("fine", "pg_catalog, app, public, pg_temp", "SELECT 1 FROM workspaces -- public.x"),
+        routine(
+          "no_public",
+          "pg_catalog, pg_temp",
+          "SELECT 1 FROM app.workspaces w WHERE w.public",
+        ),
+        routine("only_public", 'pg_catalog, "public", pg_temp', "SELECT 1 FROM workspaces"),
+        routine("public_first", "public, app", "SELECT 1 FROM workspaces"),
+        routine("named", null, "SELECT 1 FROM public.workspaces"),
+        routine("quoted", null, "SELECT to_regclass('\"public\".workspaces')"),
+      ],
+      "app",
+    ),
+  ).toEqual({ searchPath: ["only_public", "public_first"], body: ["named", "quoted"] });
+});
+
 describe("embedded dedicated-schema isolation", () => {
   test("migrate(url, 'opengeni') isolates all tables + policies into the dedicated schema, idempotently; standalone stays in public", async () => {
     if (!dedicated || !standalone) throw new Error("PostgreSQL schema fixtures unavailable");
@@ -129,6 +188,22 @@ describe("embedded dedicated-schema isolation", () => {
       )[0]!.count;
       expect(privateFns).toBeGreaterThan(0);
 
+      // Every routine finds its tables in the installation's own schema. A new
+      // migration must build its routines from current_schema().
+      const routines = await sql<RoutineSource[]>`
+        SELECT n.nspname || '.' || p.proname AS name,
+          (SELECT substr(setting, length('search_path=') + 1)
+           FROM unnest(p.proconfig) setting
+           WHERE setting LIKE 'search_path=%') AS "searchPath",
+          coalesce(p.prosrc, '') AS body
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname IN ('opengeni', 'opengeni_private')`;
+      expect(routines.length).toBeGreaterThan(500);
+      expect(routinesThatNamePublic(routines, "opengeni")).toEqual({
+        searchPath: Object.keys(PUBLIC_ONLY_SEARCH_PATHS).sort(),
+        body: [],
+      });
+
       // RLS is enabled + FORCED on a representative table in the dedicated schema.
       const rls = (
         await sql<{ relrowsecurity: boolean; relforcerowsecurity: boolean }[]>`
@@ -146,6 +221,32 @@ describe("embedded dedicated-schema isolation", () => {
       await sql`
         INSERT INTO opengeni.workspace_inference_controls (workspace_id, account_id)
         VALUES (${workspace!.id}, ${account!.id})`;
+
+      // A document can finish indexing.
+      const [file] = await sql<{ id: string }[]>`
+        INSERT INTO opengeni.files (
+          account_id, workspace_id, status, filename, safe_filename, content_type,
+          size_bytes, bucket, object_key
+        ) VALUES (
+          ${account!.id}, ${workspace!.id}, 'ready', 'a.txt', 'a.txt', 'text/plain',
+          1, 'documents', 'a.txt'
+        ) RETURNING id`;
+      const [base] = await sql<{ id: string }[]>`
+        INSERT INTO opengeni.document_bases (account_id, workspace_id, name)
+        VALUES (${account!.id}, ${workspace!.id}, 'base') RETURNING id`;
+      const [document] = await sql<{ id: string }[]>`
+        INSERT INTO opengeni.documents (
+          account_id, workspace_id, origin_workspace_id, authority_workspace_id,
+          base_id, file_id, title
+        ) VALUES (
+          ${account!.id}, ${workspace!.id}, ${workspace!.id}, ${workspace!.id},
+          ${base!.id}, ${file!.id}, 'a'
+        ) RETURNING id`;
+      const [indexed] = await sql<{ sequence: string | null }[]>`
+        UPDATE opengeni.documents SET status = 'ready' WHERE id = ${document!.id}
+        RETURNING index_sequence::text AS sequence`;
+      expect(indexed).toEqual({ sequence: "1" });
+
       const sessionClient = createDb(appUrl, {
         max: 1,
         searchPath: "opengeni,opengeni_private,public",
@@ -213,6 +314,12 @@ describe("embedded dedicated-schema isolation", () => {
           const visible = await tx<Array<{ id: string }>>`
             select id from sessions where id = ${sessionId}`;
           expect(visible.map((row) => row.id)).toEqual([sessionId]);
+          // The policy on an organization's own Claude subscription models.
+          const [models] = await tx<Array<{ visible: boolean }>>`
+            select opengeni_private.organization_subscription_model_scope_visible(
+              ${account!.id}
+            ) as visible`;
+          expect(models).toEqual({ visible: true });
         });
         // Canonical defaults grant sequence use, not DML on unknown future
         // tables. Keep both halves of that least-privilege contract observable.

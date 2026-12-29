@@ -8,12 +8,12 @@ import { testSettings } from "@opengeni/testing/settings";
 import { bootstrapWorkspace, createDb, deleteWorkspace, type DbClient } from "@opengeni/db";
 import { accessGrantAuthorizationFromContext, type ApiRouteDeps } from "@opengeni/core";
 import { createTargetFence } from "../src/workspace-tool-target";
+import { callWorkspaceToolGatewayForCaller } from "../src/workspace-tool-gateway/call";
 import {
-  callWorkspaceToolGatewayForCaller,
   prepareAttestedWorkspaceToolGateway,
   prepareWorkspaceToolGateway,
   prepareWorkspaceToolGatewayForGrant,
-} from "../src/workspace-tool-gateway";
+} from "../src/workspace-tool-gateway/prepare";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;

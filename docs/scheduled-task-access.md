@@ -29,6 +29,11 @@ newer Opengeni tools are absent, or an account a person pinned was
 disconnected. This page describes how Opengeni shows that, how the owner
 refreshes it, and how the owner learns that a run could not use a connector.
 
+Saved permissions are only a ceiling. Each run works for the schedule's owner,
+and every call it makes is checked against what that person may do in the
+workspace at that moment, so a right they lost is gone from the next run
+([details](organization-tenancy.md#what-a-turn-may-do-for-its-person)).
+
 App data syncs (action `app_sync`, [app-sync.md](app-sync.md)) create no chat,
 so none of this applies to them: each run resolves the sync owner's (or, for a
 personal sync, each opted-in person's) current account of the connector and
@@ -69,6 +74,28 @@ accepted snapshot. `memoryScope` and `agentAccess` only narrow: the chat gets
 the narrower of the setting and the creator's own policy. An existing-chat
 schedule rejects them. The agent schedule tools do not offer these fields.
 
+With `steersAnyTurn: true` and `overlapPolicy: "steer"`, a run into an existing
+or reusable chat interrupts it whoever started the running turn (see
+[architecture](architecture.md)). Saving it needs `sessions:control` and access
+to the chat, both for the person saving and for the identity the runs act as
+(422 where runs don't steer a chat, 403 without the permission, 404 for a chat
+they can't see). Each run checks its identity again when it is dispatched; if it
+no longer may, the run waits for the turn and its `steerOutcome` says
+`waits_no_access`. The option ends by itself when the automation stops steering
+a chat, for example when it moves to a new chat per run. In the agent schedule
+tools the choice is `overlapPolicy: "interrupt"`, which stands for both fields.
+
+Such a run also interrupts a turn a person started. That turn ends at its next
+model step, what it did stays in the chat, and the run is told to finish the
+work and answer the person once its own instructions are done. A message that is
+still queued is never read by a run's turn: it waits for one run at most, then
+has a turn of its own before the next run.
+
+Only workspace events name the chat they happened in. A chat that writes to
+GitHub or Slack as a person can therefore wake and interrupt itself through the
+event its own message causes there, until loop protection or the hourly limit
+stops it. Filter such an automation on who wrote the message.
+
 With `overlapPolicy: "skip"`, a `new_session_per_run` occurrence is skipped
 (`scheduled_session_not_idle`) while the chat of the task's previous run is
 still working, so a slow run is never doubled up. When that chat is paused
@@ -79,6 +106,25 @@ schedule's owner is told on the first such skip, once (the blocker notice is
 deduplicated across fires and withdrawn when a later run succeeds). The
 schedule keeps its place and runs again once that chat is resumed and its run
 finishes, or the run is stopped.
+
+A schedule keeps at most one run waiting for model or sandbox capacity. When
+an occurrence fires while an older run of the same schedule is parked on
+capacity and has not started (no model output yet), the newer one takes its
+place: the older run is recorded as `skipped` with
+`scheduled_replaced_by_newer_run`, and its parked turn is stopped in the same
+transaction, under the locks a claim takes. This holds for every
+`overlapPolicy`. A run that started is never replaced. Event and manual runs
+are never replaced and replace nothing, and a chat that is paused or holds
+anyone else's input is left alone; there, only the schedule's own undelivered
+occurrences give way to the newest. Replacing is best effort: if it fails, or
+the newer occurrence is refused, the older run keeps waiting and the next
+occurrence tries again. A schedule with `overlapPolicy: skip`, a new chat per
+run and a chosen Connected Machine keeps the older run instead, and skips the
+newer one: dispatching asks the machine whether it is online, which must not
+happen under a replacement's locks. In a chat shared by runs, the replaced run's
+prompt leaves the model's history. Its "waiting for capacity" notice stays open until
+the newer run waits (its own notice takes over without a second phone alert),
+gets its capacity or ends.
 
 ## Editing messages and destinations
 
@@ -123,13 +169,23 @@ pending schedule. A pause is the exception: undoing it would set the task
 active again while its schedule keeps firing, so a refused pause is kept and
 reconciled like an unreachable scheduler (fires check the saved status, so the
 saved pause already stops runs); it succeeds even when its reconciliation
-cannot be queued, and the next sync of the task brings the scheduler in line. Other scheduler errors keep their `500`
-(`scheduled_task_scheduler_error`, not retryable); either error says whether
+cannot be queued, and the next sync of the task brings the scheduler in line. A schedule that can't be
+built as written (on Temporal, a one-time run outside the years 2000 to 2100) is
+undone too and fails with a `422 validation_failed`. Other scheduler errors keep
+their `500`. Both have `details.code` `scheduled_task_scheduler_error` and are not
+retryable; every one of these errors says whether
 the change was saved, with `outcomeUnknown` when it could not be undone. A new task's schedule
 registration commits with its row (`scheduled_task_schedule_outbox`, due after
 a short grace), and the create settles it once the schedule is registered. A
 create that stops before that (a lost answer, a stopped process) is registered
 by the lifecycle pump from the saved row, on either orchestrator.
+
+Every write that changes what the scheduler holds (create, edit, its undo,
+pause, retirement, delete) gives the task's entry a new id, so the id names
+the newest such write. A sync's result (registered, retried, or rejected and
+parked) only ever changes the entry of the write it registered, matched by id
+in the same statement. A slow sync of an older write therefore can't settle,
+delay or mark as failed a newer write's entry; that write is tried on its own.
 
 If a move changes the environment, it returns a
 409 with `details.code = scheduled_target_access_change` and the affected
@@ -624,8 +680,10 @@ in-app:
   connector clears a run failure; pausing the schedule removes it. Each item
   carries the task's `executionDigest`, so the web can tell a new blocked
   notice (after a refresh or edit) from one the owner has already seen.
-- **Where the owner sees it.** A dot on the Automations item in the navigation
-  rail, shown until the owner opens Automations (the "seen" marker is per
+- **Where the owner sees it.** A dot in the navigation rail, on Capabilities
+  in the full console (where Automations is its tab) and on Automations under
+  Advanced in the simplified interface, shown until the owner opens
+  Automations (the "seen" marker is per
   browser; the durable truth stays on the server). A new failed run is a new
   notice; so is a blocked account on a new task head. The schedule's row in
   the list shows a "Needs attention" badge (or, for its owner, "Access out of
@@ -770,6 +828,18 @@ finishes), but it is no longer indistinguishable from a running one:
   carries the usual `session.requiresAction` event.
 - `since` is when the current unanswered wait began. A person's decision
   restarts it; the scheduler's own timeout decisions do not.
+
+A chat a run worked in can be deleted once every run in it has finished; its
+updates and turns go with it. The runs stay in the automation's history with
+their status, error and times. They come back with `sessionId: null` and
+`sessionDeleted: true`, which the run lists show as "Its chat was deleted".
+Whoever couldn't open the chat still doesn't see its runs: a run keeps the
+audience its chat had when it was deleted. An automation that continued a
+deleted Only me chat becomes Only me for its own owner, also when it said
+Workspace; one without an owner is then hidden from every person.
+While a run is still queued or dispatched, deleting its chat answers 409
+(`session_delete_unfinished_automation_run`). An update or a turn of a run is
+never deleted on its own.
 
 `agentConfig.approvalTimeoutSeconds` (60 s to 30 days; default none: wait
 indefinitely) bounds that wait. It is frozen in each run's accepted execution.

@@ -130,6 +130,29 @@ test("detail failure survives timeline paging and later pre-claim failure replac
     const quotaPayload = (await read())!.failureDiagnostics!.payload as Record<string, unknown>;
     expect(quotaPayload.quotaScope).toBe(expected);
   }
+  expect(projected.payload).not.toHaveProperty("failureOrigin");
+  // The failure origin projects only as one of its literal values.
+  for (const [failureOrigin, expected] of [
+    ["customer_provider", "customer_provider"],
+    ["platform", "platform"],
+    ["someone_else", undefined],
+    [{ origin: "platform" }, undefined],
+  ] as const) {
+    await appendSessionEventsAndUpdateSession(
+      client.db,
+      grant.workspaceId!,
+      session.id,
+      [
+        {
+          type: "turn.failed",
+          payload: { error: "gone", code: "model_unavailable", failureOrigin },
+        },
+      ],
+      { status: "failed" },
+    );
+    const originPayload = (await read())!.failureDiagnostics!.payload as Record<string, unknown>;
+    expect(originPayload.failureOrigin).toBe(expected);
+  }
   const escaped = Object.fromEntries(
     ["error", "message", "detail", "lastRetryableError", "code", "status"].map((key) => [
       key,

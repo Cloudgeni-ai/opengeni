@@ -5,7 +5,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
-import { parse } from "yaml";
+import { YAML } from "bun";
 import {
   MANAGED_SHELL_TOOLS_TARGETS,
   SHELL_TOOLS_TARGETS,
@@ -192,7 +192,7 @@ describe("pinned shell tools manifest", () => {
 
     // Release agents fetch the tools from build.rs: each agent build there
     // names its source in OPENGENI_RUNTIME_BUILD_ID and runs after Bun is set up.
-    const workflow = parse(
+    const workflow = YAML.parse(
       await readFile(join(root, ".github/workflows/agent-release.yml"), "utf8"),
     ) as {
       jobs: Record<

@@ -10,11 +10,7 @@ import { View } from "react-native";
 import { AccountLabOverride } from "@/account";
 import type { AccountDeletionApi, AccountDeletionPreview } from "@/account-deletion";
 import { AiConsentLabGate } from "@/ai-consent";
-import {
-  createAiConsentGate,
-  type AiConsentDisclosure,
-  type AiConsentStatus,
-} from "@/ai-consent-gate";
+import { aiConsentLabGate } from "@/ai-consent-lab";
 import { SettingsList } from "@/settings-list";
 import { AppThemeProvider } from "@/theme";
 import AiProvidersScreen from "./ai-providers";
@@ -35,57 +31,6 @@ const STATES = [
   ["credit-stop", "Chat: out of credits"],
 ] as const;
 type LabState = (typeof STATES)[number][0];
-
-const providers = ["Anthropic", "Microsoft Azure", "OpenAI"];
-const disclosure = (version: string): AiConsentDisclosure => ({
-  version,
-  title: "Allow sharing with AI providers?",
-  body: `To run AI features, Opengeni sends your messages, attached files, tool results, and voice to third-party AI providers: ${providers.join(", ")}. If you or your organization connect your own AI subscription or API key, that provider receives this data too. This data can include personal information. You can withdraw permission at any time in Settings.`,
-  providers,
-  privacyUrl: "https://opengeni.ai/privacy",
-});
-const notAllowed = (version = "a".repeat(64)): AiConsentStatus => ({
-  required: true,
-  disclosure: disclosure(version),
-  consent: null,
-});
-const allowed = (): AiConsentStatus => ({
-  required: false,
-  disclosure: disclosure("a".repeat(64)),
-  consent: { version: "a".repeat(64), grantedAt: "2026-11-26T12:00:00.000Z", platform: "ios" },
-});
-
-function labGate(state: LabState) {
-  let current = state === "providers-allowed" || state === "settings" ? allowed() : notAllowed();
-  let grants = 0;
-  return createAiConsentGate({
-    read: async () => current,
-    grant: async () => {
-      grants += 1;
-      // The first Allow names text that changed meanwhile, as the server answers then.
-      if (state === "consent-changed" && grants === 1) {
-        current = notAllowed("b".repeat(64));
-        throw new OpenGeniApiError(
-          409,
-          JSON.stringify({
-            error: {
-              code: "conflict",
-              message: "The disclosure changed.",
-              details: { code: "ai_processing_consent_version_mismatch" },
-            },
-          }),
-          { mutation: true },
-        );
-      }
-      current = allowed();
-      return current;
-    },
-    withdraw: async () => {
-      current = notAllowed();
-      return current;
-    },
-  });
-}
 
 const organizationId = "00000000-0000-4000-8000-000000000001";
 const labWorkspace = {
@@ -206,7 +151,14 @@ function AskOnOpen({ ask }: { ask: () => void }) {
 
 export default function AppReviewLab() {
   const { state } = useLocalSearchParams<{ state?: LabState }>();
-  const gate = useMemo(() => labGate(state ?? "settings"), [state]);
+  const gate = useMemo(
+    () =>
+      aiConsentLabGate({
+        allowed: !state || state === "providers-allowed" || state === "settings",
+        changes: state === "consent-changed",
+      }),
+    [state],
+  );
   const deletion = useMemo(() => labDeletion(state ?? "delete-preview"), [state]);
   if (!state || !STATES.some(([id]) => id === state)) return <Menu />;
   if (state === "consent" || state === "consent-changed") {

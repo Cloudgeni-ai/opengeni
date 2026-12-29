@@ -81,7 +81,12 @@ receipts and paginated details. Web owns navigation, not a separate renderer.
 
 A waiting action can always be declined. An older request whose saved
 arguments cannot be recovered offers Decline only: it cannot be approved, but
-declining resumes the turn so the session is never stuck. A Block reports its
+declining resumes the turn so the session is never stuck. The review card
+explains a Decline-only review only from what it states (`approvedBy` for
+an account owner, a host's plain `reason` without `reasonCode`, otherwise a
+neutral line, since a coded policy reason says why the action asks first, not
+why it can't be approved), never by guessing that the action is old; the web surface says a request's details couldn't be recovered only when it
+has neither a review nor the call's arguments. A Block reports its
 own reason, including a conflict between two equally specific settings.
 
 Primary fields are bounded summaries; the full selection remains accessible in
@@ -105,6 +110,48 @@ canonical request. A stale button cannot execute twice.
 Existing pre-upgrade Slack post intents retain their original renderer only for
 repair after a ledger digest conflict. Repair reuses the same operation identity;
 it never posts a replacement under a fresh identity.
+
+### Who a call reaches
+
+Some calls name their target only by ID. For these, the review saves what the
+provider says about the target when the call is held:
+
+- the recipients, subject and text of an Outlook draft or reply (`email`)
+- a Google event, its time and guests (`event`), with its organizer, its current
+  guests on an update, and a long or incomplete guest list in `affected`
+- an Outlook event, its time and guests, or the Teams chat or channel (`affected`)
+- the subject, sender and arrival time of an Outlook email that a call changes,
+  moves, copies or deletes (`samples`), and the names of the folders it works on
+  or moves to (`affected`); a folder that is deleted also says how many emails and
+  subfolders it holds
+- the same for up to three Gmail messages or conversations (`samples`)
+
+The read uses the call's own account and
+existing access and stops after 2.5 seconds. A failed read never fails the turn;
+the review says what could not be loaded.
+
+`email`, `event` and `samples` are shown to everyone who can open the approval, and
+in Slack. Names in `affected` go only to the person whose account was read. Other
+viewers and Slack get its `shared` text, such as "3 guests"; a mail folder's name
+is shared in full.
+
+An email that can't be read says so where its subject would stand ("Couldn't read
+this email"), its ID stays in Details, and the approval always opens the card
+instead of being given from a notification. Subjects, names and folder names come
+from strangers: each is saved as one plain, bounded line, and a sender's address
+always stands with the name.
+
+`times` holds the exact moments the review's texts name. The text itself always
+names its time zone, for Slack and older apps. Web and phone write the moment in
+the reader's own time zone instead, and name that zone only when the event is kept
+in one whose clock shows something else then. An all-day event has no exact moment,
+so its date is the same for everyone.
+
+The review also saves a digest of what was read. The approved call reads the
+target again before it runs, and does not run if the target changed or cannot be
+read. A review without a digest runs as approved: the read failed, an older worker
+saved it, the ID alone fixes the target (a channel, a calendar, an email or a mail
+folder), or Teams may have left chat members out.
 
 ## Diagnostics
 

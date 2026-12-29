@@ -29,7 +29,12 @@
 # SHARED_EXTENTS (a directory on XFS or btrfs, LAB/at), GUEST (where
 # guest/build.sh puts its output, LAB/gate-guest), RESULTS (where the lab
 # and guest tests keep their results and a failed test's agent log, and a
-# failed step its whole output, LAB/gate-results), CARGO_TARGET_DIR.
+# failed step its whole output, with the smoke agent's log beside it,
+# LAB/gate-results), CARGO_TARGET_DIR.
+#
+# From `engine` on, the steps build with --release for x86_64-unknown-linux-musl,
+# as the host bundle and the control image are built, so what they test is what
+# is released. The steps before them build for the machine's own target.
 #
 # Every step's status counts: the gate ends with GATE_PASSED, or with
 # GATE_FAILED and the failed steps and exits 1. KVM steps set
@@ -55,7 +60,14 @@ cd "$SRC" || exit 1
 FAILED=()
 wants() { case " $STEPS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 step() { echo "== $(date -u +%H:%M:%S) $*"; }
-root() { CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" "$@"; }
+root() {
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUNNER="sudo -E" "$@"
+}
+# The target the agent and the control service are released for; musl-gcc
+# compiles the crates' C (deploy/host/bundle.sh, docker/control.Dockerfile).
+RELEASED=x86_64-unknown-linux-musl
+export CC_x86_64_unknown_linux_musl=musl-gcc
 profile() { if [ -n "${PROFILE:-}" ]; then echo "COMPUTE_TEST_PROFILE=$PROFILE"; fi; }
 # check NAME FILTER CMD...: runs CMD, shows the lines of its output FILTER
 # matches, and records NAME as failed if CMD exits non-zero; returns CMD's
@@ -107,12 +119,13 @@ for name in $STEPS; do
 done
 echo "gate of $SRC on $(hostname), $(uname -r), steps: $STEPS"
 
-# The guest build needs musl-gcc. It is installed before any step runs,
-# while the runner's network is known to work: CI runs have failed to
-# resolve the package mirror by the time the guest build starts. A failed
-# install refreshes a possibly stale package index and tries once more,
-# showing why if that fails too.
-if { wants guest || wants conformance; } && ! command -v musl-gcc >/dev/null; then
+# The guest and the release builds need musl-gcc. It is installed before
+# any step runs, while the runner's network is known to work: CI runs have
+# failed to resolve the package mirror by the time a later step starts. A
+# failed install refreshes a possibly stale package index and tries once
+# more, showing why if that fails too.
+if { wants engine || wants save_wake || wants lab || wants guest || wants smoke || wants conformance; } &&
+  ! command -v musl-gcc >/dev/null; then
   apt_log=$(mktemp)
   sudo apt-get install -y -qq -o DPkg::Lock::Timeout=60 musl-tools >/dev/null 2>&1 ||
     { sudo apt-get update -qq && sudo apt-get install -y -qq -o DPkg::Lock::Timeout=60 musl-tools; } \
@@ -174,7 +187,10 @@ fi
 if wants engine; then
   step engine
   check engine "$TESTS" root env COMPUTE_TEST_LAB="$LAB" COMPUTE_TEST_REQUIRE=lab \
-    cargo test --locked --release -p compute-engine --test firecracker -- --test-threads 1
+    cargo test --locked --release --target "$RELEASED" -p compute-engine --test firecracker -- --test-threads 1
+  # The calls whose answer depends on root and on the C library.
+  check engine-process "$TESTS" root env COMPUTE_TEST_REQUIRE=lab \
+    cargo test --locked --release --target "$RELEASED" -p compute-engine --lib firecracker::process::
   left_vms engine
 fi
 if wants save_wake; then
@@ -183,7 +199,7 @@ if wants save_wake; then
   # shellcheck disable=SC2046 # profile() prints one word or nothing
   check save_wake "$TESTS" root env COMPUTE_TEST_LAB="$LAB" COMPUTE_TEST_REQUIRE=lab,store \
     $(profile) COMPUTE_TEST_STORE="$STORE" \
-    cargo test --locked --release -p compute-host --test save_wake -- --test-threads 1
+    cargo test --locked --release --target "$RELEASED" -p compute-host --test save_wake -- --test-threads 1
   case $STORE in gs://* | az://* | s3://*) ;; *) sudo rm -rf "$STORE" ;; esac
   left_vms save_wake
 fi
@@ -192,7 +208,7 @@ if wants lab; then
   # shellcheck disable=SC2046
   check lab "$TESTS" root env COMPUTE_TEST_LAB="$LAB" COMPUTE_TEST_REQUIRE=lab \
     $(profile) COMPUTE_TEST_SANDBOXES="$SANDBOXES" COMPUTE_TEST_RESULTS="$RESULTS" \
-    cargo test --locked --release -p compute-host --test lab -- --test-threads 1
+    cargo test --locked --release --target "$RELEASED" -p compute-host --test lab -- --test-threads 1
   left_vms lab
 fi
 guest_built=true
@@ -209,7 +225,7 @@ elif wants guest; then
   # shellcheck disable=SC2046
   check guest "$TESTS" root env COMPUTE_TEST_LAB="$LAB" COMPUTE_TEST_REQUIRE=lab,guest \
     $(profile) COMPUTE_TEST_GUEST="$GUEST" COMPUTE_TEST_RESULTS="$RESULTS" \
-    cargo test --locked --release -p compute-host --test guest -- --test-threads 1
+    cargo test --locked --release --target "$RELEASED" -p compute-host --test guest -- --test-threads 1
   left_vms guest
 fi
 if wants smoke; then
@@ -223,6 +239,8 @@ if wants smoke; then
     FAILED+=("smoke")
     echo "!! smoke: $passed of $smoke_tests passed; its last lines:"
     tail -60 "$smoke_log"
+    sudo mkdir -p "$RESULTS" && sudo cp "$smoke_log" "$RESULTS/smoke.log"
+    sudo cp "$LAB/smoke/agent.log" "$RESULTS/smoke-agent.log"
   fi
   rm -f "$smoke_log"
   left_vms smoke
@@ -231,10 +249,11 @@ if wants conformance && ! "$guest_built"; then
   not_run conformance "the guest build failed"
 elif wants conformance; then
   step conformance
-  check conformance-build '^error' cargo build --locked --release -p compute-host -p compute-control
+  check conformance-build '^error' cargo build --locked --release --target "$RELEASED" \
+    -p compute-host -p compute-control
   check conformance '^== |^SUITE|^END |checks passed|^not ok|^FAIL |^  failed: ' sudo -E env PATH="$PATH" LAB="$LAB" \
-    CONTROL_BIN="$CARGO_TARGET_DIR/release/compute-control" \
-    HOST_BIN="$CARGO_TARGET_DIR/release/compute-host" GUEST="$GUEST" ${PROFILE:+PROFILE=$PROFILE} \
+    CONTROL_BIN="$CARGO_TARGET_DIR/$RELEASED/release/compute-control" \
+    HOST_BIN="$CARGO_TARGET_DIR/$RELEASED/release/compute-host" GUEST="$GUEST" ${PROFILE:+PROFILE=$PROFILE} \
     bash conformance/e2b/run.sh
   left_vms conformance
 fi

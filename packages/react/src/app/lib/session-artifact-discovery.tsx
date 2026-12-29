@@ -49,16 +49,14 @@ export async function discoverSessionArtifacts(
     ];
     return (_previous: readonly SessionEditableArtifactSummary[]) => ({
       status: "ready" as const,
-      artifacts: items.map(
-        (item): SessionEditableArtifactSummary => ({
-          id: item.id,
-          title: item.title,
-          modality: item.kind,
-          versionId: item.versionId,
-          siteStatus: item.status,
-          catalogItem: item,
-        }),
-      ),
+      artifacts: items.map((item): SessionEditableArtifactSummary => ({
+        id: item.id,
+        title: item.title,
+        modality: item.kind,
+        versionId: item.versionId,
+        siteStatus: item.status,
+        catalogItem: item,
+      })),
     });
   } catch (error) {
     return (previous: readonly SessionEditableArtifactSummary[]) => ({

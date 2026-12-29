@@ -4,624 +4,854 @@
   "units": "milliseconds",
   "evidence": {
     "repository": "Cloudgeni-ai/opengeni",
-    "targetSha": "e35ec52bfb8c4fb8c497710609776e7d3cce1e97",
+    "targetSha": "0b016a7eac5e17605cfd3a0d4d5e24c28e3a8f2c",
     "measurement": "Elapsed log timestamps between successive file starts or the shard pass marker; includes every browser engine and runner overhead. Only files in successful shard jobs that completed every file are used; killed or failed files are never used.",
-    "selection": "Every successful Impacted E2E shard job on main or a merge-batcher batch since the current bun.lock and browser runner (7400009bdd, Oct 27) whose source has this file's exact content and the same bun.lock, .bun-version and browser runner. Each weight is the lower-median observed interval for that file; fileSources names the job that observed it.",
+    "selection": "Every successful Impacted E2E shard job of seven merge-batcher batches on Dec 25 whose source has this file's exact content and the same bun.lock, .bun-version and browser runner. Each weight is the lower-median observed interval for that file; fileSources names the job that observed it.",
     "sources": [
       {
-        "runId": 40601787830,
+        "runId": 51716903769,
         "attempt": 1,
-        "sourceSha": "48e825df923d4ff8f77891ae0515eb6258ef0269",
-        "jobIds": [122532367051, 122532367067, 122532367107, 122532367150]
+        "sourceSha": "33cf8ff1093120ff09f8f32772a68ce7795aeabe",
+        "jobIds": [
+          159874796829, 159874796842, 159874796888, 159874796908, 159874796961, 159874796962
+        ]
       },
       {
-        "runId": 40622580233,
+        "runId": 51720891052,
         "attempt": 1,
-        "sourceSha": "c87022bc4b0facd6c6d3486ae88c4242de295197",
-        "jobIds": [122600622319, 122600622325, 122600622422]
+        "sourceSha": "f02b87b7a49531e6a29cbc9e2a0ef1a7b474f4c5",
+        "jobIds": [159887687516, 159887687544, 159887687556, 159887687580, 159887687601]
       },
       {
-        "runId": 40634782900,
+        "runId": 51722730953,
         "attempt": 1,
-        "sourceSha": "cf0ab33c4cd704e85b6bd54d1671b21f939a3504",
-        "jobIds": [122639851414, 122639851459, 122639851524]
+        "sourceSha": "f64827404222a2cb45b9b21cbdcaa1b7fd6e86ea",
+        "jobIds": [
+          159893809075, 159893809086, 159893809103, 159893809157, 159893809192, 159893809266
+        ]
       },
       {
-        "runId": 40640531559,
+        "runId": 51726133322,
         "attempt": 1,
-        "sourceSha": "389a9dd011d4baa7049ac8e1cb464fb0de50da40",
-        "jobIds": [122658023117, 122658023160, 122658023212]
+        "sourceSha": "c92e5c0361356ebb801f276ff8bf1bc52fda5440",
+        "jobIds": [159904966647, 159904966696, 159904966697, 159904966716, 159904967010]
       },
       {
-        "runId": 40647313338,
+        "runId": 51730077688,
         "attempt": 1,
-        "sourceSha": "a639211c54bc65169db242b3458c293102436676",
-        "jobIds": [122680295853, 122680295858, 122680295895, 122680295975]
+        "sourceSha": "88aa569dd9e44c69b1c893dc61dcc6c8c3bbbdb3",
+        "jobIds": [159925757684, 159925757708]
       },
       {
-        "runId": 40649224426,
+        "runId": 51735223291,
         "attempt": 1,
-        "sourceSha": "e307c4930b3b5efabea8b9b3d6090491ee879ee8",
-        "jobIds": [122685941403, 122685941429, 122685941455, 122685941592]
+        "sourceSha": "20d8a7aac2a0491368963eff64b9ee1a17c68c6d",
+        "jobIds": [159933840874, 159933840942, 159933840974, 159933840980, 159933840990]
       },
       {
-        "runId": 40682434818,
+        "runId": 51787926325,
         "attempt": 1,
-        "sourceSha": "c882e3b7b24c93c2922025ae56543bd5d5cf4a6b",
-        "jobIds": [122797254007, 122797254020, 122797254121, 122797254275]
-      },
-      {
-        "runId": 40747935590,
-        "attempt": 1,
-        "sourceSha": "e35ec52bfb8c4fb8c497710609776e7d3cce1e97",
-        "jobIds": [123028491732, 123028491739, 123028491817]
-      },
-      {
-        "runId": 40749825092,
-        "attempt": 1,
-        "sourceSha": "87b41006271dda99abbe27d9702e2625f4a3e40c",
-        "jobIds": [123034311179, 123034311226, 123034311261]
-      },
-      {
-        "runId": 40749825092,
-        "attempt": 2,
-        "sourceSha": "87b41006271dda99abbe27d9702e2625f4a3e40c",
-        "jobIds": [123042759601, 123042786912, 123042790168]
-      },
-      {
-        "runId": 40753412807,
-        "attempt": 1,
-        "sourceSha": "ab42e67d5bd0fff26f896d8ce7a6e59c40837a59",
-        "jobIds": [123047345318, 123047345494]
+        "sourceSha": "0b016a7eac5e17605cfd3a0d4d5e24c28e3a8f2c",
+        "jobIds": [
+          160103007021, 160103007094, 160103007103, 160103007132, 160103007138, 160103007279
+        ]
       }
     ],
     "fileSources": {
+      "packages/react/test/decision-card-html.browser.e2e.ts": {
+        "jobId": 160103007021,
+        "observations": 1
+      },
+      "packages/react/test/rolling-activity-reel.browser.e2e.ts": {
+        "jobId": 159874796962,
+        "observations": 6
+      },
+      "packages/react/test/shimmer-text.browser.e2e.ts": {
+        "jobId": 159904966696,
+        "observations": 6
+      },
+      "packages/react/test/tailwind-bridge-host.browser.e2e.ts": {
+        "jobId": 159904966716,
+        "observations": 6
+      },
       "packages/react/test/timeline-search.browser.e2e.ts": {
-        "jobId": 122639851414,
-        "observations": 10
+        "jobId": 159874796888,
+        "observations": 6
+      },
+      "packages/runtime/test/litellm-gateway.e2e.ts": {
+        "jobId": 159893809075,
+        "observations": 6
+      },
+      "test/e2e/admin-step-up-page-load.browser.e2e.ts": {
+        "jobId": 159893809103,
+        "observations": 6
+      },
+      "test/e2e/agents.browser.e2e.ts": {
+        "jobId": 159893809157,
+        "observations": 6
       },
       "test/e2e/ai-gateway-connection.browser.e2e.ts": {
-        "jobId": 123028491817,
-        "observations": 11
+        "jobId": 159874796908,
+        "observations": 6
       },
       "test/e2e/annotation-scroll.browser.e2e.ts": {
-        "jobId": 123028491739,
-        "observations": 10
+        "jobId": 159925757684,
+        "observations": 6
       },
       "test/e2e/appearance.browser.e2e.ts": {
-        "jobId": 123047345318,
-        "observations": 10
+        "jobId": 159904966716,
+        "observations": 6
+      },
+      "test/e2e/approval-press.browser.e2e.ts": {
+        "jobId": 159904966697,
+        "observations": 6
+      },
+      "test/e2e/approval-room.browser.e2e.ts": {
+        "jobId": 159893809157,
+        "observations": 6
+      },
+      "test/e2e/archived-chat-status.browser.e2e.ts": {
+        "jobId": 159893809157,
+        "observations": 6
       },
       "test/e2e/artifact-desktop.browser.e2e.ts": {
-        "jobId": 122685941429,
+        "jobId": 159893809075,
         "observations": 6
       },
       "test/e2e/artifact-library.browser.e2e.ts": {
-        "jobId": 123028491817,
-        "observations": 11
+        "jobId": 159887687516,
+        "observations": 6
+      },
+      "test/e2e/browser-viewer-fit.browser.e2e.ts": {
+        "jobId": 159887687601,
+        "observations": 6
+      },
+      "test/e2e/browser.e2e.ts": {
+        "jobId": 160103007132,
+        "observations": 1
+      },
+      "test/e2e/capabilities.browser.e2e.ts": {
+        "jobId": 160103007279,
+        "observations": 1
       },
       "test/e2e/capability-catalog.browser.e2e.ts": {
-        "jobId": 122532367107,
-        "observations": 11
+        "jobId": 159887687580,
+        "observations": 6
       },
       "test/e2e/capability-details.browser.e2e.ts": {
-        "jobId": 123047345318,
-        "observations": 11
+        "jobId": 159893809075,
+        "observations": 6
       },
       "test/e2e/chat-media-entry.browser.e2e.ts": {
-        "jobId": 123042790168,
-        "observations": 10
+        "jobId": 159887687544,
+        "observations": 6
       },
       "test/e2e/claude-subscription.browser.e2e.ts": {
-        "jobId": 123047345318,
-        "observations": 11
+        "jobId": 159874796829,
+        "observations": 6
       },
       "test/e2e/code-editor.browser.e2e.ts": {
-        "jobId": 122532367107,
-        "observations": 10
+        "jobId": 159874796961,
+        "observations": 6
       },
       "test/e2e/codex-account.browser.e2e.ts": {
-        "jobId": 122797254020,
-        "observations": 11
+        "jobId": 159893809075,
+        "observations": 6
       },
       "test/e2e/compact-session-view.browser.e2e.ts": {
-        "jobId": 123047345318,
-        "observations": 11
+        "jobId": 159925757708,
+        "observations": 6
       },
       "test/e2e/composer-focus-handoff.browser.e2e.ts": {
-        "jobId": 122600622325,
-        "observations": 7
+        "jobId": 159925757708,
+        "observations": 6
       },
       "test/e2e/composer-keyboard.browser.e2e.ts": {
-        "jobId": 123042790168,
-        "observations": 10
+        "jobId": 159874796829,
+        "observations": 6
       },
       "test/e2e/composer-menus.browser.e2e.ts": {
-        "jobId": 122685941429,
-        "observations": 4
+        "jobId": 159887687580,
+        "observations": 6
       },
       "test/e2e/composer-pane.browser.e2e.ts": {
-        "jobId": 122680295858,
-        "observations": 4
+        "jobId": 159925757708,
+        "observations": 6
       },
       "test/e2e/composer-responsive.browser.e2e.ts": {
-        "jobId": 122680295858,
-        "observations": 4
+        "jobId": 159893809075,
+        "observations": 6
       },
       "test/e2e/connected-machine-removal.browser.e2e.ts": {
-        "jobId": 123028491817,
-        "observations": 11
+        "jobId": 159893809075,
+        "observations": 6
       },
       "test/e2e/connector-accounts.browser.e2e.ts": {
-        "jobId": 123028491817,
-        "observations": 11
+        "jobId": 159933840990,
+        "observations": 6
+      },
+      "test/e2e/credits-insights.browser.e2e.ts": {
+        "jobId": 159874796829,
+        "observations": 6
       },
       "test/e2e/crypto-random-uuid.browser.e2e.ts": {
-        "jobId": 123028491739,
-        "observations": 8
+        "jobId": 159893809266,
+        "observations": 6
       },
       "test/e2e/desktop-corner.browser.e2e.ts": {
-        "jobId": 122680295858,
-        "observations": 3
+        "jobId": 159887687516,
+        "observations": 6
       },
       "test/e2e/desktop-rail.browser.e2e.ts": {
-        "jobId": 122797254020,
-        "observations": 9
+        "jobId": 159893809157,
+        "observations": 6
       },
       "test/e2e/developer-settings.browser.e2e.ts": {
-        "jobId": 122797254020,
-        "observations": 11
+        "jobId": 159904966716,
+        "observations": 6
       },
       "test/e2e/embedded-artifact-viewer.browser.e2e.ts": {
-        "jobId": 122680295858,
-        "observations": 4
+        "jobId": 159904966697,
+        "observations": 6
+      },
+      "test/e2e/embedded-interaction-viewer.browser.e2e.ts": {
+        "jobId": 159925757708,
+        "observations": 6
       },
       "test/e2e/error-branding.browser.e2e.ts": {
-        "jobId": 123042790168,
-        "observations": 10
+        "jobId": 159904966697,
+        "observations": 6
       },
       "test/e2e/external-vaults.e2e.ts": {
-        "jobId": 122680295858,
-        "observations": 9
+        "jobId": 159904966716,
+        "observations": 6
       },
       "test/e2e/failed-session-recovery.browser.e2e.ts": {
-        "jobId": 123028491817,
-        "observations": 11
+        "jobId": 159874796908,
+        "observations": 6
+      },
+      "test/e2e/first-send-reveal.browser.e2e.ts": {
+        "jobId": 159874796829,
+        "observations": 6
+      },
+      "test/e2e/fleet-policy.browser.e2e.ts": {
+        "jobId": 160103007021,
+        "observations": 1
+      },
+      "test/e2e/form-page-footer.browser.e2e.ts": {
+        "jobId": 159893809075,
+        "observations": 6
+      },
+      "test/e2e/ios-purchase-presentation.browser.e2e.ts": {
+        "jobId": 159887687516,
+        "observations": 6
       },
       "test/e2e/lossless-message.browser.e2e.ts": {
-        "jobId": 122658023117,
-        "observations": 10
+        "jobId": 159933840874,
+        "observations": 6
+      },
+      "test/e2e/machine-card.browser.e2e.ts": {
+        "jobId": 159893809266,
+        "observations": 6
       },
       "test/e2e/managed-actor-response.browser.e2e.ts": {
-        "jobId": 123042790168,
-        "observations": 9
+        "jobId": 159893809266,
+        "observations": 6
+      },
+      "test/e2e/meeting-sticky-bars.browser.e2e.ts": {
+        "jobId": 159925757708,
+        "observations": 6
       },
       "test/e2e/member-connection-access.browser.e2e.ts": {
-        "jobId": 122680295975,
+        "jobId": 159904967010,
+        "observations": 6
+      },
+      "test/e2e/modal-layer.browser.e2e.ts": {
+        "jobId": 159887687516,
         "observations": 6
       },
       "test/e2e/new-conversation.browser.e2e.ts": {
-        "jobId": 123034311179,
-        "observations": 10
+        "jobId": 159874796842,
+        "observations": 6
       },
       "test/e2e/onepassword-catalog.browser.e2e.ts": {
-        "jobId": 122680295858,
-        "observations": 9
+        "jobId": 159933840980,
+        "observations": 6
       },
       "test/e2e/organization-recovery.browser.e2e.ts": {
-        "jobId": 122680295895,
-        "observations": 10
+        "jobId": 159887687580,
+        "observations": 6
       },
       "test/e2e/organization-workspace-administration.browser.e2e.ts": {
-        "jobId": 122680295975,
-        "observations": 11
+        "jobId": 159904966647,
+        "observations": 6
       },
       "test/e2e/personal-github-identity.browser.e2e.ts": {
-        "jobId": 122600622325,
-        "observations": 11
+        "jobId": 159904967010,
+        "observations": 6
       },
       "test/e2e/personal-resource-attachments.browser.e2e.ts": {
-        "jobId": 122532367067,
-        "observations": 10
+        "jobId": 159893809157,
+        "observations": 6
       },
       "test/e2e/personal-workspace-accessibility.browser.e2e.ts": {
-        "jobId": 122680295858,
-        "observations": 8
+        "jobId": 159887687580,
+        "observations": 6
       },
       "test/e2e/plugin-discovery.browser.e2e.ts": {
-        "jobId": 122680295858,
-        "observations": 4
+        "jobId": 159925757708,
+        "observations": 6
       },
       "test/e2e/plugin-removal.browser.e2e.ts": {
-        "jobId": 123028491817,
-        "observations": 11
+        "jobId": 159933840980,
+        "observations": 6
       },
       "test/e2e/preview-loading.browser.e2e.ts": {
-        "jobId": 122600622325,
-        "observations": 11
+        "jobId": 159893809192,
+        "observations": 6
+      },
+      "test/e2e/project-profile.browser.e2e.ts": {
+        "jobId": 159893809266,
+        "observations": 6
       },
       "test/e2e/project-rename.browser.e2e.ts": {
-        "jobId": 122600622325,
-        "observations": 11
+        "jobId": 159925757708,
+        "observations": 6
       },
       "test/e2e/react-compiled-css.browser.e2e.ts": {
-        "jobId": 123042759601,
-        "observations": 9
+        "jobId": 159887687544,
+        "observations": 6
+      },
+      "test/e2e/react-demo-mobile.browser.e2e.ts": {
+        "jobId": 160103007021,
+        "observations": 1
       },
       "test/e2e/restored-attachment-preview.browser.e2e.ts": {
-        "jobId": 122532367107,
-        "observations": 5
+        "jobId": 159893809192,
+        "observations": 6
       },
       "test/e2e/secrets-fake-login-suite.browser.e2e.ts": {
-        "jobId": 122532367067,
-        "observations": 7
+        "jobId": 159887687556,
+        "observations": 6
       },
       "test/e2e/secrets-fake-login.browser.e2e.ts": {
-        "jobId": 122797254020,
-        "observations": 11
+        "jobId": 159893809266,
+        "observations": 6
       },
       "test/e2e/session-artifact-navigation.browser.e2e.ts": {
-        "jobId": 123042790168,
-        "observations": 10
+        "jobId": 159887687544,
+        "observations": 6
       },
       "test/e2e/session-capability-cards.browser.e2e.ts": {
-        "jobId": 123042759601,
-        "observations": 5
+        "jobId": 159893809157,
+        "observations": 6
       },
       "test/e2e/session-conversation-controller.browser.e2e.ts": {
-        "jobId": 122680295858,
-        "observations": 9
+        "jobId": 159874796829,
+        "observations": 6
+      },
+      "test/e2e/session-header.browser.e2e.ts": {
+        "jobId": 160103007094,
+        "observations": 1
       },
       "test/e2e/session-lazy-panels.browser.e2e.ts": {
-        "jobId": 123028491817,
-        "observations": 10
+        "jobId": 159893809192,
+        "observations": 6
       },
       "test/e2e/session-loading-startup.browser.e2e.ts": {
-        "jobId": 122680295858,
-        "observations": 4
+        "jobId": 159904967010,
+        "observations": 6
       },
       "test/e2e/session-rail-row-metadata.browser.e2e.ts": {
-        "jobId": 122685941429,
-        "observations": 4
+        "jobId": 159893809075,
+        "observations": 6
+      },
+      "test/e2e/session-relay-headers.browser.e2e.ts": {
+        "jobId": 159893809192,
+        "observations": 6
       },
       "test/e2e/session-sidebar.browser.e2e.ts": {
-        "jobId": 123034311179,
-        "observations": 8
+        "jobId": 159904966697,
+        "observations": 6
       },
       "test/e2e/session-skill-review.browser.e2e.ts": {
-        "jobId": 122532367150,
-        "observations": 7
+        "jobId": 159887687544,
+        "observations": 6
       },
       "test/e2e/session-usage-limit.browser.e2e.ts": {
-        "jobId": 122600622325,
-        "observations": 11
+        "jobId": 159904966716,
+        "observations": 6
       },
       "test/e2e/setup-account-token.browser.e2e.ts": {
-        "jobId": 123042759601,
-        "observations": 10
+        "jobId": 159893809157,
+        "observations": 6
+      },
+      "test/e2e/sidebar-context-menu.browser.e2e.ts": {
+        "jobId": 159887687601,
+        "observations": 6
       },
       "test/e2e/signed-out-page.browser.e2e.ts": {
-        "jobId": 123034311179,
-        "observations": 8
+        "jobId": 159887687516,
+        "observations": 6
       },
       "test/e2e/site-conversations.browser.e2e.ts": {
-        "jobId": 122658023212,
-        "observations": 11
+        "jobId": 159893809086,
+        "observations": 6
       },
       "test/e2e/site-navigation.browser.e2e.ts": {
-        "jobId": 122797254121,
-        "observations": 4
+        "jobId": 159887687516,
+        "observations": 6
+      },
+      "test/e2e/site-ui-visual-quality.browser.e2e.ts": {
+        "jobId": 159893809192,
+        "observations": 6
       },
       "test/e2e/skill-review.browser.e2e.ts": {
-        "jobId": 122680295975,
-        "observations": 10
+        "jobId": 159933840942,
+        "observations": 6
       },
       "test/e2e/slack-access-link.browser.e2e.ts": {
-        "jobId": 123042790168,
-        "observations": 10
+        "jobId": 159887687580,
+        "observations": 6
       },
       "test/e2e/slack-installation-binding.browser.e2e.ts": {
-        "jobId": 123028491732,
-        "observations": 11
+        "jobId": 159933840974,
+        "observations": 6
       },
       "test/e2e/slack-settings.browser.e2e.ts": {
-        "jobId": 122600622325,
-        "observations": 11
+        "jobId": 160103007138,
+        "observations": 1
       },
       "test/e2e/teams-approval.browser.e2e.ts": {
-        "jobId": 123042759601,
+        "jobId": 159904966647,
+        "observations": 6
+      },
+      "test/e2e/text-surfaces.browser.e2e.ts": {
+        "jobId": 159893809192,
         "observations": 5
       },
+      "test/e2e/transcription.browser.e2e.ts": {
+        "jobId": 160103007103,
+        "observations": 1
+      },
       "test/e2e/usage-allowances.browser.e2e.ts": {
-        "jobId": 122532367051,
-        "observations": 7
+        "jobId": 159904966697,
+        "observations": 5
+      },
+      "test/e2e/voice-recording-storage.browser.e2e.ts": {
+        "jobId": 160103007138,
+        "observations": 1
       },
       "test/e2e/workspace-pause-timers.browser.e2e.ts": {
-        "jobId": 122680295858,
-        "observations": 4
+        "jobId": 159874796962,
+        "observations": 6
       },
       "test/e2e/workspace-switcher-trigger.browser.e2e.ts": {
-        "jobId": 122600622325,
-        "observations": 7
+        "jobId": 159887687544,
+        "observations": 6
       }
     }
   },
   "environment": {
     "platform": "linux",
     "architecture": "x64",
-    "bunVersion": "1.4.4",
-    "bunVersionFileSha256": "d03d8b268b4171328ac2458ce8ca82d69a1fde38469d4e4faae4f8fa8d8a5e35",
-    "dependencyLockSha256": "d2c3cf396abb764b81b61d6d854e34ff1f5e1e4f6d269c92c9facc231750626f",
-    "browserRunnerSha256": "fa23a85fd82fe71098a3248ffd8986ec6900d369d2784d1067e762312bbac67e"
+    "bunVersion": "1.5.0",
+    "bunVersionFileSha256": "acb57a7135b2d7d6e665f67f056e21353023b93835f54def1ae523bf76f1bfb3",
+    "dependencyLockSha256": "23db4922892d9eef1ceaffc4d475455f2e9b18941968f9d4b41a8eefcfb689e2",
+    "browserRunnerSha256": "77318e7ebc44f9dc96cd4f002d55069188a587522f4917648e5faa62563999c6"
   },
   "entries": {
+    "packages/react/test/decision-card-html.browser.e2e.ts": {
+      "sha256": "c53a4377cae441d52b015c748f2625ada2f31555b61dfcbc372631643e02e73f",
+      "planningWeight": 244826
+    },
+    "packages/react/test/rolling-activity-reel.browser.e2e.ts": {
+      "sha256": "59372d5ad192ba345190356b6b6cc8bf2f09efad49bf0bb02f3dcab0a5853ac6",
+      "planningWeight": 10429
+    },
+    "packages/react/test/shimmer-text.browser.e2e.ts": {
+      "sha256": "fd949268caae739bd37414321b96f697834c2b41d36214ce0d010030a8afaf32",
+      "planningWeight": 12387
+    },
+    "packages/react/test/tailwind-bridge-host.browser.e2e.ts": {
+      "sha256": "1ac18783839f823f0551d707d78cc0a91031f1f57027e0d376b041b1248174b5",
+      "planningWeight": 6073
+    },
     "packages/react/test/timeline-search.browser.e2e.ts": {
       "sha256": "860e21875ef397d16a6f93b57e7961e033ea468747f9291d0aa7250113c12ca8",
-      "planningWeight": 14826
+      "planningWeight": 9126
+    },
+    "packages/runtime/test/litellm-gateway.e2e.ts": {
+      "sha256": "bd45e2c4e1d5268cb26b1a6ea704805e0c65b058ea885d3eaeb7b2743a44fcc4",
+      "planningWeight": 61952
+    },
+    "test/e2e/admin-step-up-page-load.browser.e2e.ts": {
+      "sha256": "6acdd92eaf3b672bbb2108b7f2b57c34f01678c3b6ef2c1a0ea9b94bf9518a6d",
+      "planningWeight": 56104
+    },
+    "test/e2e/agents.browser.e2e.ts": {
+      "sha256": "c23e80be9b193ff79f741dfe6bbffa87d19a77213e79dfa1887bd757dbe34660",
+      "planningWeight": 32986
     },
     "test/e2e/ai-gateway-connection.browser.e2e.ts": {
       "sha256": "45cd2a9e1a68cf1b86796e8fc600233bd9fbcdd55226ea03b3a55af194ac0b3b",
-      "planningWeight": 42646
+      "planningWeight": 47322
     },
     "test/e2e/annotation-scroll.browser.e2e.ts": {
       "sha256": "42eb2cfed4e51d3895127db55f82e3c79a1e1454daa334402b140b4e4d881bfd",
-      "planningWeight": 48870
+      "planningWeight": 49997
     },
     "test/e2e/appearance.browser.e2e.ts": {
-      "sha256": "484f670b072df1740541ead379c64c38b987540392e4952ba7041053b2a71098",
-      "planningWeight": 14226
+      "sha256": "bee66f91b47b65692ad0841e6ce996b28a1019d0838ab61832ffb6a9bca515be",
+      "planningWeight": 12343
+    },
+    "test/e2e/approval-press.browser.e2e.ts": {
+      "sha256": "ed82bfa56ed826670553fe2f63e3b60a93a48342824390006872b909cf3851c2",
+      "planningWeight": 87648
+    },
+    "test/e2e/approval-room.browser.e2e.ts": {
+      "sha256": "017c52d851601a592fc3cf88c0e16601bf0d3c9aa28b6c5dad29372be57f4e66",
+      "planningWeight": 25103
+    },
+    "test/e2e/archived-chat-status.browser.e2e.ts": {
+      "sha256": "aed0acbc21e086fd505a7173dd7f9a109bb59433cec8ee30832f78e2592caef3",
+      "planningWeight": 39900
     },
     "test/e2e/artifact-desktop.browser.e2e.ts": {
-      "sha256": "00a7683e00c22173a70fb432babe4f6ae1978e6cb564d33da8faa60318d4dd39",
-      "planningWeight": 46730
+      "sha256": "c145f95876daf369df3f3634cec31848e4de5f4ae7f7aa1ef8e2821d3bb3bc11",
+      "planningWeight": 63678
     },
     "test/e2e/artifact-library.browser.e2e.ts": {
       "sha256": "637783d55e8f0ab99c4e66c5bad9cf30469c6b305bfe4161962deb49e5f2bd87",
-      "planningWeight": 91431
+      "planningWeight": 120946
+    },
+    "test/e2e/browser-viewer-fit.browser.e2e.ts": {
+      "sha256": "78c7cca1a53df84b194302f7e7b6dd0541ded8b88a6fe5ad9aef88ce2a20954b",
+      "planningWeight": 10996
+    },
+    "test/e2e/browser.e2e.ts": {
+      "sha256": "556a755bad06d7d9526c1f1853e88572a26718a442e48a5c1d281e9b03130052",
+      "planningWeight": 118971
+    },
+    "test/e2e/capabilities.browser.e2e.ts": {
+      "sha256": "4d8977f9bfe4449b0d17ab1f7fe99b432cf05d72a0e895c49dfc5e3c444e95bf",
+      "planningWeight": 56343
     },
     "test/e2e/capability-catalog.browser.e2e.ts": {
       "sha256": "ee27b243f609080b775ade67117ea4c8c9c9e60e3c7f0f1756c7000dba93ba16",
-      "planningWeight": 12185
+      "planningWeight": 13320
     },
     "test/e2e/capability-details.browser.e2e.ts": {
-      "sha256": "59667d180ff8b79b328bef5fa376492593c1b47f88daae6218cc1deaae05a644",
-      "planningWeight": 22611
+      "sha256": "9609c8508aecfb1419bad0a8fcc8fe730133c0e935a8cae4135d48c3444809bb",
+      "planningWeight": 12883
     },
     "test/e2e/chat-media-entry.browser.e2e.ts": {
-      "sha256": "a48ee85739acb57327734ca067c96269e6d5ff49f52637dd08b57b49371b6fcb",
-      "planningWeight": 13399
+      "sha256": "3aacb00f2c4647d62eb5cf603e585357312c21b704806cd9af3fbb4443c5d3d3",
+      "planningWeight": 16374
     },
     "test/e2e/claude-subscription.browser.e2e.ts": {
-      "sha256": "47cbdb252845fc2bda8170ec22605e6b170d2a48d8c2ac706bdecbb3dd059ddc",
-      "planningWeight": 75419
+      "sha256": "8e823165f3c92d31a28b8515c2aa3c8657f78d4d940bba3e8e870c86c0bca327",
+      "planningWeight": 75450
     },
     "test/e2e/code-editor.browser.e2e.ts": {
       "sha256": "4d14a79ccd7512120a9b91da9a9fc1635cfd6948b4315d85c9c42c4ab60ec7fa",
-      "planningWeight": 6088
+      "planningWeight": 6334
     },
     "test/e2e/codex-account.browser.e2e.ts": {
       "sha256": "0a239fe00d340d9733ae3fdec47cee89b9d44b8529f7b819e878fb6429bbea1b",
-      "planningWeight": 10717
+      "planningWeight": 11114
     },
     "test/e2e/compact-session-view.browser.e2e.ts": {
-      "sha256": "6cc0a580b09709b1c472249600b556aec9a8c07a17f655428d8818d5eaec6975",
-      "planningWeight": 186490
+      "sha256": "b5311b75e2778c7ab9b86bdf790d105130834355aa0c33f95d52eebb1b8a4ae8",
+      "planningWeight": 103715
     },
     "test/e2e/composer-focus-handoff.browser.e2e.ts": {
       "sha256": "0d92661c153cc97b847eb75406fb63d4279f12e465392bafb2fe066ec5f44b2b",
-      "planningWeight": 10959
+      "planningWeight": 11363
     },
     "test/e2e/composer-keyboard.browser.e2e.ts": {
       "sha256": "2f902803dd77fa4c5cceee934ecbb632bc11c6bbfc356f249df82ca14a0dff1d",
-      "planningWeight": 39148
+      "planningWeight": 55213
     },
     "test/e2e/composer-menus.browser.e2e.ts": {
-      "sha256": "e91eadddaa437da05b474fc986a5caa0f0d125f7bb348f2c781fd7019c61b061",
-      "planningWeight": 18084
+      "sha256": "3690069e26a59ff9b5cbdbe4cbe707b3964d067dda7a2009acef70c141e00864",
+      "planningWeight": 24471
     },
     "test/e2e/composer-pane.browser.e2e.ts": {
-      "sha256": "491f86ab25208ac4b584f25a00329f20c7273c89bde181f8f5b370cf013bbc40",
-      "planningWeight": 12374
+      "sha256": "278e17b8681bbe026f5c25db555efd1e624e6e5026225210db6fa0297608fe4d",
+      "planningWeight": 18053
     },
     "test/e2e/composer-responsive.browser.e2e.ts": {
-      "sha256": "c614378cc5ab4d269dfc086449987eb7ef05f9aadae15d95f1370a42711a422b",
-      "planningWeight": 100547
+      "sha256": "d40d64d5226c76d412d4e007bf5d7f8ab600b3214ba02cb012e0b488fcc323ea",
+      "planningWeight": 128947
     },
     "test/e2e/connected-machine-removal.browser.e2e.ts": {
       "sha256": "a7902f1bcbefc004e6c07fe52dd2c2b85139416a64ff5ea9d30092201aa549c9",
-      "planningWeight": 33348
+      "planningWeight": 35894
     },
     "test/e2e/connector-accounts.browser.e2e.ts": {
-      "sha256": "25c68216a436530abc5ef55e4d27ab15b9b8750727f8cc1e51a6cbcca2153a53",
-      "planningWeight": 13777
+      "sha256": "6c8df24c54099dda0b87f1189b0688d44561c3938815d57f9c764d7384da34d7",
+      "planningWeight": 18344
+    },
+    "test/e2e/credits-insights.browser.e2e.ts": {
+      "sha256": "6679b8b15669b489b7e4fb34f37602a48f1d2735ec466ba02e4fa7eab9966fc2",
+      "planningWeight": 8925
     },
     "test/e2e/crypto-random-uuid.browser.e2e.ts": {
       "sha256": "6f35470f9ee8ed6ac6343cf10d0d91388be9f16338c246c9b8c2927e64474d1d",
-      "planningWeight": 2016
+      "planningWeight": 3151
     },
     "test/e2e/desktop-corner.browser.e2e.ts": {
-      "sha256": "0ba726291adc28e5faed2ab33adcf495c52d660cee592f6f0f356d7513ea60d6",
-      "planningWeight": 36914
+      "sha256": "cf81586536bd439d3e47de0de1f64eaf0aeb2f4d194ddee1475c7b52a5654960",
+      "planningWeight": 98075
     },
     "test/e2e/desktop-rail.browser.e2e.ts": {
-      "sha256": "2e139aa3b1bdcf89dab48e6206a7789832482a94d60824c1018cb79185313052",
-      "planningWeight": 22681
+      "sha256": "5be07cdad92ddddac1707094f2a3e95cd30c62a1417e43ebfce90fd1e8b20c74",
+      "planningWeight": 162162
     },
     "test/e2e/developer-settings.browser.e2e.ts": {
-      "sha256": "b28380f8082c134d41a0d5b14b63dab16220e0fcb9adcc82e948da8bba658eab",
-      "planningWeight": 19966
+      "sha256": "e6ea6801d1215734566c4ff1f75b273c432ff0a941fa415ffbbf831c75065c11",
+      "planningWeight": 17983
     },
     "test/e2e/embedded-artifact-viewer.browser.e2e.ts": {
-      "sha256": "7d98cac024242e5a7f6cfb6eed1f195f68f1062bc67dd38a5c1f04c4952d2d80",
-      "planningWeight": 21962
+      "sha256": "34ad57fff038e6fcc8d14fa85849722e80244d0de9c3b7ae8e623d54dd1ef704",
+      "planningWeight": 25541
+    },
+    "test/e2e/embedded-interaction-viewer.browser.e2e.ts": {
+      "sha256": "b8a71449c5de5e3bf5518c6cef9cc97fd218612923adddd4e474db7fcc6630c5",
+      "planningWeight": 3812
     },
     "test/e2e/error-branding.browser.e2e.ts": {
-      "sha256": "28d8ca874d00a970cc87a9253b4d702172257af30f928612ec1de2a4c669fdab",
-      "planningWeight": 39623
+      "sha256": "27c5a947a3721422a3c6627d4d5772b99d6aa885818bcfbac23d429f995c9c68",
+      "planningWeight": 56123
     },
     "test/e2e/external-vaults.e2e.ts": {
       "sha256": "1dada50fe35ced1dd8fa918a3904a4c6a06683fc88648750cf20cb77f7c4db64",
-      "planningWeight": 1271
+      "planningWeight": 1731
     },
     "test/e2e/failed-session-recovery.browser.e2e.ts": {
-      "sha256": "62d644991cff3cbf01bd6410c20849a360c664dc84e804ec6943493cd391d552",
-      "planningWeight": 64480
+      "sha256": "01a3c0cbd0074138c4f9dff17fefa90d2d56e7d463c319919f5c0bddf1914e4e",
+      "planningWeight": 78908
+    },
+    "test/e2e/first-send-reveal.browser.e2e.ts": {
+      "sha256": "d3616a777bd4e861e3771f1f9c34e6be1fd77e577837ba61e3fc5ada35114eda",
+      "planningWeight": 34542
+    },
+    "test/e2e/fleet-policy.browser.e2e.ts": {
+      "sha256": "6703a5096e47259b5a4be38ad9facb8b8f43cadeb9f1f94841a87769cb4a6f75",
+      "planningWeight": 7647
+    },
+    "test/e2e/form-page-footer.browser.e2e.ts": {
+      "sha256": "ef22859cb8fc175a4ef0c3a198d2f4ccc560429c404c9aa3686c13da5ba96015",
+      "planningWeight": 19245
+    },
+    "test/e2e/ios-purchase-presentation.browser.e2e.ts": {
+      "sha256": "772cad0a54058fac9e852ab7e199b8b11bb2ef50ba37fdd37700afc2589205ce",
+      "planningWeight": 45372
     },
     "test/e2e/lossless-message.browser.e2e.ts": {
       "sha256": "18e842d955b0b2ea42a4400656e008507c6da9a92e8f33860424d15aa59e5f24",
-      "planningWeight": 7728
+      "planningWeight": 7748
+    },
+    "test/e2e/machine-card.browser.e2e.ts": {
+      "sha256": "b777a3786b349e2a1c67c3d0891f11cdac0f61a0af6e6391f6f01cc6c62a608b",
+      "planningWeight": 18530
     },
     "test/e2e/managed-actor-response.browser.e2e.ts": {
-      "sha256": "4b95d278da5998f937342b551346902fc09f82ffde4b3ce4ce4a13d045f848d3",
-      "planningWeight": 4203
+      "sha256": "cc1842690d8ac281bd86d57f17404f23a57f396e97c5984b56217a3bc9b23a7d",
+      "planningWeight": 7663
+    },
+    "test/e2e/meeting-sticky-bars.browser.e2e.ts": {
+      "sha256": "e7ad1b71a54e14b68cfe5362b289154fd75adc2bc369aec6e110cd92d67c09cd",
+      "planningWeight": 52858
     },
     "test/e2e/member-connection-access.browser.e2e.ts": {
       "sha256": "3ea75a03e3c7054283a4f90df5499e07576e2c3d244e8d4506bd330906751f04",
-      "planningWeight": 6164
+      "planningWeight": 6343
+    },
+    "test/e2e/modal-layer.browser.e2e.ts": {
+      "sha256": "9794f58eda93a11691677e95b2634e3fa68123a5be5f402a5145b6a38992b4a8",
+      "planningWeight": 4301
     },
     "test/e2e/new-conversation.browser.e2e.ts": {
-      "sha256": "c2246fba4276304ed8a87b633ee4c6ce192f0548c7ee26906e4b1c23ac256aa8",
-      "planningWeight": 7742
+      "sha256": "2ca364afe629d32c08b5683fe97d2660e1c33de381d2c0ff312b663f1766d97e",
+      "planningWeight": 16545
     },
     "test/e2e/onepassword-catalog.browser.e2e.ts": {
       "sha256": "2c3c4266aeb5c1d1b5acc62f7c0faf43e5fad749e2a8132dd5392675796ef8d2",
-      "planningWeight": 8584
+      "planningWeight": 8983
     },
     "test/e2e/organization-recovery.browser.e2e.ts": {
-      "sha256": "e25a3f06781259dce7c88136d5f438415019e34bbcb9714c64fafa3e242bebe2",
-      "planningWeight": 88680
+      "sha256": "d3fd61057995dc034de6ec707a3fc93ecc5b636847012ee19e884c264bea3249",
+      "planningWeight": 82451
     },
     "test/e2e/organization-workspace-administration.browser.e2e.ts": {
-      "sha256": "79f5882a4e26e284fc96db9cc91241edfd478a720749b966112cd42cff2dffa8",
-      "planningWeight": 18136
+      "sha256": "60a858c78dd6cd540743da99a3cdf3e40664d705d202ae3578d5a84622f31992",
+      "planningWeight": 16919
     },
     "test/e2e/personal-github-identity.browser.e2e.ts": {
-      "sha256": "73c64b5ff730deb770fa01292b6a7d54834c332754b6fbdd7d9370a36e6e7db2",
-      "planningWeight": 4947
+      "sha256": "8beec5d67a15b8d6391417f8ed105bc6534617e7c6d992a304d757246ff00070",
+      "planningWeight": 4402
     },
     "test/e2e/personal-resource-attachments.browser.e2e.ts": {
       "sha256": "f188155bd82a82ef6b18dba6da1cd57b74309c0dc8e2b82c2b68b39226c370ec",
-      "planningWeight": 11368
+      "planningWeight": 15412
     },
     "test/e2e/personal-workspace-accessibility.browser.e2e.ts": {
-      "sha256": "24517ac0c056cbc139960e45604cc3a29965410531633573424200417339de97",
-      "planningWeight": 5712
+      "sha256": "572e1f4f8d50b66ab4a1e9372a62350090dd591df72e37949ccacd89c64c12fd",
+      "planningWeight": 6697
     },
     "test/e2e/plugin-discovery.browser.e2e.ts": {
-      "sha256": "c68f2922a6de77482623b63c3ea633dd16bbe066d481412d87306215a5d83326",
-      "planningWeight": 23243
+      "sha256": "8ea1ef1532f96918e19e38586b7adbb956634243a0ad9c9ca0c10be9a1984740",
+      "planningWeight": 28443
     },
     "test/e2e/plugin-removal.browser.e2e.ts": {
       "sha256": "557e96aa3aa0398284edd2ababd43ab27c66aa0067cf7c502937325fa24f2902",
-      "planningWeight": 107735
+      "planningWeight": 100802
     },
     "test/e2e/preview-loading.browser.e2e.ts": {
       "sha256": "25621b08f91efd7dd8f28647f01aa98f6895236e14f7255b92c3fe0fd73734d4",
-      "planningWeight": 6290
+      "planningWeight": 6683
+    },
+    "test/e2e/project-profile.browser.e2e.ts": {
+      "sha256": "05cca2133c7b363752d022ad972eec8e2aa61395dae8fe0fd478a782a8a29050",
+      "planningWeight": 38443
     },
     "test/e2e/project-rename.browser.e2e.ts": {
-      "sha256": "af958df00c5b541da0252ee0a35edb44b9422322eca1c0ea53b7616a6d705b5e",
-      "planningWeight": 37439
+      "sha256": "4fcbea917b96cf85e7f289439d78fcabb591edd3ce449625aa2a15759dc411d0",
+      "planningWeight": 11183
     },
     "test/e2e/react-compiled-css.browser.e2e.ts": {
-      "sha256": "066988a198296ca90e74435f2b97ad7d850d620651467ee159faaa7ff6cd0712",
-      "planningWeight": 685
+      "sha256": "6f8bc9776aa188858cb2c8eaa36287def03c54a3447191331109c8536a0515ba",
+      "planningWeight": 1749
+    },
+    "test/e2e/react-demo-mobile.browser.e2e.ts": {
+      "sha256": "c624c6f15c0cb496d800f282cc3478b6a5201ed5c46fc97bdccc9f6f11c605b4",
+      "planningWeight": 70679
     },
     "test/e2e/restored-attachment-preview.browser.e2e.ts": {
-      "sha256": "1f48370e89b3291112ca64fd396583b1d14ef52a52a2b6957b69784d86331eaa",
-      "planningWeight": 5522
+      "sha256": "a3d3f7393f5ded775f3c3161dfe3f9fd8280690d7452661eaa1ca632f48425be",
+      "planningWeight": 8458
     },
     "test/e2e/secrets-fake-login-suite.browser.e2e.ts": {
       "sha256": "3e1993b61f16a68460bda295bb32747ce00bc2f048390e242003162021809bb8",
-      "planningWeight": 3946
+      "planningWeight": 3415
     },
     "test/e2e/secrets-fake-login.browser.e2e.ts": {
-      "sha256": "db734e512da5fd0fcf340c25e91f98028cc44f29d5946d18ce37fa84aa1781ef",
-      "planningWeight": 12619
+      "sha256": "08fb44c07ed165d1fa17d539ce1692acabb7731338cb95ff4f2b931b8aeb7c11",
+      "planningWeight": 15214
     },
     "test/e2e/session-artifact-navigation.browser.e2e.ts": {
-      "sha256": "70ee1d9cd4aa29c4f7fb0827f6c05c5f41741acfe053fd462167e0c67ab9ad49",
-      "planningWeight": 58357
+      "sha256": "49fce108e9af168c7311fa5360a6023f550dd8cd1d3198670b1d84eafb6afa1a",
+      "planningWeight": 95642
     },
     "test/e2e/session-capability-cards.browser.e2e.ts": {
-      "sha256": "ff2d86f6606c5f1d282db285804f54c0fcd0d5483e4dfd0751f0b9edc13b224f",
-      "planningWeight": 34350
+      "sha256": "d8ca01344af9cd946b25f876a2f0ad27a0fbd73c2c12fa53b75b9ef202d53e34",
+      "planningWeight": 37090
     },
     "test/e2e/session-conversation-controller.browser.e2e.ts": {
-      "sha256": "320d130049b79a1f20b1b6dfeb5d3c4aeb77ced8dafac36766848bfbdeabaeeb",
-      "planningWeight": 6249
+      "sha256": "4e8df108bbe416a656872a870c62a1abf14b41fd6fcd60e7247ffec21a65a204",
+      "planningWeight": 53098
+    },
+    "test/e2e/session-header.browser.e2e.ts": {
+      "sha256": "955bccecb095fe2058e305779a8a0e65409dc5965ef5cbc05531fe22ccc40893",
+      "planningWeight": 93223
     },
     "test/e2e/session-lazy-panels.browser.e2e.ts": {
-      "sha256": "7181ceb5dcb6408e734308cb726a22281b12b671ab4da785bc1622773c139077",
-      "planningWeight": 25737
+      "sha256": "0f2e80e08b238cc91f3b0e54d929af73f76a9a233f32b5d3acc96089d1e09c67",
+      "planningWeight": 69456
     },
     "test/e2e/session-loading-startup.browser.e2e.ts": {
-      "sha256": "e9908830851c0e77f0d91177c865668e1a08845196c7bb27272a04023bae7655",
-      "planningWeight": 313939
+      "sha256": "3482a03ea815711a439ac04aa76e9732df66726c4be87787d988c9b308760427",
+      "planningWeight": 159455
     },
     "test/e2e/session-rail-row-metadata.browser.e2e.ts": {
-      "sha256": "0b97b31d00c1ed3b0a7da4ce1f13f6cef22dbb24d854703b7aedb1cdd049ed16",
-      "planningWeight": 15840
+      "sha256": "ec1cfe95ca74ef2eac88b18d75983915d68ba54fec54d4ecf49274ae7b393aad",
+      "planningWeight": 21097
+    },
+    "test/e2e/session-relay-headers.browser.e2e.ts": {
+      "sha256": "4f27bb3da52b818ab16006f7687cd9eca13bae1767f4ba2da5df4d13be806284",
+      "planningWeight": 1431
     },
     "test/e2e/session-sidebar.browser.e2e.ts": {
-      "sha256": "39e9c8679eb561e5531e058cd10bff45536d8293469a21f0be927cdf3cd60212",
-      "planningWeight": 110301
+      "sha256": "a438454347e12b88c66961b0ba927476c38f3ca6cbca18d65a897f96ef759aa6",
+      "planningWeight": 102248
     },
     "test/e2e/session-skill-review.browser.e2e.ts": {
-      "sha256": "a39771fe1257a867eca281d3bf454bdca6050aa5df9b535bf6f5fafe6209fdbb",
-      "planningWeight": 4632
+      "sha256": "8ef8c4cb483b4e5dad6f882541847863920b6a89037eb17801c9fd7c60377888",
+      "planningWeight": 7714
     },
     "test/e2e/session-usage-limit.browser.e2e.ts": {
-      "sha256": "d0b17022993314963b0eb086bbb5ddf56b0650e991434da9e445f8dac6bf43aa",
-      "planningWeight": 49864
+      "sha256": "3235dd8788c66ccc7bc2ee84004fd6315657d0887fcd0a84643262f55e75035a",
+      "planningWeight": 25242
     },
     "test/e2e/setup-account-token.browser.e2e.ts": {
       "sha256": "24c368a435ba8d8f26809bf1533388e4dad62f6bce7f2a49483f2462946324f4",
-      "planningWeight": 6820
+      "planningWeight": 9117
+    },
+    "test/e2e/sidebar-context-menu.browser.e2e.ts": {
+      "sha256": "bc49995589b2e05b3670da04b39ba141ae29be08afe2267f0b0b26fd39602134",
+      "planningWeight": 55433
     },
     "test/e2e/signed-out-page.browser.e2e.ts": {
-      "sha256": "45f2bb2a559e8870119d1299ea66c85472a78a0ddecc7e01c4cc550bc5eebc53",
-      "planningWeight": 24594
+      "sha256": "05e92ef3565734d7037a2572c10c0f013c9e897b5f107033eadfd0e460a78a06",
+      "planningWeight": 74934
     },
     "test/e2e/site-conversations.browser.e2e.ts": {
-      "sha256": "c79a706b79c298dd3ebcc0bd6418fa07a29152dbb083fd5e07629c221eb571ca",
-      "planningWeight": 6722
+      "sha256": "8b1d5c6b11e8d2451ea85a47ee3ee8ba42282724ab3b0c779483c78091b8841f",
+      "planningWeight": 8716
     },
     "test/e2e/site-navigation.browser.e2e.ts": {
-      "sha256": "6230efa6cb97d121bb89344a9f39f8d8e8b33f9baaa9e9f3401fa60d2d3a1aed",
-      "planningWeight": 9015
+      "sha256": "07b0ef5df973084ba898c0680f263c29a68e2602e77721636018ea594ddc2346",
+      "planningWeight": 17736
+    },
+    "test/e2e/site-ui-visual-quality.browser.e2e.ts": {
+      "sha256": "a92f7c96721547cdd4ae8ee30ab54351ad60f3b0afe3000f978e7f9f6ec18dcd",
+      "planningWeight": 5062
     },
     "test/e2e/skill-review.browser.e2e.ts": {
       "sha256": "c5f824997642a1a13bbb5ee8d9878eb3239f7bcc496c7a5ada98d7db1f59fd0c",
-      "planningWeight": 11349
+      "planningWeight": 11562
     },
     "test/e2e/slack-access-link.browser.e2e.ts": {
-      "sha256": "97bfea077797dcd0575d89f6dd487b5d075ac7d6f0ce120292a9156611636348",
-      "planningWeight": 30411
+      "sha256": "dd1e6def8010d06f3c1f50458b6e6130da7c8f431589f22219281e09258b4cc9",
+      "planningWeight": 45531
     },
     "test/e2e/slack-installation-binding.browser.e2e.ts": {
-      "sha256": "f20eca82da4c18018c87af09564a85aa9787b01a1e044b761915c3a2c4c84f31",
-      "planningWeight": 17635
+      "sha256": "202f5c020b12410a6b0824c583648230c6490174a2e9a300f5c0ff99f7e3bb99",
+      "planningWeight": 17757
     },
     "test/e2e/slack-settings.browser.e2e.ts": {
-      "sha256": "7e8afe7e0c74f1dfe98e4c82363466a43ad0e56df67610c14cd2155b98583157",
-      "planningWeight": 53295
+      "sha256": "540d85174097c076cad0d319f77953a98ac06e83dd1048d608c0194fb320c0f1",
+      "planningWeight": 32985
     },
     "test/e2e/teams-approval.browser.e2e.ts": {
-      "sha256": "9e82e257f2d0ff235c8034c59ce8132b677ac8e820be168e92aa9935e2cba4b7",
-      "planningWeight": 4058
+      "sha256": "a25e79fd70ee396931f6803154941ff0644490347b846f7ef57fd9013f277f4d",
+      "planningWeight": 4750
+    },
+    "test/e2e/text-surfaces.browser.e2e.ts": {
+      "sha256": "ea01a37868481951e787475c7a373632ddc212cdca491f3d1d2774b8ced11de4",
+      "planningWeight": 14938
+    },
+    "test/e2e/transcription.browser.e2e.ts": {
+      "sha256": "f4fa8a723b92d4366eb75c694e60252528296fac76cc9455df16b970bd708fc8",
+      "planningWeight": 32905
     },
     "test/e2e/usage-allowances.browser.e2e.ts": {
       "sha256": "86e39b1619d010e0b63c80d4978c70b89df9a7ab2c504b09904556be33bc021d",
-      "planningWeight": 9066
+      "planningWeight": 6762
+    },
+    "test/e2e/voice-recording-storage.browser.e2e.ts": {
+      "sha256": "0f4d823bb4f898b01c7ad313a3557d0c99e6a848464b6da139d45db975c1cd4e",
+      "planningWeight": 346
     },
     "test/e2e/workspace-pause-timers.browser.e2e.ts": {
-      "sha256": "c02603da0ebdd83406c00d491e7f3580fa092c5fe43fc192f6d1931e37ac9c93",
-      "planningWeight": 42467
+      "sha256": "39ac9a8d9ac5b065565314b4cce56df2b8b3dee8dc8e406df0f679c949736cea",
+      "planningWeight": 63256
     },
     "test/e2e/workspace-switcher-trigger.browser.e2e.ts": {
       "sha256": "302b5f1368bf60f289edd45e728d02eb2ae1fda74057065d9618afd74bb837e4",
-      "planningWeight": 8306
+      "planningWeight": 9323
     }
   }
 }

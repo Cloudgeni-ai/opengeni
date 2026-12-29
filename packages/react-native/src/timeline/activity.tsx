@@ -16,6 +16,7 @@ import {
   startupPhaseTitle,
   STARTUP_WAIT_TITLES,
   toolDisplayName,
+  toolResultPictures,
   toolRowPresentation,
   workerRowTitle,
   type ToolBody,
@@ -26,7 +27,8 @@ import {
   type WebSearchResult,
 } from "@opengeni/react/timeline-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { createContext, useContext, useEffect, type ReactNode } from "react";
+import type { RetainedArtifactReference } from "@opengeni/sdk";
+import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Icon, useTextScale, type NativeIconName } from "./icon";
 import {
@@ -41,6 +43,7 @@ import {
   ROW_MIN_HEIGHT,
   useLiveNow,
 } from "./primitives";
+import { GoneToolPicture } from "./gone-tool-picture";
 import { fontStyle, useNativeTimelineTheme, useTextLayoutKey } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { annotationSourceTestId } from "./text-selection";
@@ -65,6 +68,12 @@ export type NativeToolRendererProps = {
  */
 export type NativeToolRenderer = (props: NativeToolRendererProps) => ReactNode | null;
 
+export type NativeToolPicturesRenderer = (props: {
+  pictures: readonly RetainedArtifactReference[];
+  /** What the row says the tool did, for screen readers. */
+  title: string;
+}) => ReactNode;
+
 export interface NativeActivityOptions {
   /** Per-tool overrides keyed by exact tool name or MCP leaf. */
   toolRenderers?: Record<string, NativeToolRenderer> | undefined;
@@ -83,6 +92,12 @@ export interface NativeActivityOptions {
    * not the skill's folder name. `MessageTimeline` fills it in.
    */
   skillTitles?: ReadonlyMap<string, string> | undefined;
+  /**
+   * Draws the pictures a tool returned, in its opened row. Without it, the row
+   * shows what is stored about them. `NativeSessionScreen` passes
+   * `createToolPicturesRenderer` with its own client.
+   */
+  renderToolPictures?: NativeToolPicturesRenderer | undefined;
   renderMarkdown?:
     | ((text: string, options: { tone: "body" | "muted"; streaming?: boolean }) => ReactNode)
     | undefined;
@@ -434,12 +449,20 @@ export function PresentedToolRow({
   presentation: p,
   compact = false,
   outputPreview,
+  pictures,
 }: {
   presentation: ToolRowPresentation;
   compact?: boolean;
   /** The row's output preview, when its output is not exact. */
   outputPreview?: ToolCallItem["outputPreview"];
+  /** The pictures the tool returned, above the rest of its result. */
+  pictures?: ReactNode;
 }) {
+  const body: ToolBody =
+    pictures && p.body.kind === "payloads"
+      ? // A result that was only pictures leaves nothing more to show.
+        { ...p.body, blocks: p.body.blocks.filter((block) => block.value !== "") }
+      : p.body;
   return (
     <ActivityDisclosure
       icon={TOOL_ICON[p.icon]}
@@ -452,10 +475,12 @@ export function PresentedToolRow({
       cancelled={p.cancelled}
       compact={compact}
       preview={p.preview ? previewContent(p.preview, compact) : undefined}
-      expandable={p.body.kind !== "none"}
+      {...(p.outcomePreview ? { outcomePreview: true } : {})}
+      expandable={p.body.kind !== "none" || Boolean(pictures)}
       outputPreview={outputPreview}
     >
-      <ToolBodyView body={p.body} />
+      {pictures}
+      <ToolBodyView body={body} />
     </ActivityDisclosure>
   );
 }
@@ -469,9 +494,15 @@ function ToolCallRow({ item, compact }: { item: ToolCallItem; compact: boolean }
   );
 }
 
-function ToolCallRowContent({ item, compact }: { item: ToolCallItem; compact: boolean }) {
+function ToolCallRowContent({ item: call, compact }: { item: ToolCallItem; compact: boolean }) {
   const t = useOpenGeniText();
   const options = useNativeActivityOptions();
+  const drawPictures = options.renderToolPictures;
+  const returned = useMemo(
+    () => (drawPictures ? toolResultPictures(call) : null),
+    [drawPictures, call],
+  );
+  const item = returned?.item ?? call;
   const presentation = toolRowPresentation(t, item, {
     computeLabel: options.computeLabel ?? null,
     details: options.toolDetails ?? "full",
@@ -487,19 +518,30 @@ function ToolCallRowContent({ item, compact }: { item: ToolCallItem; compact: bo
   // says it is a preview.
   const exactFirst =
     outputPreview !== null &&
-    (custom !== undefined || options.renderTool !== undefined || !presentsToolOutputPreview(item));
+    (custom !== undefined || options.renderTool !== undefined || !presentsToolOutputPreview(call));
   if (exactFirst && outputPreview.load && outputPreview.state !== "error") {
     return <ToolOutputExactRow item={item} preview={outputPreview} compact={compact} />;
   }
   if (!exactFirst) {
     for (const renderer of [custom, options.renderTool]) {
       if (!renderer) continue;
-      const node = renderer({ item, presentation, compact });
+      const node = renderer({ item: call, presentation, compact });
       if (node != null) return <>{node}</>;
     }
   }
+  const pictures =
+    drawPictures && returned?.pictures.length ? (
+      drawPictures({ pictures: returned.pictures, title: presentation.title })
+    ) : returned?.gone ? (
+      <GoneToolPicture />
+    ) : undefined;
   return (
-    <PresentedToolRow presentation={presentation} compact={compact} outputPreview={outputPreview} />
+    <PresentedToolRow
+      presentation={presentation}
+      compact={compact}
+      outputPreview={outputPreview}
+      pictures={pictures}
+    />
   );
 }
 

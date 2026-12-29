@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ModalRouterProviderCommand } from "@opengeni/contracts";
-import type { ChannelASession } from "../src/sandbox/channel-a";
+import type { ChannelASession } from "../src/sandbox/channel-a/types";
 import { withProviderCommandHandle } from "../src/sandbox/provider-command-session";
 import {
   MODAL_EXITED_TAIL_READ_MS,

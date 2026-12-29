@@ -173,22 +173,35 @@ async function runTurn(message, payloadExtra) {
   };
   const ended = () =>
     list.some((event) => /^turn\.(completed|failed|cancelled)$/u.test(event?.type));
+  // A read cut off by the turn's own deadline is not a fault of its own: the
+  // turn did not finish in time, which is reported below.
+  const untilDeadline = async (read) => {
+    try {
+      return await read();
+    } catch (error) {
+      const timedOut = [error, error?.cause].some((cause) => cause?.name === "TimeoutError");
+      if (timedOut && remaining() <= 0) return undefined;
+      throw error;
+    }
+  };
   while (Date.now() < deadline) {
-    await readEvents();
-    const current = await request(
-      "GET",
-      `/v1/workspaces/${state.workspaceId}/sessions/${sessionId}`,
-      undefined,
-      state.baseUrl,
-      readTimeout(),
+    await untilDeadline(readEvents);
+    const current = await untilDeadline(() =>
+      request(
+        "GET",
+        `/v1/workspaces/${state.workspaceId}/sessions/${sessionId}`,
+        undefined,
+        state.baseUrl,
+        readTimeout(),
+      ),
     );
-    status = current.json?.status;
+    status = current?.json?.status ?? status;
     // A turn waiting for a person never finishes by itself.
     if (status === "requires_action") break;
     if (ended() && ["idle", "failed", "cancelled"].includes(status)) break;
     await sleep(Math.min(2_000, Math.max(0, remaining())));
   }
-  await readEvents();
+  await untilDeadline(readEvents);
   const failure = list.find((event) => /failed|cancelled/u.test(String(event?.type ?? "")));
   if (status === "requires_action") {
     throw new Error(

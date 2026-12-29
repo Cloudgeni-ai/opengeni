@@ -20,6 +20,8 @@
 //
 //   OPENGENI_OPSTREAM_E2E=1 bun test ./test/e2e/opstream-runner.e2e.ts
 
+import { blake3 } from "@noble/hashes/blake3";
+import { bytesToHex } from "@noble/hashes/utils";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -36,7 +38,6 @@ import {
 const ENABLED = process.env.OPENGENI_OPSTREAM_E2E === "1";
 const WORKSPACE_ID = "hx-ws";
 const AGENT_ID = "e2e-opstream-agent";
-const CONNECTION_INSTANCE_ID = "e2e-opstream-connection";
 
 function resolveNatsServer(): string | null {
   if (process.env.OPENGENI_NATS_SERVER_BIN) {
@@ -75,6 +76,7 @@ describe.skipIf(!runnable)("op-stream exec against the REAL runner (e2e)", () =>
   let configDir: string;
   let workDir: string;
   let bus: EventBus;
+  let connectionInstanceId: string;
 
   function startNats(): void {
     natsProc = Bun.spawn([natsServerBin as string, "-a", "127.0.0.1", "-p", String(natsPort)], {
@@ -104,7 +106,7 @@ describe.skipIf(!runnable)("op-stream exec against the REAL runner (e2e)", () =>
       workspaceId: WORKSPACE_ID,
       workspaceRoot: workDir,
       agentId: AGENT_ID,
-      connectionInstanceId: CONNECTION_INSTANCE_ID,
+      connectionInstanceId,
       controlRpc: new NatsControlRpc(async () => bus.getRequestConnection()),
       relay: { host: "relay.test" },
       timeoutMs: 5_000,
@@ -129,38 +131,66 @@ describe.skipIf(!runnable)("op-stream exec against the REAL runner (e2e)", () =>
     };
   }
 
+  /** The runner picks a fresh connection id at every start and names it in the
+   *  subject of its events: agent.<workspace>.<agent>.connection.<id>.events */
+  async function startRunnerAndLearnConnection(): Promise<string> {
+    const connection = bus.getOpStreamConnection!();
+    const events = connection.subscribe(`agent.${WORKSPACE_ID}.${AGENT_ID}.connection.*.events`);
+    await connection.flush!();
+    const timer = setTimeout(() => events.unsubscribe(), 30_000);
+    startRunner();
+    try {
+      for await (const event of events) {
+        return (event as { data: Uint8Array; subject: string }).subject.split(".")[4]!;
+      }
+    } finally {
+      clearTimeout(timer);
+      events.unsubscribe();
+    }
+    const log = await readFile(join(configDir, "runner.log"), "utf8").catch(() => "");
+    throw new Error(`runner did not announce its connection within 30s:\n${log.slice(-2_000)}`);
+  }
+
   beforeAll(async () => {
     natsPort = await freePort();
     configDir = await mkdtemp(join(tmpdir(), "opstream-e2e-"));
     workDir = join(configDir, "work");
     await mkdir(workDir, { recursive: true });
-    // The runner's StoredCredentials shape (mirrors the Rust harness's
-    // disposable-agent recipe): a throwaway bearer a no-auth server accepts, a
-    // dead relay that is never dialed.
+    // The runner's StoredConnection shape (mirrors the Rust harness's
+    // disposable-agent recipe): a throwaway bearer a no-auth server accepts, and
+    // a dead API and relay that are never dialed.
+    const apiUrl = "http://127.0.0.1:9";
+    const connectionId = bytesToHex(blake3(`${apiUrl}\0${WORKSPACE_ID}`)).slice(0, 20);
+    await mkdir(join(configDir, "connections"));
     await writeFile(
-      join(configDir, "credentials.json"),
+      join(configDir, "connections", `${connectionId}.json`),
       JSON.stringify(
         {
-          agent_id: AGENT_ID,
-          workspace_id: WORKSPACE_ID,
-          nats_bearer: "hx-token",
-          nats_urls: [`nats://127.0.0.1:${natsPort}`],
-          relay_url: "http://127.0.0.1:9",
-          relay_token: "",
-          update_pubkey: "",
-          consented_whole_machine: true,
-          consented_screen_control: false,
-          update_channel: "stable",
-          resume_token: "",
-          last_known_epoch: 0,
+          schema_version: 1,
+          connection_id: connectionId,
+          api_url: apiUrl,
+          credentials: {
+            agent_id: AGENT_ID,
+            workspace_id: WORKSPACE_ID,
+            nats_bearer: "hx-token",
+            nats_urls: [`nats://127.0.0.1:${natsPort}`],
+            relay_url: apiUrl,
+            relay_token: "",
+            update_pubkey: "",
+            consented_whole_machine: true,
+            consented_screen_control: false,
+            update_channel: "stable",
+            resume_token: "",
+            last_known_epoch: 0,
+          },
         },
         null,
         2,
       ),
     );
     startNats();
-    startRunner();
     bus = await createNatsEventBus(`nats://127.0.0.1:${natsPort}`);
+    connectionInstanceId = await startRunnerAndLearnConnection();
     // Readiness = the runner answers a real liveness probe on its subject.
     const probe = buildSession(journalFor("1", []));
     const deadline = Date.now() + 30_000;
@@ -173,7 +203,7 @@ describe.skipIf(!runnable)("op-stream exec against the REAL runner (e2e)", () =>
       }
       await Bun.sleep(250);
     }
-  }, 60_000);
+  }, 90_000);
 
   afterAll(async () => {
     // Close the bus while NATS is still up (a close against a dead server can

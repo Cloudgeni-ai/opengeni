@@ -1,7 +1,7 @@
 import type { Database } from "@opengeni/db";
 import type { OrchestratorJobs } from "../sql/jobs";
 import type { ScheduledTaskOrchestration } from "../sql/schedules";
-import { scheduledActionWorkflowId } from "./calculator";
+import { requireComputableSchedule, scheduledActionWorkflowId } from "./calculator";
 import {
   initialScheduleFireState,
   nextScheduleCheckMs,
@@ -175,6 +175,8 @@ export async function applyScheduledTaskSchedule(input: {
   nowMs: number;
 }): Promise<{ row: ScheduledTaskOrchestration; started: string[]; alreadyStarted: string[] }> {
   const { tx, jobs, applied, nowMs } = input;
+  // Before any write: a schedule that can't be computed fails as itself.
+  requireComputableSchedule(applied.schedule, nowMs);
   const started: string[] = [];
   const alreadyStarted: string[] = [];
   let state: ScheduleFireState;

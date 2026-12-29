@@ -141,13 +141,11 @@ export async function storeSiteAssetFiles(
   return SiteAssetManifest.parse({
     token: randomBytes(16).toString("base64url"),
     files: decoded
-      .map(
-        (file): SiteAssetFile => ({
-          path: file.path,
-          sha256: file.sha256,
-          sizeBytes: file.bytes.byteLength,
-        }),
-      )
+      .map((file): SiteAssetFile => ({
+        path: file.path,
+        sha256: file.sha256,
+        sizeBytes: file.bytes.byteLength,
+      }))
       .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
   });
 }

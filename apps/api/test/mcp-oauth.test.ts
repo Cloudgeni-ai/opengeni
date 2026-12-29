@@ -11,16 +11,18 @@ import { apiRequestBindingsForTransportPeer } from "../src/http/request-source";
 import {
   completeAuthorizationRedirect,
   isMcpOAuthProtocolPostRequest,
-  isMcpOAuthPublicProtocolPath,
-  isMcpOAuthResourcePath,
   MCP_OAUTH_PROTOCOL_MAX_BODY_BYTES,
-  mcpOAuthBearerToken,
   mcpOAuthRedirectUriCandidates,
   registerMcpOAuthRoutes,
   renderMcpOAuthConsentPage,
   renderMcpOAuthContinuePage,
   renderMcpOAuthExpiredPage,
 } from "../src/mcp-oauth";
+import {
+  isMcpOAuthPublicProtocolPath,
+  isMcpOAuthResourcePath,
+  mcpOAuthBearerToken,
+} from "../src/http/oauth-paths";
 
 const workspaceId = "11111111-1111-4111-8111-111111111111";
 

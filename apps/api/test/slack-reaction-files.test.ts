@@ -3,7 +3,10 @@ import type { FileAsset } from "@opengeni/contracts";
 import { currentSessionRlsActorContext } from "@opengeni/db";
 import type { ObjectHead, ObjectStorage } from "@opengeni/storage";
 
-import { sniffSlackReactionImageMime, validateSlackMcpImage } from "../src/integrations/slack-bot";
+import {
+  sniffSlackReactionImageMime,
+  validateSlackMcpImage,
+} from "../src/integrations/slack-bot/files";
 import {
   importSlackReactionImage,
   safeSlackImageFilename,

@@ -443,7 +443,11 @@ other fields change settings for that chat only, and `instructions` are added
 after the agent's. A create that names no organization agent behaves exactly
 as above. With the session proxy, name it in `createSession`; the proxy drops
 an organization agent sent by the browser. Server-side administration and code
-deploys: `@opengeni/sdk/organization-agents`. See
+deploys: `@opengeni/sdk/organization-agents`.
+It runs in workspaces the product manages and in team workspaces added to its
+Available in; elsewhere a create answers 404 `agent_not_available_in_workspace`
+(`agent_not_found` for keys without `agents:read`). `listAgents` lists a
+workspace's own agents, not Console agents. See
 [agents.md, "Console agents"](agents.md#console-agents) and
 `docs-site/integrate/agents-as-code.mdx`.
 
@@ -973,6 +977,10 @@ const session = await client.createSession(workspace.id, {
 `created` is `true` only for the first successful insert. A retry returns the
 same nested `workspace` with `created: false` and does not overwrite its name,
 slug, or agent instructions with stale retry data.
+
+Use a credential for every workspace here. One limited to selected workspaces
+can create a workspace, but a retry gets 403 because the new workspace isn't one
+of them.
 
 The external source/id pair is unique within the organization. Two organizations
 may independently use the same pair; neither can discover or replay the other's
@@ -1626,6 +1634,7 @@ requests, failures, cancellation, reconnect state, and credit/policy denials.
 | `401` | The key is missing, malformed, expired, or revoked | Load the intended server-side secret, verify against `/v1/access/me`, or complete key rotation |
 | `403` | The credential does not hold the requested organization/workspace authority, or the target is Personal | Resolve the persisted organization-workspace mapping; never retry against a Personal/default workspace |
 | `409` from `ensureWorkspace` | The external source/id pair is already owned by another organization or resolves to a non-product workspace | Verify the stable product namespace and tenant ID instead of treating the response as replay success |
+| `409` "workspace slug is already in use" | Another workspace in the organization has the slug you sent; nothing was created | Send another slug, or leave it out |
 | API-key creation limit denial | The managed plan's active-key cap was reached | Rotate by revoking an unused key or change the plan; do not delete tenant mappings |
 | SDK response validation/version mismatch | The installed SDK and server are not compatible or the client hard-coded a stale shape | Read `/v1/config/client`, inspect installed SDK types, and align supported major versions before retrying |
 

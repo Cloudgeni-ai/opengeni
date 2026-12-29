@@ -103,22 +103,25 @@ const EXPIRY_SKEW_MILLISECONDS = 60_000;
 /** While a still-valid token is cached, a failed refresh is retried after this long. */
 const FAILED_REFRESH_BACKOFF_MILLISECONDS = 30_000;
 const DEFAULT_REQUEST_TIMEOUT_MILLISECONDS = 30_000;
+/**
+ * Identity endpoint answers that mean the request will never succeed as sent:
+ * 400 is how Azure's instance metadata service and App Service say the
+ * identity does not exist on this host; 401 and 403 refuse it. Everything
+ * else stays temporary, 404 included: the instance metadata service answers
+ * 404 while it is updating, and Microsoft's own client retries 404 from every
+ * identity source.
+ */
+const MANAGED_IDENTITY_REFUSED_STATUSES = new Set([400, 401, 403]);
+
+/** The identity endpoint's HTTP status on an MSAL ServerError, or null. */
+function managedIdentityErrorStatus(error: unknown): number | null {
+  if (!error || typeof error !== "object" || !("status" in error)) return null;
+  const status = (error as { status: unknown }).status;
+  return typeof status === "number" && Number.isInteger(status) ? status : null;
+}
 
 function authorityBase(host: string | undefined): string {
   return (host ?? AZURE_PUBLIC_AUTHORITY_HOST).replace(/\/*$/u, "/");
-}
-
-/** Whether a configuration names an identity source; availability is checked on acquisition. */
-export function azureEntraCredentialConfigured(
-  config: Partial<AzureEntraCredentialConfig> | null | undefined,
-): config is AzureEntraCredentialConfig {
-  if (config?.source === "managed_identity") return true;
-  if (!config || !("tenantId" in config)) return false;
-  return Boolean(
-    config?.tenantId?.trim() &&
-    config.clientId?.trim() &&
-    (config.federatedTokenFile?.trim() || config.clientSecret),
-  );
 }
 
 function numericErrorCodes(value: unknown): number[] {
@@ -191,7 +194,21 @@ export function createAzureEntraAccessTokenSource(
         // This source owns refresh and refused-token invalidation. MSAL's
         // process-wide cache must not hand us the token we just discarded.
         token = await managedIdentityClient.acquireToken({ resource: scope, forceRefresh: true });
-      } catch {
+      } catch (error) {
+        // The identity endpoint answered and refused: no such identity on
+        // this host (a wrong AZURE_CLIENT_ID, or a host without one) or a
+        // token it won't issue. Retrying cannot help, so it is a refusal the
+        // operator must fix, not an outage. A transport failure, a timeout,
+        // 404, 410, 429 or 5xx stays temporary. MSAL reports the endpoint's answer as
+        // a ServerError carrying its HTTP status.
+        const status = managedIdentityErrorStatus(error);
+        if (status !== null && MANAGED_IDENTITY_REFUSED_STATUSES.has(status)) {
+          throw new AzureEntraTokenError("The managed identity endpoint refused the request", {
+            reason: "rejected",
+            retryable: false,
+            code: `http_${status}`,
+          });
+        }
         throw new AzureEntraTokenError("Could not acquire a managed identity token", {
           reason: "unavailable",
           retryable: true,

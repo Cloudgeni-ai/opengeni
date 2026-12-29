@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/example-chat-quickstart",
-  "version": "0.0.131",
+  "version": "0.0.138",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,6 +13,6 @@
     "@opengeni/sdk": "workspace:*"
   },
   "devDependencies": {
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }

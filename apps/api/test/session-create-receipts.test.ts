@@ -244,6 +244,118 @@ describe("session_create receipts under FORCE RLS (real PostgreSQL)", () => {
     }
   }, 30_000);
 
+  test.each(["skills", "removed repositories"])(
+    "private child inherits %s without using insert authority for updates",
+    async (inheritance) => {
+      if (!available) return;
+      const userId = crypto.randomUUID();
+      const access = await ensureManagedAccessForUser(client.db, {
+        userId,
+        email: `${userId}@example.test`,
+        name: "Private parent owner",
+      });
+      const grant = {
+        ...access.workspaceGrants.find((g) => g.workspaceId === access.defaultWorkspaceId)!,
+        principalKind: "human_session" as const,
+      };
+      const workflow = new FakeWorkflowClient();
+      const settings = testSettings({ databaseUrl: shared!.appUrl, sandboxBackend: "none" });
+      const args = {
+        initialMessage: "Private task",
+        model: "scripted-model",
+        sandboxBackend: "none",
+      };
+      const skills =
+        inheritance === "skills"
+          ? [
+              {
+                files: [
+                  {
+                    path: "SKILL.md",
+                    content: "---\nname: guide\ndescription: A guide\n---\nSteps",
+                  },
+                ],
+              },
+            ]
+          : [];
+      const parent = await createSessionForRequestWithOutcome(
+        buildDeps(workflow, settings),
+        grant,
+        grant.workspaceId,
+        { ...args, visibility: "private", skills },
+        {
+          grant,
+          accountGrant: access.accountGrants[0] ?? null,
+          authenticatedSubjectId: grant.subjectId,
+          contextIntegrity: true,
+          canonicalManagedHumanSession: true,
+        },
+      );
+      const sessionId = parent.session.id;
+      const removed =
+        inheritance === "removed repositories"
+          ? [
+              {
+                id: crypto.randomUUID(),
+                resource: {
+                  kind: "repository",
+                  uri: "https://github.com/acme/removed.git",
+                  ref: "main",
+                },
+                removedAt: new Date().toISOString(),
+                sandboxCleanupPending: false,
+              },
+            ]
+          : [];
+      if (removed.length)
+        await shared!
+          .admin`update sessions set removed_repositories = ${shared!.admin.json(removed)} where id = ${sessionId}`;
+      const attemptId = crypto.randomUUID();
+      const claim = await claimSessionWorkForAttempt(client.db, grant.workspaceId, {
+        sessionId,
+        workflowId: `session-${sessionId}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId,
+        dispatchId: crypto.randomUUID(),
+        trigger: { kind: "next" },
+      });
+      if (claim.action !== "claimed") throw new Error("Private parent was not claimed");
+      const server = buildServer(
+        {
+          ...grant,
+          principalKind: "agent_attempt",
+          metadata: {
+            sessionId,
+            turnId: claim.turn.id,
+            attemptId,
+            executionGeneration: claim.turn.executionGeneration,
+            firstPartyMcpTools: ["session_create"],
+          },
+        },
+        workflow,
+        settings,
+      );
+      const child = await callMcpTool<McpMutationReceiptType>(server, "session_create", args);
+      expect(child).toMatchObject({ committed: true });
+      const [row] = await shared!
+        .admin`select visibility, owner_subject_id, parent_session_id, parent_turn_id, removed_repositories, skill_set_digest from sessions where id = ${child.resource.id}`;
+      expect(row).toMatchObject({
+        visibility: "user_private",
+        owner_subject_id: grant.subjectId,
+        parent_session_id: sessionId,
+        parent_turn_id: claim.turn.id,
+        removed_repositories: removed,
+      });
+      if (skills.length) {
+        const [root] = await shared!
+          .admin`select skill_set_digest from sessions where id = ${sessionId}`;
+        expect(root!.skill_set_digest).toBeTruthy();
+        expect(row!.skill_set_digest).toBe(root!.skill_set_digest);
+      }
+    },
+    60_000,
+  );
+
   test("records validated Site origin on private native children and preserves keyed replay after archive and rename", async () => {
     if (!available) return;
     const userId = crypto.randomUUID();

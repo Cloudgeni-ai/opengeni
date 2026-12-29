@@ -4,6 +4,7 @@ import { actRun, flush, registerDom, renderHook } from "./render-hook";
 import {
   MAX_PENDING_TERMINAL_INPUT_CODE_UNITS,
   useTerminalStream,
+  TERMINAL_OUTPUT_GAP_NOTICE,
 } from "../src/hooks/use-terminal-stream";
 import { TERMINAL_INPUT_READY_PROTOCOL } from "../src/lib/terminal-input-readiness";
 
@@ -497,6 +498,175 @@ describe("useTerminalStream connection boundary", () => {
     await actRun(() => hook.result.current.write("input-two"));
     const secondInput = new Uint8Array(fresh.sent.at(-1) as unknown as ArrayBuffer);
     expect(StreamFrame.decode(secondInput.subarray(1)).seq).toBe("1");
+    await hook.unmount();
+  });
+
+  test("relay PTY renews its token on the open socket and keeps output and input", async () => {
+    const url = "wss://relay.example/stream?ws=ws&agent=ag&port=7681&channel=pty-1";
+    const output: string[] = [];
+    const statuses: string[] = [];
+    const hook = await renderHook(
+      (props: { token: string }) => {
+        const stream = useTerminalStream({
+          capability: {
+            ...relayCapability(url),
+            token: props.token,
+            expiresAt: new Date(Date.now() + 120_000).toISOString(),
+          },
+          onOutput: (chunk) => output.push(chunk),
+        });
+        statuses.push(stream.status);
+        return stream;
+      },
+      { token: "first" },
+    );
+    await flush();
+    const socket = FakeWebSocket.instances[0]!;
+    const datagrams = (tag: number) =>
+      socket.sent
+        .map((sent) => new Uint8Array(sent as unknown as ArrayBuffer))
+        .filter((bytes) => bytes[0] === tag)
+        .map((bytes) => bytes.subarray(1));
+    // Two renewals before the relay has answered: only the latest is presented.
+    await actRun(() => socket.open());
+    await hook.rerender({ token: "second" });
+    await hook.rerender({ token: "third" });
+    expect(datagrams(1).map((body) => StreamOpen.decode(body).token)).toEqual(["first"]);
+    await actRun(() =>
+      socket.onmessage?.({
+        data: relayDatagram(
+          2,
+          StreamOpenAck.encode({ accepted: true, error: undefined, resumeFromSeq: "0" }).finish(),
+        ),
+      }),
+    );
+    statuses.length = 0;
+    const tokens = ["third", "fourth", "fifth", "sixth"];
+    for (const [index, token] of tokens.entries()) {
+      await hook.rerender({ token });
+      // A multi-byte character split across a renewal stays whole.
+      const [start, end] = [new Uint8Array([0xe2, 0x82]), new Uint8Array([0xac])];
+      await actRun(() => {
+        hook.result.current.write(`key-${index}`);
+        socket.onmessage?.({
+          data: relayDatagram(
+            3,
+            StreamFrame.encode({
+              channelId: "pty-1",
+              seq: String(index),
+              data: index % 2 === 0 ? start : end,
+              producedAtMs: "0",
+            }).finish(),
+          ),
+        });
+      });
+    }
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(new Set(statuses)).toEqual(new Set(["open"]));
+    expect(datagrams(1).map((body) => StreamOpen.decode(body).token)).toEqual(["first", ...tokens]);
+    const typed = datagrams(3).map((body) => StreamFrame.decode(body));
+    expect(typed.map((frame) => frame.seq)).toEqual(["0", "1", "2", "3"]);
+    expect(typed.map((frame) => new TextDecoder().decode(frame.data))).toEqual([
+      "key-0",
+      "key-1",
+      "key-2",
+      "key-3",
+    ]);
+    expect(output.join("")).toBe("€€");
+    await hook.unmount();
+  });
+
+  test("relay PTY connects again as soon as a new token arrives after it lost the last", async () => {
+    const url = "wss://relay.example/stream?ws=ws&agent=ag&port=7681&channel=pty-1";
+    let requests = 0;
+    const hook = await renderHook(
+      (props: { token: string; expiresAt: string }) =>
+        useTerminalStream({
+          capability: { ...relayCapability(url), ...props },
+          onReconnectNeeded: () => {
+            requests += 1;
+          },
+        }),
+      { token: "first", expiresAt: new Date(Date.now() + 120_000).toISOString() },
+    );
+    await flush();
+    const socket = FakeWebSocket.instances[0]!;
+    await actRun(() => socket.open());
+    // The token has expired by the time the relay ends the connection.
+    await hook.rerender({ token: "first", expiresAt: new Date(Date.now() - 1).toISOString() });
+    await actRun(() => socket.close());
+    await actRun(() => hook.result.current.write("typed while away"));
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(requests).toBe(1);
+    await hook.rerender({
+      token: "second",
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    });
+    await flush();
+    const next = FakeWebSocket.instances[1]!;
+    await actRun(() => next.open());
+    await actRun(() =>
+      next.onmessage?.({
+        data: relayDatagram(
+          2,
+          StreamOpenAck.encode({ accepted: true, error: undefined, resumeFromSeq: "0" }).finish(),
+        ),
+      }),
+    );
+    expect(hook.result.current.status).toBe("open");
+    const last = new Uint8Array(next.sent.at(-1) as unknown as ArrayBuffer);
+    expect(new TextDecoder().decode(StreamFrame.decode(last.subarray(1)).data)).toBe(
+      "typed while away",
+    );
+    await hook.unmount();
+  });
+
+  test("relay PTY says where output is missing after a resume", async () => {
+    const output: string[] = [];
+    const url = "wss://relay.example/stream?ws=ws&agent=ag&port=7681&channel=pty-1";
+    const hook = await renderHook(
+      () =>
+        useTerminalStream({
+          capability: relayCapability(url),
+          onOutput: (chunk) => output.push(chunk),
+        }),
+      undefined,
+    );
+    await flush();
+    const deliver = (socket: FakeWebSocket, seq: string, data: string) =>
+      actRun(() =>
+        socket.onmessage?.({
+          data: relayDatagram(
+            3,
+            StreamFrame.encode({
+              channelId: "pty-1",
+              seq,
+              data: new TextEncoder().encode(data),
+              producedAtMs: "0",
+            }).finish(),
+          ),
+        }),
+      );
+    const accept = async (socket: FakeWebSocket) => {
+      await actRun(() => socket.open());
+      await actRun(() =>
+        socket.onmessage?.({
+          data: relayDatagram(
+            2,
+            StreamOpenAck.encode({ accepted: true, error: undefined, resumeFromSeq: "0" }).finish(),
+          ),
+        }),
+      );
+    };
+    // Joining a terminal that already ran is not a gap.
+    await accept(FakeWebSocket.instances[0]!);
+    await deliver(FakeWebSocket.instances[0]!, "5", "joined");
+    await deliver(FakeWebSocket.instances[0]!, "6", "next");
+    await actRun(() => FakeWebSocket.instances[0]!.close());
+    await flush(150);
+    await accept(FakeWebSocket.instances[1]!);
+    await deliver(FakeWebSocket.instances[1]!, "9", "later");
+    expect(output).toEqual(["joined", "next", TERMINAL_OUTPUT_GAP_NOTICE, "later"]);
     await hook.unmount();
   });
 });

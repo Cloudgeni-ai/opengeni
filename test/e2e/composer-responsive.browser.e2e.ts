@@ -548,6 +548,8 @@ describe("container-responsive public composer demo", () => {
           primary.getBoundingClientRect().height,
         ),
         picker: picker.getBoundingClientRect().height,
+        endCallName: primary.getAttribute("aria-label"),
+        endCallWord: getComputedStyle(primary.querySelector(".og-realtime-end-label")!).display,
       };
     });
     expect(audit.density).toBe("compact");
@@ -555,8 +557,74 @@ describe("container-responsive public composer demo", () => {
     expect(audit.overflow).toBeLessThanOrEqual(1);
     expect(audit.primary).toBeGreaterThanOrEqual(44);
     expect(audit.picker).toBeGreaterThanOrEqual(44);
+    // At 320px a live call keeps its red hang-up and name but not the word.
+    expect(audit.endCallName).toBe("End call");
+    expect(audit.endCallWord).toBe("none");
+
+    // On a phone the mutes and the voice menu's arrow leave the word no room.
+    await selectWidth(page, 390);
+    expect(
+      await page
+        .locator(".og-realtime-end-label")
+        .evaluate((label) => getComputedStyle(label).display),
+    ).toBe("none");
+
+    // A wider composer has room for the labelled End call.
+    await selectWidth(page, 640);
+    const roomy = await page.locator("[data-composer-panel]").evaluate((panel) => ({
+      overflow: panel.scrollWidth - panel.clientWidth,
+      endCallWord: getComputedStyle(panel.querySelector(".og-realtime-end-label")!).display,
+    }));
+    expect(roomy.overflow).toBeLessThanOrEqual(1);
+    expect(roomy.endCallWord).not.toBe("none");
     await context.close();
   }, 60_000);
+
+  test("a call's buttons never cover each other or leave the row, however long End call is", async () => {
+    for (const [endCall, touch] of [
+      ["End call", true],
+      ["Terminer la conversation", true],
+      ["Terminer la conversation", false],
+    ] as const) {
+      const context = await browser.newContext({
+        viewport: { width: 1000, height: 700 },
+        hasTouch: touch,
+        reducedMotion: "reduce",
+      });
+      const page = await context.newPage();
+      await page.goto(
+        `${baseUrl}/composer-responsive.html?width=360&voice=active&branding=host&attachments=none&menu=context&endCall=${encodeURIComponent(endCall)}`,
+        { waitUntil: "networkidle" },
+      );
+      for (const width of [360, 390, 430]) {
+        await selectWidth(page, width);
+        const row = await page.locator(".og-composer-footer").evaluate((footer) => {
+          const box = footer.getBoundingClientRect();
+          const buttons = [...footer.querySelectorAll("button")]
+            .map((button) => button.getBoundingClientRect())
+            .filter((button) => button.width > 0)
+            .sort((a, b) => a.left - b.left);
+          return {
+            outside: Math.max(...buttons.map((button) => button.right - box.right)),
+            overlap: Math.max(
+              ...buttons.slice(1).map((button, index) => buttons[index]!.right - button.left),
+            ),
+            name: footer
+              .querySelector('[data-testid="realtime-primary-action"]')!
+              .getAttribute("aria-label"),
+          };
+        });
+        const at = `${endCall}, ${touch ? "touch" : "mouse"}, ${width}px`;
+        expect({ at, outside: row.outside > 1, overlap: row.overlap > 1 }).toEqual({
+          at,
+          outside: false,
+          overlap: false,
+        });
+        expect(row.name).toBe(endCall);
+      }
+      await context.close();
+    }
+  }, 90_000);
 });
 
 async function selectWidth(page: Page, width: number): Promise<void> {

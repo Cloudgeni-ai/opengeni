@@ -1,6 +1,11 @@
 import { expect, mock, test } from "bun:test";
 import { act, createElement, type ReactNode } from "react";
-import { LEVEL_MODELS, LEVELS, levelModel } from "../../react/test/fixtures/level-models";
+import {
+  LEVEL_MODELS,
+  LEVELS,
+  levelModel,
+  publicLevels,
+} from "../../react/test/fixtures/level-models";
 import { registerDom, renderComponent } from "../../react/test/render-hook";
 
 /*
@@ -87,6 +92,7 @@ async function render(
     latencyMode: "standard" | "ultrafast";
   },
   levelList: typeof levels = levels,
+  catalog = models,
 ) {
   const changes: string[] = [];
   const feedback: string[] = [];
@@ -94,7 +100,7 @@ async function render(
   const rendered = await renderComponent(
     createElement(ModelLevelControl, {
       levels: levelList,
-      models,
+      models: catalog,
       ...state,
       onModelChange: (id: string) => changes.push(`model:${id}`),
       onEffortChange: (effort: string) => changes.push(`effort:${effort}`),
@@ -108,6 +114,23 @@ async function render(
   };
   return { rendered, changes, feedback, action, root: () => root! };
 }
+
+test("a public level offers a deliberate speed action without a provider or rate", async () => {
+  const projected = await publicLevels();
+  const view = await render(
+    { model: "thorough", effort: "low", latencyMode: "standard" },
+    projected.levels,
+    projected.models,
+  );
+  try {
+    expect(view.root().accessibilityValue?.text).toBe("Thorough");
+    expect(view.root().accessibilityHint).toBe("Hold for Ultrafast");
+    await view.action("ultrafast");
+    expect(view.changes).toEqual(["speed:ultrafast"]);
+  } finally {
+    await view.rendered.unmount();
+  }
+});
 
 test("stepping up moves to the next level and commits only what changed", async () => {
   const view = await render({ model: "codex/everyday", effort: "high", latencyMode: "standard" });

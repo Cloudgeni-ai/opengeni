@@ -7,6 +7,7 @@ import {
   createSession,
   grantWorkspaceAccess,
   searchSessionMessagesForSubject,
+  searchSessionMessagesInReadableSession,
   requestSessionArchive,
   SessionListAccessError,
   SessionMessageSearchCursorError,
@@ -34,6 +35,7 @@ import type {
   SessionMessageSearchResponse,
 } from "@opengeni/contracts";
 
+const TRIGRAM_INDEX = "session_message_search_texts_trgm_idx";
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 let workspaceId: string;
@@ -639,6 +641,117 @@ test("efficiency benchmark covers ordinary, long and multi-session complete trav
   } finally {
     await wire.end();
   }
+}, 180_000);
+
+test("a search reads its own chat's rows, not every match in the workspace or every event of the chat", async () => {
+  // The planner prices a walk through one chat, and the check for a later copy
+  // of a hit, at a single row. A bitmap scan then looked as cheap, but read
+  // its whole index range first: all matches of the workspace, and for each
+  // hit every event of a long chat, until the statement timed out.
+  const planSubjectId = `user:search-bitmap-${crypto.randomUUID()}`;
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "test",
+    accountExternalId: crypto.randomUUID(),
+    accountName: "Search bitmap",
+    workspaceExternalSource: "test",
+    workspaceExternalId: crypto.randomUUID(),
+    workspaceName: "Search bitmap",
+    subjectId: planSubjectId,
+  });
+  const { workspaceId: planWorkspaceId, accountId: planAccountId } = access.workspaceGrants[0]!;
+  // One long chat, mostly events that are not messages, and 20 short ones.
+  // Every message is about 1.8 kB and holds one common phrase; one message
+  // holds a rare literal. At that size the planner prefers the trigram index
+  // for the rare literal by far, as it does on a real table.
+  const events = 60_000;
+  let long = "";
+  for (let i = 0; i < 21; i++) {
+    const session = await createSession(client.db, {
+      accountId: planAccountId,
+      workspaceId: planWorkspaceId,
+      initialMessage: "plan",
+      resources: [],
+      metadata: {},
+      model: "test",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    long ||= session.id;
+    const [count, every] = i === 0 ? [events, 60] : [1_000, 1];
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`insert into session_events
+          (account_id, workspace_id, session_id, sequence, type, payload, turn_id, turn_association)
+        select ${planAccountId}, ${planWorkspaceId}, ${session.id}, n,
+          case when n % ${every}::int = 0 then 'agent.message.completed' else 'agent.message.delta' end,
+          jsonb_build_object('messageId', 'm' || n, 'text',
+            case when n = ${events}::int / 2 then 'only once' else repeat('the common phrase ', 100) || n end),
+          md5(${session.id} || n / (${every}::int * 100))::uuid, 'current'
+        from generate_series(1, ${count}::int) n`;
+      await tx`insert into session_message_search_texts
+        select account_id, workspace_id, session_id, sequence, false, payload ->> 'text'
+        from session_events
+        where session_id = ${session.id} and type = 'agent.message.completed'`;
+    });
+  }
+  await shared.admin`vacuum analyze session_events`;
+  await shared.admin`vacuum analyze session_message_search_texts`;
+
+  // PostgreSQL's own count of index entries read, flushed when a client closes.
+  const entriesRead = async (search: (db: typeof client.db) => Promise<unknown>) => {
+    const read = async () => {
+      const rows = await shared.admin<{ name: string; read: number }[]>`
+        select indexrelname as name, idx_tup_read::int as read from pg_stat_user_indexes
+        where relname in ('session_events', 'session_message_search_texts')`;
+      return new Map(rows.map((row) => [row.name, row.read]));
+    };
+    const before = await read();
+    const own = createDb(shared.appUrl, { max: 1 });
+    await search(own.db);
+    await own.close();
+    // The closed connection's process reports its counts as it exits.
+    let after = await read();
+    for (let i = 0; i < 100 && [...after].every(([k, v]) => v === before.get(k)); i++) {
+      await Bun.sleep(50);
+      after = await read();
+    }
+    return {
+      trigram: after.get(TRIGRAM_INDEX)! - before.get(TRIGRAM_INDEX)!,
+      all: [...after].reduce((sum, [name, value]) => sum + value - before.get(name)!, 0),
+    };
+  };
+  const inChat = await entriesRead(async (db) => {
+    const page = await searchSessionMessagesInReadableSession(db, planWorkspaceId, long, {
+      query: "common phrase",
+    });
+    expect(page.matches).toHaveLength(20);
+  });
+  expect(inChat.trigram).toBe(0);
+  expect(inChat.all).toBeLessThan(events / 2);
+
+  const workspace = await entriesRead(async (db) => {
+    const page = await searchSessionMessagesForSubject(
+      db,
+      planWorkspaceId,
+      { query: "common phrase", order: "newest" },
+      { subjectId: planSubjectId },
+    );
+    expect(page.matches).toHaveLength(20);
+  });
+  expect(workspace.all).toBeLessThan(events / 2);
+
+  // A rare literal still finds its few candidates through the trigram index.
+  const rare = await entriesRead(async (db) => {
+    const page = await searchSessionMessagesForSubject(
+      db,
+      planWorkspaceId,
+      { query: "only once" },
+      { subjectId: planSubjectId },
+    );
+    expect(page.matches.map((match) => match.sessionId)).toEqual([long]);
+  });
+  expect(rare.trigram).toBeGreaterThan(0);
 }, 180_000);
 
 test("walk and rank statements choose their candidates once, however many chats the workspace holds", async () => {

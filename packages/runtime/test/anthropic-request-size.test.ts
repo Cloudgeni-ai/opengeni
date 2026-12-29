@@ -3,7 +3,7 @@ import type { ModelRequest } from "@openai/agents";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import { AnthropicMessagesModel } from "../src/anthropic-messages";
 import { anthropicCompactionRequest } from "../src/anthropic-compaction";
-import { buildSummaryItem } from "../src/context-compaction";
+import { buildSummaryItem } from "../src/compaction/summary";
 import {
   ANTHROPIC_REQUEST_MAX_BYTES,
   AnthropicRequestSizeError,

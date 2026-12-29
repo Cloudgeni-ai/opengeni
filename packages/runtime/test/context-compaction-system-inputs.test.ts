@@ -7,12 +7,14 @@ import {
 import {
   COMPACT_USER_MESSAGE_MAX_TOKENS,
   TURN_OPERATIONAL_NOTICE_PREFIX,
+} from "../src/compaction/constants";
+import {
   buildCompactionReplacementHistory,
-  buildRemoteV2ReplacementHistory,
-  buildSummaryItem,
-  type CompactionItem,
   type CompactionTurnContext,
-} from "../src/context-compaction";
+} from "../src/compaction/replacement";
+import { buildRemoteV2ReplacementHistory } from "../src/compaction/remote-v2";
+import { buildSummaryItem } from "../src/compaction/summary";
+import { type CompactionItem } from "../src/compaction/items";
 
 const capturedAt = "2026-08-01T10:00:00.000Z";
 const goalId = "11111111-1111-4111-8111-111111111111";
@@ -80,13 +82,11 @@ for (const mode of ["portable", "remote_v2"] as const) {
 
   describe(`${mode} system-input retention`, () => {
     test("retains machine input within the shared budget, newest first", () => {
-      const updates = [1, 2, 3].map(
-        (index): CompactionItem => ({
-          type: "message",
-          role: "system",
-          content: `Agent update ${index}`,
-        }),
-      );
+      const updates = [1, 2, 3].map((index): CompactionItem => ({
+        type: "message",
+        role: "system",
+        content: `Agent update ${index}`,
+      }));
       // Each update is charged 9k, so only the newest two fit the shared 20k.
       const replacement = rebuild(updates, () => 9_000);
       expect(replacement.slice(0, -1)).toEqual(updates.slice(1));

@@ -267,13 +267,12 @@ describe("service account Full access", () => {
     expect(member).toContain("connections:personal");
     const legacy = member
       .filter((permission) => permission !== "connections:personal")
-      .map(
-        (permission): Permission =>
-          permission === "secrets:list"
-            ? "variable-sets:list"
-            : permission === "secrets:use"
-              ? "environments:use"
-              : permission,
+      .map((permission): Permission =>
+        permission === "secrets:list"
+          ? "variable-sets:list"
+          : permission === "secrets:use"
+            ? "environments:use"
+            : permission,
       );
     const policy = { preset: "custom" as const, workspaceScope: { kind: "all" as const } };
     expect(apiKeyPolicySummary({ ...policy, permissions: legacy })).toBe("Full member access");

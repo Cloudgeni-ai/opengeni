@@ -11,8 +11,8 @@ import {
   isMcpOAuthPublicProtocolPath,
   isMcpOAuthResourcePath,
   mcpOAuthBearerToken,
-} from "../mcp-oauth";
-import { isOrganizationIdentityIssuerPublicPath } from "../mcp-auto-connect";
+} from "./oauth-paths";
+import { isOrganizationIdentityIssuerPublicPath } from "./oauth-paths";
 
 // The signed-out read of a chat share link (routes/session-share-links.ts).
 const SHARED_SESSION_PUBLIC_PATH = /^\/v1\/shared-sessions\/[^/]+$/;

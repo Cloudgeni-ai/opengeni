@@ -22,7 +22,7 @@ import {
   type DurableShellProcessSession,
 } from "../src/sandbox/durable-shell-process";
 import { parseExecBannerExitCode, parseExecBannerSessionId } from "../src/sandbox/exec-banner";
-import type { ChannelASession } from "../src/sandbox/channel-a";
+import type { ChannelASession } from "../src/sandbox/channel-a/types";
 import { withNativeSynchronousCommandCollection } from "../src/sandbox/native-synchronous-collection";
 import { executeSynchronousCommand } from "../src/sandbox/synchronous-command";
 import { localProvider } from "../src/sandbox/providers/local";

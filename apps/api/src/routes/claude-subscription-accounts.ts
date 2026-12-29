@@ -13,7 +13,7 @@ import {
   ClaudeSubscriptionSetupTokenRequest,
 } from "@opengeni/contracts";
 
-import { requireOrganizationSubscriptionAdministrator } from "./codex";
+import { requireOrganizationSubscriptionAdministrator } from "./codex/authority";
 import { requireSubscriptionScopeMutation } from "./subscription-pool-access";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 

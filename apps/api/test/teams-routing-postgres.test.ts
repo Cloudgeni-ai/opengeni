@@ -17,7 +17,8 @@ import {
 import { signDelegatedAccessToken } from "@opengeni/contracts";
 import { stampDelegatedHumanAuthorization, type ApiRouteDeps } from "@opengeni/core";
 import { createApp } from "../src/app";
-import { drainTeamsBotOnce, handleTeamsActivity } from "../src/integrations/teams-bot";
+import { drainTeamsBotOnce } from "../src/integrations/teams-bot/pump";
+import { handleTeamsActivity } from "../src/integrations/teams-bot/activity";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;

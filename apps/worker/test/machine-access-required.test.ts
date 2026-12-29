@@ -1,7 +1,10 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { machineAccessNeededMessage } from "@opengeni/contracts/machine-access";
+import {
+  machineAccessNeededMessage,
+  machineTurnedOffMessage,
+} from "@opengeni/contracts/machine-access";
 import * as db from "@opengeni/db";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import {
   isPersonalMachineAccessRefusal,
   MACHINE_ACCESS_REQUIRED_CODE,
@@ -10,11 +13,12 @@ import {
 import { resolveMachineEnrollmentForTurn } from "../src/activities/agent-turn/sandbox-establish";
 
 /** A refusal shaped like the driver's, under a query wrapper. */
-function databaseRefusal(code: string, message: string): Error {
+function databaseRefusal(code: string, message: string, detail?: string): Error {
   const driver = Object.assign(new Error(message), {
     name: "PostgresError",
     code,
     severity: "ERROR",
+    ...(detail ? { detail } : {}),
     routine: "exec_stmt_raise",
     where: "PL/pgSQL function assert_session_attempt_personal_machine(uuid) line 40 at RAISE",
   });
@@ -48,6 +52,25 @@ describe("a turn whose personal machine isn't allowed", () => {
     expect(new PersonalMachineAccessRequiredError("  ").message).toBe(machineAccessNeededMessage());
     expect(machineAccessNeededMessage("Studio Mac")).toBe(
       "Machine access needed: this chat isn’t allowed to use “Studio Mac” right now.",
+    );
+  });
+
+  test("says it is turned off here when the database gives that cause", () => {
+    const refusal = databaseRefusal(
+      "42501",
+      "personal machine authority is no longer live",
+      "turned_off_in_workspace",
+    );
+    const failure = new PersonalMachineAccessRequiredError("Studio Mac", { cause: refusal });
+    expect(failure.message).toBe(machineTurnedOffMessage("Studio Mac"));
+    expect(agentRunFailurePayload(failure)).toEqual({
+      error:
+        "Machine turned off here: “Studio Mac” is turned off in this workspace, so this chat can’t use it. Only its owner can turn it on again or allow it for this chat. If allowing it changes nothing, they can update the app or turn the machine on.",
+      code: MACHINE_ACCESS_REQUIRED_CODE,
+      retryable: false,
+    });
+    expect(new PersonalMachineAccessRequiredError(null, { cause: refusal }).message).toContain(
+      "this chat’s machine",
     );
   });
 

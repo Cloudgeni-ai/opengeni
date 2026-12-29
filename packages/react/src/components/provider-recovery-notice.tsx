@@ -18,8 +18,12 @@ export const PROVIDER_RECOVERY_NOTICE_DETAIL = (t: OpenGeniText) =>
 export const SANDBOX_WAIT_NOTICE_DETAIL = (t: OpenGeniText) =>
   t("providerRecoveryNotice.theTurnContinuesAutomaticallyAs");
 
-/** The restarted machine is named in the line above, so this says "it". */
-const MACHINE_RESTART_NOTICE_DETAIL = (t: OpenGeniText) =>
+/**
+ * The restarted machine or the unreachable file storage is named in the line
+ * above, so this says "it". Neither wait has a time limit, so it never
+ * promises "a few minutes".
+ */
+const DEPENDENCY_BACK_NOTICE_DETAIL = (t: OpenGeniText) =>
   t("providerRecoveryNotice.theTurnContinuesAutomaticallyOnceItsBack");
 
 /**
@@ -36,8 +40,9 @@ export function ProviderRecoveryNotice({
   if (!recovery) return null;
   const secondary =
     detail === undefined
-      ? recovery.code === "sandbox_machine_restarting"
-        ? MACHINE_RESTART_NOTICE_DETAIL(t)
+      ? recovery.code === "sandbox_machine_restarting" ||
+        recovery.code === "object_storage_unavailable"
+        ? DEPENDENCY_BACK_NOTICE_DETAIL(t)
         : recovery.sandboxWait
           ? SANDBOX_WAIT_NOTICE_DETAIL(t)
           : PROVIDER_RECOVERY_NOTICE_DETAIL(t)

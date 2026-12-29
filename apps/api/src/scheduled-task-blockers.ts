@@ -6,16 +6,19 @@ import {
   SessionNotificationWithdrawnPayload,
 } from "@opengeni/contracts";
 import {
+  SCHEDULED_RUN_REPLACED_BY_NEWER_RUN,
+  appendScheduledTaskBlockerNotice,
+  dropScheduledTaskBlockerNotice,
   getPendingScheduledTaskBlockerNotice,
   listScheduledTaskBlockerReviews,
   reviewScheduledTaskBlockers,
-  settleScheduledTaskBlockerNotice,
   type Database,
   type ScheduledTaskBlockerDecision,
   type ScheduledTaskBlockerFacts,
   type ScheduledTaskBlockerRun,
+  type ScheduledTaskBlockerTurnFailure,
 } from "@opengeni/db";
-import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
+import { publishDurableSessionEvents, type EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
 import { errorMessage } from "@opengeni/contracts/values";
 
@@ -25,8 +28,12 @@ import { errorMessage } from "@opengeni/contracts/values";
  *
  * - When the platform knows no later run can start until a person acts (its
  *   chat is paused or gone, a pinned account or other resource it needs is
- *   unavailable, or it was refused as non-retryable), the schedule pauses
- *   itself with that reason and its owner is told once.
+ *   unavailable, it was refused as non-retryable, or its turn failed in a way
+ *   every later run repeats), the schedule pauses itself with that reason and
+ *   its owner is told once.
+ * - When its last {@link SCHEDULED_TASK_BLOCKER_STREAK} runs all failed for
+ *   want of a verified card and the organization's free sandbox time is really
+ *   used up, it pauses itself the same way.
  * - When a run fails or is skipped for a reason that may clear by itself, the
  *   owner is told once and the schedule keeps running. Only a schedule that
  *   runs at least hourly waits for {@link SCHEDULED_TASK_BLOCKER_STREAK} such
@@ -53,6 +60,9 @@ const SETTLED = new Set(["succeeded", "failed", "skipped"]);
  */
 const SCHEDULED_PREVIOUS_RUN_PAUSED = "scheduled_previous_run_paused";
 
+/** The turn failure of a run refused a sandbox until a card is verified. */
+const SANDBOX_CARD_REQUIRED = "sandbox_card_required";
+
 type Blocker = { reason: string; text: string };
 
 const RESUME = "then resume the schedule.";
@@ -76,6 +86,7 @@ const NON_RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
 };
 
 const RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
+  scheduled_model_unavailable: "no model provider is ready to use",
   machine_enrollment_inactive: "the machine it runs on is disconnected",
   insufficient_credits: "the workspace is out of credits",
   allowance_exhausted: "the usage allowance is used up",
@@ -84,6 +95,161 @@ const RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
   session_usage_limit: "the schedule reached its usage limit",
   account_denied: "the organization can't run agents after a review",
 };
+
+/**
+ * A run whose turn failed in a way every later run repeats until a person
+ * acts, from the turn's own failure (recorded on the run since 2074).
+ *
+ * Only a failure its producer marks as needing a person (`recoveryHint`
+ * `user`) and that a later run repeats qualifies. Today that is a placement
+ * that found no subscription whose plan includes the model
+ * (`subscription_account_refused` with refusal `entitlement` and the model
+ * named, see `subscriptionCoreCodexPlanBlockedFailure`): it is raised only
+ * when no account waits for a reset, so it repeats on every later run until
+ * someone changes the model or connects a plan that includes it. A refusal
+ * from the one account a turn ran on names no model: that account is set
+ * aside and a later run may be placed on another, or waits for one. Quota,
+ * rate limits and lost leases clear by themselves and are never here.
+ */
+function turnFailureHardBlocker(failure: ScheduledTaskBlockerTurnFailure): Blocker | null {
+  if (
+    failure.recoveryHint === "user" &&
+    failure.code === "subscription_account_refused" &&
+    failure.refusal === "entitlement" &&
+    failure.model
+  ) {
+    return {
+      reason: "subscription_plan_excludes_model",
+      text: `Its model isn't in the plan of any subscription it can use. Choose another model or connect a subscription whose plan includes it, ${RESUME}`,
+    };
+  }
+  return null;
+}
+
+/** What stopped a turn, as "the run failed because …", and what a person can do about it. */
+type FailureText = { cause: string; fix: string };
+
+const RECONNECT_OR_CHOOSE = "Reconnect the account or choose another model for it.";
+const CONNECT_OR_CHOOSE = "Connect another account or choose another model for it.";
+
+const ACCOUNT_REFUSAL_TEXT: Record<string, FailureText> = {
+  sign_in: { cause: "its model account needs a new sign-in", fix: RECONNECT_OR_CHOOSE },
+  forbidden: {
+    cause: "its model account refused the request",
+    fix: "Check that account or choose another model for it.",
+  },
+  entitlement: {
+    cause: "its model account's plan doesn't include the model",
+    fix: "Choose another model for it or connect an account whose plan includes the model.",
+  },
+  access_lost: {
+    cause: "it isn't allowed to use the model account it was given",
+    fix: "Choose another model for it. A scheduled or event run can't use anyone's personal account in a shared workspace.",
+  },
+};
+
+const CAPACITY_FAILURE_TEXT: Record<string, FailureText> = {
+  pinned_account_disabled: {
+    cause: "the model account it is set to use is turned off",
+    fix: "Turn that account on or choose another one.",
+  },
+  pinned_account_unavailable: {
+    cause: "the model account it is set to use had no capacity",
+    fix: "Choose another account or let it use any connected account.",
+  },
+  pinned_account_ineligible: {
+    cause: "the model account it is set to use can't run this model",
+    fix: "Choose another account or another model for it.",
+  },
+  no_eligible_capacity: {
+    cause: "no connected account had capacity for its model",
+    fix: CONNECT_OR_CHOOSE,
+  },
+  model_not_allowed: {
+    cause: "no connected account may run its model",
+    fix: "Choose another model for it or change the accounts' model settings.",
+  },
+  codex_relogin_required: {
+    cause: "its Codex account needs a new sign-in",
+    fix: RECONNECT_OR_CHOOSE,
+  },
+  codex_plan_no_capacity: {
+    cause: "no connected ChatGPT plan can run its model",
+    fix: CONNECT_OR_CHOOSE,
+  },
+};
+
+const TURN_FAILURE_TEXT: Record<string, FailureText> = {
+  subscription_account_refused: {
+    cause: "its model account can't be used",
+    fix: "Check that account or choose another model for it.",
+  },
+  subscription_capacity_unavailable: {
+    cause: "no model account was available",
+    fix: CONNECT_OR_CHOOSE,
+  },
+  subscription_failover_exhausted: {
+    cause: "none of the model accounts it tried could finish the work",
+    fix: "Check the connected accounts or choose another model for it.",
+  },
+  codex_usage_limit_reached: {
+    cause: "its model account has no usage left",
+    fix: "Wait for the usage to reset or choose another model for it.",
+  },
+  codex_included_usage_exhausted: {
+    cause: "its model account has no usage left",
+    fix: "Wait for the usage to reset or choose another model for it.",
+  },
+  provider_billing_error: {
+    cause: "its model provider reported a billing problem",
+    fix: "Check billing with that provider or choose another model for it.",
+  },
+  // Also reported while the organization's one trial sandbox is in use, so this
+  // doesn't say the trial is used up. The iOS app has no way to verify a card.
+  [SANDBOX_CARD_REQUIRED]: {
+    cause: "the organization needs a verified card to use sandboxes",
+    fix: "The organization's owner can verify one on the web, under Billing in the organization settings.",
+  },
+  mcp_server_access_refused: {
+    cause: "a tool server it needs refused access",
+    fix: "Check the sign-in or permissions for that server.",
+  },
+};
+
+/** Plain words for a turn's failure, or null for one this release doesn't word. */
+function turnFailureText(
+  failure: ScheduledTaskBlockerTurnFailure | null | undefined,
+): FailureText | null {
+  if (!failure) return null;
+  return (
+    (failure.code === "subscription_account_refused"
+      ? ACCOUNT_REFUSAL_TEXT[failure.refusal ?? ""]
+      : failure.code === "subscription_capacity_unavailable"
+        ? CAPACITY_FAILURE_TEXT[failure.waitReason ?? ""]
+        : undefined) ??
+    TURN_FAILURE_TEXT[failure.code] ??
+    null
+  );
+}
+
+/**
+ * What became of the events that started these runs, or nothing when none did.
+ * A run uses up its event whatever its outcome: one that never started did
+ * nothing with it, one that failed under way may have done part of the work.
+ */
+function eventsText(runs: readonly ScheduledTaskBlockerRun[]): string {
+  const count = runs.filter((run) => run.event).length;
+  if (count === 0) return "";
+  const started = runs.some((run) => run.event && run.error === "scheduled_turn_failed");
+  if (count === 1) {
+    return started
+      ? " The event that started it may not have been handled and isn't tried again."
+      : " The event that started it wasn't handled and isn't tried again.";
+  }
+  return started
+    ? ` The ${count} events that started them may not have been handled and aren't tried again.`
+    : ` The ${count} events that started them weren't handled and aren't tried again.`;
+}
 
 /**
  * How many failed or skipped runs in a row the owner can afford to wait for
@@ -134,8 +300,13 @@ export function scheduledRunHardBlocker(
       text: `A connected account it needs can no longer be used. Reconnect that account or refresh the schedule's access, ${RESUME}`,
     };
   }
-  if (run.admissionRefusal && !run.admissionRefusal.retryable) {
+  // A later run is admitted once the condition clears, whatever the reason.
+  if (run.admissionRefusal?.retryable) return null;
+  if (run.admissionRefusal) {
     const reason = run.admissionRefusal.reason;
+    // The worker tells the owner as it records this one. The chat can be shared
+    // again, so the automation keeps running.
+    if (reason === "scheduled_target_chat_unavailable") return null;
     return {
       reason,
       text:
@@ -177,9 +348,48 @@ export function scheduledRunHardBlocker(
     case "scheduled_run_authority_proof_rejected":
     case "scheduled_causal_membership_changed":
       return { reason: run.error, text: OWNER_ACCESS_CHANGED_TEXT };
+    case "scheduled_turn_failed":
+      return run.turnFailure ? turnFailureHardBlocker(run.turnFailure) : null;
     default:
       return null;
   }
+}
+
+/**
+ * The runs, newest first, that make an automation pause for want of a verified
+ * card, or null. All of its last runs since its last edit or resume must have
+ * failed with that typed code: a success, another failure, a skip or a run
+ * still going ends the count. One that only gave way to a newer run is no
+ * attempt and is left out. Pausing spares later runs, so one is due.
+ */
+function cardRequiredRuns(facts: ScheduledTaskBlockerFacts): ScheduledTaskBlockerRun[] | null {
+  const { task } = facts;
+  const last = facts.runs
+    .filter((run) => run.error !== SCHEDULED_RUN_REPLACED_BY_NEWER_RUN)
+    .slice(0, SCHEDULED_TASK_BLOCKER_STREAK);
+  return last.length === SCHEDULED_TASK_BLOCKER_STREAK &&
+    last.every(
+      (run) =>
+        run.status === "failed" &&
+        run.error === "scheduled_turn_failed" &&
+        run.turnFailure?.code === SANDBOX_CARD_REQUIRED &&
+        run.createdAt >= task.updatedAt,
+    ) &&
+    scheduledTaskBlockerCadence(task.schedule, last[0]!, task.events).laterRuns
+    ? last
+    : null;
+}
+
+function cardRequiredBlocker(
+  runs: readonly ScheduledTaskBlockerRun[],
+  events: ScheduledTaskBlockerFacts["task"]["events"],
+): Blocker {
+  const missed =
+    events && !events.once ? " Events that arrive while it is paused aren't handled." : "";
+  return {
+    reason: SANDBOX_CARD_REQUIRED,
+    text: `The last ${runs.length} ${events ? "" : "scheduled "}runs failed because the organization had no verified card and its free sandbox time was used up. The organization's owner can verify one on the web, under Billing in the organization settings. Then resume the automation.${eventsText(runs)}${missed}`,
+  };
 }
 
 /** Whether the schedule itself, events aside, has another run after this one. */
@@ -269,6 +479,17 @@ function streakBlocker(
     };
   }
   const latest = streak[0]!;
+  const failure = turnFailureText(latest.turnFailure);
+  if (failure) {
+    return {
+      reason: latest.error ?? latest.status,
+      text: `${
+        count === 1
+          ? `The last ${kind}run failed because`
+          : `The last ${count} ${kind}runs failed or were skipped, the latest because`
+      } ${failure.cause}. ${failure.fix} ${keepsTrying}`,
+    };
+  }
   return {
     reason: latest.error ?? latest.status,
     text: `${
@@ -313,12 +534,14 @@ function notice(
   blocker: Blocker,
 ): Extract<ScheduledTaskBlockerDecision, { kind: "block" }>["notice"] {
   // The chat the owner opens from the notice: the blocked run's own, else the
-  // chat the schedule runs in, else the most recent run's.
-  const sessionId =
-    run.sessionId ??
-    facts.task.reusableSessionId ??
-    facts.runs.find((candidate) => candidate.sessionId !== null)?.sessionId ??
-    null;
+  // chat the schedule runs in, else the most recent run's. Never one whose
+  // readers may not see the automation, which the notice names: its owner is
+  // then told alone, in the inbox.
+  const sessionId = [
+    run.sessionId,
+    facts.task.reusableSessionId,
+    ...facts.runs.map((candidate) => candidate.sessionId),
+  ].find((id) => id !== null && !facts.chatsNotToNotify.includes(id));
   if (!sessionId) return null;
   const key = scheduledTaskBlockerNoticeKey(facts.task.id);
   const payload = SessionNotificationPostedPayload.parse({
@@ -335,9 +558,21 @@ function notice(
   return { sessionId, key, payload };
 }
 
-/** The pure review of one schedule's newest settled scheduled run. */
+function withEvents<B extends Blocker | null>(
+  blocker: B,
+  runs: readonly ScheduledTaskBlockerRun[],
+): B {
+  return blocker && { ...blocker, text: `${blocker.text}${eventsText(runs)}` };
+}
+
+/**
+ * The pure review of one schedule's newest settled scheduled run.
+ * `cardTrialUsedUp` is asked only about an automation whose last runs all
+ * failed for want of a verified card, and pauses it by answering true.
+ */
 export function decideScheduledTaskBlocker(
   facts: ScheduledTaskBlockerFacts,
+  cardTrialUsedUp: (task: ScheduledTaskBlockerFacts["task"]) => boolean = () => false,
 ): ScheduledTaskBlockerDecision {
   const { task, review, runs } = facts;
   const blocked = review !== null && review.state !== "clear";
@@ -362,7 +597,7 @@ export function decideScheduledTaskBlocker(
   }
   // Runs before the last edit or resume say nothing about the schedule now.
   const current = (run: ScheduledTaskBlockerRun) => run.createdAt >= task.updatedAt;
-  const hard = current(latest) ? scheduledRunHardBlocker(task, latest) : null;
+  const hard = withEvents(current(latest) ? scheduledRunHardBlocker(task, latest) : null, [latest]);
   if (hard) {
     return {
       kind: "block",
@@ -375,21 +610,43 @@ export function decideScheduledTaskBlocker(
       notice: notice(facts, latest, "paused", hard),
     };
   }
+  // Before the notice check: the owner may already know the runs fail.
+  const refused = cardRequiredRuns(facts);
+  if (refused && cardTrialUsedUp(task)) {
+    const card = cardRequiredBlocker(refused, task.events);
+    return {
+      kind: "block",
+      state: "paused",
+      reason: card.reason,
+      message: card.text,
+      // The run that paused it, as every self-pause records: the inbox item is
+      // kept per run, and the first failure may already have one.
+      blockedRunId: latest.id,
+      blockedSince: latest.createdAt,
+      reviewedRunId: latest.id,
+      notice: notice(facts, latest, "paused", card),
+    };
+  }
   if (review?.state === "notified") return none(latest.id);
   const cadence = scheduledTaskBlockerCadence(task.schedule, latest, task.events);
   const streak: ScheduledTaskBlockerRun[] = [];
   for (const run of runs) {
     if (!SETTLED.has(run.status) || run.status === "succeeded" || !current(run)) break;
+    // It only waited for capacity until a newer run took its place.
+    if (run.error === SCHEDULED_RUN_REPLACED_BY_NEWER_RUN) continue;
     streak.push(run);
   }
   if (streak.length < cadence.streak && latest.error !== SCHEDULED_PREVIOUS_RUN_PAUSED) {
     return none(latest.id);
   }
-  const soft = streakBlocker(streak, cadence.laterRuns, {
-    events: Boolean(task.events),
-    eventsRepeat: Boolean(task.events && !task.events.once),
-    scheduleRepeats: scheduleRunsAgain(task.schedule, latest),
-  });
+  const soft = withEvents(
+    streakBlocker(streak, cadence.laterRuns, {
+      events: Boolean(task.events),
+      eventsRepeat: Boolean(task.events && !task.events.once),
+      scheduleRepeats: scheduleRunsAgain(task.schedule, latest),
+    }),
+    streak,
+  );
   const first = streak.at(-1)!;
   return {
     kind: "block",
@@ -411,13 +668,28 @@ type Dependencies = {
   db: Database;
   bus: EventBus;
   observability?: Pick<Observability, "error"> | undefined;
+  /**
+   * Whether the organization needs a verified card for this person's work and
+   * its free sandbox time is used up, read now. Without it nothing pauses for
+   * want of a card.
+   */
+  cardTrialUsedUp?: CardTrialUsedUp | undefined;
 };
+
+export type CardTrialUsedUp = (input: {
+  accountId: string;
+  subjectId: string | null;
+}) => Promise<boolean>;
 
 function sessionMissing(error: unknown): boolean {
   return error instanceof Error && /^Session not found: /u.test(error.message);
 }
 
-/** Post or withdraw the owner notice a review left pending. */
+/**
+ * Post or withdraw the owner notice a review left pending. Every API process
+ * runs this, so the notice is taken and written in one transaction: exactly
+ * one of them posts it.
+ */
 export async function deliverScheduledTaskBlockerNotice(
   deps: Dependencies,
   workspaceId: string,
@@ -425,28 +697,73 @@ export async function deliverScheduledTaskBlockerNotice(
 ): Promise<void> {
   const pending = await getPendingScheduledTaskBlockerNotice(deps.db, workspaceId, taskId);
   if (!pending) return;
+  const event =
+    pending.pending === "post"
+      ? {
+          type: "session.notification.posted" as const,
+          payload: SessionNotificationPostedPayload.parse({
+            ...pending.payload,
+            ...(pending.blocker
+              ? { origin: scheduledTaskBlockerNoticeOrigin(taskId, pending.blocker) }
+              : {}),
+          }),
+        }
+      : {
+          type: "session.notification.withdrawn" as const,
+          payload: SessionNotificationWithdrawnPayload.parse({ key: pending.key }),
+        };
   try {
-    await appendAndPublishEvents(deps.db, deps.bus, workspaceId, pending.sessionId, [
-      pending.pending === "post"
-        ? {
-            type: "session.notification.posted",
-            payload: SessionNotificationPostedPayload.parse({
-              ...pending.payload,
-              ...(pending.blocker
-                ? { origin: scheduledTaskBlockerNoticeOrigin(taskId, pending.blocker) }
-                : {}),
-            }),
-          }
-        : {
-            type: "session.notification.withdrawn",
-            payload: SessionNotificationWithdrawnPayload.parse({ key: pending.key }),
-          },
-    ] as Parameters<typeof appendAndPublishEvents>[4]);
+    const appended = await appendScheduledTaskBlockerNotice(deps.db, workspaceId, taskId, pending, [
+      event,
+    ]);
+    await publishDurableSessionEvents(deps.bus, workspaceId, pending.sessionId, appended);
   } catch (error) {
     // A deleted chat cannot carry the notice; the schedule page still shows why.
     if (!sessionMissing(error)) throw error;
+    await dropScheduledTaskBlockerNotice(deps.db, workspaceId, taskId, pending);
   }
-  await settleScheduledTaskBlockerNotice(deps.db, workspaceId, taskId, pending);
+}
+
+/**
+ * Review one schedule. Whether the free sandbox time is used up is read
+ * between two reviews rather than under the task lock, where it would hold a
+ * second connection. The second review reads the runs, the status and any edit
+ * or resume again, so only the card itself can be moments old.
+ */
+async function reviewOnce(deps: Dependencies, workspaceId: string, taskId: string) {
+  const { cardTrialUsedUp } = deps;
+  if (!cardTrialUsedUp) {
+    return await reviewScheduledTaskBlockers(
+      deps.db,
+      workspaceId,
+      taskId,
+      decideScheduledTaskBlocker,
+    );
+  }
+  const asked: Array<{ accountId: string; subjectId: string | null }> = [];
+  const result = await reviewScheduledTaskBlockers(deps.db, workspaceId, taskId, (facts) => {
+    const decision = decideScheduledTaskBlocker(facts, (task) => {
+      asked.push({ accountId: task.accountId, subjectId: task.ownerSubjectId });
+      return false;
+    });
+    // Leaves the run unreviewed for the second review.
+    return asked.length > 0 ? none(null) : decision;
+  });
+  const [question] = asked;
+  if (!question) return result;
+  const usedUp = await cardTrialUsedUp(question).catch((error: unknown) => {
+    deps.observability?.error("Free sandbox time unread; the schedule isn't paused for it", {
+      taskId,
+      error: errorMessage(error),
+    });
+    return false;
+  });
+  return await reviewScheduledTaskBlockers(deps.db, workspaceId, taskId, (facts) =>
+    decideScheduledTaskBlocker(
+      facts,
+      (task) => usedUp && task.ownerSubjectId === question.subjectId,
+    ),
+  );
 }
 
 /** One bounded pass over schedules with a run to review or a notice to deliver. */
@@ -456,13 +773,13 @@ export async function reviewScheduledTaskBlockerInventory(deps: Dependencies): P
   let failed = false;
   for (const candidate of candidates) {
     try {
-      await reviewScheduledTaskBlockers(
-        deps.db,
-        candidate.workspace_id,
-        candidate.id,
-        decideScheduledTaskBlocker,
-      );
+      const { reviewAgain } = await reviewOnce(deps, candidate.workspace_id, candidate.id);
       await deliverScheduledTaskBlockerNotice(deps, candidate.workspace_id, candidate.id);
+      // Its earlier notice is gone now, so the run can be reviewed.
+      if (reviewAgain) {
+        await reviewOnce(deps, candidate.workspace_id, candidate.id);
+        await deliverScheduledTaskBlockerNotice(deps, candidate.workspace_id, candidate.id);
+      }
     } catch (error) {
       failed = true;
       deps.observability?.error("Scheduled task blocker review will retry", {

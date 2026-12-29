@@ -23,8 +23,8 @@ function fixture() {
     callTool: mock(async () => [{ type: "text" as const, text: "official" }]),
   };
   const authorize = mock(async () => true);
-  const fetchImpl = mock(
-    async (_url: any, _init: any): Promise<Response> => Response.json({ id: "file-1" }),
+  const fetchImpl = mock(async (_url: any, _init: any): Promise<Response> =>
+    Response.json({ id: "file-1" }),
   );
   const resolveCredential = mock(async (_request: any) => ({
     status: "ok" as const,
@@ -59,12 +59,23 @@ test("one connection delegates official tools to Google and adds reviewed missin
   await f.server.close();
   expect(f.remote.close).toHaveBeenCalledTimes(1);
 });
-test("a future official tool collision fails without silently changing semantics", async () => {
+test("a name Google also lists stays Opengeni's tool and its calls never reach Google", async () => {
   const f = fixture();
   f.remote.listTools.mockResolvedValue([
     { name: "update_file", inputSchema: { type: "object", properties: {} } },
+    { name: "create_file", inputSchema: { type: "object", properties: {} } },
   ]);
-  await expect(f.server.listTools()).rejects.toThrow("collision");
+  const listed = await f.server.listTools();
+  expect(listed.map((tool) => tool.name)).toEqual([
+    "create_file",
+    ...DRIVE_EXTRA_TOOLS.map((tool) => tool.name),
+  ]);
+  expect(listed.find((tool) => tool.name === "update_file")).toEqual(
+    DRIVE_EXTRA_TOOLS.find((tool) => tool.name === "update_file")!,
+  );
+  await f.server.callToolResult("update_file", { fileId: "file-1", name: "renamed" });
+  expect(f.remote.callTool).not.toHaveBeenCalled();
+  expect(f.fetchImpl).toHaveBeenCalledTimes(1);
 });
 test("moves use the exact selected personal grant and recheck live authority", async () => {
   const f = fixture();

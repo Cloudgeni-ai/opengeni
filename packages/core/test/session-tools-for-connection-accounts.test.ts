@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { sessionToolsForConnectionAccounts } from "../src/domain/sessions";
+import { sessionToolsForConnectionAccounts } from "../src/domain/sessions/connector-picks";
 import { workspaceSessionToolPolicyDefaultServerIdsFor } from "../src/domain/session-tool-policy";
 
 const opengeni = { id: "opengeni" };

@@ -86,22 +86,6 @@ export function encodeBrowserFrameMetadataHeader(frame: BrowserImageFrame): stri
   ).toString("base64url");
 }
 
-export function decodeBrowserFrameMetadataHeader(value: string): BrowserFrameMetadata {
-  if (
-    value.length === 0 ||
-    value.length > Math.ceil((BROWSER_CONTROL_MAX_FRAME_HEADER_BYTES * 4) / 3) + 4
-  ) {
-    throw new Error("browser frame metadata header is empty or too large");
-  }
-  let metadata: unknown;
-  try {
-    metadata = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
-  } catch {
-    throw new Error("browser frame metadata header is invalid");
-  }
-  return parseBrowserFrameMetadata(metadata);
-}
-
 export function parseBrowserFrameMetadata(value: unknown): BrowserFrameMetadata {
   if (!isRecord(value)) throw new Error("browser frame metadata is invalid");
   const allowed = new Set([

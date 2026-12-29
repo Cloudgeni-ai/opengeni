@@ -11,11 +11,11 @@ import {
 } from "@opengeni/db";
 import { SessionTenancyPersistenceOutcomeUnknownError } from "@opengeni/core";
 import { ApiHttpError } from "../src/http/api-error";
+import { goalProposalMatchesExpectedRevision } from "../src/routes/sessions/goal";
 import {
-  goalProposalMatchesExpectedRevision,
   sessionAuthorizationOperationForHttp,
   sessionTenancyHttpError,
-} from "../src/routes/sessions";
+} from "../src/routes/sessions/http-responses";
 
 const sessionId = "11111111-1111-4111-8111-111111111111";
 const root = `/v1/workspaces/22222222-2222-4222-8222-222222222222/sessions/${sessionId}`;
@@ -51,6 +51,7 @@ const cases: Array<[string, string, SessionAuthorizationOperation]> = [
   ["GET", "/model-account", "session.read"],
   ["PUT", "/model-account", "session.model_account.write"],
   ["POST", "/realtime/webrtc", "session.realtime.start"],
+  ["POST", "/realtime/webrtc/connections", "session.realtime.start"],
   ["POST", "/realtime/websocket", "session.realtime.start"],
   ["POST", "/realtime/gateway", "session.realtime.start"],
   ["POST", "/realtime/supergrok", "session.realtime.start"],
@@ -61,6 +62,12 @@ const cases: Array<[string, string, SessionAuthorizationOperation]> = [
     "/realtime/33333333-3333-4333-8333-333333333333/connections/44444444-4444-4444-8444-444444444444/activate",
     "session.realtime.control",
   ],
+  [
+    "POST",
+    "/realtime/33333333-3333-4333-8333-333333333333/connections/44444444-4444-4444-8444-444444444444/release",
+    "session.realtime.control",
+  ],
+  ["POST", "/realtime/33333333-3333-4333-8333-333333333333/recording", "session.realtime.control"],
   ["DELETE", "/realtime/33333333-3333-4333-8333-333333333333", "session.realtime.control"],
   ["GET", "/goal", "session.goal.read"],
   ["PATCH", "/goal", "session.goal.write"],
@@ -94,6 +101,7 @@ const cases: Array<[string, string, SessionAuthorizationOperation]> = [
   ["POST", "/stream-capabilities/acknowledge", "session.stream.acknowledge"],
   ["POST", "/viewers", "session.viewer.control"],
   ["POST", "/viewers/viewer/heartbeat", "session.viewer.control"],
+  ["POST", "/viewers/viewer/renew-streams", "session.viewer.control"],
   ["DELETE", "/viewers/viewer", "session.viewer.control"],
   ["POST", "/viewers/viewer/revoke", "session.viewer.control"],
   ["POST", "/fs/list", "session.files.read"],

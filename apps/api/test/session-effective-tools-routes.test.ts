@@ -125,7 +125,12 @@ describe("effectiveTools on session responses (PostgreSQL)", () => {
     const list = await app.request(path, { headers: { authorization } });
     expect(list.status).toBe(200);
     const rows = (await list.json()) as Session[];
-    expect(Object.hasOwn(rows.find((row) => row.id === legacy.id)!, "effectiveTools")).toBe(false);
+    expect(
+      Object.hasOwn(
+        rows.find((row) => row.id === legacy.id)!,
+        "effectiveTools",
+      ),
+    ).toBe(false);
     for (const created of [all, none]) {
       expect(rows.find((row) => row.id === created.id)?.effectiveTools).toEqual(
         created.effectiveTools,

@@ -5,11 +5,11 @@ import { useEffect, useMemo, useState } from "react";
 
 import { Button } from "@opengeni/react/ui/button";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
-import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SettingRowSkeleton } from "@opengeni/react/ui/setting-row";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { apiErrorDetails, userErrorTextWithoutReference } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { hasAccountPermission, hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
 import { CONSOLE_ALLOWANCE_LABELS, formatCredits } from "@/lib/usage-allowances";
 import { MemberLimitsSection, type MemberName } from "./member-limits-section";
@@ -81,7 +81,7 @@ export function WorkspaceUsagePage({
       <ErrorMessage
         variant="inline"
         title="Couldn't load usage"
-        action={<RowButton onClick={() => void budget.reload()}>Try again</RowButton>}
+        action={<RetryButton onRetry={() => budget.reload()} />}
         {...apiErrorDetails(budget.usage.error)}
       >
         {userErrorTextWithoutReference(budget.usage.error)}

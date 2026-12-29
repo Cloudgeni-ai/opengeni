@@ -1,4 +1,5 @@
 import { loadDirectModelProviderConnection } from "@opengeni/db";
+import { ServiceError } from "@temporalio/client";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { sql } from "drizzle-orm";
@@ -11,7 +12,6 @@ import {
   bootstrapWorkspace,
   bindAuthorizedGitHubInstallationRepositories,
   applyGitHubInstallationRepositoryObservation,
-  bindGitHubInstallationRepositories,
   buildConnectionTokenResolver,
   claimCodemodeOperation,
   claimSessionWorkForAttempt,
@@ -54,6 +54,7 @@ import {
 } from "@opengeni/db";
 import * as schema from "@opengeni/db/schema";
 import { appendAndPublishEvents } from "@opengeni/events";
+import { S3_MAX_OBJECT_BYTES } from "@opengeni/storage";
 import {
   OPENGENI_API_CONTRACT_HEADER,
   OPENGENI_API_CONTRACT_REVISION,
@@ -66,6 +67,7 @@ import {
   type ScheduledTask,
 } from "@opengeni/contracts";
 import { createApp, type SessionWorkflowClient } from "../../apps/api/src/app";
+import { settleDeferredManagedAuthEmails } from "../../apps/api/src/auth/managed-auth-deferred-email";
 import { buildOpenGeniMcpServer } from "../../apps/api/src/mcp/server";
 import { createTemporalScheduleSynchronizer } from "../../apps/api/src/temporal-schedule-sync";
 import { drainTemporalScheduleCleanupOutbox } from "../../apps/api/src/temporal-schedule-cleanup";
@@ -96,6 +98,7 @@ import { createAttemptToolEnvironment } from "@opengeni/codemode";
 import { buildTimeline } from "../../packages/react/src/timeline";
 import { createOpenGeniText } from "../../packages/react/src/messages/runtime";
 import { submitTestHumanPrompt } from "./helpers/session-control";
+import { bindGitHubInstallationRepositories } from "../../packages/db/test/helpers/workspace-rows";
 
 async function setSessionStatus(
   db: Database,
@@ -1511,6 +1514,8 @@ describe("API component integration", () => {
     });
     expect(signup.status).toBeGreaterThanOrEqual(200);
     expect(signup.status).toBeLessThan(300);
+    // The account is created just after the answer.
+    await settleDeferredManagedAuthEmails();
     await dbClient.db.execute(
       dbSql`update auth_users set email_verified = true where email = ${email}`,
     );
@@ -4621,38 +4626,99 @@ describe("API component integration", () => {
     });
 
     workflow.syncError = new Error("temporal unavailable");
-    await expect(
-      callMcpTool(mcp, "scheduled_tasks_update", {
+    // An edit, pause or resume the scheduler did not take is undone and
+    // answered as a tool error that says the task was left as it was.
+    const leftAsItWas = {
+      code: "internal_error",
+      message: "The schedule could not be updated, so the scheduled task was left as it was.",
+      retryable: false,
+      details: { code: "scheduled_task_scheduler_error" },
+    };
+    expect(
+      await callMcpTool(mcp, "scheduled_tasks_update", {
         id: taskId,
         name: "must not persist",
         schedule: { type: "interval", everySeconds: 7200 },
         agentConfigPatch: { prompt: "must not persist" },
       }),
-    ).rejects.toThrow("temporal unavailable");
+    ).toEqual({ error: leftAsItWas });
     expect(await getScheduledTask(dbClient.db, grant.workspaceId, taskId)).toMatchObject({
       name: original.name,
       schedule: original.schedule,
       agentConfig: original.agentConfig,
       status: "active",
     });
-    await expect(callMcpTool(mcp, "scheduled_tasks_pause", { id: taskId })).rejects.toThrow(
-      "temporal unavailable",
-    );
+    expect(await callMcpTool(mcp, "scheduled_tasks_pause", { id: taskId })).toEqual({
+      error: leftAsItWas,
+    });
     expect((await getScheduledTask(dbClient.db, grant.workspaceId, taskId))?.status).toBe("active");
     expect(workflow.temporalSchedules.get(original.temporalScheduleId)).toEqual(original);
     workflow.syncError = null;
     await callMcpTool(mcp, "scheduled_tasks_pause", { id: taskId });
     const paused = workflow.temporalSchedules.get(original.temporalScheduleId)!;
     workflow.syncError = new Error("temporal unavailable");
-    await expect(callMcpTool(mcp, "scheduled_tasks_resume", { id: taskId })).rejects.toThrow(
-      "temporal unavailable",
-    );
+    expect(await callMcpTool(mcp, "scheduled_tasks_resume", { id: taskId })).toEqual({
+      error: leftAsItWas,
+    });
     expect((await getScheduledTask(dbClient.db, grant.workspaceId, taskId))?.status).toBe("paused");
     expect(workflow.temporalSchedules.get(original.temporalScheduleId)).toEqual(paused);
     expect(workflow.triggers).toHaveLength(0);
     await expect(
       callMcpTool(mcp, "scheduled_tasks_resume", { id: crypto.randomUUID() }),
     ).rejects.toThrow("Scheduled task not found");
+
+    // A scheduler that refuses for a limit undoes the change too, and says
+    // trying again later can succeed.
+    const temporalStatus = (code: number) =>
+      new ServiceError("Failed to update schedule", {
+        cause: Object.assign(new Error(`${code} synthetic`), {
+          code,
+          details: "synthetic",
+          metadata: {},
+        }),
+      });
+    workflow.syncError = temporalStatus(8);
+    expect(
+      await callMcpTool(mcp, "scheduled_tasks_update", {
+        id: taskId,
+        name: "must not persist either",
+      }),
+    ).toEqual({
+      error: {
+        code: "upstream_unavailable",
+        message:
+          "The scheduler can't take this change right now, so the scheduled task was left as it was. Try again later.",
+        retryable: true,
+        details: { code: "scheduled_task_scheduler_refused" },
+      },
+    });
+    expect((await getScheduledTask(dbClient.db, grant.workspaceId, taskId))?.name).toBe(
+      original.name,
+    );
+    expect(workflow.temporalSchedules.get(original.temporalScheduleId)).toEqual(paused);
+
+    // An unreachable scheduler keeps the saved change and says it takes effect
+    // once the scheduler answers.
+    workflow.syncError = temporalStatus(14);
+    const pendingName = `mcp-sync-pending-${crypto.randomUUID()}`;
+    expect(
+      await callMcpTool<McpMutationReceiptType>(mcp, "scheduled_tasks_update", {
+        id: taskId,
+        name: pendingName,
+      }),
+    ).toMatchObject({
+      operation: "scheduled_tasks_update",
+      outcome: "updated",
+      committed: true,
+      warnings: [
+        "The scheduler did not answer; this change takes effect automatically once it does. Don't repeat the call.",
+      ],
+    });
+    expect((await getScheduledTask(dbClient.db, grant.workspaceId, taskId))?.name).toBe(
+      pendingName,
+    );
+    expect(workflow.temporalSchedules.get(original.temporalScheduleId)).toEqual(paused);
+    workflow.syncError = null;
   });
 
   test.each(["REST", "MCP"] as const)(
@@ -5155,9 +5221,10 @@ describe("API component integration", () => {
     const payload = (await response.json()) as {
       fileUploads: { enabled: boolean; maxSizeBytes: number };
     };
+    // The backend's largest object: S3-compatible storage takes 5 TiB in parts.
     expect(payload.fileUploads).toEqual({
       enabled: true,
-      maxSizeBytes: 5_000_000_000,
+      maxSizeBytes: S3_MAX_OBJECT_BYTES,
     });
   });
 
@@ -8741,9 +8808,7 @@ async function hmacSha256Hex(secret: string, message: string): Promise<string> {
     ["sign"],
   );
   const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
-  return Array.from(new Uint8Array(signature))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  return new Uint8Array(signature).toHex();
 }
 
 function workspacePath(workspaceId: string, path: string): string {

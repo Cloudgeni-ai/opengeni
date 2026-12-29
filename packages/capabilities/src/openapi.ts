@@ -1,5 +1,4 @@
 import type { CallToolResultContent, MCPCallToolOptions, MCPServer } from "@openai/agents";
-import { ResponseBodyLimitError } from "@opengeni/network";
 import { load as parseYaml } from "js-yaml";
 
 import { applyCredentialPlacements } from "./auth";
@@ -12,6 +11,13 @@ import {
   fetchWithDeadline,
   readIntegrationResponse,
 } from "./http";
+import { microsoftReviewReader, type MicrosoftReviewReader } from "./microsoft-review";
+import {
+  REVIEW_CONFIRM_TIMEOUT_MS,
+  REVIEW_READ_TIMEOUT_MS,
+  withinReviewTime,
+} from "./review-facts";
+import { bearerTokenRefused } from "@opengeni/network";
 import { canonicalJson, immutableRevisionId, sha256Hex, stableToolId } from "./revision";
 import { DISPLAY_TITLE_META_KEY, displayTitleMeta } from "./operation-titles";
 import type { GenericPathOperation } from "./integration-definitions";
@@ -33,6 +39,7 @@ import type {
   JsonSchema,
 } from "./types";
 import { IntegrationInvocationError, IntegrationProtocolError } from "./types";
+import type { ToolReviewContext } from "@opengeni/contracts";
 import { isRecord } from "@opengeni/contracts/values";
 
 export type OpenApiHttpMethod =
@@ -433,6 +440,86 @@ export class OpenApiMcpServer implements MCPServer {
     );
   }
 
+  /** Who and what a call that names only an id reaches, for the person approving it. */
+  async reviewContext(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<Partial<ToolReviewContext>> {
+    const reader = this.reviewReader(toolName, args);
+    if (!reader) return {};
+    try {
+      return await this.readReview(reader, toolName, REVIEW_READ_TIMEOUT_MS);
+    } catch {
+      // The person still decides, knowing what could not be loaded.
+      return reader.unread();
+    }
+  }
+
+  async confirmReviewed(
+    toolName: string,
+    args: Record<string, unknown>,
+    reviewed: ToolReviewContext,
+  ): Promise<"unchanged" | "changed" | "unread"> {
+    const reader = this.reviewReader(toolName, args);
+    if (!reader) return "unread";
+    try {
+      const now = await this.readReview(reader, toolName, REVIEW_CONFIRM_TIMEOUT_MS);
+      return now.affected?.sha256 === reviewed.affected?.sha256 ? "unchanged" : "changed";
+    } catch {
+      return "unread";
+    }
+  }
+
+  private reviewReader(
+    toolName: string,
+    toolArgs: Record<string, unknown>,
+  ): MicrosoftReviewReader | null {
+    const toolBinding = this.options.revision.bindings[toolName];
+    const role = toolBinding?.genericPath?.role;
+    if (!toolBinding || role === "find" || role === "read") return null;
+    try {
+      const { binding, args } = toolBinding.genericPath
+        ? genericPathCall(this.options.revision, toolBinding, toolArgs)
+        : { binding: toolBinding, args: toolArgs };
+      const base = new URL(binding.serverUrl).pathname.replace(/\/$/, "");
+      return microsoftReviewReader({
+        definitionId: this.options.revision.definitionId,
+        method: binding.method,
+        path: buildOperationUrl(binding, { path: args.path }).pathname.slice(base.length),
+        ...(isRecord(args.path) && !toolBinding.genericPath
+          ? { pathParameters: Object.keys(args.path) }
+          : {}),
+        body: args.body,
+      });
+    } catch {
+      // Arguments the call itself refuses with the real reason.
+      return null;
+    }
+  }
+
+  private async readReview(
+    reader: MicrosoftReviewReader,
+    toolName: string,
+    limitMs: number,
+  ): Promise<Partial<ToolReviewContext>> {
+    const { serverUrl } = this.options.revision.bindings[toolName]!;
+    return await withinReviewTime(limitMs, (signal) =>
+      reader.read(async (path, query) => {
+        // The action's own account and access; a review never asks for more.
+        const result = await sendReviewedOperation(
+          this.options,
+          { method: "get", pathTemplate: path, serverUrl, parameters: [] },
+          toolName,
+          query ? { query } : {},
+          signal,
+        );
+        if (result.ok !== true || !isRecord(result.data))
+          throw new Error("The provider did not return what the review reads");
+        return result.data;
+      }),
+    );
+  }
+
   async callTool(
     toolName: string,
     args: Record<string, unknown> | null,
@@ -560,7 +647,8 @@ async function sendReviewedOperation(
   let response = await sendOpenApiRequest(options, binding, args, firstCredential, signal);
   if (response.status === 401 && options.credentialResolver && options.authority.connectionRef) {
     const refreshed = await resolveOpenApiCredential(options, binding, toolId, args, true);
-    if (isReplaySafeMethod(binding.method) && refreshed) {
+    // A change is sent again only when the provider clearly refused its token.
+    if ((isReplaySafeMethod(binding.method) || bearerTokenRefused(response)) && refreshed) {
       await response.body?.cancel().catch(() => undefined);
       credential = refreshed;
       startedAt = Date.now();
@@ -588,22 +676,16 @@ async function sendReviewedOperation(
       signal,
     );
   }
-  let payload: Awaited<ReturnType<typeof readIntegrationResponse>>;
-  try {
-    payload = await readIntegrationResponse(
-      response,
-      options.maxResponseBytes ?? DEFAULT_INTEGRATION_RESPONSE_BYTES,
-    );
-  } catch (error) {
-    if (!(error instanceof ResponseBodyLimitError)) throw error;
-    throw new IntegrationInvocationError(
-      "response_too_large",
-      `The provider's response is larger than the ${error.maxBytes}-byte limit; ask for less, for example a smaller page or fewer fields`,
-      binding.method === "get" || binding.method === "head" ? "failed" : "unknown",
-      false,
-      response.status,
-    );
-  }
+  const payload = await readIntegrationResponse(
+    response,
+    options.maxResponseBytes ?? DEFAULT_INTEGRATION_RESPONSE_BYTES,
+    {
+      mutates: !isReplaySafeMethod(binding.method),
+      headersOnly: binding.method === "head",
+      ...(options.timeoutMs !== undefined ? { idleTimeoutMs: options.timeoutMs } : {}),
+      signal,
+    },
+  );
   const result = {
     ok: response.ok,
     status: response.status,
@@ -621,116 +703,7 @@ async function sendReviewedOperation(
       response.status,
     );
   }
-  if (credential) {
-    const values = new Map<string, Set<string>>();
-    for (const sent of new Set([credential, firstCredential])) {
-      for (const placement of sent?.placements ?? []) {
-        // OAuth resolvers can supply a preassembled Authorization header.
-        const bearer =
-          placement.carrier === "header" &&
-          placement.name.toLowerCase() === "authorization" &&
-          !placement.prefix
-            ? /^(Bearer\s+)(\S+)$/iu.exec(placement.value)
-            : null;
-        const value = bearer?.[2] ?? placement.value;
-        const prefix = bearer?.[1] ?? placement.prefix;
-        const prefixes = values.get(value) ?? new Set<string>();
-        if (prefix) prefixes.add(prefix);
-        values.set(value, prefixes);
-      }
-    }
-    hideCredentialEchoes(result, values);
-  }
   return result;
-}
-
-// The decoded provider payload is fresh JSON, owned by this invocation. Walk
-// iteratively so deeply nested responses keep their structure and field types.
-function hideCredentialEchoes(result: Record<string, unknown>, values: Map<string, Set<string>>) {
-  const literals = [...values.keys()].filter(Boolean).sort((a, b) => b.length - a.length);
-  const prefixes = literals.map((literal) => [...values.get(literal)!]);
-  if (!literals.length) return;
-  // Keep credential bytes out of compiled patterns (and pattern errors).
-  // For short values require a complete word, not part of an identifier.
-  const maskLiteral = (text: string) => {
-    if (text.length < literals[literals.length - 1]!.length) return text;
-    let output = "",
-      cursor = 0;
-    const positions = literals.map((value) => text.indexOf(value));
-    for (;;) {
-      let start = text.length,
-        end = start;
-      for (let i = 0; i < literals.length; i++) {
-        const literal = literals[i]!;
-        let at = positions[i]!;
-        if (at === -1) continue;
-        if (at < cursor) at = text.indexOf(literal, cursor);
-        while (
-          at !== -1 &&
-          literal.length < 8 &&
-          (/\w/u.test(text.charAt(at + literal.length)) ||
-            (/\w/u.test(text.charAt(at - 1)) &&
-              !prefixes[i]!.some((prefix) => text.endsWith(prefix, at))))
-        )
-          at = text.indexOf(literal, at + 1);
-        positions[i] = at;
-        if (at !== -1 && at < start) {
-          start = at;
-          end = at + literal.length;
-        }
-      }
-      if (start === text.length) return cursor ? output + text.slice(cursor) : text;
-      output += text.slice(cursor, start) + "[redacted secret: connection]";
-      cursor = end;
-    }
-  };
-  const mask = (text: string) => {
-    if (!text.includes("{{") && !text.includes("[redacted")) return maskLiteral(text);
-    let start = 0,
-      output = "";
-    for (const match of text.matchAll(
-      /\{\{secret(?:file)?:[^{}\r\n]+\}\}|\[redacted(?: secret)?: [^\]\r\n]{1,200}\]/gu,
-    )) {
-      output += maskLiteral(text.slice(start, match.index)) + match[0];
-      start = match.index + match[0].length;
-    }
-    return output + maskLiteral(text.slice(start));
-  };
-  // readIntegrationResponse creates objects for non-JSON binary downloads.
-  // The bytes are an opaque transport encoding, not provider text.
-  const type = result.contentType as string;
-  const json = type === "application/json" || type.endsWith("+json");
-  if (typeof result.data === "string") result.data = mask(result.data);
-  if (!json || !result.data || typeof result.data !== "object") return;
-  const pending = [result.data as Record<string, unknown>];
-  while (pending.length) {
-    const record = pending.pop()!;
-    if (Array.isArray(record)) {
-      for (let i = 0; i < record.length; i++) {
-        const value: unknown = record[i];
-        if (typeof value === "string") record[i] = mask(value);
-        else if (value && typeof value === "object") pending.push(value as Record<string, unknown>);
-      }
-      continue;
-    }
-    let suffixes: Map<string, number> | undefined;
-    for (const key of Object.keys(record)) {
-      const value = record[key];
-      if (typeof value === "string") record[key] = mask(value);
-      else if (value && typeof value === "object") pending.push(value as Record<string, unknown>);
-      // Response data is nested JSON, not the gateway's top-level record.
-      const base = mask(key);
-      if (base !== key) {
-        suffixes ??= new Map();
-        let name = base,
-          suffix = suffixes.get(base) ?? 1;
-        while (Object.hasOwn(record, name)) name = `${base} ${++suffix}`;
-        suffixes.set(base, suffix);
-        record[name] = record[key];
-        delete record[key];
-      }
-    }
-  }
 }
 
 /**

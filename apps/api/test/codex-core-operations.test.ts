@@ -262,8 +262,9 @@ describe("Codex realtime on the shared core", () => {
       { connectionId: VOICE, planType: "pro", explicit: false },
     ]);
     mock("getActiveSessionHistoryItems", async () => []);
-    mock("getSessionRealtimeContinuityEntries", async () => []);
+    mock("getSessionRealtimeContinuity", async () => ({ thisCall: [], earlierCall: [] }));
     mock("getSessionRealtimeAgentText", async () => null);
+    mock("isSessionStoppedSinceLastTurn", async () => false);
     mock("readSessionAgentPrompt", async () => null);
     return coreLease();
   }
@@ -411,8 +412,9 @@ describe("Codex realtime on the shared core", () => {
     // The pre-dispatch fence fails: the call must stop before the provider.
     mock("renewSubscriptionCoreCodexOperationLease", async () => null);
     mock("getActiveSessionHistoryItems", async () => []);
-    mock("getSessionRealtimeContinuityEntries", async () => []);
+    mock("getSessionRealtimeContinuity", async () => ({ thisCall: [], earlierCall: [] }));
     mock("getSessionRealtimeAgentText", async () => null);
+    mock("isSessionStoppedSinceLastTurn", async () => false);
     mock("readSessionAgentPrompt", async () => null);
     const broker = buildSessionCodexRealtimeBroker(
       db,
@@ -449,8 +451,9 @@ describe("Codex realtime on the shared core", () => {
     ]);
     const { acquired, released } = coreLease();
     mock("getActiveSessionHistoryItems", async () => []);
-    mock("getSessionRealtimeContinuityEntries", async () => []);
+    mock("getSessionRealtimeContinuity", async () => ({ thisCall: [], earlierCall: [] }));
     mock("getSessionRealtimeAgentText", async () => null);
+    mock("isSessionStoppedSinceLastTurn", async () => false);
     mock("readSessionAgentPrompt", async () => null);
     let callCreations = 0;
     const refusals: CodexRealtimeBrokerError[] = [];
@@ -497,8 +500,9 @@ describe("Codex realtime on the shared core", () => {
     ]);
     const { acquired } = coreLease();
     mock("getActiveSessionHistoryItems", async () => []);
-    mock("getSessionRealtimeContinuityEntries", async () => []);
+    mock("getSessionRealtimeContinuity", async () => ({ thisCall: [], earlierCall: [] }));
     mock("getSessionRealtimeAgentText", async () => null);
+    mock("isSessionStoppedSinceLastTurn", async () => false);
     mock("readSessionAgentPrompt", async () => null);
     const statuses = [404, 403];
     const refusedEverywhere = buildSessionCodexRealtimeBroker(

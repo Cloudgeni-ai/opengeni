@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import {
   retainedOutputUnavailable,
   validateRetainedOutputEvidence,
@@ -15,7 +13,12 @@ import {
   LOSSLESS_CONTENT_CODEC_VERSION,
 } from "./lossless-json";
 import { mirrorSessionRealtimeContextInTransaction } from "./session-realtime-mirror";
+import {
+  REALTIME_NEUTRAL_FAILURE_TEXT,
+  realtimeVoiceMayNameModel,
+} from "./session-realtime-work-wording";
 import * as schema from "./schema";
+import { deterministicUuid } from "./deterministic-uuid";
 
 const MAX_TEXT_BYTES = 131_072;
 const MAX_PAYLOAD_BYTES = 131_072;
@@ -86,14 +89,6 @@ export type ProjectSessionRealtimeDelegationTerminalResult = {
   replay: boolean;
 } | null;
 
-function deterministicUuid(seed: string): string {
-  const bytes = createHash("sha256").update(seed, "utf8").digest().subarray(0, 16);
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
 function deterministicTerminalOperationId(turnId: string): string {
   return deterministicUuid(`opengeni:session-realtime-delegation-terminal:${turnId}`);
 }
@@ -161,6 +156,8 @@ function terminalReference(
 
 export function buildSessionRealtimeDelegationTerminalProjection(
   input: ProjectSessionRealtimeDelegationTerminalInput,
+  /** See `realtimeVoiceMayNameModel`: an error names the model, provider or account it met. */
+  mayNameModel = true,
 ): {
   kind: "delegation_result" | "error";
   text: string;
@@ -200,6 +197,22 @@ export function buildSessionRealtimeDelegationTerminalProjection(
         terminalEventType: input.terminalEvent.type,
         terminal: terminalReference(input, terminal, answer),
       }),
+    };
+  }
+  if (!mayNameModel) {
+    return {
+      kind: "error",
+      text:
+        input.turnStatus === "failed"
+          ? REALTIME_NEUTRAL_FAILURE_TEXT
+          : `Delegated turn ${input.turnStatus}.`,
+      payload: {
+        code: `delegation_turn_${input.turnStatus}`,
+        status: input.turnStatus,
+        turnId: input.turnId,
+        terminalEventId: input.terminalEvent.id,
+        terminalEventType: input.terminalEvent.type,
+      },
     };
   }
   const code =
@@ -297,7 +310,10 @@ export async function projectSessionRealtimeDelegationTerminalInTransaction(
   if (calls.length > 1) {
     throw new Error(`Delegation turn ${input.turnId} has multiple accepted realtime calls`);
   }
-  const projected = buildSessionRealtimeDelegationTerminalProjection(input);
+  const projected = buildSessionRealtimeDelegationTerminalProjection(
+    input,
+    input.turnStatus === "completed" || (await realtimeVoiceMayNameModel(db, input)),
+  );
   const now = input.now ?? new Date();
   const call = calls[0] ?? null;
   const [mode] = call

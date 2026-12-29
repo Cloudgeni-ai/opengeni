@@ -10,6 +10,7 @@ import {
   readSignupNetworkVelocitySettings,
   releaseSignupNetworkHolds,
   setSignupNetworkVelocitySettings,
+  switchCardClearsHolds,
   SIGNUP_NETWORK_HOLD_POLICY_VERSIONS,
   withAccountRls,
   type SignupNetworkHoldPolicyVersion,
@@ -70,6 +71,8 @@ const { values } = parseArgs({
     "farm-signals-mode": { type: "string" },
     "farm-signals-min-signals": { type: "string" },
     "farm-signals-exempt-email-patterns": { type: "string" },
+    // A verified card clears an automatic hold (migration 2161).
+    "card-clears-holds": { type: "string" },
     rule: { type: "string" },
     "network-holds": { type: "boolean" },
     "network-capture-flagged": { type: "boolean" },
@@ -93,10 +96,11 @@ const modes = [
   values["network-capture-flagged"],
   values["network-release-holds"],
   values["heedeo-verdicts"],
+  values["card-clears-holds"],
 ].filter(Boolean);
 if (modes.length !== 1)
   throw new Error(
-    "Choose --show, --list, --observations, --detector-mode off|observe|enforce, --enforcement on|off, --free-credit-cutoff <timestamp|none>, --free-credit-cutoff-history, --network-velocity, --network-velocity-set, --network-holds, --network-capture-flagged, --network-release-holds, --heedeo-verdicts, or --decision eligible|verification_required|held|denied",
+    "Choose --show, --list, --observations, --detector-mode off|observe|enforce, --enforcement on|off, --free-credit-cutoff <timestamp|none>, --free-credit-cutoff-history, --network-velocity, --network-velocity-set, --network-holds, --network-capture-flagged, --network-release-holds, --heedeo-verdicts, --card-clears-holds on|off, or --decision eligible|verification_required|held|denied",
   );
 if (
   (values.show || values.decision) &&
@@ -105,6 +109,8 @@ if (
   throw new Error("Provide --account <uuid>");
 if (values["heedeo-verdicts"] && values.account && !/^[0-9a-f-]{36}$/i.test(values.account))
   throw new Error("--account must be a uuid");
+if (values["card-clears-holds"] && !["on", "off"].includes(values["card-clears-holds"]))
+  throw new Error("--card-clears-holds must be on or off");
 if (values.enforcement && !["on", "off"].includes(values.enforcement))
   throw new Error("--enforcement must be on or off");
 const url = process.env.OPENGENI_MIGRATIONS_DATABASE_URL ?? process.env.OPENGENI_DATABASE_ADMIN_URL;
@@ -286,6 +292,18 @@ try {
       dryRun: values["dry-run"] === true,
       ...(limit ? { limit } : {}),
       ...(rule ? { policyVersions: [rule] } : {}),
+    });
+    console.log(JSON.stringify(result, null, 2));
+  } else if (values["card-clears-holds"]) {
+    // Turns the setting on or off and converts the automatic holds that
+    // exist. Prints counts only; --dry-run changes nothing. Safe to repeat.
+    if (!values.operator?.trim() || !values.reason || values.reason.trim().length < 6)
+      throw new Error("Provide --operator and --reason (six characters)");
+    const result = await switchCardClearsHolds(client.db, {
+      enabled: values["card-clears-holds"] === "on",
+      operator: `operator:${values.operator.trim()}`,
+      reason: values.reason.trim(),
+      dryRun: values["dry-run"] === true,
     });
     console.log(JSON.stringify(result, null, 2));
   } else if (values["detector-mode"]) {

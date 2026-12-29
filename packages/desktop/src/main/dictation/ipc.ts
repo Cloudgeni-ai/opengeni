@@ -101,10 +101,23 @@ export function parseDictationReport(value: unknown): DesktopDictationReport | n
           : {}),
       };
     case "transcribing":
-      return { dictationId, phase: report.phase };
+      return {
+        dictationId,
+        phase: "transcribing",
+        ...(typeof report.warning === "string" && report.warning.trim()
+          ? { warning: report.warning.slice(0, 300) }
+          : {}),
+      };
     case "cancelled": {
       const audio = parseDictationAudio(report.audio);
-      return { dictationId, phase: "cancelled", ...(audio ? { audio } : {}) };
+      return {
+        dictationId,
+        phase: "cancelled",
+        ...(audio ? { audio } : {}),
+        ...(audio && typeof report.notice === "string" && report.notice.trim()
+          ? { notice: report.notice.slice(0, 300) }
+          : {}),
+      };
     }
     case "done": {
       if (typeof report.text !== "string") return null;
@@ -114,6 +127,9 @@ export function parseDictationReport(value: unknown): DesktopDictationReport | n
         phase: "done",
         text: report.text.slice(0, 200_000),
         ...(audio ? { audio } : {}),
+        ...(typeof report.notice === "string" && report.notice.trim()
+          ? { notice: report.notice.slice(0, 300) }
+          : {}),
       };
     }
     case "failed":

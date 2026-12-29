@@ -1,4 +1,4 @@
-import { ReasoningEffort } from "@opengeni/contracts";
+import { ModelCallTenantLabel, ReasoningEffort } from "@opengeni/contracts";
 import { ModelCallError, type ModelCallInput } from "@opengeni/core";
 import {
   normalizeModelCallUsage,
@@ -47,6 +47,7 @@ const JsonSchemaFormat = z.object({
 });
 
 const ChatCompletionRequest = z.object({
+  tenantLabel: ModelCallTenantLabel.optional(),
   model: z.string().trim().min(1).max(256).nullish(),
   messages: z.array(Message).min(1).max(4096),
   max_tokens: z.number().int().positive().nullish(),
@@ -75,6 +76,7 @@ const AGENTIC_PARAMETERS = [
 
 export type ParsedChatCompletionRequest = {
   model: string | null;
+  tenantLabel?: string;
   request: ModelCallInput["request"];
   stream: boolean;
   includeUsage: boolean;
@@ -262,6 +264,7 @@ export function parseChatCompletionRequest(body: unknown): ParsedChatCompletionR
   }
   return {
     model: data.model ?? null,
+    ...(data.tenantLabel !== undefined ? { tenantLabel: data.tenantLabel } : {}),
     stream: data.stream === true,
     includeUsage: data.stream_options?.include_usage === true,
     request: {

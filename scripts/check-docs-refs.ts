@@ -371,7 +371,7 @@ function isCurrentTierDoc(file: string): boolean {
     normalized === "README.md" ||
     normalized === "AGENTS.md" ||
     normalized === "CONTRIBUTING.md" ||
-    /^docs\/[^/]+\.md$/.test(normalized) ||
+    /^docs\/(?:rules\/)?[^/]+\.md$/.test(normalized) ||
     /^apps\/[^/]+\/README\.md$/.test(normalized) ||
     /^packages\/[^/]+\/README\.md$/.test(normalized) ||
     normalized === "agent/README.md" ||

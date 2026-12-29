@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
 import { assertGoogleConnectorSetupEnabled } from "../src/integrations/google-connector-availability";
-import { startMcpOAuth } from "../src/integrations/oauth-client";
+import { startMcpOAuth } from "../src/integrations/oauth-client/start";
 import { applyGoogleConnectorSetupAvailability } from "@opengeni/core";
 
 test("disabled setup rejects Gmail and Drive before database or Google requests", async () => {

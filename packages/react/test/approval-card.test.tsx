@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import type { ToolActionReview } from "@opengeni/sdk";
 import { ApprovalSurface, OpenGeniMessagesProvider } from "../src";
 import type { PendingApproval } from "../src/approvals";
-import { reviewFacts } from "../src/approval-review-model";
+import { approveAllOffered, reviewFacts, reviewFieldLines } from "../src/approval-review-model";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 
 /*
@@ -65,6 +65,16 @@ const root = () => mounted!.container;
 const buttons = () => [...root().querySelectorAll("button")];
 const buttonNamed = (label: string) => buttons().find((button) => button.textContent === label);
 const noDecision = () => undefined;
+const reviewFields = [
+  ...Array.from({ length: 6 }, (_, index) => ({
+    path: `/tag${index}`,
+    label: `Tag ${index}`,
+    preview: `Value ${index}`,
+    truncated: false,
+  })),
+  { path: "/key", label: "Key", preview: "private value", protected: true, truncated: false },
+  { path: "/notify", label: "Notify", preview: "Email the owner", truncated: false },
+];
 
 function precedes(first: Element | null, second: Element | null): boolean {
   expect(first).not.toBeNull();
@@ -73,6 +83,143 @@ function precedes(first: Element | null, second: Element | null): boolean {
 }
 
 describe("the standard approval card", () => {
+  for (const detailsAvailable of [false, true]) {
+    test(`without a details handler all supplied fields stay on the card (detailsAvailable: ${detailsAvailable})`, async () => {
+      const sent: string[] = [];
+      mounted = await renderComponent(
+        createElement(ApprovalSurface, {
+          approvals: [item("a")],
+          loadReview: async () =>
+            hostReview("a", {
+              fields: reviewFields,
+              detailsAvailable,
+              moreFields: detailsAvailable ? 1 : 0,
+            }),
+          onApprove: (approval: PendingApproval) => {
+            sent.push(approval.id);
+          },
+          onReject: noDecision,
+        }),
+      );
+      await settle();
+      const fields = root().querySelectorAll("[data-og-review-field]");
+      expect(fields).toHaveLength(8);
+      expect(fields[6]?.textContent).toContain("Hidden");
+      expect(fields[7]?.textContent).toContain("Email the owner");
+      expect(root().textContent).not.toContain("private value");
+      expect(root().textContent).not.toContain("in details");
+      expect(/1\smore value/.test(root().textContent ?? "")).toBe(detailsAvailable);
+      expect(buttonNamed("Details")).toBeUndefined();
+      await act(async () => buttonNamed("Archive")!.click());
+      expect(sent).toEqual(["a"]);
+    });
+  }
+
+  test("a request that can only be declined has a plain note, not a warning icon", async () => {
+    const kinds = async (overrides: Partial<ToolActionReview>) => {
+      mounted = await renderComponent(
+        createElement(ApprovalSurface, {
+          approvals: [item("a")],
+          loadReview: async () => hostReview("a", overrides),
+          onApprove: noDecision,
+          onReject: noDecision,
+        }),
+      );
+      await settle();
+      const kind = root()
+        .querySelector("[data-og-review-consequence]")
+        ?.getAttribute("data-og-review-consequence");
+      await mounted.unmount();
+      mounted = null;
+      return kind;
+    };
+    for (const consequenceKind of ["external", "irreversible"] as const) {
+      const consequence = "Nothing is sent or changed.";
+      expect(await kinds({ consequence, consequenceKind, availableActions: ["reject"] })).toBe(
+        "note",
+      );
+      expect(await kinds({ consequenceKind })).toBe(consequenceKind);
+      // The account's owner can still approve it, so what it does stays true.
+      expect(
+        await kinds({
+          consequenceKind,
+          availableActions: ["reject"],
+          approvedBy: "account_owner",
+        }),
+      ).toBe(consequenceKind);
+    }
+    // The kind itself is kept: such an action still counts against Approve all.
+    expect(
+      approveAllOffered([
+        {
+          kind: "review",
+          review: hostReview("a", { consequenceKind: "external", availableActions: ["reject"] }),
+        },
+      ]),
+    ).toBe(false);
+  });
+
+  test("the six-field summary still opens the full details when available", async () => {
+    const opened: string[] = [];
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [item("a")],
+        loadReview: async () => hostReview("a", { fields: reviewFields, detailsAvailable: true }),
+        onViewDetails: (review: ToolActionReview) => {
+          opened.push(review.id);
+        },
+        onApprove: noDecision,
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    expect(root().querySelectorAll("[data-og-review-field]")).toHaveLength(6);
+    expect(root().textContent).toMatch(/2\smore values in details/);
+    await act(async () => buttonNamed("Details")!.click());
+    expect(opened).toEqual(["a"]);
+  });
+
+  test("an email shows its subject, whole sender and time; one that couldn't be read stands out", async () => {
+    const sender = `Kari <${"k".repeat(100)}@example.com>`;
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [item("a")],
+        loadReview: async () =>
+          hostReview("a", {
+            selectionCount: undefined,
+            detailsAvailable: true,
+            samples: [
+              {
+                id: "m1",
+                title: "<b>Roof offer</b>",
+                subtitle: sender,
+                provenance: "provider_metadata",
+              },
+              {
+                id: "m2",
+                title: "Couldn't read this email",
+                subtitle: "Its ID is in Details.",
+                provenance: "provider_metadata",
+                unread: "message",
+              },
+            ],
+          }),
+        onApprove: noDecision,
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    const [read, unread] = root().querySelectorAll("[data-og-review-samples] li");
+    expect(read!.querySelector('[data-og-sample-icon="mail"]')).not.toBeNull();
+    // A stranger's text is only text, and the address is never cut.
+    expect(read!.textContent).toBe(`<b>Roof offer</b>${sender}`);
+    expect(read!.querySelector(".truncate")).toBeNull();
+    expect(unread!.getAttribute("data-og-sample-unread")).toBe("message");
+    expect(unread!.querySelector('[data-og-sample-icon="unread"]')).not.toBeNull();
+    expect(unread!.textContent).toBe("Couldn't read this emailIts ID is in Details.");
+    expect(buttonNamed("Archive")).toBeDefined();
+  });
+
   test("reads top to bottom: status, heading, records, consequence, values", async () => {
     mounted = await renderComponent(
       createElement(ApprovalSurface, {
@@ -105,6 +252,63 @@ describe("the standard approval card", () => {
     expect(consequence?.getAttribute("data-og-review-consequence")).toBe("irreversible");
     expect(field?.querySelector("dt")?.textContent).toBe("Board");
     expect(field?.querySelector("dd")?.textContent).toBe("Product");
+  });
+
+  test("an email shows every part, and more of its text than other values", () => {
+    const parts = ["from", "to", "cc", "bcc", "subject", "inReplyTo", "textBody", "attachments"];
+    const field = (path: string) => ({ path, label: path, preview: "x", truncated: false });
+    const email = reviewFacts(
+      hostReview("a", {
+        detailsAvailable: true,
+        fields: parts.map((part) => field(`/$email/${part}`)),
+      }),
+    );
+    expect(email.shown).toHaveLength(8);
+    expect(email.hiddenFields).toBe(0);
+    const other = reviewFacts(
+      hostReview("a", {
+        detailsAvailable: true,
+        fields: parts.map((part) => field(`/${part}`)),
+      }),
+    );
+    expect(other.shown).toHaveLength(6);
+    expect(other.hiddenFields).toBe(2);
+    expect(reviewFieldLines({ path: "/$email/textBody" })).toBeGreaterThan(
+      reviewFieldLines({ path: "/textBody" }),
+    );
+  });
+
+  test("a reply's own message stays visible after all the email's rows", () => {
+    const paths = ["from", "to", "cc", "bcc", "replyTo", "subject"].map(
+      (part) => `/$email/${part}`,
+    );
+    const facts = reviewFacts(
+      hostReview("a", {
+        detailsAvailable: true,
+        fields: [...paths, "/body/comment"].map((path) => ({
+          path,
+          label: path,
+          preview: "x",
+          truncated: false,
+        })),
+      }),
+    );
+    expect(facts.shown.at(-1)?.path).toBe("/body/comment");
+    expect(facts.hiddenFields).toBe(0);
+  });
+
+  test("whom an event reaches stays visible after all the event's rows", () => {
+    const rows = ["event", "title", "when", "location", "description", "sendUpdates"];
+    const facts = reviewFacts(
+      hostReview("a", {
+        detailsAvailable: true,
+        fields: [...rows.map((row) => `/$event/${row}`), "/$target/0", "/conference"].map(
+          (path) => ({ path, label: path, preview: "x", truncated: false }),
+        ),
+      }),
+    );
+    expect(facts.shown.map(({ path }) => path).slice(6)).toEqual(["/$target/0"]);
+    expect(facts.hiddenFields).toBe(1);
   });
 
   test("a consequence without a hint is a plain note, and mail takes the mail icon", () => {

@@ -12,7 +12,7 @@ import {
   mcpToolAccountIdentity,
   oidcAccountIdentity,
   oidcIdentityEligible,
-} from "../src/integrations/oauth-client";
+} from "../src/integrations/oauth-client/account-identity";
 import {
   ATLASSIAN_V2_MCP_URL,
   OFFICIAL_DRIVE_MCP_URL,

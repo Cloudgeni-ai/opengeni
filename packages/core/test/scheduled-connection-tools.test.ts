@@ -3,7 +3,7 @@ import { createDb, createSession, type DbClient } from "@opengeni/db";
 import type { Session, ToolRef } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { scheduledConnectionTools } from "../src/domain/scheduled-tasks";
+import { scheduledConnectionTools } from "../src/domain/scheduled-tasks/agent";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient;

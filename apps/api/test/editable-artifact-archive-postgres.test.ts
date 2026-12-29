@@ -1,3 +1,4 @@
+import { ownPrivateSubject } from "@opengeni/db";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { signDelegatedAccessToken } from "@opengeni/contracts";
 import {
@@ -136,7 +137,7 @@ test("archiving removes a presentation from Artifacts, is idempotent and needs t
       await listArtifactCatalogCandidates(client.db, scope, {
         query: { kind: "presentation", sort: "updated", status, limit: 20 },
         kinds: ["presentation"],
-        siteViewer: { subjectId: grant.subjectId },
+        siteViewer: { privateSubject: ownPrivateSubject(grant.subjectId) },
         snapshotAt: new Date(Date.now() + 1000).toISOString(),
         limit: 20,
       })

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { openGeniConsolePath, type OpenGeniClient } from "@opengeni/sdk";
+import { openGeniConsolePath, OpenGeniApiError, type OpenGeniClient } from "@opengeni/sdk";
 import { Markdown } from "../src/components/markdown";
 import { OpenGeniLinkProvider, viewerLinkResolver } from "../src/components/open-geni-links";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";
@@ -82,6 +82,32 @@ test("a failed metadata lookup can be retried instead of guessing a file route",
     await flush();
     expect(r.container.querySelector("a")?.getAttribute("href")).toBe(`/files/${FILE}`);
     expect(attempts).toBe(2);
+  } finally {
+    await r.unmount();
+  }
+});
+
+test("a link to a deleted file is plain text that says so, with nothing to retry", async () => {
+  let attempts = 0;
+  const gone = {
+    ...client,
+    resolveArtifactLink: (async () => {
+      attempts++;
+      throw new OpenGeniApiError(404, JSON.stringify({ error: { message: "Artifact not found" } }));
+    }) as OpenGeniClient["resolveArtifactLink"],
+  };
+  const r = await renderComponent(
+    <OpenGeniLinkProvider artifactScope={{ client: gone, workspaceId: WS }}>
+      <Markdown
+        artifactHref={(id) => `/files/${id}`}
+      >{`Ready: [Export](artifact:${FILE})`}</Markdown>
+    </OpenGeniLinkProvider>,
+  );
+  try {
+    await flush();
+    expect(r.container.textContent).toContain("Ready: Export (deleted or not shared with you)");
+    expect(r.container.querySelector("a,button")).toBeNull();
+    expect(attempts).toBe(1);
   } finally {
     await r.unmount();
   }

@@ -12,6 +12,11 @@ import { join, resolve } from "node:path";
 import { canonicalBunVersion } from "./bun-version";
 
 const requiredBunVersion = await canonicalBunVersion();
+// A newer minor than the pin, so the example never collides with the pin.
+const newerBunVersion = requiredBunVersion.replace(
+  /^(\d+)\.(\d+)\..*$/u,
+  (_, major: string, minor: string) => `${major}.${Number(minor) + 1}.0`,
+);
 const ready = {
   bunVersion: requiredBunVersion,
   requiredBunVersion,
@@ -24,7 +29,7 @@ describe("development prerequisites", () => {
     for (const platform of ["linux", "darwin"]) {
       expect(developmentPrerequisiteErrors({ ...ready, platform })).toEqual([]);
     }
-    expect(developmentPrerequisiteErrors({ ...ready, bunVersion: "1.5.0" })).toEqual([
+    expect(developmentPrerequisiteErrors({ ...ready, bunVersion: newerBunVersion })).toEqual([
       expect.stringContaining(`pinned Bun ${requiredBunVersion}`),
     ]);
   });

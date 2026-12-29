@@ -1,5 +1,13 @@
-import type { HumanInputQuestion, HumanInputSecretSaveTo } from "@opengeni/sdk";
-import { secretSaveToChange, secretWebsiteHost } from "@opengeni/react/timeline-model";
+import type {
+  HumanInputNewSecretsVault,
+  HumanInputQuestion,
+  HumanInputSecretSaveTo,
+} from "@opengeni/sdk";
+import {
+  secretNewVaultFor,
+  secretSaveToChange,
+  secretWebsiteHost,
+} from "@opengeni/react/timeline-model";
 import { useEffect, useRef, useState, type ComponentRef, type RefObject } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { Button } from "./controls";
@@ -38,6 +46,8 @@ export interface SecretQuestionFieldProps {
   messages: SecretFieldMessages;
   /** Save to targets this person may write (the request's `secretSaveTargets`). */
   allowedSaveTo?: readonly HumanInputSecretSaveTo[] | undefined;
+  /** The connected vault this person chose for new secrets (the request's `newSecretsVault`). */
+  newSecretsVault?: HumanInputNewSecretsVault | undefined;
   error?: string | undefined;
   disabled: boolean;
 }
@@ -50,6 +60,7 @@ export function SecretQuestionField({
   registerClear,
   messages,
   allowedSaveTo,
+  newSecretsVault,
   error,
   disabled,
 }: SecretQuestionFieldProps) {
@@ -65,6 +76,12 @@ export function SecretQuestionField({
   // Saving anywhere but where the agent asked is always said on the card.
   const saveToChanged = secretSaveToChange(saveToChoice, draft.saveTo);
   const defaultSaveTo = spec?.saveTo ?? "user";
+  const newVault = secretNewVaultFor(newSecretsVault, question.id, draft.saveTo);
+  const newVaultProblem = newVault?.problem ? { ...newVault, problem: newVault.problem } : null;
+  const descriptionOf = (option: HumanInputSecretSaveTo) => {
+    const vault = secretNewVaultFor(newSecretsVault, question.id, option);
+    return vault ? messages.newVaultDescription(vault.name) : messages.saveToDescription[option];
+  };
   const site = spec ? secretWebsiteHost(spec) : null;
 
   useEffect(() => {
@@ -212,7 +229,7 @@ export function SecretQuestionField({
         {saveToChoice.options.length === 1 ? (
           <Text style={{ ...note, color: c["fg-muted"] }}>
             {messages.saveToOption[saveToChoice.options[0]!]} ·{" "}
-            {messages.saveToDescription[saveToChoice.options[0]!]}
+            {descriptionOf(saveToChoice.options[0]!)}
           </Text>
         ) : (
           <View accessibilityRole="radiogroup" accessibilityLabel={messages.saveTo}>
@@ -229,7 +246,7 @@ export function SecretQuestionField({
                       ? `${messages.saveToOption[option]}, ${messages.saveToRequested}`
                       : messages.saveToOption[option]
                   }
-                  accessibilityHint={messages.saveToDescription[option]}
+                  accessibilityHint={descriptionOf(option)}
                   accessibilityState={{ checked: selected, disabled }}
                   disabled={disabled}
                   onPress={() => onDraft((current) => ({ ...current, saveTo: option }))}
@@ -254,15 +271,26 @@ export function SecretQuestionField({
                         </Text>
                       ) : null}
                     </Text>
-                    <Text style={{ ...note, color: c["fg-subtle"] }}>
-                      {messages.saveToDescription[option]}
-                    </Text>
+                    <Text style={{ ...note, color: c["fg-subtle"] }}>{descriptionOf(option)}</Text>
                   </View>
                 </Pressable>
               );
             })}
           </View>
         )}
+        {newVaultProblem ? (
+          <View
+            testID="secret-new-vault-problem"
+            style={{ flexDirection: "row", alignItems: "flex-start", gap: 6, paddingTop: 2 }}
+          >
+            <View style={{ paddingTop: 1 }}>
+              <Icon scaleWithText name="triangle-alert" size={12} color={c["status-waiting"]} />
+            </View>
+            <Text style={{ ...note, flex: 1, color: c.fg }}>
+              {messages.newVaultProblem(newVaultProblem)}
+            </Text>
+          </View>
+        ) : null}
         {saveToChanged ? (
           <View
             testID="secret-save-to-changed"
@@ -276,7 +304,7 @@ export function SecretQuestionField({
             </Text>
           </View>
         ) : null}
-        {spec?.vault && draft.saveTo === defaultSaveTo ? (
+        {spec?.vault && !newVault && draft.saveTo === defaultSaveTo ? (
           <Text style={{ ...note, color: c["fg-subtle"] }}>{messages.vaultHint(spec.vault)}</Text>
         ) : null}
       </View>

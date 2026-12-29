@@ -220,9 +220,8 @@ test("deleting chats collects their sets once no other chat names them", async (
   await createSession(client.db, { ...sessionInput(grant, own), parentSessionId: root.id });
   const other = await createSession(client.db, sessionInput(grant, skills));
   const shell = await createSession(client.db, sessionInput(grant, skillFolders("shell")));
-  await shared.admin`update sessions set status = 'idle', last_sequence = 1
+  await shared.admin`update sessions set status = 'idle'
     where workspace_id = ${grant.workspaceId} and id <> ${shell.id}`;
-  await shared.admin`update sessions set last_sequence = 0 where id = ${shell.id}`;
   await shared.admin`delete from session_events where session_id = ${shell.id}`;
   await shared.admin`delete from session_turns where session_id = ${shell.id}`;
 
@@ -344,7 +343,7 @@ test("deleting a chat whose set another member's private chat names keeps the se
         owner_organization_membership_id = ${membership!.id}, visibility = 'user_private'
       where id = ${theirs.id}`;
   });
-  await shared.admin`update sessions set status = 'idle', last_sequence = 1
+  await shared.admin`update sessions set status = 'idle'
     where workspace_id = ${grant.workspaceId}`;
   const visible = await withWorkspaceSubjectRls(
     client.db,

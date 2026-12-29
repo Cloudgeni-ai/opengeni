@@ -1,3 +1,4 @@
+import { CLAUDE_REFUSAL_MESSAGE } from "@opengeni/contracts/provider-refusal";
 import {
   MACHINE_ACCESS_REQUIRED_CODE,
   machineAccessNeededMessage,
@@ -164,11 +165,14 @@ function quotaScopeFailure(scope: string | null | undefined): KnownFailure | nul
 
 // Worker codes whose recorded text is the provider's own (or, for an exhausted
 // quota, authored copy plus the provider's text). Every other code already
-// carries authored copy (Codex, SuperGrok, sandbox, MCP, ...).
+// carries authored copy (Codex, SuperGrok, sandbox, MCP, ...). A provider
+// stream that failed mid-response records authored copy with the provider's
+// own text as its detail, which is what gets classified here.
 const PROVIDER_TEXT_CODES = new Set([
   "provider_rate_limited",
   "provider_unavailable",
   "provider_quota_exhausted",
+  "provider_stream_failed",
 ]);
 
 /** Classify known provider text; unknown failures use a separate generic headline. */
@@ -238,6 +242,13 @@ export function classifyProviderFailure(
   return null;
 }
 
+/**
+ * Claude judges the whole conversation, so a refused request left in it is
+ * often refused again.
+ */
+const CLAUDE_REFUSED =
+  "Claude refused this request. Trying again in this chat is often refused too. Narrow the task, or start a new chat.";
+
 /** Summarize recorded evidence without guessing a provider, expiry or reset time. */
 export function failedSessionCopy(
   failure: SessionFailureSummary,
@@ -252,6 +263,8 @@ export function failedSessionCopy(
    */
   stopRefusal?: CreditRefusalKind | null,
   showPurchasePrompts = true,
+  /** Say what the person can do after Claude refused (`SessionUiFeatures.refusalAdvice`). */
+  refusalAdvice = false,
 ): {
   reason: string;
   unavailableModel: boolean;
@@ -341,9 +354,12 @@ export function failedSessionCopy(
       ...(diagnostic ? { detail: diagnostic } : {}),
     };
   }
-  // Require an explicit claim about the model itself, not e.g. its connection
-  // or service being unavailable.
+  // The worker's `model_unavailable` code says the model can't run (removed,
+  // retired, or its connection gone or changed). Uncoded text must make an
+  // explicit claim about the model itself, not e.g. its connection or service
+  // being unavailable.
   const unavailableModel =
+    code === "model_unavailable" ||
     /\bmodel(?:\s+[`'"][^`'"]+[`'"])?\s+(?:(?:is|was)\s+)?(?:not supported|not available|unavailable|does not exist)\b/i.test(
       recorded ?? "",
     );
@@ -420,6 +436,25 @@ export function failedSessionCopy(
       unavailableModel: false,
       compaction: true,
       ...(diagnostic ? { detail: diagnostic } : {}),
+    };
+  }
+  if (
+    refusalAdvice &&
+    failure.safetyRefusal &&
+    !creditExhausted &&
+    diagnostic?.includes(CLAUDE_REFUSAL_MESSAGE)
+  ) {
+    const refusal = failure.providerRefusal;
+    return {
+      reason: CLAUDE_REFUSED,
+      unavailableModel: false,
+      detail: [
+        refusal?.explanation ? `Claude's reason: ${refusal.explanation}` : null,
+        refusal?.category ? `Category: ${refusal.category}` : null,
+        diagnostic,
+      ]
+        .filter(Boolean)
+        .join("\n"),
     };
   }
   // An own-key or API stop names its one fix; free credit for another model

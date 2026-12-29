@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { databaseServiceName, plainApplicationName } from "./application-name";
 import {
+  assertDatabaseUrl,
   assertSandboxBackendNotRetired,
   assertUpgradeWorkloadsSandboxBackendNotRetired,
 } from "@opengeni/config";
@@ -20,8 +21,12 @@ import {
   ORDINARY_MIGRATION_LOCK_TIMEOUT,
 } from "./migration-lock-plans";
 import { stripComments } from "./migration-sql";
+import { acquireUpgradeLock, assertUpgradeLockHeld } from "./migration-upgrade-lock";
 import {
   RELEASE_DIRECTIVE,
+  compareExtensionVersions,
+  isExtensionRequirementLine,
+  migrationExtensionRequirement,
   migrationDeploymentMode,
   migrationPhaseFromArgs,
   migrationReleaseDirectives,
@@ -29,9 +34,11 @@ import {
   parseMigrationPhase,
   partitionMigrationPhases,
   type MigrationDeploymentMode,
+  type MigrationExtensionRequirement,
   type MigrationPhase,
   type MigrationPhases,
 } from "./migration-phases";
+import { assertEarlierReleasesRan, missingEarlierReleases } from "./migration-earlier-releases";
 export { migrationDeploymentMode } from "./migration-phases";
 export type { MigrationDeploymentMode } from "./migration-phases";
 import {
@@ -83,19 +90,78 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "2043_sessions_inline_skills_backfill.sql": {
     "opengeni.sessions_inline_skills_backfill": "1",
   },
+  // session_attempt_tool_catalogs' owner-only entry set backfill policy (2065)
+  // and sessions' read arm (2066), which its restrictive session visibility
+  // policy reads through; 2069 and 2070 drop them.
+  "2068_session_attempt_tool_catalogs_entry_set_backfill.sql": {
+    "opengeni.tool_catalog_entry_set_backfill": "1",
+  },
+  // The app data tables', schedules' and apps' owner-only
+  // app_data_audience_backfill policies (2093-2099); 2102-2108 drop them.
+  "2100_app_data_audience_backfill.sql": {
+    "opengeni.app_data_audience_backfill": "1",
+  },
+  // sessions' and session_event_cursors' owner-only
+  // session_project_list_key_backfill policies (2175, 2176).
+  "2177_session_event_cursors_project_list_key_backfill.sql": {
+    "opengeni.session_project_list_key_backfill": "1",
+  },
 };
-const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
+/**
+ * Shipped files whose own body must not run on a database that has not
+ * applied them yet, each mapped to the later shipped file that replaces it.
+ * Migration files never change once merged (migration-immutability), so a
+ * defect such as a long lock in a file that already shipped cannot be fixed in
+ * place, and a later migration alone comes too late for a database still
+ * about to apply it. When such a file is pending and its replacement ships in
+ * the same directory, the runner executes the replacement's body in its
+ * place, at its position, and records it under its own name; the
+ * replacement then runs again at its own position. A replacement is
+ * therefore idempotent and reproduces the superseded file's schema, so files
+ * between the two find what they expect and a database that applied the
+ * original converges to the same state. A directory without the replacement
+ * (an older chain) runs the original. See docs/migrations-expand-contract.md,
+ * "Superseded migrations".
+ */
+export const SUPERSEDED_MIGRATIONS: Readonly<Record<string, string>> = {
+  // Its backfill held ACCESS EXCLUSIVE on seven FORCE-RLS tables, including
+  // scheduled_tasks and workspace_artifacts, for the whole scan; 2092 is its
+  // schema alone and 2093-2108 backfill in batches.
+  "2088_app_data_audience_and_server_grants.sql": "2092_app_data_audience_schema.sql",
+};
+
+/** The body the runner executes for a pending `file` of `migrationsDir`. */
+async function pendingMigrationSource(
+  migrationsDir: string,
+  file: string,
+  shipped: ReadonlySet<string>,
+): Promise<string> {
+  const replacement = SUPERSEDED_MIGRATIONS[file];
+  const source = replacement !== undefined && shipped.has(replacement) ? replacement : file;
+  return await readFile(join(migrationsDir, source), "utf8");
+}
+const concurrentIndexDirective =
+  /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))(?: maintenance-work-mem=(\d+(?:kB|MB|GB)))?$/;
 const concurrentIndexStatement =
   /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:(IF\s+NOT\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\s+(?:ONLY\s+)?(?:(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s*\.\s*)?/is;
+const concurrentIndexDropStatement =
+  /^DROP\s+INDEX\s+CONCURRENTLY\s+(?:(IF\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))$/is;
 export interface ConcurrentIndexMigration {
+  action: "create" | "drop";
   indexName: string;
   /**
    * The schema the table is qualified with (an index lives in its table's
    * schema); null for an unqualified table, which is in the current schema.
+   * A drop names no table and is always in the current schema.
    */
   tableSchema: string | null;
   /** Historical directive metadata; concurrent builds must wait for old snapshots. */
   lockTimeout: string;
+  /**
+   * `maintenance_work_mem` for this build only, when the directive sets it; the
+   * connection's own value otherwise.
+   */
+  maintenanceWorkMem: string | null;
   statement: string;
 }
 
@@ -118,6 +184,13 @@ export type MigrationRuntimeOptions = {
    * default executes the shipped baseline verbatim.
    */
   preinstalledVector?: boolean;
+  /**
+   * The operator has stopped every Opengeni service on this database, so a
+   * migration that needs an earlier release to have run first may apply. Only
+   * needed when something else stays connected to the database: without other
+   * connections the runner sees by itself that nothing runs.
+   */
+  servicesStopped?: boolean;
   /**
    * Exact database login roles that may run an Opengeni API or worker against
    * this target. Maintenance cutovers use this list to reject a live mixed-
@@ -164,16 +237,24 @@ function assertIdentifier(name: string, value: string): string {
 
 /**
  * Most migration files intentionally execute as one implicit transaction.
- * PostgreSQL forbids CREATE INDEX CONCURRENTLY there, so a migration may opt
- * into one narrowly validated transactionless statement with:
+ * PostgreSQL forbids CREATE and DROP INDEX CONCURRENTLY there, so a migration
+ * may opt into one narrowly validated transactionless statement with:
  *
  *   -- opengeni:concurrent-index lock-timeout=5s
  *   CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS ...;
  *
+ * or, instead of the CREATE:
+ *
+ *   DROP INDEX CONCURRENTLY IF EXISTS ...;
+ *
+ * An optional ` maintenance-work-mem=<n>kB|MB|GB` after the lock timeout sets
+ * maintenance_work_mem for that build only (an HNSW build is fast only while
+ * its graph fits in it). A drop builds nothing, so it may not carry one.
+ *
  * The directive is deliberately not a generic "no transaction" escape hatch:
  * only one idempotent concurrent-index statement is accepted, and an invalid
- * artifact left by a failed concurrent build
- * is removed before retry. This keeps additive large-table indexes online
+ * artifact left by a failed concurrent build or drop
+ * is removed on retry. This keeps additive large-table indexes online
  * without making arbitrary partially-applied migration scripts possible.
  * The historical lock-timeout directive is parsed without rewriting shipped
  * files, but is no longer applied: PostgreSQL also uses lock_timeout for its
@@ -191,7 +272,7 @@ export function parseConcurrentIndexMigration(
   const directiveLine = lines[directiveIndex]?.trim() ?? "";
   const directive = concurrentIndexDirective.exec(directiveLine);
   if (!directive) {
-    if (directiveLine.startsWith("-- opengeni:")) {
+    if (directiveLine.startsWith("-- opengeni:") && !isExtensionRequirementLine(directiveLine)) {
       throw new Error(`Unsupported Opengeni migration directive in ${file}`);
     }
     return null;
@@ -204,29 +285,51 @@ export function parseConcurrentIndexMigration(
     .filter((line) => {
       const trimmed = line.trim();
       if (trimmed && !trimmed.startsWith("--")) inLeadingComments = false;
-      return !(inLeadingComments && RELEASE_DIRECTIVE.test(trimmed));
+      return !(
+        inLeadingComments &&
+        (RELEASE_DIRECTIVE.test(trimmed) || isExtensionRequirementLine(trimmed))
+      );
     })
     .join("\n")
     .trim();
   const withoutTrailingSemicolon = statement.endsWith(";")
     ? statement.slice(0, -1).trimEnd()
     : statement;
+  const drop = concurrentIndexDropStatement.exec(withoutTrailingSemicolon);
+  if (drop) {
+    if (drop[1] === undefined) {
+      throw new Error(`${file}: opengeni:concurrent-index requires IF EXISTS for a drop`);
+    }
+    if (directive[2] !== undefined) {
+      throw new Error(`${file}: maintenance-work-mem applies to an index build, not a drop`);
+    }
+    return {
+      action: "drop",
+      indexName: drop[2]?.replaceAll('""', '"') ?? drop[3]!.toLowerCase(),
+      tableSchema: null,
+      lockTimeout,
+      maintenanceWorkMem: null,
+      statement,
+    };
+  }
   const parsedStatement = concurrentIndexStatement.exec(withoutTrailingSemicolon);
   if (!parsedStatement || withoutTrailingSemicolon.includes(";")) {
     throw new Error(
-      `${file}: opengeni:concurrent-index requires exactly one CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS statement with an unqualified index name`,
+      `${file}: opengeni:concurrent-index requires exactly one CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or DROP INDEX CONCURRENTLY IF EXISTS statement with an unqualified index name`,
     );
   }
   if (parsedStatement[1] === undefined) {
     throw new Error(`${file}: opengeni:concurrent-index requires IF NOT EXISTS`);
   }
   return {
+    action: "create",
     indexName: (parsedStatement[2] ?? parsedStatement[3]!).replaceAll('""', '"'),
     tableSchema:
       parsedStatement[4] !== undefined
         ? parsedStatement[4].replaceAll('""', '"')
         : (parsedStatement[5]?.toLowerCase() ?? null),
     lockTimeout,
+    maintenanceWorkMem: directive[2] ?? null,
     statement,
   };
 }
@@ -287,6 +390,28 @@ function isRetryableLockFailure(error: unknown): boolean {
   return typeof code === "string" && RETRYABLE_LOCK_FAILURES.has(code);
 }
 
+/**
+ * Run `work`, then undo its session settings, also after a statement error.
+ * After a lost connection there is no session to restore: another statement
+ * would make the driver open a new one, and hide the original error.
+ */
+async function withSessionSettings(
+  work: () => Promise<void>,
+  restore: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await work();
+  } catch (error) {
+    const sessionAlive =
+      error instanceof postgres.PostgresError &&
+      error.severity !== "FATAL" &&
+      error.severity !== "PANIC";
+    if (sessionAlive) await restore();
+    throw error;
+  }
+  await restore();
+}
+
 export async function executeMigrationFile(
   sql: postgres.Sql,
   file: string,
@@ -313,7 +438,7 @@ export async function executeMigrationFile(
       select current_setting('lock_timeout') as lock_timeout,
         current_setting('statement_timeout') as statement_timeout
     `;
-    try {
+    const work = async (): Promise<void> => {
       await sql`select set_config('lock_timeout', ${batchedBackfill.lockTimeout}, false),
         set_config('statement_timeout', ${batchedBackfill.statementTimeout}, false)`;
       for (;;) {
@@ -332,12 +457,14 @@ export async function executeMigrationFile(
         });
         if (result.length === 0) break;
       }
-    } finally {
-      // These overrides belong only to this backfill. Preserve the operator's
-      // inherited deadline for later files, including concurrent index builds.
-      await sql`select set_config('statement_timeout', ${priorSettings!.statement_timeout}, false),
-        set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`;
-    }
+    };
+    // These overrides belong only to this backfill. Preserve the operator's
+    // inherited deadline for later files, including concurrent index builds.
+    await withSessionSettings(
+      work,
+      () => sql`select set_config('statement_timeout', ${priorSettings!.statement_timeout}, false),
+        set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`,
+    );
     return;
   }
   const concurrentIndex = parseConcurrentIndexMigration(file, sqlText);
@@ -412,24 +539,54 @@ export async function executeMigrationFile(
     }
   }
 
-  const [priorSettings] = await sql<{ lock_timeout: string }[]>`
-    select current_setting('lock_timeout') as lock_timeout
+  const [priorSettings] = await sql<
+    { lock_timeout: string; search_path: string; maintenance_work_mem: string }[]
+  >`
+    select current_setting('lock_timeout') as lock_timeout,
+      current_setting('search_path') as search_path,
+      current_setting('maintenance_work_mem') as maintenance_work_mem
   `;
   // CONCURRENTLY is the online lock strategy. Its virtual-xid waits are part
-  // of completing a valid index, not failure to acquire an exclusive DDL lock.
+  // of completing a valid index (or of retiring one that open transactions may
+  // still read), not failure to acquire an exclusive DDL lock.
   // Aborting those waits rebuilds the same index on every deploy retry.
-  await sql`select set_config('lock_timeout', '0', false)`;
-  try {
+  const work = async (): Promise<void> => {
+    await sql`select set_config('lock_timeout', '0', false)`;
     // A failed build leaves an invalid index in its table's schema, which is
     // not always the current one (opengeni_private's tables).
-    const [existing] = await sql<Array<{ valid: boolean; ready: boolean }>>`
-      select i.indisvalid as valid, i.indisready as ready
+    const [existing] = await sql<Array<{ name: string; valid: boolean; ready: boolean }>>`
+      select pg_catalog.format('%I.%I', n.nspname, c.relname) as name,
+        i.indisvalid as valid, i.indisready as ready
       from pg_catalog.pg_class c
       join pg_catalog.pg_namespace n on n.oid = c.relnamespace
       join pg_catalog.pg_index i on i.indexrelid = c.oid
       where n.nspname = coalesce(${concurrentIndex.tableSchema}::text, current_schema())
         and c.relname = ${concurrentIndex.indexName}
     `;
+    // An interrupted drop leaves an invalid index, or none if only the ledger
+    // row is missing. Name the schema: once this installation's index is gone,
+    // the bare name could find another one's further along the search_path.
+    if (concurrentIndex.action === "drop") {
+      if (existing) await sql.unsafe(`DROP INDEX CONCURRENTLY IF EXISTS ${existing.name}`);
+      return;
+    }
+    // An index statement may name pgvector's types and operator classes, and
+    // a file cannot know which schema the extension is in. When that schema
+    // is off the path (an extension moved with ALTER EXTENSION ... SET
+    // SCHEMA), append it, last, so it never shadows a name the path resolves.
+    const [vectorSchema] = await sql<{ quoted: string }[]>`
+      select pg_catalog.quote_ident(n.nspname) as quoted
+        from pg_catalog.pg_extension e
+        join pg_catalog.pg_namespace n on n.oid = e.extnamespace
+       where e.extname = 'vector'
+         and n.nspname <> all (pg_catalog.current_schemas(false))
+    `;
+    if (vectorSchema) {
+      await sql`select set_config('search_path', ${`${priorSettings!.search_path}, ${vectorSchema.quoted}`}, false)`;
+    }
+    if (concurrentIndex.maintenanceWorkMem !== null) {
+      await sql`select set_config('maintenance_work_mem', ${concurrentIndex.maintenanceWorkMem}, false)`;
+    }
     if (existing && (!existing.valid || !existing.ready)) {
       const quotedIndexName = `"${concurrentIndex.indexName.replaceAll('"', '""')}"`;
       const quotedSchema =
@@ -439,9 +596,13 @@ export async function executeMigrationFile(
       await sql.unsafe(`DROP INDEX CONCURRENTLY ${quotedSchema}${quotedIndexName}`);
     }
     await sql.unsafe(concurrentIndex.statement);
-  } finally {
-    await sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`;
-  }
+  };
+  await withSessionSettings(
+    work,
+    () => sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false),
+      set_config('search_path', ${priorSettings!.search_path}, false),
+      set_config('maintenance_work_mem', ${priorSettings!.maintenance_work_mem}, false)`,
+  );
 }
 
 const baselineVectorStatement = "\nCREATE EXTENSION IF NOT EXISTS vector;\n";
@@ -526,6 +687,15 @@ export function preinstalledVectorPolicy(options: MigrationRuntimeOptions | unde
   if (configured === undefined || configured === "false") return false;
   if (configured === "true") return true;
   throw new Error("OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR must be true or false");
+}
+
+/** An explicit option wins over the deployment environment. */
+export function servicesStoppedPolicy(options: MigrationRuntimeOptions | undefined): boolean {
+  if (options?.servicesStopped !== undefined) return options.servicesStopped;
+  const configured = process.env.OPENGENI_MIGRATION_SERVICES_STOPPED;
+  if (configured === undefined || configured === "false") return false;
+  if (configured === "true") return true;
+  throw new Error("OPENGENI_MIGRATION_SERVICES_STOPPED must be true or false");
 }
 
 export function deploymentDepthPolicy(
@@ -664,6 +834,7 @@ export async function migrate(
   schema: string | undefined = process.env.OPENGENI_DB_SCHEMA?.trim() || undefined,
   runtimeOptions?: MigrationRuntimeOptions,
 ): Promise<void> {
+  assertDatabaseUrl(databaseUrl, migrationDatabaseUrlName(databaseUrl));
   const phase = parseMigrationPhase(runtimeOptions?.phase);
   const migrationsDir = runtimeOptions?.migrationsDirectory ?? SHIPPED_MIGRATIONS_DIRECTORY;
   const files = (await readdir(migrationsDir)).filter((file) => file.endsWith(".sql")).sort();
@@ -675,9 +846,14 @@ export async function migrate(
     (retirementPath
       ? parseInterruptedTurnRetirementManifest(JSON.parse(await readFile(retirementPath, "utf8")))
       : undefined);
-  const sql = postgres(databaseUrl, {
+  const sql: postgres.Sql = postgres(databaseUrl, {
     max: 1,
     ...databaseBootConnectOptions(databaseUrl),
+    // The upgrade lock and the session settings below live on one connection.
+    // Never replace it: not by age, and not after losing it, where the driver
+    // would otherwise carry on in a new session without them.
+    max_lifetime: null,
+    onclose: () => void sql.end({ timeout: 0 }),
     // Named but without the writer receipt: migrations set their own
     // transaction-local markers where a backfill needs one.
     connection: {
@@ -687,7 +863,7 @@ export async function migrate(
   try {
     // Serialize concurrent migrate() runs; the session-level lock is released
     // when the connection closes.
-    await sql`SELECT pg_advisory_lock(727458)`;
+    await acquireUpgradeLock(sql);
     if (schema) {
       assertIdentifier("OPENGENI_DB_SCHEMA", schema);
       await sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
@@ -724,18 +900,37 @@ export async function migrate(
       });
     }
     const pendingMigrationSources = new Map<string, string>();
+    const shipped = new Set(files);
     for (const file of files) {
       if (!applied.has(file)) {
-        pendingMigrationSources.set(file, await readFile(join(migrationsDir, file), "utf8"));
+        pendingMigrationSources.set(
+          file,
+          await pendingMigrationSource(migrationsDir, file, shipped),
+        );
       }
     }
-    const phases = phasesForMigrationSources(pendingMigrationSources);
+    // Decided before partitioning, by the same rule as planMigrations, so the
+    // phases this run applies are the ones the plan listed.
+    const waits = extensionWaits(pendingMigrationSources, await installedExtensions(sql));
+    for (const [file, reason] of waits.waiting) {
+      // stderr only: release tooling reads stdout receipts.
+      console.warn(`[migrate] ${file}: ${reason}`);
+    }
+    const phases = phasesForMigrationSources(
+      new Map([...pendingMigrationSources].filter(([file]) => !waits.waiting.has(file))),
+    );
     const selected = new Set([
       ...phases.pre,
       ...(phase !== "pre" ? phases.maintenance : []),
       ...(phase === "post" ? phases.post : []),
     ]);
+    await assertEarlierReleasesRan(sql, {
+      sources: new Map([...pendingMigrationSources].filter(([file]) => selected.has(file))),
+      applied,
+      servicesStopped: servicesStoppedPolicy(runtimeOptions),
+    });
     const appliedThisRun: string[] = [];
+    const waitingForExtension = new Set(waits.waiting.keys());
     // Initialize this session GUC for every pending migration that consumes it,
     // instead of maintaining a second filename list that can silently lag the
     // shipped migration chain. The conservative source marker is intentional:
@@ -761,6 +956,28 @@ export async function migrate(
       if (sqlText === undefined) {
         throw new Error(`Pending migration source was not loaded: ${file}`);
       }
+      // Checked again when the file is reached, so an extension an earlier
+      // file installs (the baseline's pgvector) counts. Once a file waits on an
+      // extension, later files guarded on it wait too, even if a migration in
+      // between upgrades the extension: they may build on the waiting one.
+      const requirement = migrationExtensionRequirement(file, sqlText);
+      if (requirement) {
+        const reason = extensionWaitReason(
+          requirement,
+          await installedExtensionVersion(sql, requirement.extension),
+          waits.blocked.get(requirement.extension),
+        );
+        if (reason) {
+          console.warn(`[migrate] ${file}: ${reason}`);
+          waits.blocked.set(
+            requirement.extension,
+            waits.blocked.get(requirement.extension) ?? file,
+          );
+          waitingForExtension.add(file);
+          continue;
+        }
+      }
+      await assertUpgradeLockHeld(sql);
       // Batched backfills and concurrent index builds are resumable, so their
       // row follows them; ordinary bodies record themselves atomically.
       await executeMigrationFile(sql, file, sqlText, {
@@ -777,11 +994,26 @@ export async function migrate(
       schemaVersion: "opengeni/migration-phase/v1",
       phase,
       applied: appliedThisRun,
-      remaining: [...pendingMigrationSources.keys()].filter((file) => !selected.has(file)),
+      remaining: [...pendingMigrationSources.keys()].filter(
+        (file) => !selected.has(file) && !waitingForExtension.has(file),
+      ),
+      ...(waitingForExtension.size > 0
+        ? { waitingForExtension: files.filter((file) => waitingForExtension.has(file)) }
+        : {}),
     });
   } finally {
-    await sql.end();
+    // Bounded: a connection that stopped answering never finishes its query.
+    await sql.end({ timeout: 5 });
   }
+}
+
+/** The setting a migration URL came from; a host passes its own admin connection. */
+function migrationDatabaseUrlName(databaseUrl: string): string {
+  const name =
+    process.env.OPENGENI_MIGRATIONS_DATABASE_URL === undefined
+      ? "OPENGENI_DATABASE_URL"
+      : "OPENGENI_MIGRATIONS_DATABASE_URL";
+  return process.env[name] === databaseUrl ? name : "The migration database URL";
 }
 
 /**
@@ -807,6 +1039,84 @@ export interface MigrationPhaseResult {
   /** Names applied by this invocation, not the cumulative database ledger. */
   applied: string[];
   remaining: string[];
+  /**
+   * Pending files left unapplied because their `requires-extension` is not met
+   * (or an earlier file guarded on the same extension waits); present only
+   * when non-empty. They stay pending in the ledger and are not in `remaining`.
+   */
+  waitingForExtension?: string[];
+}
+
+async function installedExtensionVersion(sql: postgres.Sql, name: string): Promise<string | null> {
+  const [row] = await sql<{ version: string }[]>`
+    select extversion as version from pg_catalog.pg_extension where extname = ${name}
+  `;
+  return row?.version ?? null;
+}
+
+async function installedExtensions(sql: postgres.Sql): Promise<Map<string, string>> {
+  const rows = await sql<{ name: string; version: string }[]>`
+    select extname as name, extversion as version from pg_catalog.pg_extension
+  `;
+  return new Map(rows.map((row) => [row.name, row.version]));
+}
+
+/** Why a guarded file waits, or null when it can run now. */
+function extensionWaitReason(
+  requirement: MigrationExtensionRequirement,
+  installed: string | null,
+  waitingBehind: string | undefined,
+): string | null {
+  // The blocking file may need a newer version than this one does, so this
+  // notice names no version: the blocking file's own notice has the right one.
+  if (waitingBehind) {
+    return `left unapplied behind ${waitingBehind}; see its notice for the blocking requirement`;
+  }
+  if (installed !== null && compareExtensionVersions(installed, requirement.minimumVersion) >= 0) {
+    return null;
+  }
+  const upgrade = `extension ${requirement.extension} ${requirement.minimumVersion} or later`;
+  return (
+    `left unapplied until ${upgrade} is installed (installed: ${installed ?? "none"}); ` +
+    "the first migration run after that upgrade applies it"
+  );
+}
+
+interface ExtensionWaits {
+  /** Files that wait, with the reason, in file order. */
+  waiting: Map<string, string>;
+  /** Extension name to the first file that waits on it. */
+  blocked: Map<string, string>;
+}
+
+/**
+ * The pending files a run leaves for a later one because of their
+ * `requires-extension`, decided from the extensions installed before the run
+ * and before phases are partitioned, so planMigrations and migrate agree. A
+ * file waits when its extension is installed at an older version; from then
+ * on every later file guarded on that extension waits too, so an upgrade
+ * later in the same run cannot apply a file ahead of one it may build on. An
+ * extension that is not installed is left to the check when the file is
+ * reached, because an earlier pending file (a fresh database's baseline) may
+ * install it.
+ */
+export function extensionWaits(
+  sources: ReadonlyMap<string, string>,
+  installed: ReadonlyMap<string, string>,
+): ExtensionWaits {
+  const waits: ExtensionWaits = { waiting: new Map(), blocked: new Map() };
+  for (const [file, sqlText] of sources) {
+    const requirement = migrationExtensionRequirement(file, sqlText);
+    if (!requirement) continue;
+    const version = installed.get(requirement.extension);
+    const waitingBehind = waits.blocked.get(requirement.extension);
+    if (version === undefined && !waitingBehind) continue;
+    const reason = extensionWaitReason(requirement, version ?? null, waitingBehind);
+    if (!reason) continue;
+    waits.waiting.set(file, reason);
+    if (!waitingBehind) waits.blocked.set(requirement.extension, file);
+  }
+  return waits;
 }
 
 /** Malformed or unsupported files are never deferred; execution still reports
@@ -853,11 +1163,18 @@ export interface MigrationPlan {
   /** Shipped migrations this database has not applied yet, in apply order. */
   pending: { name: string; deploymentMode: MigrationDeploymentMode }[];
   /**
-   * True when any pending migration is not `rolling`. Rolling migrations run
-   * while the previous release keeps serving; anything else needs every
-   * API/control/turn process drained before the migration job runs.
+   * True when any pending migration is not `rolling`, or needs an earlier
+   * release that this database never ran. Rolling migrations run while the
+   * previous release keeps serving; anything else needs every API/control/turn
+   * process drained before the migration job runs.
    */
   requiresDrain: boolean;
+  /**
+   * Unapplied files whose `requires-extension` names an extension installed
+   * at an older version, and later files guarded on the same extension; not
+   * in `pending` or `phases`. Present only when non-empty.
+   */
+  waitingForExtension?: string[];
 }
 
 /**
@@ -872,6 +1189,7 @@ export async function planMigrations(
   schema: string | undefined = process.env.OPENGENI_DB_SCHEMA?.trim() || undefined,
   migrationsDir = SHIPPED_MIGRATIONS_DIRECTORY,
 ): Promise<MigrationPlan> {
+  assertDatabaseUrl(databaseUrl, migrationDatabaseUrlName(databaseUrl));
   const files = (await readdir(migrationsDir)).filter((file) => file.endsWith(".sql")).sort();
   const sql = postgres(databaseUrl, {
     max: 1,
@@ -881,6 +1199,7 @@ export async function planMigrations(
     },
   });
   let applied: Set<string>;
+  let extensions: Map<string, string>;
   try {
     if (schema) assertIdentifier("OPENGENI_DB_SCHEMA", schema);
     const qualified = `"${schema ?? "public"}"."schema_migrations"`;
@@ -890,28 +1209,37 @@ export async function planMigrations(
           (await sql.unsafe(`SELECT "name" FROM ${qualified}`)).map((row) => row.name as string),
         )
       : new Set();
+    extensions = await installedExtensions(sql);
   } finally {
     await sql.end();
   }
-  if (baselineState(applied) === "adopt") {
+  const baseline = baselineState(applied);
+  if (baseline === "adopt") {
     for (const name of BASELINE_MIGRATIONS) applied.add(name);
   }
-  const pending: MigrationPlan["pending"] = [];
-  const sources = new Map<string, string>();
+  const pendingSources = new Map<string, string>();
+  const shipped = new Set(files);
   for (const file of files) {
     if (applied.has(file)) continue;
-    const sqlText = await readFile(join(migrationsDir, file), "utf8");
-    sources.set(file, sqlText);
-    pending.push({
-      name: file,
-      deploymentMode: migrationDeploymentMode(sqlText),
-    });
+    pendingSources.set(file, await pendingMigrationSource(migrationsDir, file, shipped));
   }
+  // The same rule migrate() applies before it partitions its phases.
+  const waitingForExtension = [...extensionWaits(pendingSources, extensions).waiting.keys()];
+  const sources = new Map(
+    [...pendingSources].filter(([file]) => !waitingForExtension.includes(file)),
+  );
+  const pending: MigrationPlan["pending"] = [...sources].map(([name, sqlText]) => ({
+    name,
+    deploymentMode: migrationDeploymentMode(sqlText),
+  }));
   return {
     phaseProtocol: 1,
     phases: phasesForMigrationSources(sources),
     pending,
-    requiresDrain: pending.some((migration) => migration.deploymentMode !== "rolling"),
+    requiresDrain:
+      pending.some((migration) => migration.deploymentMode !== "rolling") ||
+      (baseline !== "fresh" && missingEarlierReleases(sources, applied).length > 0),
+    ...(waitingForExtension.length > 0 ? { waitingForExtension } : {}),
   };
 }
 

@@ -7,10 +7,7 @@
  */
 import { parseClaudeUsageResponse } from "@opengeni/config";
 import type { SubscriptionQuota } from "@opengeni/subscriptions";
-import {
-  decodeSubscriptionCoreClaudeQuota,
-  type SubscriptionCoreClaudeCredential,
-} from "../../src/subscription-core-claude-adapter";
+import { decodeSubscriptionCoreClaudeQuota, type SubscriptionCoreClaudeCredential } from "../../src/subscription-core-claude-quota";
 import { ScriptedApiKeyUpstream } from "./subscription-core-fake-api-key";
 
 export class ScriptedClaudeUpstream extends ScriptedApiKeyUpstream<SubscriptionCoreClaudeCredential> {

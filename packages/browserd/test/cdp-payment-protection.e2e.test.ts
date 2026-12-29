@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import type { BrowserActionCommand, BrowserObservation } from "@opengeni/contracts";
 import { AgentBrowserDriver, ManagedBrowserRunner } from "../src";
 
 const e2e = process.env.OPENGENI_BROWSERD_E2E === "1" ? test : test.skip;
@@ -20,16 +21,42 @@ function paymentContentJson(value: unknown, ...fixtureOrigins: string[]): string
   });
 }
 
+function command(
+  observation: BrowserObservation,
+  action: BrowserActionCommand["action"],
+): BrowserActionCommand {
+  return {
+    protocolVersion: 1,
+    operationId: randomUUID(),
+    browserSessionId: observation.browserSessionId,
+    controllerGeneration: observation.target.controllerGeneration,
+    targetId: observation.target.id,
+    expectedTargetGeneration: observation.target.targetGeneration,
+    expectedDocumentGeneration: observation.target.documentGeneration,
+    expectedFrameId: observation.frameId!,
+    actor: { kind: "agent", subjectId: "browserd-payment-e2e" },
+    action,
+  };
+}
+
 for (const crossOrigin of [false, true]) {
   e2e(
     `payment field values in a ${crossOrigin ? "cross-origin" : "same-origin"} frame stay hidden, and images are never refused`,
     async () => {
       const directory = await mkdtemp("/tmp/ogb-payment-frame-");
+      // start() returns once the top document commits, not when its frames
+      // load. Hold the frame until then so every run takes the same path a
+      // slow frame takes, instead of depending on which side wins the race.
+      let releaseFrame!: () => void;
+      const frameReleased = new Promise<void>((resolve) => {
+        releaseFrame = resolve;
+      });
       const server = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
-        fetch(request): Response {
+        async fetch(request): Promise<Response> {
           const frame = new URL(request.url).pathname === "/frame";
+          if (frame) await frameReleased;
           const page = frame
             ? `<label>Embedded card <input autocomplete="cc-number" value="${GROUPED}"></label>
         <label>Embedded security code <input autocomplete="cc-csc" value="${CVC}"></label>
@@ -52,12 +79,21 @@ for (const crossOrigin of [false, true]) {
         runner,
       });
       try {
-        const observation = await driver.start(String(server.url));
-        const text = paymentContentJson(
-          observation.semantic,
-          server.url.origin,
-          `http://localhost:${server.port}`,
+        const content = (snapshot: BrowserObservation): string =>
+          paymentContentJson(
+            snapshot.semantic,
+            server.url.origin,
+            `http://localhost:${server.port}`,
+          );
+        const started = await driver.start(String(server.url));
+        for (const secret of [GROUPED, CVC]) expect(content(started)).not.toContain(secret);
+        releaseFrame();
+        // The page's load event waits for its frames, so this snapshot holds
+        // the frame's content. Every check below reads this same snapshot.
+        const observation = await driver.dispatch(
+          command(started, { type: "wait", condition: "load" }),
         );
+        const text = content(observation);
         for (const secret of [GROUPED, CVC]) expect(text).not.toContain(secret);
         expect(text).toContain("Embedded card");
         expect(text).toContain("Embedded security code");
@@ -79,6 +115,7 @@ for (const crossOrigin of [false, true]) {
         await stop();
         expect(received.frames).toBeGreaterThan(0);
       } finally {
+        releaseFrame();
         await driver.close();
         server.stop(true);
         await rm(directory, { recursive: true, force: true });

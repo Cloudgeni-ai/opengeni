@@ -5,38 +5,39 @@ import {
   useRealtimeModelSelection,
 } from "@opengeni/react/session-realtime";
 import { OpenGeniApiError, type EffectiveSessionControl, type OpenGeniClient } from "@opengeni/sdk";
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AccessibilityInfo, Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useNativeTimelineTheme } from "../timeline/theme";
+import { BAR_MAX_FONT_SCALE, useNativeTimelineTheme } from "../timeline/theme";
+import {
+  NativeAgentCallContext,
+  useNativeAgentCall,
+  type NativeAgentCallContextValue,
+} from "./agent-call-context";
 import { nativeCallTitle } from "./call-title";
 import { CallSurfaceLayer } from "./call-surface-layer";
 import {
   DEFAULT_OPENGENI_NATIVE_CALL_LABELS,
   OpenGeniNativeCallView,
   formatNativeCallDuration,
+  useNativeCallBusyText,
   useNativeCallDuration,
   type OpenGeniNativeCallLabels,
 } from "./call-view";
 import {
   nativeCallHandle,
+  nativeCallPhaseLive,
   nativeRealtimeModelSupported,
   useNativeRealtimeCall,
   type NativeCallAdapter,
+  type NativeCallPhase,
 } from "./native-call";
-import type { NativeWebRtcAdapter } from "./native-realtime";
+import { acquireNativeCameraTrack, type NativeWebRtcAdapter } from "./native-realtime";
 import { useNativeSessionRealtime } from "./use-native-session-realtime";
 import { useIncomingAgentCalls } from "./incoming-agent-calls";
 import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
+
+export { useNativeAgentCall, type NativeAgentCallContextValue };
 
 /** Copy the call surfaces draw outside the call screen itself. */
 export type NativeAgentCallMessages = {
@@ -64,29 +65,6 @@ export const DEFAULT_NATIVE_AGENT_CALL_MESSAGES = (t: OpenGeniText): NativeAgent
     t("native.realtime.agentCall.statusTitleReturnToCall", { status, title }),
   call: DEFAULT_OPENGENI_NATIVE_CALL_LABELS(t),
 });
-
-export type NativeAgentCallContextValue = {
-  /** The session on a call, if any. */
-  sessionId: string | null;
-  /**
-   * Call the agent in this session (or bring its call back to the front).
-   * `workspaceId` names the session's workspace when it is not the provider's
-   * current one, for example a session opened from a link.
-   */
-  callSession(sessionId: string, workspaceId?: string): void;
-  /**
-   * A call from outside the app: `sessionId`, or wherever the host sends
-   * outside calls. `workspaceId` names the session's workspace when it may not
-   * be the current one (a voice command, a link); it must belong to the
-   * signed-in account, whose client makes every request.
-   */
-  callFromOutside(sessionId: string | null, workspaceId?: string | null): Promise<void>;
-  /**
-   * Hide the on-call pill while a screen shows this session's conversation
-   * (its own call button already returns to the call). Returns the release.
-   */
-  hidePillFor: (sessionId: string) => () => void;
-};
 
 export type NativeOutsideCallContext = {
   client: ChatClient<OpenGeniClient>;
@@ -129,6 +107,20 @@ export type NativeAgentCallProviderProps = {
    * agent call ends); bringing back the call already running asks nothing.
    */
   beforeCall?(): Promise<boolean>;
+  /**
+   * Prepare a call while a screen shows its session's call button (see
+   * `prepareCall`). Preparing shares the conversation with the voice
+   * provider before the person presses call, so with `beforeCall` it is off
+   * unless the host passes true, for example once the person has already
+   * allowed AI processing. Defaults to true without `beforeCall`.
+   */
+  prepareCalls?: boolean | undefined;
+  /**
+   * Record calls for the chat's agent (docs/recordings.md): the caller's
+   * microphone and frames of what they share. Off by default; on Android it
+   * also needs the config plugin's `call.recordCalls`.
+   */
+  recordCalls?: boolean | undefined;
   /** Runs as a call starts (for example a haptic). */
   onCallStarting?(): void;
   /** Shows a failure; defaults to an alert. */
@@ -143,18 +135,6 @@ export type NativeAgentCallProviderProps = {
   messages?: Partial<NativeAgentCallMessages>;
   children?: ReactNode;
 };
-
-const NativeAgentCallContext = createContext<NativeAgentCallContextValue>({
-  sessionId: null,
-  callSession: () => undefined,
-  callFromOutside: async () => undefined,
-  hidePillFor: () => () => undefined,
-});
-
-/** The app's call: who is on it, and starting one from a session or from outside. */
-export function useNativeAgentCall(): NativeAgentCallContextValue {
-  return useContext(NativeAgentCallContext);
-}
 
 // Starting is blocked until the session's real control state has loaded.
 const LOADING_CONTROL = {
@@ -182,6 +162,8 @@ type CallTarget = {
   answeredCallId?: string | undefined;
   /** Mounted silently; provider preconnection additionally requires the native audio gate. */
   ringing?: boolean | undefined;
+  /** Mounted silently to prepare a call its session's screen may start (`prepareCall`). */
+  standby?: boolean | undefined;
   incomingDevice?: string | undefined;
 };
 
@@ -204,6 +186,7 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
   onErrorRef.current = onError;
   const [target, setTarget] = useState<CallTarget | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [phase, setPhase] = useState<NativeCallPhase>("idle");
   const targetRef = useRef(target);
   targetRef.current = target;
   const beforeCallRef = useRef(props.beforeCall);
@@ -398,14 +381,30 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
       });
     };
   }, []);
+  const [standby, setStandby] = useState<{ workspaceId: string; sessionId: string } | null>(null);
+  const prepareCall = useCallback(
+    (sessionId: string, sessionWorkspaceId?: string) => {
+      const callWorkspaceId = sessionWorkspaceId || workspaceId;
+      if (!callWorkspaceId) return () => undefined;
+      const entry = { workspaceId: callWorkspaceId, sessionId };
+      setStandby(entry);
+      return () => setStandby((current) => (current === entry ? null : current));
+    },
+    [workspaceId],
+  );
+  const prepareCalls = props.prepareCalls ?? !props.beforeCall;
   const value = useMemo(
     () => ({
-      sessionId: target?.ringing ? null : (target?.sessionId ?? null),
+      // A failed call is over, so its chat is not on a call: the call button
+      // is the ordinary one and the pill says why (a chat on a call hides it).
+      sessionId: target?.ringing || phase === "failed" ? null : (target?.sessionId ?? null),
+      live: Boolean(target && !target.ringing && nativeCallPhaseLive(phase)),
       callSession,
       callFromOutside,
       hidePillFor,
+      prepareCall,
     }),
-    [callFromOutside, callSession, hidePillFor, target?.sessionId, target?.ringing],
+    [callFromOutside, callSession, hidePillFor, prepareCall, phase, target],
   );
   const finish = useCallback(() => {
     setTarget(null);
@@ -421,6 +420,11 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
           {...props}
           workspaceId={(target?.workspaceId ?? workspaceId)!}
           target={target}
+          standby={
+            prepareCalls && standby?.workspaceId === (target?.workspaceId ?? workspaceId)
+              ? standby
+              : null
+          }
           messages={messages}
           onError={onError}
           expanded={expanded}
@@ -428,6 +432,7 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
           onExpand={() => setExpanded(true)}
           onMinimize={() => setExpanded(false)}
           onFinished={finish}
+          onPhaseChange={setPhase}
         />
       ) : null}
     </NativeAgentCallContext.Provider>
@@ -442,25 +447,56 @@ type AgentCallSurfaceProps = NativeAgentCallProviderProps & {
   onExpand(): void;
   onMinimize(): void;
   onFinished(): void;
+  onPhaseChange(phase: NativeCallPhase): void;
 };
 
 /** Resolve the workspace's voice choice before a call, retaining the loaded catalog. */
 function AgentCallHost(
-  props: AgentCallSurfaceProps & { workspaceId: string; target: CallTarget | null },
+  props: AgentCallSurfaceProps & {
+    workspaceId: string;
+    target: CallTarget | null;
+    standby: { workspaceId: string; sessionId: string } | null;
+  },
 ) {
   const selection = useRealtimeModelSelection({
     client: props.client,
     workspaceId: props.workspaceId,
     codexConnected: props.codexConnected,
   });
-  return props.target ? (
+  // A call is prepared in advance only on a voice whose route can, and only
+  // while no call runs. Pressing call then keeps the same mounted call (the
+  // key matches), so its prepared connection is used.
+  const standbyVoice = nativeCallVoice(selection);
+  const target: CallTarget | null =
+    props.target ??
+    (props.standby &&
+    selection.catalogReady &&
+    standbyVoice.available &&
+    standbyVoice.capabilities?.instantConnect === true
+      ? {
+          workspaceId: props.standby.workspaceId,
+          sessionId: props.standby.sessionId,
+          systemTarget: nativeCallHandle(props.standby.workspaceId, props.standby.sessionId),
+          standby: true,
+        }
+      : null);
+  return target ? (
     <ActiveAgentCall
-      key={`${props.target.sessionId}:${props.target.answeredCallId ?? ""}`}
+      key={`${target.sessionId}:${target.answeredCallId ?? ""}`}
       {...props}
-      target={props.target}
+      target={target}
       selection={selection}
     />
   ) : null;
+}
+
+/** The voice a native call uses: the selected one, or the first native-capable one. */
+function nativeCallVoice(selection: ReturnType<typeof useRealtimeModelSelection>) {
+  return nativeRealtimeModelSupported(selection.selectedModel.id)
+    ? selection.selectedModel
+    : (selection.models.find(
+        (model) => model.available && nativeRealtimeModelSupported(model.id),
+      ) ?? selection.selectedModel);
 }
 
 function ActiveAgentCall(
@@ -488,11 +524,9 @@ function ActiveAgentCall(
   });
   const selection = props.selection;
   // Native voice streams over WebRTC; fall back from a browser-only voice model.
-  const voice = nativeRealtimeModelSupported(selection.selectedModel.id)
-    ? selection.selectedModel
-    : (selection.models.find(
-        (model) => model.available && nativeRealtimeModelSupported(model.id),
-      ) ?? selection.selectedModel);
+  const voice = nativeCallVoice(selection);
+  // Prepared in advance for a session on screen: silent until the call starts.
+  const silent = props.target.ringing === true || props.target.standby === true;
   const realtime = useNativeSessionRealtime({
     client,
     workspaceId,
@@ -502,20 +536,35 @@ function ActiveAgentCall(
     events: feed.events,
     // Observing lifecycle can recover a stored owner. Ring preparation must
     // not recover/start another provider call before this phone wins Answer.
-    eventsReady: !props.target.ringing && !feed.initialLoading,
+    eventsReady: !silent && !feed.initialLoading,
     codexConnected,
     model: voice.id,
     modelAvailable: voice.available,
     modelUnavailableReason: voice.unavailableReason,
+    // Live video only where the model takes it; the caller turns it on.
+    video: voice.capabilities?.videoInput === true,
+    // Where the route has them: prepare the connection while the call screen
+    // opens or rings, and pre-negotiate the events channel.
+    instantConnect: voice.capabilities?.instantConnect === true,
+    preNegotiatedDataChannel: voice.capabilities?.preNegotiatedDataChannel === true,
+    callRecording: props.recordCalls === true,
+    // The call screen and the pill say that the voice is muted and turn it on.
+    canShowVoiceQuiet: true,
     webrtc: props.webrtc,
   });
   const title = nativeCallTitle(session.session, messages.untitledSession);
+  const { webrtc } = props;
+  const openCamera = useCallback(
+    (facing?: "back" | "front") => acquireNativeCameraTrack(webrtc, facing),
+    [webrtc],
+  );
   const call = useNativeRealtimeCall({
     realtime,
     call: props.callAdapter,
     title,
     target: props.target.systemTarget,
     answeredCallId: props.target.answeredCallId,
+    camera: openCamera,
   });
 
   // Start once, as soon as the session and voice model are ready. The voice
@@ -523,7 +572,7 @@ function ActiveAgentCall(
   // be replaced right after the start, which aborts the connection.
   const startedRef = useRef(false);
   const { canStart, start } = call;
-  const ready = canStart && selection.catalogReady && !props.target.ringing;
+  const ready = canStart && selection.catalogReady && !silent;
   const { prepare, prepareIncoming } = realtime;
   const incomingPreparationAttempted = useRef(false);
   useEffect(() => {
@@ -568,6 +617,12 @@ function ActiveAgentCall(
   }, [messages.couldNotStart, onError, onFinished, ready, start, t]);
   // A call that ran and ended (here, on the lock screen or by the agent) closes.
   const observedStartedCall = useRef(false);
+  // The provider tells chats whether this call is on, so they hide Stop.
+  const onPhaseChange = props.onPhaseChange;
+  useEffect(() => {
+    onPhaseChange(call.phase);
+  }, [call.phase, onPhaseChange]);
+  useEffect(() => () => onPhaseChange("idle"), [onPhaseChange]);
   useEffect(() => {
     if (call.phase !== "idle") observedStartedCall.current = true;
     else if (startedRef.current && observedStartedCall.current && !call.error) onFinished();
@@ -575,13 +630,7 @@ function ActiveAgentCall(
   // Surface a blocker that will never clear (for example voice not connected).
   const blocker = realtime.admissionBlocker;
   useEffect(() => {
-    if (
-      props.target.ringing ||
-      startedRef.current ||
-      !blocker ||
-      feed.initialLoading ||
-      !queue.effectiveControl
-    )
+    if (silent || startedRef.current || !blocker || feed.initialLoading || !queue.effectiveControl)
       return;
     const timer = setTimeout(() => {
       if (startedRef.current) return;
@@ -596,11 +645,11 @@ function ActiveAgentCall(
     onError,
     onFinished,
     queue.effectiveControl,
-    props.target.ringing,
+    silent,
   ]);
 
   const surface = (node: ReactNode) => (props.renderSurface ? props.renderSurface(node) : node);
-  if (props.target.ringing) return null;
+  if (silent) return null;
   return (
     <>
       <CallSurfaceLayer visible={props.expanded} onRequestClose={props.onMinimize}>
@@ -611,14 +660,17 @@ function ActiveAgentCall(
             labels={messages.call}
             onMinimize={call.error ? onFinished : props.onMinimize}
             onClose={onFinished}
+            VideoView={webrtc.VideoView}
           />,
         )}
       </CallSurfaceLayer>
-      {!props.expanded && !props.pillHidden
+      {/* A muted voice is always explained, also where a chat hides the pill. */}
+      {!props.expanded && (!props.pillHidden || call.voiceQuiet)
         ? surface(
             <OnCallPill
               call={call}
               title={title}
+              labels={messages.call}
               topOffset={props.pillTopOffset ?? 56}
               status={
                 call.phase === "active"
@@ -645,6 +697,7 @@ function CallScreen(props: {
   labels: Partial<OpenGeniNativeCallLabels>;
   onMinimize(): void;
   onClose(): void;
+  VideoView?: NativeWebRtcAdapter["VideoView"];
 }) {
   const insets = useSafeAreaInsets();
   const theme = useNativeTimelineTheme();
@@ -663,6 +716,7 @@ function CallScreen(props: {
         labels={props.labels}
         onMinimize={props.onMinimize}
         onClose={props.onClose}
+        VideoView={props.VideoView}
       />
     </View>
   );
@@ -672,6 +726,7 @@ function CallScreen(props: {
 function OnCallPill(props: {
   call: ReturnType<typeof useNativeRealtimeCall>;
   title: string;
+  labels: Partial<OpenGeniNativeCallLabels>;
   status: string;
   failed: boolean;
   topOffset: number;
@@ -682,6 +737,14 @@ function OnCallPill(props: {
   const theme = useNativeTimelineTheme();
   // The same elapsed time as the call screen, from the call's own start.
   const duration = useNativeCallDuration(props.call);
+  const status = useNativeCallBusyText(props.call)?.shown ?? props.status;
+  const t = useOpenGeniText();
+  const quiet = props.call.voiceQuiet === true;
+  const quietText = props.labels.voiceQuiet ?? t("realtime.realtimeControl.voiceQuiet");
+  const turnOn = props.labels.voiceQuietTurnOn ?? t("realtime.realtimeControl.voiceQuietTurnOn");
+  useEffect(() => {
+    if (quiet) AccessibilityInfo.announceForAccessibility(quietText);
+  }, [quiet, quietText]);
   const time =
     duration !== null && !props.call.muted ? ` · ${formatNativeCallDuration(duration)}` : "";
   return (
@@ -691,10 +754,11 @@ function OnCallPill(props: {
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={props.accessibilityLabel(props.status, props.title)}
+        accessibilityLabel={props.accessibilityLabel(quiet ? quietText : status, props.title)}
         onPress={props.onPress}
         style={({ pressed }) => [
           styles.pill,
+          quiet && styles.pillBesideTurnOn,
           { backgroundColor: theme.colors.fg, opacity: pressed ? 0.85 : 1 },
         ]}
       >
@@ -711,26 +775,61 @@ function OnCallPill(props: {
             },
           ]}
         />
-        <Text numberOfLines={1} style={[styles.pillText, { color: theme.colors.bg }]}>
-          {props.status}
-          {time} · {props.title}
+        <Text
+          numberOfLines={quiet ? 3 : 1}
+          maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+          style={[styles.pillText, { color: theme.colors.bg }]}
+        >
+          {quiet ? quietText : `${status}${time} · ${props.title}`}
         </Text>
       </Pressable>
+      {quiet ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={turnOn}
+          hitSlop={6}
+          onPress={() => props.call.hearVoiceAgain?.()}
+          style={({ pressed }) => [
+            styles.pill,
+            styles.pillTurnOn,
+            { backgroundColor: theme.colors.fg, opacity: pressed ? 0.85 : 1 },
+          ]}
+        >
+          <Text
+            numberOfLines={1}
+            maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+            style={[styles.pillText, { color: theme.colors.bg }]}
+          >
+            {turnOn}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  pillLayer: { position: "absolute", left: 0, right: 0, alignItems: "center" },
+  pillLayer: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 6,
+  },
   pill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     maxWidth: "80%",
     paddingHorizontal: 14,
-    height: 34,
+    minHeight: 34,
+    paddingVertical: 4,
     borderRadius: 17,
   },
+  pillBesideTurnOn: { maxWidth: undefined, flexShrink: 1, marginLeft: 12 },
+  pillTurnOn: { flexShrink: 0, marginRight: 12 },
   pillDot: { width: 8, height: 8, borderRadius: 4 },
-  pillText: { fontSize: 14, fontWeight: "600" },
+  pillText: { flexShrink: 1, fontSize: 14, fontWeight: "600" },
 });

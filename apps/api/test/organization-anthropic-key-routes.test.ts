@@ -6,7 +6,7 @@ import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 
 import * as claudeDefaultModels from "../src/claude-default-models";
-import * as codexRoutes from "../src/routes/codex";
+import * as codexAuthority from "../src/routes/codex/authority";
 import { registerOrganizationModelProviderRoutes } from "../src/routes/organization-model-providers";
 
 const ORGANIZATION = "00000000-0000-4000-8000-0000000000a2";
@@ -36,7 +36,7 @@ describe("organization Anthropic API key connection", () => {
     spies.push(
       upsert,
       spyOn(claudeDefaultModels, "offerClaudeDefaultModels").mockResolvedValue(undefined as never),
-      spyOn(codexRoutes, "requireOrganizationCodexHuman").mockResolvedValue({
+      spyOn(codexAuthority, "requireOrganizationCodexHuman").mockResolvedValue({
         subjectId: "user:organization-admin",
         browserSessionHash: "hash",
       } as never),

@@ -165,6 +165,7 @@ pub struct Metrics {
     latency: Mutex<BTreeMap<Route, Latency>>,
     passed: [AtomicU64; 3],
     points_left_out: AtomicU64,
+    points_unknown: AtomicU64,
     leading: AtomicBool,
     led: Mutex<Led>,
     given_up: [AtomicU64; 2],
@@ -203,9 +204,15 @@ impl Metrics {
     }
 
     /// Counts data points of hosts' metrics left out of what was passed
-    /// on: not among the metrics hosts send, or not as they send them.
+    /// on: not as hosts send them.
     pub fn left_out(&self, points: u64) {
         self.points_left_out.fetch_add(points, Ordering::Relaxed);
+    }
+
+    /// Counts data points of hosts' metrics with a metric, label or value
+    /// this release does not know.
+    pub fn unknown(&self, points: u64) {
+        self.points_unknown.fetch_add(points, Ordering::Relaxed);
     }
 
     /// Notes whether this replica leads; one that stops forgets what it
@@ -286,12 +293,22 @@ impl Metrics {
         out.family(
             "compute_control_host_metric_points_left_out_total",
             "counter",
-            "Data points of host metric exports this replica left out of what it passed on: not among the metrics hosts send, or not as they send them.",
+            "Data points of host metric exports this replica left out of what it passed on and reported to the host as rejected: not as hosts send them.",
         );
         out.sample(
             "compute_control_host_metric_points_left_out_total",
             &[],
             self.points_left_out.load(Ordering::Relaxed),
+        );
+        out.family(
+            "compute_control_host_metric_points_unknown_total",
+            "counter",
+            "Data points of host metric exports with something this replica's release does not know, as a newer host's have: those of an unknown metric were left out, an unknown label was taken off, and an unknown value passed on as other.",
+        );
+        out.sample(
+            "compute_control_host_metric_points_unknown_total",
+            &[],
+            self.points_unknown.load(Ordering::Relaxed),
         );
         let leading = self.leading.load(Ordering::Relaxed);
         out.family(
@@ -496,7 +513,7 @@ fn bytes(mib: u64) -> Num {
 }
 
 /// The gauges each host the service counts on has.
-fn host_gauges() -> [HostGauge; 14] {
+fn host_gauges() -> [HostGauge; 18] {
     [
         (
             "compute_fleet_host_epoch",
@@ -522,6 +539,21 @@ fn host_gauges() -> [HostGauge; 14] {
             "compute_fleet_host_memory_reclaimable_bytes",
             "Memory a host frees at once for a wake by ending idle VM processes whose state is saved, which placement counts as free, as it last reported.",
             |host| bytes(host.capacity.memory_reclaimable_mib),
+        ),
+        (
+            "compute_fleet_host_sandboxes_paused_holding_commands",
+            "Sandboxes asleep with their memory in a host's RAM whose agent was still running commands as they paused, and whose VM the host would end without its memory saved, ending those commands, as it last reported. Hosts and guests of an earlier release tell none.",
+            |host| Num::Whole(u64::from(host.capacity.paused_holding_commands)),
+        ),
+        (
+            "compute_fleet_host_memory_paused_holding_commands_bytes",
+            "Host memory the VMs of those sandboxes asleep with running commands hold, which ending them frees, as it last reported. Pages of a compressed VM held in compressed host memory may not count.",
+            |host| bytes(host.capacity.paused_holding_memory_mib),
+        ),
+        (
+            "compute_fleet_host_disk_paused_holding_commands_save_bytes",
+            "Local disk that saving the memory of those sandboxes asleep with running commands, instead of ending them, would book at most, as it last reported.",
+            |host| bytes(host.capacity.paused_holding_save_mib),
         ),
         (
             "compute_fleet_host_cpu_cores",
@@ -557,6 +589,11 @@ fn host_gauges() -> [HostGauge; 14] {
             "compute_fleet_host_disk_reclaimable_bytes",
             "Disk a host frees for a sandbox without losing anything, idle sandboxes' local copies that object storage holds and templates and cached images nothing uses, which placement counts as free, as it last reported.",
             |host| bytes(host.capacity.disk_reclaimable_mib),
+        ),
+        (
+            "compute_fleet_host_disk_from_checkpoints_bytes",
+            "Disk bookings a host frees for a sandbox by having running checkpoints start over, which placement uses only when no host fits without, as it last reported.",
+            |host| bytes(host.capacity.disk_from_checkpoints_mib),
         ),
         (
             "compute_fleet_host_sandboxes",

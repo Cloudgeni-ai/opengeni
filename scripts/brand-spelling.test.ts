@@ -36,9 +36,11 @@ const AGENT_FACING_SOURCE_ROOTS = [
   "packages/runtime/src/bundled_secret_skills",
   "packages/runtime/src/bundled_site_skills",
   "packages/runtime/src/bundled_video_skills",
+  "packages/runtime/src/interaction-tools",
   "packages/runtime/src/interaction-tools.ts",
   "packages/core/src/domain/capabilities.ts",
-  "apps/api/src/mcp/server.ts",
+  "packages/core/src/domain/capabilities",
+  "apps/api/src/mcp",
   "data/catalog/curated.json",
 ];
 

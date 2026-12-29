@@ -5784,7 +5784,15 @@ describe("workflow contracts", () => {
   const retainControllerText = readFileSync(retainControllerWorkflowPath, "utf8");
   const releaseSourceAdmissionText = readFileSync(releaseSourceAdmissionPath, "utf8");
   const releasePublicationAdmissionText = readFileSync(releasePublicationAdmissionPath, "utf8");
-  const releaseAutomationText = readFileSync(releaseAutomationPath, "utf8");
+  const releaseAutomationText = [
+    releaseAutomationPath,
+    ...new Bun.Glob("check-release-pr-automation/*.mjs").scanSync({
+      cwd: import.meta.dir,
+      absolute: true,
+    }),
+  ]
+    .map((path) => readFileSync(path, "utf8"))
+    .join("\n");
   const sourceAdmissionHelperText = readFileSync(sourceAdmissionHelperPath, "utf8");
   const release = Bun.YAML.parse(releaseText) as any;
   const ci = inlineReusableJobs(Bun.YAML.parse(ciText) as any);
@@ -6258,6 +6266,7 @@ describe("workflow contracts", () => {
       "integration-shards",
       "e2e-shards",
       "test-suite",
+      "sandbox-acceptance",
       "browser-acceptance",
       "browserd-real-e2e",
       "package-contracts",
@@ -6344,7 +6353,7 @@ describe("workflow contracts", () => {
     expect(planScript).toContain('bun scripts/ci/impact.ts --base "$BASE_SHA" --head "$HEAD_SHA"');
     expect(planScript).toContain("bun scripts/ci/impact.ts --full --output impact-plan.json");
     expect(planScript).toContain(
-      "unit_matrix=$(matrix \"$(jq '.unitTests | length' impact-plan.json)\" 12)",
+      "unit_matrix=$(matrix \"$(jq '.unitTests | length' impact-plan.json)\" 14)",
     );
 
     const source = ci.jobs["source-contracts"];
@@ -6393,6 +6402,7 @@ describe("workflow contracts", () => {
       "integration-shards",
       "e2e-shards",
       "test-suite",
+      "sandbox-acceptance",
       "browser-acceptance",
       "package-contracts",
       "deployment",
@@ -6413,7 +6423,10 @@ describe("workflow contracts", () => {
       },
     });
     const shardStep = shards.steps.find((step: any) => step.name === "Unit test shard");
-    expect(shardStep.env).toEqual({ OPENGENI_REQUIRE_REAL_DB: "1" });
+    expect(shardStep.env).toEqual({
+      OPENGENI_REQUIRE_REAL_DB: "1",
+      OPENGENI_PROFILE_NATURAL_SETTLE_MS: "7000",
+    });
     expect(shardStep.run).toContain("scripts/ci/profile-command.ts");
     expect(shardStep.run).toContain("scripts/ci/run-unit-shard.ts");
 
@@ -6451,10 +6464,10 @@ describe("workflow contracts", () => {
     }
 
     const expectedGateNames = {
-      "test-suite": [
-        "React warning-free test gate",
-        "Real workspace capture acceptance",
-        "Recovery integration regressions",
+      "test-suite": ["React warning-free test gate", "Recovery integration regressions"],
+      "sandbox-acceptance": [
+        "Real workspace capture and sandbox acceptance",
+        "Real channel and rig acceptance",
       ],
       "browser-acceptance": [
         "Stabilize Ubuntu package downloads",
@@ -6780,6 +6793,7 @@ describe("workflow contracts", () => {
       "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "test-suite",
+      "sandbox-acceptance",
       "browser-acceptance",
       "browserd-real-e2e",
       "package-contracts",

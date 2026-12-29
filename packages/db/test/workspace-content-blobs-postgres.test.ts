@@ -5,6 +5,8 @@
  * archive carries the resolved value, and the workspace content collector
  * deletes a shared value only when no session of the workspace names it, it is
  * older than ten minutes, and no writer holds the workspace's content lock.
+ * Since 2064 tool catalog entries are written this way: once per workspace,
+ * with a reference per session.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createAttemptToolEnvironment } from "@opengeni/codemode";
@@ -158,6 +160,57 @@ async function ageShared(owner: Workspace) {
 }
 
 describe("workspace content blobs", () => {
+  test("a workspace stores each catalog entry once; its sessions hold references", async () => {
+    if (!shared) return;
+    const owner = await workspace();
+    const first = await session(owner);
+    const second = await session(owner);
+    const elsewhere = await session(await workspace());
+    const catalogs = [
+      await persistCatalog(first),
+      await persistCatalog(second),
+      await persistCatalog(elsewhere),
+    ];
+    const rows = await shared.admin<{ session_id: string; references: number; inline: number }[]>`
+      select session_id, count(*) filter (where value is null)::int as references,
+        count(*) filter (where value is not null)::int as inline
+      from session_content_blobs
+      where session_id in (${first.sessionId}, ${second.sessionId}, ${elsewhere.sessionId})
+      group by session_id`;
+    expect(
+      Object.fromEntries(rows.map((row) => [row.session_id, [row.references, row.inline]])),
+    ).toEqual({
+      [first.sessionId]: [3, 0],
+      [second.sessionId]: [3, 0],
+      [elsewhere.sessionId]: [3, 0],
+    });
+    // One value per workspace, never shared across workspaces.
+    expect(await sharedDigests(owner)).toHaveLength(3);
+    expect(await sharedDigests(elsewhere)).toEqual(await sharedDigests(owner));
+    for (const [index, scope] of [first, second, elsewhere].entries()) {
+      expect(await getAttemptToolCatalog(client.db, scope)).toEqual(catalogs[index]!);
+    }
+  });
+
+  test("a session holding an entry inline keeps its copy and writes no reference", async () => {
+    if (!shared) return;
+    const scope = await session(await workspace());
+    // What an earlier release wrote: every entry inline in the session.
+    const catalog = await persistCatalog(scope);
+    await shared.admin.begin(async (tx) => {
+      await tx`
+        update session_content_blobs blob set value = shared.value
+        from workspace_content_blobs shared
+        where blob.session_id = ${scope.sessionId}
+          and shared.workspace_id = blob.workspace_id and shared.digest = blob.digest`;
+      await tx`delete from workspace_content_blobs where workspace_id = ${scope.workspaceId}`;
+    });
+    const retry = await persistAttemptToolCatalog(client.db, catalog);
+    expect(retry).toEqual(catalog);
+    expect(await sharedDigests(scope)).toEqual([]);
+    expect(await getAttemptToolCatalog(client.db, scope)).toEqual(catalog);
+  });
+
   test("a catalog whose entries are references reads back exactly as written", async () => {
     if (!shared) return;
     const scope = await session(await workspace());
@@ -175,8 +228,7 @@ describe("workspace content blobs", () => {
     if (!shared) return;
     const scope = await session(await workspace());
     await persistCatalog(scope);
-    await shared.admin`
-      update session_content_blobs set value = null where session_id = ${scope.sessionId}`;
+    await shared.admin`delete from workspace_content_blobs where workspace_id = ${scope.workspaceId}`;
     await expect(getAttemptToolCatalog(client.db, scope)).rejects.toBeInstanceOf(
       SessionContentBlobMissingError,
     );
@@ -187,8 +239,11 @@ describe("workspace content blobs", () => {
     const scope = await session(await workspace());
     await persistCatalog(scope);
     const inline = await shared.admin<{ digest: string; value: string }[]>`
-      select digest, value::text as value from session_content_blobs
-      where session_id = ${scope.sessionId} order by digest`;
+      select blob.digest, coalesce(blob.value, shared.value)::text as value
+      from session_content_blobs blob
+      left join workspace_content_blobs shared
+        on shared.workspace_id = blob.workspace_id and shared.digest = blob.digest
+      where blob.session_id = ${scope.sessionId} order by blob.digest`;
     await shareValues(scope);
     const spec = SESSION_ARCHIVE_EXPORT_TABLES.find(
       (table) => table.table === "session_content_blobs",

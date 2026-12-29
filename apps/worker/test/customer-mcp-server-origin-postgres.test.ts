@@ -18,7 +18,7 @@ import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createActivityTestHarness } from "../src/activities";
-import { runtimeMetricsHooksForObservability } from "../src/observability-metrics";
+import { runtimeMetricsHooksForObservability } from "../src/observability-metrics/runtime-hooks";
 import { testTool } from "../../../deploy/helm/opengeni/test/queue-demand-tooling";
 
 // End to end (production worker, real PostgreSQL, the chart's own alert
@@ -45,7 +45,12 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     await shared?.release();
   }, 60_000);
 
-  async function failedTurn(observability: Observability, server: "customer" | "deployment") {
+  async function failedTurn(
+    observability: Observability,
+    server: "customer" | "deployment",
+    // The HTTP status the server answers with; undefined means it is down.
+    httpStatus?: number,
+  ) {
     const suffix = crypto.randomUUID();
     const access = await bootstrapWorkspace(client.db, {
       accountExternalSource: "customer-mcp-server-origin",
@@ -90,6 +95,7 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     // setup a bounded number of times, then fails to start.
     const mcpFetchImpl = async (url: unknown) => {
       reached.push(String(url));
+      if (httpStatus !== undefined) return new Response("nope", { status: httpStatus });
       throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
     };
     const model = new ScriptedModel("hello");
@@ -175,6 +181,10 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     expect(customer.attempts).toBeGreaterThan(1);
     // What the customer sees is unchanged by attribution.
     expect(customer.failed).toBeDefined();
+    // The turn's own record carries the same attribution as the turn metric.
+    expect((customer.failed as { failureOrigin?: unknown }).failureOrigin).toBe(
+      "customer_tool_server",
+    );
 
     const ourObservability = createObservability(testSettings(), { component: "worker" });
     const ours = await failedTurn(ourObservability, "deployment");
@@ -184,6 +194,7 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     expect((ours.failed as { code?: unknown }).code).toBe(
       (customer.failed as { code?: unknown }).code,
     );
+    expect((ours.failed as { failureOrigin?: unknown }).failureOrigin).toBe("platform");
 
     const customerMetrics = await customerObservability.prometheusMetrics();
     const ourMetrics = await ourObservability.prometheusMetrics();
@@ -321,5 +332,33 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  }, 240_000);
+
+  test("a customer's server refusing access is named at once, without a retry", async () => {
+    const observability = createObservability(testSettings(), { component: "worker" });
+    for (const status of [401, 403]) {
+      const refused = await failedTurn(observability, "customer", status);
+      expect(refused).toMatchObject({ attempts: 1, modelCalls: 0, turn: { status: "failed" } });
+      expect(refused.failed).toMatchObject({
+        code: "mcp_server_access_refused",
+        error:
+          "A tool server this chat needs refused access. Check the sign-in or permissions for that server, then try again.",
+        serverResponse: expect.stringContaining(String(status)),
+        failureOrigin: "customer_tool_server",
+        recoveryHint: "user",
+      });
+      // Clients append `detail` to the message; the server's own words stay out.
+      expect(refused.failed).not.toHaveProperty("detail");
+    }
+    // Any other answer, and a server the deployment runs, stay as they were.
+    const missing = await failedTurn(observability, "customer", 404);
+    expect(missing.attempts).toBe(1);
+    expect(missing.failed).not.toHaveProperty("code");
+    const broken = await failedTurn(observability, "customer", 502);
+    expect(broken.attempts).toBeGreaterThan(1);
+    expect(broken.failed).toMatchObject({ code: "mcp_transport_unavailable" });
+    const ours = await failedTurn(observability, "deployment", 401);
+    expect((ours.failed as { code?: unknown }).code).not.toBe("mcp_server_access_refused");
+    expect(ours.failed).toMatchObject({ failureOrigin: "platform" });
   }, 240_000);
 });

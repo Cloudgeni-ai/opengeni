@@ -41,6 +41,9 @@ function captureInChild(
     const { spool } = await captureHostWorkspaceArchive(${JSON.stringify(workspace)}, []);
     console.log("SPOOL " + spool.path);
     if (${JSON.stringify(after)} === "exit") process.exit(0);
+    // Hold the process open until the test kills it: since Bun 1.5 a
+    // top-level await that can never settle exits the process (code 13).
+    setInterval(() => {}, 60_000);
     await new Promise(() => {});
   `;
   const child = spawn(process.execPath, ["-e", script], {
@@ -74,6 +77,9 @@ function downloadInChild(temporary: string): Promise<ReturnType<typeof spawn>> {
       getObjectRange: async (input) => {
         if (ranges++ > 0) {
           console.log("DOWNLOADING");
+          // Hold the process open until the test kills it: since Bun 1.5 a
+          // top-level await that can never settle exits the process (code 13).
+          setInterval(() => {}, 60_000);
           await new Promise(() => {});
         }
         return { bytes: bytes.slice(input.start, input.endInclusive + 1), versionToken: "v1" };

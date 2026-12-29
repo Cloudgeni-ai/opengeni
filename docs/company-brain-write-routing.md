@@ -39,7 +39,7 @@ or missing tools. Split a mixed rule/procedure into a short instruction and a
 Skill, with a clear Skill description stating when to read its full instructions.
 Only that descriptor, not the full Skill body, enters the prompt index.
 
-The unconditional CORE in `packages/runtime/src/index.ts` owns this routing and
+The unconditional CORE in `packages/runtime/src/agent/session-instructions.ts` owns this routing and
 instruction-edit safety guidance. Empty governance and customized personas must
 not remove it. Tool descriptions and the bundled `skill-management` guide reinforce
 the same distinction. Report the actual destination and lifecycle receipt:

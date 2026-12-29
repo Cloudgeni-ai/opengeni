@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { act, createElement, type ReactNode } from "react";
+import { act, createElement, useEffect, type ReactNode } from "react";
 import type { NativeRealtimeCall } from "../src/realtime/native-call";
 import { registerDom, renderComponent } from "../../react/test/render-hook";
 
@@ -10,12 +10,12 @@ import { registerDom, renderComponent } from "../../react/test/render-hook";
  *
  * Bun cannot lay out native views, so host components are DOM stand-ins that
  * record what layout depends on: a text's size, its size cap and line limit,
- * which texts sit inside a pressable row, and whether the screen scrolls.
- * Widths come from the view's own styles: 24 pt screen padding, 72 pt round
- * buttons, a 16 pt gap beside a row's button, and 88 pt columns under them.
+ * and what scrolls. Widths come from the view's own styles: 24 pt screen
+ * padding and 88 pt columns, which share the whole width at large text.
  */
 let fontScale = 1;
 const openedSettings: string[] = [];
+const announced: string[] = [];
 type Style = { fontSize?: number };
 function flatten(style: unknown): Style {
   if (Array.isArray(style)) return Object.assign({}, ...style.map(flatten));
@@ -26,8 +26,26 @@ function host(tag: string) {
     return createElement(tag, { "data-testid": props.testID }, props.children);
   };
 }
+/** Layouts the call screen measures, by test id (Bun lays nothing out). */
+const LAYOUTS: Record<string, { x: number; y: number; width: number; height: number }> = {
+  "opengeni-call": { x: 0, y: 0, width: 375, height: 667 },
+  "opengeni-call-header": { x: 24, y: 0, width: 327, height: 52 },
+  "opengeni-call-controls": { x: 24, y: 520, width: 327, height: 115 },
+};
+function View(props: {
+  children?: ReactNode;
+  testID?: string;
+  onLayout?: (event: { nativeEvent: { layout: (typeof LAYOUTS)[string] } }) => void;
+}) {
+  const { onLayout, testID } = props;
+  useEffect(() => {
+    const layout = testID ? LAYOUTS[testID] : undefined;
+    if (layout) onLayout?.({ nativeEvent: { layout } });
+  }, [onLayout, testID]);
+  return createElement("div", { "data-testid": testID }, props.children);
+}
 mock.module("react-native", () => ({
-  View: host("div"),
+  View,
   ScrollView: host("section"),
   Text: (props: {
     children?: ReactNode;
@@ -60,6 +78,9 @@ mock.module("react-native", () => ({
       { "aria-label": props.accessibilityLabel, disabled: props.disabled, onClick: props.onPress },
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
     ),
+  AccessibilityInfo: {
+    announceForAccessibility: (words: string) => void announced.push(words),
+  },
   Linking: {
     openSettings: async () => void openedSettings.push("settings"),
   },
@@ -68,6 +89,26 @@ mock.module("react-native", () => ({
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
 }));
 mock.module("../src/timeline/icon", () => ({ Icon: () => null }));
+const tiles: Array<{ area: unknown; facing: string }> = [];
+mock.module("../src/realtime/call-video-tile", () => ({
+  NativeCallVideoTile: (props: {
+    area: unknown;
+    facing: string;
+    labels: { stop: string; flip: string };
+    onStop(): void;
+    onFlip?: () => void;
+  }) => {
+    tiles.push({ area: props.area, facing: props.facing });
+    return createElement(
+      "aside",
+      { "data-testid": "tile" },
+      createElement("button", { "aria-label": props.labels.stop, onClick: props.onStop }),
+      props.onFlip
+        ? createElement("button", { "aria-label": props.labels.flip, onClick: props.onFlip })
+        : null,
+    );
+  },
+}));
 mock.module("../src/timeline/thinking-orb", () => ({
   ThinkingOrb: (props: { state: string; displaySize: number }) =>
     createElement("i", { "data-orb": props.state, "data-size": String(props.displaySize) }),
@@ -81,7 +122,6 @@ const { OpenGeniNativeCallView } = await import("../src/realtime/call-view");
 const AX5 = 3.571;
 const SCREEN = 375;
 const CONTENT = SCREEN - 2 * 24;
-const ROW_LABEL = CONTENT - 72 - 16;
 const COLUMN_LABEL = 88;
 /**
  * An average advance per glyph, in ems: the system font's lowercase Latin
@@ -96,10 +136,14 @@ const labels = {
   mute: "Slå av mikrofonen",
   unmute: "Slå på mikrofonen",
   speaker: "Høyttaler",
+  camera: "Kamera",
   end: "Avslutt",
   close: "Lukk",
   openSettings: "Åpne Innstillinger",
   minimize: "Tilbake til chatten",
+  stopCamera: "Slutt å dele kameraet",
+  switchCamera: "Bytt kamera",
+  cameraNotAllowed: "Kameraet er ikke tillatt. Samtalen fortsetter med tale.",
 };
 const permissionError =
   "Appen har ikke tilgang til mikrofonen. Slå på mikrofonen for appen i Innstillinger, og prøv igjen.";
@@ -166,23 +210,31 @@ function wordsFit(span: HTMLElement, width: number): boolean {
 const buttons = (root: HTMLElement) =>
   [...root.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
 
+const precedes = (first: Element, second: Element) =>
+  (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
 describe("call screen at accessibility text sizes", () => {
   afterEach(() => {
     fontScale = 1;
     openedSettings.length = 0;
   });
 
-  test("at AX5 on an iPhone SE the screen scrolls as one column and every word stays whole", async () => {
+  test("at AX5 on an iPhone SE the texts scroll, the controls stay in view and every word stays whole", async () => {
     const { root, unmount } = await render(AX5, call({ error: permissionError }));
-    // One scrolling column: the title, status, error and controls stack
-    // instead of overflowing onto each other.
+    // The title, status and error stack and scroll instead of overflowing.
     const scroll = root.querySelector('[data-testid="opengeni-call-scroll"]')!;
     expect(scroll).not.toBeNull();
-    for (const id of ["opengeni-call-status", "opengeni-call-error", "opengeni-call-controls"]) {
+    for (const id of ["opengeni-call-status", "opengeni-call-error"]) {
       expect(scroll.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
     }
-    // The orb gives the text room.
-    expect(root.querySelector("i[data-orb]")?.getAttribute("data-size")).toBe("96");
+    // Hanging up never needs a scroll.
+    expect(scroll.querySelector('[data-testid="opengeni-call-controls"]')).toBeNull();
+    for (const label of [labels.mute, labels.speaker, labels.end]) {
+      expect(scroll.querySelector(`button[aria-label="${label}"]`)).toBeNull();
+    }
+    // What went wrong comes first, in the orb's room, so it is read without a scroll.
+    expect(root.querySelector("i[data-orb]")).toBeNull();
+    expect(precedes(textOf(root, permissionError), textOf(root, "Ny samtale"))).toBe(true);
 
     // The title wraps, grown like a heading, and its words fit the screen.
     const title = textOf(root, "Ny samtale");
@@ -190,13 +242,11 @@ describe("call screen at accessibility text sizes", () => {
     expect(title.getAttribute("data-max-scale")).toBe("2");
     expect(wordsFit(title, CONTENT)).toBe(true);
 
-    // Each control is a row whose label sits beside the button with the
-    // width to wrap between words: no "mikr ofo nen".
+    // A control's label wraps between words: no "mikr ofo nen".
     for (const label of [labels.mute, labels.speaker, labels.end]) {
       const span = textOf(root, label);
-      expect(span.closest("button")?.getAttribute("aria-label")).toBe(label);
       expect(span.getAttribute("data-lines")).toBe("none");
-      expect(wordsFit(span, ROW_LABEL)).toBe(true);
+      expect(wordsFit(span, CONTENT / 3)).toBe(true);
     }
     // Status and error stay body text: they grow fully and wrap.
     expect(textOf(root, labels.connecting).getAttribute("data-max-scale")).toBe("none");
@@ -204,13 +254,19 @@ describe("call screen at accessibility text sizes", () => {
     await unmount();
   });
 
-  test("a label under a fixed-width button would break inside a word at AX5", async () => {
-    // Why the controls become rows: the default column is 88 pt wide.
-    const { root, unmount } = await render(1, call());
-    const span = textOf(root, labels.mute);
-    fontScale = AX5;
-    span.setAttribute("data-max-scale", "none");
-    expect(wordsFit(span, COLUMN_LABEL)).toBe(false);
+  test("at AX5 the line about a muted voice comes first, in the orb's room", async () => {
+    const { root, unmount } = await render(AX5, call({ phase: "active", voiceQuiet: true }));
+    const line = root.querySelector('[data-testid="opengeni-call-voice-quiet"]')!;
+    expect(precedes(line, textOf(root, "Ny samtale"))).toBe(true);
+    expect(root.querySelector("i[data-orb]")).toBeNull();
+    await unmount();
+  });
+
+  test("at AX5 a call with nothing to say keeps a smaller orb over its title", async () => {
+    const { root, unmount } = await render(AX5, call({ phase: "active" }));
+    const orb = root.querySelector("i[data-orb]")!;
+    expect(orb.getAttribute("data-size")).toBe("96");
+    expect(precedes(orb, textOf(root, "Ny samtale"))).toBe(true);
     await unmount();
   });
 
@@ -239,6 +295,43 @@ describe("call screen at accessibility text sizes", () => {
   });
 });
 
+describe("a call a busy voice service makes wait", () => {
+  test("says so in place of the status, once, and End cancels it", async () => {
+    announced.length = 0;
+    let ended = 0;
+    let retryAt: number | null = Date.now() + 58_000;
+    const waiting = () =>
+      call({ busy: { retryAt }, end: async () => void (ended += 1), speaker: ended === 0 });
+    const view = (value: NativeRealtimeCall) =>
+      createElement(OpenGeniNativeCallView, { call: value, title: "Ny samtale", labels });
+    const { container, rerender, unmount } = await renderComponent(view(waiting()));
+    const root = container as HTMLElement;
+    const status = () =>
+      root
+        .querySelector('[data-testid="opengeni-call-status"]')
+        ?.textContent?.replaceAll("\u00a0", " ");
+    expect(status()).toBe("Voice calls are busy.\nTrying again in about 60 s");
+    // A new time, or none, changes what is shown but isn't read out again.
+    retryAt = Date.now() + 31_000;
+    await rerender(view(waiting()));
+    expect(status()).toBe("Voice calls are busy.\nTrying again in about 35 s");
+    retryAt = null;
+    await rerender(view(waiting()));
+    expect(status()).toBe("Voice calls are busy.\nTrying again…");
+    expect(announced).toEqual(["Voice calls are busy. Trying again…"]);
+    await act(async () =>
+      root.querySelector<HTMLButtonElement>(`button[aria-label="${labels.end}"]`)!.click(),
+    );
+    expect(ended).toBe(1);
+    await rerender(view(call({ busy: { retryAt: null }, phase: "reconnecting" })));
+    expect(status()).toBe("Voice calls are busy.\nReconnecting…");
+    await rerender(view(call({ phase: "active" })));
+    expect(root.textContent).not.toContain("busy");
+    expect(announced).toHaveLength(2);
+    await unmount();
+  });
+});
+
 describe("a failed call", () => {
   afterEach(() => {
     fontScale = 1;
@@ -256,7 +349,9 @@ describe("a failed call", () => {
       expect(root.textContent).toContain(labels.failed);
       expect(root.textContent).not.toContain(labels.connecting);
       expect(textOf(root, permissionError).getAttribute("role")).toBe("alert");
-      expect(root.querySelector("i[data-orb]")?.getAttribute("data-orb")).toBe("breathing");
+      // At accessibility sizes the reason has the orb's room.
+      const orb = root.querySelector("i[data-orb]");
+      expect(orb?.getAttribute("data-orb") ?? null).toBe(scale === 1 ? "breathing" : null);
       // The call controls give way to Open Settings and Close.
       expect(buttons(root)).toEqual([labels.minimize, labels.openSettings, labels.close]);
       await act(async () =>
@@ -284,5 +379,141 @@ describe("a failed call", () => {
     );
     expect(minimized).toEqual(["minimize"]);
     await unmount();
+  });
+});
+
+describe("the camera on a call", () => {
+  afterEach(() => {
+    fontScale = 1;
+  });
+
+  test("a call without a camera source shows no camera control", async () => {
+    const { root, unmount } = await render(1, call({ phase: "active" }));
+    expect(buttons(root)).not.toContain(labels.camera);
+    await unmount();
+  });
+
+  test("a model without video shows no camera control", async () => {
+    const { root, unmount } = await render(
+      1,
+      call({
+        phase: "active",
+        camera: { available: false, on: false, facing: "back", track: null, denied: false },
+        setCamera: async () => undefined,
+      }),
+    );
+    expect(buttons(root)).not.toContain(labels.camera);
+    await unmount();
+  });
+
+  test.each([1, AX5])(
+    "at text size %p the camera sits with the call controls and turns sharing on and off",
+    async (scale) => {
+      const presses: boolean[] = [];
+      const value = (on: boolean) =>
+        call({
+          phase: "active",
+          camera: { available: true, on, facing: "back", track: null, denied: false },
+          setCamera: async (next) => void presses.push(next),
+        });
+      const off = await render(scale, value(false));
+      expect(buttons(off.root)).toEqual([
+        labels.minimize,
+        labels.mute,
+        labels.speaker,
+        labels.camera,
+        labels.end,
+      ]);
+      await act(async () =>
+        off.root.querySelector<HTMLButtonElement>(`button[aria-label="${labels.camera}"]`)!.click(),
+      );
+      await off.unmount();
+      const on = await render(scale, value(true));
+      await act(async () =>
+        on.root.querySelector<HTMLButtonElement>(`button[aria-label="${labels.camera}"]`)!.click(),
+      );
+      expect(presses).toEqual([true, false]);
+      // The label keeps whole words under its button, like the others.
+      expect(wordsFit(textOf(on.root, labels.camera), Math.min(COLUMN_LABEL, CONTENT / 4))).toBe(
+        true,
+      );
+      await on.unmount();
+    },
+  );
+
+  test("a shared camera floats in a self-view above the controls, and its X stops sharing like the camera button", async () => {
+    tiles.length = 0;
+    const presses: boolean[] = [];
+    let flips = 0;
+    const sharing = await render(
+      1,
+      call({
+        phase: "active",
+        camera: { available: true, on: true, facing: "back", track: null, denied: false },
+        setCamera: async (next) => void presses.push(next),
+        flipCamera: async () => void (flips += 1),
+      }),
+    );
+    // Between the header and the controls, across the whole screen.
+    expect(tiles.at(-1)).toEqual({
+      area: { x: 0, y: 52, width: 375, height: 468 },
+      facing: "back",
+    });
+    await act(async () =>
+      sharing.root
+        .querySelector<HTMLButtonElement>(`button[aria-label="${labels.stopCamera}"]`)!
+        .click(),
+    );
+    await act(async () =>
+      sharing.root
+        .querySelector<HTMLButtonElement>(`button[aria-label="${labels.camera}"]`)!
+        .click(),
+    );
+    // The X and the camera button do the same: stop sharing.
+    expect(presses).toEqual([false, false]);
+    await act(async () =>
+      sharing.root
+        .querySelector<HTMLButtonElement>(`button[aria-label="${labels.switchCamera}"]`)!
+        .click(),
+    );
+    expect(flips).toBe(1);
+    await sharing.unmount();
+
+    tiles.length = 0;
+    const off = await render(
+      1,
+      call({
+        phase: "active",
+        camera: { available: true, on: false, facing: "back", track: null, denied: true },
+        setCamera: async () => undefined,
+      }),
+    );
+    expect(tiles).toEqual([]);
+    // A refused camera keeps the call on voice and says why.
+    expect(off.root.querySelector('[data-testid="opengeni-call-camera-denied"]')?.textContent).toBe(
+      labels.cameraNotAllowed,
+    );
+    await off.unmount();
+  });
+
+  test("a recorded call says so quietly, and plainly when recording is interrupted", async () => {
+    const mark = (root: HTMLElement) =>
+      root.querySelector<HTMLElement>('[data-testid="opengeni-call-recording"]');
+    const plain = await render(1, call({ phase: "active" }));
+    expect(mark(plain.root)).toBeNull();
+    await plain.unmount();
+
+    const recording = await render(1, call({ phase: "active", recording: "recording" }));
+    expect(mark(recording.root)?.textContent).toBe("Recording");
+    await recording.unmount();
+
+    const interrupted = await render(1, call({ phase: "active", recording: "interrupted" }));
+    expect(mark(interrupted.root)?.textContent).toBe("Recording interrupted");
+    await interrupted.unmount();
+
+    // Not while the call is ending.
+    const ending = await render(1, call({ phase: "ending", recording: "recording" }));
+    expect(mark(ending.root)).toBeNull();
+    await ending.unmount();
   });
 });

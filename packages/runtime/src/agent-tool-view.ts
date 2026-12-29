@@ -1,9 +1,12 @@
 import type { Tool } from "@openai/agents";
+import { isUnbuiltTool, wrappedStandIn } from "./tools/on-demand-tool";
 
 type ToolDecorator = (tool: Tool<any>) => Tool<any>;
 
 const decoratorsByAgent = new WeakMap<object, ToolDecorator[]>();
 const viewedTools = new WeakSet<object>();
+/** Per agent: the view of a stand-in nobody had needed yet, so it stays one object. */
+const onDemandViews = new WeakMap<object, WeakMap<object, Tool<any>>>();
 
 /**
  * Record one of the agent's tool wrappers (repeat guard, result store,
@@ -26,8 +29,21 @@ export function registerAgentToolDecorator(agent: object, decorate: ToolDecorato
  */
 export function agentToolView<T extends Tool<any>>(agent: object, tool: T): T {
   if (viewedTools.has(tool)) return tool;
+  const decorators = decoratorsByAgent.get(agent) ?? [];
+  const known = onDemandViews.get(agent)?.get(tool);
+  if (known) return known as T;
   let viewed: Tool<any> = tool;
-  for (const decorate of decoratorsByAgent.get(agent) ?? []) viewed = decorate(viewed);
+  if (tool.type === "function" && decorators.length > 0 && isUnbuiltTool(tool)) {
+    viewed = wrappedStandIn(
+      tool,
+      (inner) => decorators.reduce<Tool<any>>((next, decorate) => decorate(next), inner) as never,
+    );
+    const views = onDemandViews.get(agent) ?? new WeakMap<object, Tool<any>>();
+    onDemandViews.set(agent, views);
+    views.set(tool, viewed);
+  } else {
+    for (const decorate of decorators) viewed = decorate(viewed);
+  }
   viewedTools.add(viewed);
   return viewed as T;
 }

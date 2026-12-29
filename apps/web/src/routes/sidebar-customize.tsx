@@ -4,6 +4,7 @@
 // from. Items you can change are renamed in place and take an icon. The
 // header's More holds the rest: whether chats group under their app in the
 // Sessions list, which menu entries show, and Reset.
+import { hiddenNavEntriesWith } from "@/components/rail/hidden-nav-entries";
 import {
   AppWindowIcon,
   ArrowDownIcon,
@@ -30,6 +31,7 @@ import type {
   ResolvedSidebarItem,
   SidebarLayoutChange,
   SidebarLiveListKind,
+  SidebarLayoutResponse,
 } from "@opengeni/sdk";
 import { agentInitialsAvatar } from "@opengeni/contracts";
 import {
@@ -44,6 +46,7 @@ import {
 import { AppsPlacementSubmenu } from "@opengeni/react/app/components/rail/session-browse-order-controls";
 import { appsPlacementChange } from "@/components/sidebar-layout/apps-placement-change";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { AppAvatar } from "@opengeni/react/app/components/artifacts/app-avatar";
 import { SessionAvatar } from "@opengeni/react/app/components/session/session-avatar";
 import { Button } from "@opengeni/react/ui/button";
 import { ConfirmDialog } from "@opengeni/react/ui/confirm-dialog";
@@ -64,10 +67,12 @@ import { userErrorText } from "@opengeni/react/ui/api-error";
 import { Field, TextInput } from "@opengeni/react/ui/field";
 import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
 import { PageHeader } from "@opengeni/react/ui/page-header";
+import { RetryLink } from "@opengeni/react/ui/retry-button";
 import { Section } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
-import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
+import { listedApp, useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
+import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { inAppLinkPath } from "@/components/sidebar-layout/in-app-link";
 import { IconMenu, SidebarIcon } from "@/components/sidebar-layout/sidebar-icons";
 import { MoveToGroupMenu, type SidebarGroupChoice } from "@/components/sidebar-layout/group-menu";
@@ -96,6 +101,7 @@ function itemIcon(
   item: ResolvedSidebarItem,
   hasPage: (pathname: string) => boolean,
   workspaceId: string,
+  layout: SidebarLayoutResponse,
 ) {
   const className = "size-4 shrink-0 text-fg-muted";
   if ((item.type === "app" || item.type === "link" || item.type === "group") && item.icon)
@@ -118,7 +124,14 @@ function itemIcon(
       <ArrowUpRightIcon aria-hidden="true" className={className} />
     );
   if (item.type === "live_list") return <ListIcon aria-hidden="true" className={className} />;
-  return <AppWindowIcon aria-hidden="true" className={className} />;
+  return (
+    <AppAvatar
+      app={{ id: item.appId, title: item.label, avatar: listedApp(layout, item.appId)?.avatar }}
+      workspaceId={workspaceId}
+      size="xs"
+      fallback={<AppWindowIcon aria-hidden="true" className={className} />}
+    />
+  );
 }
 
 function itemDetail(item: ResolvedSidebarItem): string | null {
@@ -191,6 +204,7 @@ function ItemRow({
   indent,
   scope,
   workspaceId,
+  layout,
   onChange,
 }: {
   item: ResolvedSidebarItem;
@@ -203,6 +217,8 @@ function ItemRow({
   indent?: boolean;
   scope: Scope;
   workspaceId: string;
+  /** Names the apps' own icons. */
+  layout: SidebarLayoutResponse;
   onChange: (changes: SidebarLayoutChange[]) => void;
 }) {
   const router = useRouter();
@@ -222,7 +238,7 @@ function ItemRow({
           : "flex min-h-12 items-center gap-3 py-2"
       }
     >
-      {itemIcon(item, (path) => pathHasAppPage(router, path), workspaceId)}
+      {itemIcon(item, (path) => pathHasAppPage(router, path), workspaceId, layout)}
       {renaming ? (
         <div className="min-w-0 flex-1">
           <RenameField
@@ -319,11 +335,14 @@ function ItemRows({
   items,
   scope,
   workspaceId,
+  layout,
   onChange,
 }: {
   items: ResolvedSidebarItem[];
   scope: Scope;
   workspaceId: string;
+  /** Names the apps' own icons. */
+  layout: SidebarLayoutResponse;
   onChange: (changes: SidebarLayoutChange[]) => void;
 }) {
   const rows: ReactNode[] = [];
@@ -341,6 +360,7 @@ function ItemRows({
         groups={groups}
         scope={scope}
         workspaceId={workspaceId}
+        layout={layout}
         onChange={onChange}
       />,
     );
@@ -357,6 +377,7 @@ function ItemRows({
             indent
             scope={scope}
             workspaceId={workspaceId}
+            layout={layout}
             onChange={onChange}
           />,
         ),
@@ -701,6 +722,7 @@ const NAV_ENTRY_LABELS: Record<SidebarNavEntry, string> = {
   meetings: "Meetings",
   artifacts: "Artifacts",
   apps: "Apps",
+  // Retired: kept only so a saved choice stays valid; not offered below.
   get_started: "Get started",
 };
 
@@ -711,13 +733,28 @@ const NAV_ENTRY_LABELS: Record<SidebarNavEntry, string> = {
 function PageMoreMenu({
   options,
   onChange,
+  onShowEntry,
   onReset,
 }: {
   options: { appsPlacement: SidebarAppsPlacement; hiddenNavEntries: string[] };
   onChange: (changes: SidebarLayoutChange[]) => void;
+  /** Show or hide a menu entry, from the hidden entries saved when the change saves. */
+  onShowEntry: (entry: SidebarNavEntry, show: boolean) => void;
   onReset: (() => void) | null;
 }) {
   const hidden = new Set(options.hiddenNavEntries);
+  // Neither rail has an entry for Get started, or a standing one for Meetings
+  // (one of the Apps in the full console, pinned from its card there; left out
+  // of the simplified interface). Automations is a tab of Capabilities in the
+  // full console (`automationsUnderCapabilities` in the rail's
+  // workspace-nav-data).
+  const automationsTab = !useSimplifiedInterface().simplified;
+  const listed = SIDEBAR_NAV_ENTRIES.filter(
+    (entry) =>
+      entry !== "get_started" &&
+      entry !== "meetings" &&
+      !(automationsTab && entry === "automations"),
+  );
   return (
     <MoreMenu label="More sidebar options">
       <AppsPlacementSubmenu
@@ -727,16 +764,13 @@ function PageMoreMenu({
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>Menu entries</DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="min-w-40">
-          {SIDEBAR_NAV_ENTRIES.map((entry) => (
+          {listed.map((entry) => (
             <DropdownMenuCheckboxItem
               key={entry}
               checked={!hidden.has(entry)}
               onSelect={(event) => {
                 event.preventDefault();
-                const next = SIDEBAR_NAV_ENTRIES.filter((each) =>
-                  each === entry ? !hidden.has(entry) : hidden.has(each),
-                );
-                onChange([{ op: "options", hiddenNavEntries: next }]);
+                onShowEntry(entry, hidden.has(entry));
               }}
             >
               {NAV_ENTRY_LABELS[entry]}
@@ -756,7 +790,7 @@ function PageMoreMenu({
 
 export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) {
   const router = useRouter();
-  const { layout, failed, update, reload } = useSidebarLayout(workspaceId);
+  const { layout, failed, updateFrom, reload } = useSidebarLayout(workspaceId);
   const [scope, setScope] = useState<Scope>("personal");
   const [adding, setAdding] = useState<AddKind | null>(null);
   const [confirmingReset, setConfirmingReset] = useState(false);
@@ -775,9 +809,12 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
   const groups = items
     .filter((item) => item.type === "group")
     .map((item) => ({ value: item.id, label: item.label }));
+  // Every change here waits its turn behind the sidebar's other edits (the
+  // rail's moves, Remove from sidebar, the Meetings switch), so one saved
+  // earlier can't land after it and undo it: a Reset stays a reset.
   const change = async (changes: SidebarLayoutChange[], target: Scope = effectiveScope) => {
     try {
-      await update({ scope: target, changes });
+      await updateFrom(() => ({ scope: target, changes }));
     } catch (error) {
       toast.error("Couldn't change the sidebar", {
         description: userErrorText(error),
@@ -786,6 +823,23 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
     }
   };
   const onChange = (changes: SidebarLayoutChange[]) => void change(changes).catch(() => undefined);
+  // In the queue the rail's moves, Remove from sidebar and the Apps page's
+  // Meetings switch share, built on the hidden entries saved by then, so a
+  // Meetings pin saved in between isn't undone.
+  const onShowEntry = (entry: SidebarNavEntry, show: boolean) => {
+    const target = effectiveScope;
+    void updateFrom((_options, latest) => {
+      const saved = readResolvedSidebarOptions(
+        (target === "workspace" ? latest?.workspace.options : latest?.options) ?? null,
+      ).hiddenNavEntries;
+      return {
+        scope: target,
+        changes: [{ op: "options", hiddenNavEntries: hiddenNavEntriesWith(saved, entry, show) }],
+      };
+    }).catch((error: unknown) =>
+      toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
+    );
+  };
   const addMenu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -823,6 +877,7 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
                     : readResolvedSidebarOptions(layout.options)
                 }
                 onChange={onChange}
+                onShowEntry={onShowEntry}
                 onReset={
                   effectiveScope === "personal" && layout.personal.customized
                     ? () => setConfirmingReset(true)
@@ -869,6 +924,7 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
                 items={items}
                 scope={effectiveScope}
                 workspaceId={workspaceId}
+                layout={layout}
                 onChange={onChange}
               />
             </Section>
@@ -880,16 +936,14 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
         ) : failed ? (
           <p className="text-sm text-fg-muted">
             {"Couldn't load the sidebar. "}
-            <button type="button" className="og-link" onClick={reload}>
-              Try again
-            </button>
+            <RetryLink onRetry={reload} />
           </p>
         ) : null}
         {effectiveScope === "personal" && layout && layout.hidden.length > 0 ? (
           <Section title="Hidden" variant="group">
             {layout.hidden.map(({ item }) => (
               <div key={item.id} className="flex min-h-12 items-center gap-3 py-2">
-                {itemIcon(item, (path) => pathHasAppPage(router, path), workspaceId)}
+                {itemIcon(item, (path) => pathHasAppPage(router, path), workspaceId, layout)}
                 <div className="min-w-0 flex-1 truncate text-sm font-medium text-fg">
                   {item.label}
                 </div>

@@ -301,7 +301,7 @@ Canonical compact row, detail, pause, text and evidence-selection helpers live
 in `packages/contracts/src/session-mcp-projections.ts`. The API's
 `mcp/session-view.ts` and `mcp/server.ts` enforce final MCP byte envelopes and
 preserve the legacy full serializers. `getSessionMcpMonitoringSummary` and
-`listSessionDiscoverySummaries` in `packages/db/src/index.ts` own the bounded
+`listSessionDiscoverySummaries` in `packages/db/src/sessions/discovery.ts` own the bounded
 storage reads. These helpers are presentation boundaries, never authorization.
 
 Compact `session_get` uses `getSessionQueueMonitoringSummary` to read queue

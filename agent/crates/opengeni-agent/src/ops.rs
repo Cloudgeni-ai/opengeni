@@ -201,12 +201,18 @@ pub async fn serve_op_start_scoped_with_policy<P: Platform>(
                         cancel_requested: false,
                     },
                     Some(&started.handles),
+                    engine.unknown_op_lost_reason(),
                 ),
             )
         }
         StartOutcome::Known { answer, handles } => {
             debug!(op = %op_id, ?answer, "duplicate OpStart attaches to the known op");
-            let status = op_status(&request_id, answer, handles.as_ref());
+            let status = op_status(
+                &request_id,
+                answer,
+                handles.as_ref(),
+                engine.unknown_op_lost_reason(),
+            );
             started_reply(request_id, true, status)
         }
         StartOutcome::SpawnFailed { error, handles } => {
@@ -652,7 +658,12 @@ fn failure_fields(
 /// `OpExit`'s failure fields with `phase: post_exit_replay`, so a consumer
 /// re-attaching for frames learns from the status reply to stop waiting —
 /// the terminal record (digests, totals, code) is still authoritative.
-fn op_status(op_id: &str, answer: QueryAnswer, handles: Option<&OpHandles>) -> v1::OpStatus {
+fn op_status(
+    op_id: &str,
+    answer: QueryAnswer,
+    handles: Option<&OpHandles>,
+    unknown: v1::OpLostReason,
+) -> v1::OpStatus {
     let next_seq = handles.map_or(0, |h| h.watermark.load(Ordering::Relaxed) + 1);
     let (state, exit, lost) = match answer {
         QueryAnswer::Running { .. } => (v1::OpState::Running, None, None),
@@ -700,13 +711,11 @@ fn op_status(op_id: &str, answer: QueryAnswer, handles: Option<&OpHandles>) -> v
         // Pre-journal rule (PROTOCOL §Op lifecycle): an id this runner does
         // not know was lost to a restart (or its lost-marker aged out) — a
         // compliant server only asks about ops it issued, so the honest typed
-        // answer is LOST{agent_restarted}, never a silent UNSPECIFIED. The
-        // PR-7 journal upgrades this to a precise answer.
-        QueryAnswer::Unknown => (
-            v1::OpState::Lost,
-            None,
-            Some(v1::OpLostReason::AgentRestarted),
-        ),
+        // answer is LOST{agent_restarted}, or LOST{machine_restarted} when
+        // the machine restarted since the agent before this one ran (see
+        // `crate::boot`), never a silent UNSPECIFIED. The PR-7 journal
+        // upgrades this to a precise answer.
+        QueryAnswer::Unknown => (v1::OpState::Lost, None, Some(unknown)),
     };
     v1::OpStatus {
         op_id: op_id.to_string(),
@@ -734,6 +743,7 @@ fn status_reply(
             wire_op_id,
             answer,
             handles.as_ref(),
+            engine.unknown_op_lost_reason(),
         ))),
     }
 }
@@ -1055,6 +1065,34 @@ mod tests {
             }
             other => panic!("expected OpStatus, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_op_is_lost_to_a_machine_restart_once_the_machine_restarted() {
+        let rig = rig();
+        let query = || match serve_op_query(
+            &rig.engine,
+            "q".to_string(),
+            &v1::OpQuery {
+                op_id: "op-before-restart".to_string(),
+            },
+        )
+        .result
+        {
+            Some(RespResult::OpStatus(status)) => status,
+            other => panic!("expected OpStatus, got {other:?}"),
+        };
+        let status = query();
+        assert_eq!(status.state, v1::OpState::Lost as i32);
+        assert_eq!(status.lost_reason, v1::OpLostReason::AgentRestarted as i32);
+
+        rig.engine.set_machine_restarted(true);
+        let status = query();
+        assert_eq!(status.state, v1::OpState::Lost as i32);
+        assert_eq!(
+            status.lost_reason,
+            v1::OpLostReason::MachineRestarted as i32
+        );
     }
 
     #[tokio::test]

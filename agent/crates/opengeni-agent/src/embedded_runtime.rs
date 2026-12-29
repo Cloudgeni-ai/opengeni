@@ -47,6 +47,22 @@ const _: () = assert!(digests::CUA_DIGESTS.len() == CUA_RUNTIME.len());
 /// browserd, and nothing needs to be looked up beside the agent.
 pub const EMBEDDED: bool = cfg!(opengeni_embedded_runtime);
 
+/// Up to the first `len` bytes of the embedded browserd, enough to read its
+/// ELF headers without writing it out. Empty for a build without an
+/// embedded runtime.
+#[allow(clippy::missing_const_for_fn)]
+pub fn browserd_head(len: usize) -> &'static [u8] {
+    #[cfg(not(opengeni_embedded_runtime))]
+    {
+        let _ = len;
+        &[]
+    }
+    #[cfg(opengeni_embedded_runtime)]
+    {
+        &BROWSERD[..BROWSERD.len().min(len)]
+    }
+}
+
 /// The directory this build's helper generation lives in under
 /// `config_dir`, whether or not it was written out yet. `None` for a build
 /// without an embedded runtime.
@@ -251,13 +267,23 @@ fn materialize_executable(path: &Path, expected: &[u8], digest: &[u8; 32]) -> Pl
     let mut temporary = path.as_os_str().to_os_string();
     temporary.push(format!(".new.{}", std::process::id()));
     let temporary = PathBuf::from(temporary);
-    std::fs::write(&temporary, expected)
-        .map_err(|error| PlatformError::from_io("write embedded runtime helper", &error))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o700))
-            .map_err(|error| PlatformError::from_io("secure embedded runtime helper", &error))?;
+    // Flushed before the rename: a power loss must not leave a damaged helper
+    // under the final name, where the digest check refuses it for good.
+    let staged = std::fs::File::create(&temporary).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, expected)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        }
+        file.sync_all()
+    });
+    if let Err(error) = staged {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(PlatformError::from_io(
+            "write embedded runtime helper",
+            &error,
+        ));
     }
     if let Err(error) = std::fs::rename(&temporary, path) {
         let _ = std::fs::remove_file(&temporary);

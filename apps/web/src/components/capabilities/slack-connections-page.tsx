@@ -56,6 +56,7 @@ export function SlackConnectionsPage(props: {
   bindings: SlackInstallationBinding[];
   refresh: () => Promise<void>;
   onRuntimeChanged: () => void;
+  backLabel?: string;
   onBack: () => void;
 }) {
   const context = useAppContext();
@@ -221,11 +222,17 @@ export function SlackConnectionsPage(props: {
                   <Button
                     size="sm"
                     variant="outline"
+                    className="pointer-coarse:min-h-11"
                     onClick={() => connect("slack-personal", selectedPersonal)}
                   >
                     Reconnect
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setRemove(selectedPersonal)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="pointer-coarse:min-h-11"
+                    onClick={() => setRemove(selectedPersonal)}
+                  >
                     Remove
                   </Button>
                 </div>
@@ -254,7 +261,7 @@ export function SlackConnectionsPage(props: {
           title="Slack"
           mark={<CapabilityMark name="Slack" src={SLACK_LOGO_URL} />}
           onBack={props.onBack}
-          backLabel="Capabilities"
+          backLabel={props.backLabel ?? "Capabilities"}
           meta={["Bots and personal accounts"]}
         >
           {installFailure ? (
@@ -265,6 +272,7 @@ export function SlackConnectionsPage(props: {
                 <Button
                   variant="ghost"
                   size="sm"
+                  className="pointer-coarse:min-h-11"
                   onClick={() => {
                     setInstallFailure(null);
                     clearSlackInstallResult();
@@ -282,7 +290,12 @@ export function SlackConnectionsPage(props: {
               tone="failed"
               title="Couldn't load all Slack connections"
               action={
-                <Button variant="outline" size="sm" onClick={retryConnections}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="pointer-coarse:min-h-11"
+                  onClick={retryConnections}
+                >
                   Retry
                 </Button>
               }
@@ -295,11 +308,21 @@ export function SlackConnectionsPage(props: {
             description="Posts as Opengeni and responds to you in Slack."
             action={
               appSetup ? (
-                <Button size="sm" variant="outline" onClick={createSlackApp}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="pointer-coarse:min-h-11"
+                  onClick={createSlackApp}
+                >
                   Create Slack app
                 </Button>
               ) : canInstallBot ? (
-                <Button size="sm" variant="outline" onClick={() => connect("slack-bot")}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="pointer-coarse:min-h-11"
+                  onClick={() => connect("slack-bot")}
+                >
                   Add Slack workspace
                 </Button>
               ) : undefined
@@ -310,7 +333,12 @@ export function SlackConnectionsPage(props: {
                 tone={appSetupNotice.tone}
                 title={appSetupNotice.title}
                 action={
-                  <Button variant="ghost" size="sm" onClick={copySlackAppManifest}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="pointer-coarse:min-h-11"
+                    onClick={copySlackAppManifest}
+                  >
                     Copy manifest
                   </Button>
                 }
@@ -377,6 +405,7 @@ export function SlackConnectionsPage(props: {
                 <Button
                   size="sm"
                   variant="outline"
+                  className="pointer-coarse:min-h-11"
                   onClick={() =>
                     void navigate({
                       to: "/workspaces/$workspaceId/agents",
@@ -396,7 +425,12 @@ export function SlackConnectionsPage(props: {
             description="Reads and sends messages as you."
             action={
               canWrite ? (
-                <Button size="sm" variant="outline" onClick={() => connect("slack-personal")}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="pointer-coarse:min-h-11"
+                  onClick={() => connect("slack-personal")}
+                >
                   Add account
                 </Button>
               ) : undefined

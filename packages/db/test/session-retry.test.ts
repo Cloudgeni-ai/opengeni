@@ -768,6 +768,18 @@ describe("intent-preserving failed-session retry", () => {
       { type: "sandbox.operation.failed", payload: { name: "repository-clone", error: "x" } },
     ]);
     expect(await count()).toBe(0);
+    // Nor does one its host refused as busy: nothing was restarted.
+    await append([
+      {
+        type: "sandbox.operation.started",
+        payload: { name: SANDBOX_PROCESS_START_RESTART_OPERATION, reason: "agent_unresponsive" },
+      },
+      {
+        type: "sandbox.operation.failed",
+        payload: { name: SANDBOX_PROCESS_START_RESTART_OPERATION, error: "busy", refused: true },
+      },
+    ]);
+    expect(await count()).toBe(0);
     await append([
       {
         type: "sandbox.operation.started",

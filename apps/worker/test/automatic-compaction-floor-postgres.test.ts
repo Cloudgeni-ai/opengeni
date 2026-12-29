@@ -89,25 +89,28 @@ describe("automatic compaction when the fixed request floor is above its trigger
         output: [assistantMessage("Every checklist step is done.")],
       },
     ]);
-    let summaryCalls = 0;
-    const summarizerClient = {
-      chat: {
-        completions: {
-          create: async () => {
-            summaryCalls += 1;
-            return {
-              id: `chatcmpl-floor-${summaryCalls}`,
-              usage: { prompt_tokens: 321, completion_tokens: 12, total_tokens: 333 },
-              choices: [
-                { message: { content: input.summary(summaryCalls) }, finish_reason: "stop" },
-              ],
-            };
-          },
-        },
-      },
-    } as unknown as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"];
+    // A chat route summarizes on the agent's prepared request through the
+    // route's own model; this one answers every checkpoint request.
+    const summaryModel = new ScriptedModel(
+      Array.from({ length: 16 }, (_, index) => ({
+        id: `chatcmpl-floor-${index + 1}`,
+        inputTokens: 321,
+        outputText: input.summary(index + 1),
+        // The route's chat model reports the finish reason; only `stop` is a summary.
+        providerData: { finish_reason: "stop" },
+      })),
+    );
+    const unusedClient = {} as NonNullable<
+      ReturnType<OpenGeniRuntime["resolveTurnModel"]>
+    >["client"];
     const productionRuntime = createProductionAgentRuntime({ model: scriptedModel });
     const toolResults: string[] = [];
+    const stream: {
+      callsBefore: number;
+      contextSignal: NonNullable<
+        Parameters<OpenGeniRuntime["runStream"]>[3]
+      >["contextCompactionSignal"];
+    } = { callsBefore: 0, contextSignal: undefined };
     const runtime: OpenGeniRuntime = {
       ...productionRuntime,
       configure: () => undefined,
@@ -119,8 +122,8 @@ describe("automatic compaction when the fixed request floor is above its trigger
           api: "chat",
           builtin: false,
         },
-        client: summarizerClient,
-        model: scriptedModel,
+        client: unusedClient,
+        model: summaryModel,
         configured: {
           id: "scripted-model",
           label: "Scripted model",
@@ -134,6 +137,11 @@ describe("automatic compaction when the fixed request floor is above its trigger
           hostedWebSearch: false,
         },
       }),
+      runStream: async (agent, prepared, settings, options) => {
+        stream.callsBefore = scriptedModel.calls;
+        stream.contextSignal = options?.contextCompactionSignal;
+        return await productionRuntime.runStream(agent, prepared, settings, options);
+      },
       buildAgent: (...args: Parameters<typeof productionRuntime.buildAgent>) => {
         const agent = productionRuntime.buildAgent(...args);
         agent.tools.push(
@@ -142,21 +150,16 @@ describe("automatic compaction when the fixed request floor is above its trigger
             description: "Do one checklist step.",
             parameters: z.object({ step: z.number() }),
             execute: async ({ step }) => {
-              // A real tool takes long enough for the worker to record the
+              // A real tool takes long enough for the worker to keep this
               // response's provider usage before the next request is
-              // prepared; this instant fixture waits for that explicitly.
-              const deadline = Date.now() + 15_000;
-              while (Date.now() < deadline) {
-                const usage = (
-                  await listSessionEvents(client.db, workspaceId, session.id, {
-                    after: 0,
-                    limit: 1_000,
-                  })
-                ).filter((event) => event.type === "agent.model.usage").length;
-                if (usage >= scriptedModel.calls + summaryCalls) break;
-                await Bun.sleep(10);
+              // prepared; this instant fixture waits for exactly that. The
+              // usage event is visible earlier, so it is not a safe sign.
+              const responses = scriptedModel.calls - stream.callsBefore;
+              const deadline = Date.now() + 60_000;
+              while ((stream.contextSignal?.()?.revision ?? 0) < responses) {
+                if (Date.now() > deadline) throw new Error("the response's usage never arrived");
+                await Bun.sleep(5);
               }
-              await Bun.sleep(50);
               const result = `Result of checklist step ${step}: ${"observed detail ".repeat(
                 Math.ceil(input.toolOutputChars / 16),
               )}`.slice(0, input.toolOutputChars);
@@ -194,7 +197,14 @@ describe("automatic compaction when the fixed request floor is above its trigger
     });
     // The model step that each compaction landmark followed.
     const requestInputs = scriptedModel.requests.map((request) => JSON.stringify(request.input));
-    return { result, events, scriptedModel, summaryCalls, toolResults, requestInputs };
+    return {
+      result,
+      events,
+      scriptedModel,
+      summaryCalls: summaryModel.calls,
+      toolResults,
+      requestInputs,
+    };
   }
 
   const eventsOfType = (events: Awaited<ReturnType<typeof runTurn>>["events"], type: string) =>

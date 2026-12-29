@@ -11,14 +11,16 @@ import { siteToolDataSources } from "../site-tool-data";
 import {
   getPublishedSite,
   getPublishedSiteVersion,
+  getSiteSqlDatabase,
   listSiteSqlQueries,
+  type SiteDataAudience,
   type SitePublicationRecord,
   type SitePublishingScope,
 } from "@opengeni/db";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { defineSiteDataCollection } from "../site-data/operations";
 import { siteDataStore } from "../site-data/service";
-import { defineSiteSqlQuery } from "../site-sql/service";
+import { defineSiteSqlQuery } from "../site-sql/manage";
 import {
   resolveSiteOutsideModel,
   siteOutsideModelFunding,
@@ -127,6 +129,8 @@ export type SiteReadinessInput = {
     name: string;
     accessMode: SiteDataAccessMode;
     guestAccess: SiteDataGuestAccess;
+    /** Who the collection is for; members only reach no one else. */
+    audience?: SiteDataAudience;
   }>;
   queries: ReadonlyArray<{ name: string; audience: SiteSqlQueryAudience }>;
   /**
@@ -134,6 +138,8 @@ export type SiteReadinessInput = {
    * with the connector it came from: only members who may use it see them.
    */
   toolData?: ReadonlyMap<string, string>;
+  /** Who the app's SQL database is for. */
+  databaseAudience?: SiteDataAudience;
   outsideModel: SiteOutsideModelChoice | null;
   /**
    * Why the workspace can't pay for the outside model right now (no credits
@@ -184,12 +190,23 @@ export function siteReadinessWarnings(input: SiteReadinessInput): SitePublishWar
       message: `${name} holds ${connector} data from a shared account, so ${who} can't see it.`,
       suggestion: "Only workspace members who can use it see it. Publish to members only.",
     });
+  const membersOnlyLine = (name: string) =>
+    add({
+      code: "site_data_members_only",
+      message: `${name} is only for workspace members, so ${who} can't see it.`,
+      suggestion:
+        "Publish to members only, or show them data from a collection that is for everyone the app reaches.",
+    });
   for (const [name, use] of input.page?.collections ?? []) {
     const collection = byName.get(name);
     if (!collection) continue;
     const connector = input.toolData?.get(`collection:${name}`);
     if (connector) {
       toolDataLine(name, connector);
+      continue;
+    }
+    if (collection.audience === "members") {
+      membersOnlyLine(name);
       continue;
     }
     if (use.writes && collection.accessMode === "shared_read")
@@ -226,6 +243,8 @@ export function siteReadinessWarnings(input: SiteReadinessInput): SitePublishWar
   const sqlConnector = input.toolData?.get("sql");
   if (sqlConnector && (input.page?.queries.size ?? 0) > 0)
     toolDataLine("The app's database", sqlConnector);
+  else if (input.databaseAudience === "members" && (input.page?.queries.size ?? 0) > 0)
+    membersOnlyLine("The app's database");
   const queries = new Map(input.queries.map((query) => [query.name, query]));
   for (const name of input.page?.queries ?? []) {
     const query = queries.get(name);
@@ -339,20 +358,21 @@ export async function readSitePublicationReadiness(
         SITE_PAGE_USAGE_CACHE.delete(SITE_PAGE_USAGE_CACHE.keys().next().value!);
     }
   }
-  // A failed read reports nothing extra; reads still enforce the rule.
+  // A failed read reports nothing extra; reads still enforce the rule and the audience.
   const toolData = new Map(
     (await siteToolDataSources(deps, scope, publication.siteId).catch(() => [])).map((source) => [
       source.target,
       source.connector === "vault" ? "vault-backed" : source.connector,
     ]),
   );
-  const [described, queries] = await Promise.all([
+  const [described, queries, database] = await Promise.all([
     page && page.collections.size > 0
       ? siteDataStore(deps.db)
           .describe(siteScope)
           .catch(() => null)
       : null,
     page && page.queries.size > 0 ? listSiteSqlQueries(deps.db, siteScope).catch(() => []) : [],
+    page && page.queries.size > 0 ? getSiteSqlDatabase(deps.db, siteScope).catch(() => null) : null,
   ]);
   return {
     warnings: siteReadinessWarnings({
@@ -365,6 +385,7 @@ export async function readSitePublicationReadiness(
       collections: described?.collections ?? [],
       queries,
       toolData,
+      ...(database ? { databaseAudience: database.audience } : {}),
       outsideModel,
       outsideModelUnfunded,
     }),

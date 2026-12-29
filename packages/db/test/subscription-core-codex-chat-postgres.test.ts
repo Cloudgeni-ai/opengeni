@@ -2243,6 +2243,72 @@ describe.skipIf(!realDb)("durable model catalog observations", () => {
     ).toBe(false);
   });
 
+  test("a list that is due still places the turn on the account it named; an older one does not", async () => {
+    const org = await organization();
+    const named = await sharedConnection(org, {
+      workspaceId: org.sharedWorkspaceId,
+      label: "due-names-it",
+    });
+    const lacks = await sharedConnection(org, {
+      workspaceId: org.sharedWorkspaceId,
+      label: "current-lacks-it",
+    });
+    const upstream = "due-upstream-model";
+    const turn = await runningTurn(org, {
+      workspaceId: org.sharedWorkspaceId,
+      upstreamModelId: upstream,
+    });
+    const now = Date.now();
+    const MINUTE = 60_000;
+    const observe = async (connectionId: string, slugs: string[], minutesAgo: number) => {
+      await shared!
+        .admin`delete from subscription_connection_quota where connection_id = ${connectionId}::uuid`;
+      expect(
+        await recordSubscriptionCoreCodexModelCatalog(
+          client!.db,
+          {
+            kind: "workspace",
+            accountId: org.accountId,
+            workspaceId: org.sharedWorkspaceId,
+            subjectId: org.ownerSubjectId,
+          },
+          connectionId,
+          { slugs, refreshGeneration: 1, observedAt: now - minutesAgo * MINUTE },
+        ),
+      ).toBe(true);
+    };
+    // Whichever account the tie-break prefers, it must be the lists that decide.
+    const evaluate = async () => {
+      const decided = await evaluateSubscriptionCoreCodexPlacement(client!.db, {
+        identity: turn.identity,
+        productModelId: MODEL,
+        reasoningLevel: "medium",
+        now: new Date(now),
+      });
+      return decided.kind === "run" ? decided.connectionId : decided.kind;
+    };
+    for (const [names, omits] of [
+      [named, lacks],
+      [lacks, named],
+    ] as const) {
+      await observe(names, [upstream], 59);
+      await observe(omits, ["other-model"], 0);
+      expect(await evaluate()).toBe(names);
+    }
+    // Past the hour the list proves nothing: no list names the model, so
+    // placement runs on capacity alone and picks the same account both times.
+    const picks = [];
+    for (const [names, omits] of [
+      [named, lacks],
+      [lacks, named],
+    ] as const) {
+      await observe(names, [upstream], 61);
+      await observe(omits, ["other-model"], 0);
+      picks.push(await evaluate());
+    }
+    expect(new Set(picks).size).toBe(1);
+  });
+
   test("an Ultrafast turn is placed only on an account offering the model at that tier", async () => {
     const org = await organization();
     const plain = await sharedConnection(org, {

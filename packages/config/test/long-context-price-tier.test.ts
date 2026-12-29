@@ -115,7 +115,8 @@ describe("the public OpenAI Astra default stays below the long-context price tie
     };
     const current = resolveTurnExecutionPolicyV1(settings, request);
     // The digest the previous release froze for this configuration, with the
-    // 1,050,000-token deployment window.
+    // 1,050,000-token deployment window (and, for gpt-6.3-astra, before it
+    // declared audio input).
     const accepted = {
       ...current,
       definitionVersion: digest,

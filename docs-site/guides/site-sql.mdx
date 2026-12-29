@@ -37,6 +37,15 @@ ON CONFLICT (poll, voter) DO UPDATE SET choice = excluded.choice
 
 For people who never sign in, such as a newsletter's unsubscribe link, put a random per-row token in the link and check it with an `everyone` query: `UPDATE subscribers SET unsubscribed_at = datetime('now') WHERE token = :token`.
 
+## Who the database is for
+
+The database has one audience for all its tables, since SQL can join any of them, as [collections](/guides/site-data#who-data-is-for) do:
+
+- `app`: everyone the app reaches; each named query's own audience above decides who runs it. A database whose audience was never set works this way.
+- `members`: only signed-in members of the app's workspace, for every query, statement and export, so even an `everyone` query no longer reaches guests.
+
+Agents change it with `app_data_set_audience` and target `sql`, which never turns the database on. Narrowing works at any time; widening back to `app` works only while every table is empty. A shared sync that fills a table makes a database whose audience was never set `members` on its first run, and is refused when the database is set to `app`. Members see a connected tool's rows only if they can use that tool themselves.
+
 ## In app code
 
 ```ts

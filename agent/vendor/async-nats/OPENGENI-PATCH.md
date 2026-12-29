@@ -24,11 +24,19 @@ The local changes are confined to four source files and synthetic tests:
   including cancellation, panic and closure. A replacement socket cannot redeem
   an old receipt. Commands not yet handled have not been dispatched and retain
   the client's ordinary queue behavior.
+- `connection.rs` also splits what it writes to a websocket into messages of at
+  most 16 KiB. The websocket stream accepts a message whole, so `out_bytes`
+  counted a large reply as sent long before it left, and a slow link looked
+  idle. NATS reads the messages as one byte stream, so where they split has no
+  meaning.
 - `connector.rs` makes a `ws://` or `wss://` attempt dial the resolved socket
   address the connector is trying. The websocket client otherwise resolves the
   host again and always dials its first answer, so an unreachable first address
   failed every attempt and later addresses were never tried. TLS and the HTTP
   upgrade still use the host name. Its test dials a host that cannot resolve.
+  When every address fails, it also reports a refused certificate rather than
+  what a later address failed on. Upstream reports the last error, so a name
+  with a second address where nothing listens hid the certificate error.
 - `flush_custody_tests.rs` exercises the actual handler and client with paused
   sequential and vectored streams, cancellation, validation, and a real TCP
   replacement connection after a partial write.
@@ -53,14 +61,21 @@ its connection ends; a replacement connection cannot answer it. Its tests in
 `flush_custody_tests.rs` use real TCP fixtures that hold back the PONG or
 drop the connection that carried the PUB.
 
-A separate local change in `tls.rs` reads the platform trust store on the
-blocking pool and keeps its first successful result for the process, instead
-of reading it on the async worker for every dial. On macOS that read can block
-for many seconds and then fail transiently, which turned a scheduled credential
-rotation into a reconnect outage of a minute or more. A failed read is not
-kept, so the next dial reads again. A caller-provided `ClientConfig` no longer
-triggers a platform read it then discards. Its tests are named
-`platform_certs_tests`.
+`lib.rs` also changes `Subscriber::drain` to end the subscription on the
+server's PONG behind its UNSUB. Upstream removes it as soon as the UNSUB is
+written, so a message the server had already sent was discarded on arrival, and
+a planned socket swap lost that request. When the connection ends during a
+drain the subscription ends too, rather than being subscribed again on the
+replacement. Draining the whole client is unchanged. Its tests in
+`flush_custody_tests.rs` hold back the PONG and close the socket.
+
+A separate local change in `tls.rs` returns a caller-provided `ClientConfig`
+before anything else. Upstream reads the platform's trust store first and then
+discards what it read. On macOS that read can block the async worker for many
+seconds and then fail transiently, which turned a scheduled credential rotation
+into a reconnect outage of a minute or more. The agent always provides a
+configuration: `opengeni-agent-tls` holds the roots all its connections trust
+and when they are read.
 
 `Cargo.toml` (and `Cargo.toml.orig`) require `rustls-webpki` 0.103.13 instead
 of 0.102, as upstream did in 0.47.0 (nats-io/nats.rs#1550), so no build carries
@@ -75,3 +90,6 @@ The package is excluded from the workspace's member set. Native CI runs its
 focused library tests explicitly; unrelated upstream server integration tests
 are not part of the agent suite. Remove this vendored copy when an upstream
 release compatible with the supported Rust minimum provides these guarantees.
+
+`scripts/check-public-repo-hygiene.ts` pins the exact size and hash of
+`lib.rs`. Renew that pin with every change to the file, including an upgrade.

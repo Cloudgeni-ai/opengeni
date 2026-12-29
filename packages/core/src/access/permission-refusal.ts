@@ -38,7 +38,7 @@ const PERMISSION_ACTIONS: Readonly<Record<Permission, string>> = {
   "usage_allowances:manage": "manage usage allowances",
   "connections:read": "view connections",
   "connections:write": "manage connections",
-  "connections:personal": "connect your own accounts",
+  "connections:personal": "connect and manage your own accounts",
   "capabilities:manage": "manage this workspace's tools and integrations",
   "environments:manage": "change secrets",
   "environments:use": "use secrets",
@@ -51,6 +51,7 @@ const PERMISSION_ACTIONS: Readonly<Record<Permission, string>> = {
   "secrets:list": "view secrets",
   "secrets:read": "read secret values",
   "secrets:write": "change secrets",
+  "secrets:personal": "save and change your own private logins",
   "secrets:use": "use secrets",
   "mcp_servers:attach": "add MCP servers",
   "codemode:call": "call tools from code",
@@ -65,6 +66,18 @@ const PERMISSION_ACTIONS: Readonly<Record<Permission, string>> = {
   "agents:manage": "manage Console agents",
   "tool_credentials:write": "store end users' tool logins",
 };
+
+/**
+ * What an agent reads when its own credential would allow a call, but the
+ * person its turn works for may not do it. For somebody who `left` the
+ * workspace no permission would help: the work goes on for whoever writes next.
+ */
+export function turnPersonRefusalMessage(permission: Permission, left: boolean): string {
+  if (left)
+    return "The person this turn works for no longer has access to this workspace, so nothing was done. Someone who has access must send a message in this chat to continue the work. Don't retry it in this turn.";
+  const action = PERMISSION_ACTIONS[permission].replace("your own", "their own");
+  return `The person this turn works for doesn't have permission to ${action} in this workspace, so nothing was done. A workspace admin can change that. Don't retry it in this turn.`;
+}
 
 /** The plain sentence for a missing permission. */
 export function missingPermissionMessage(permission: Permission): string {

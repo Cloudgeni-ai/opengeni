@@ -1,14 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { z } from "zod";
 import {
   AGENT_FUNCTION_TOOL_CAPABILITIES,
   FIRST_PARTY_MCP_TOOL_CAPABILITIES,
   HumanInputQuestion,
-  RequestHumanInputToolInput,
   allAgentCapabilities,
-  humanInputQuestionSchema,
   noneAgentCapabilities,
-  requestHumanInputToolParameters,
   resolveAgentToolFamilies,
   type ResolvedAgentCapabilities,
   type ResolvedAgentConfig,
@@ -24,69 +20,22 @@ const choice = {
   ],
 };
 
-const secretQuestion = {
-  id: "key",
-  kind: "secret" as const,
-  prompt: "Paste the Acme API key.",
-  secret: {
-    item: "Acme",
-    field: "api_key",
-    fieldKind: "concealed",
-    itemType: "api_key",
-    saveTo: "user",
-  },
-};
-
 describe("request_human_input parameters follow the enabled features", () => {
-  test("with secrets and Skill reviews on, the schema is the complete one", () => {
-    expect(requestHumanInputToolParameters({ secrets: true, skillReview: true })).toBe(
-      RequestHumanInputToolInput,
-    );
-  });
-
-  test("without secrets there is no secret kind or spec", () => {
-    const schema = requestHumanInputToolParameters({ secrets: false, skillReview: true });
-    const json = JSON.stringify(z.toJSONSchema(schema));
-    expect(json).not.toContain('"secret"');
-    expect(json).toContain("skillReview");
-    expect(schema.safeParse({ questions: [secretQuestion] }).success).toBe(false);
-    expect(RequestHumanInputToolInput.safeParse({ questions: [secretQuestion] }).success).toBe(
-      true,
-    );
-  });
-
-  test("without Skill management there is no skillReview reference", () => {
-    const schema = requestHumanInputToolParameters({ secrets: true, skillReview: false });
-    const json = JSON.stringify(z.toJSONSchema(schema));
-    expect(json).not.toContain("skillReview");
-    expect(schema.safeParse({ questions: [secretQuestion] }).success).toBe(true);
-  });
-
-  test("structured choices keep every field and rule in the smallest schema", () => {
-    const question = humanInputQuestionSchema({ secrets: false, skillReview: false });
-    const full = HumanInputQuestion;
-    const cases = [
-      { ...choice },
-      { ...choice, confirm: true },
-      { ...choice, kind: "multi_select" as const, confirm: true },
-      {
-        ...choice,
-        confirm: true,
-        options: [...choice.options, { id: "later", label: "Ask me later" }],
-      },
-      {
-        ...choice,
-        kind: "multi_select" as const,
-        validation: { minSelections: 1, maxSelections: 2 },
-      },
-      { id: "why", kind: "text" as const, prompt: "Why?", allowOther: false },
+  test("a confirmation is a single choice with exactly two options", () => {
+    const later = { id: "later", label: "Ask me later" };
+    const cases: Array<[Record<string, unknown>, boolean]> = [
+      [{ ...choice }, true],
+      [{ ...choice, confirm: true }, true],
+      [{ ...choice, kind: "multi_select", confirm: true }, false],
+      [{ ...choice, confirm: true, options: [...choice.options, later] }, false],
+      [
+        { ...choice, kind: "multi_select", validation: { minSelections: 1, maxSelections: 2 } },
+        true,
+      ],
+      [{ id: "why", kind: "text", prompt: "Why?", allowOther: false }, true],
     ];
-    for (const candidate of cases) {
-      expect(question.safeParse(candidate).success).toBe(full.safeParse(candidate).success);
-    }
-    const json = JSON.stringify(z.toJSONSchema(question));
-    for (const field of ["recommended", "preview", "confirm", "allowOther", "validation"]) {
-      expect(json).toContain(field);
+    for (const [candidate, valid] of cases) {
+      expect(HumanInputQuestion.safeParse(candidate).success).toBe(valid);
     }
   });
 });

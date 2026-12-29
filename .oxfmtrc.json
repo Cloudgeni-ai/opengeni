@@ -1,5 +1,6 @@
 {
-  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  // `bun fmt` reads this oxfmt-format config natively (oxfmt's options and
+  // defaults, printWidth 100). Keep byte-exact and templated files ignored.
   "ignorePatterns": [
     "**/*.md",
     "docs-site/reference/opengeni-client-skill.mdx",

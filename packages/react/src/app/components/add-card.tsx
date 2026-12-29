@@ -17,6 +17,7 @@ import {
   type CardConfirmation,
   type CardRequiredDetail,
 } from "../lib/card-verification";
+import { notifyCreditBalanceChanged } from "../lib/credit-balance-events";
 import { usePage } from "../lib/navigation";
 import { toast } from "../lib/toast";
 
@@ -113,6 +114,8 @@ function useCardVerificationReturn(): void {
             ...(returned.attempt ? {} : { description: CARD_ADDED_ELSEWHERE }),
           });
           noteCardVerified();
+          // The card may have released Free credit an automatic hold kept back.
+          notifyCreditBalanceChanged(returned.accountId);
         })
         .catch((error: unknown) => {
           if (cardConfirmationRefused(error)) {

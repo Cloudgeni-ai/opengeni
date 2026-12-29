@@ -1,0 +1,3 @@
+[test]
+# Runs before every test file (the unit shards run `bun test` from the root).
+preload = ["./scripts/test/bun-test-console.ts"]

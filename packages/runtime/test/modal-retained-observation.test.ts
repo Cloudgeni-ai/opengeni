@@ -1,14 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { Manifest } from "@openai/agents/sandbox";
 import { ModalSandboxSession } from "@openai/agents-extensions/sandbox/modal";
-import {
-  installOpenGeniModalSnapshotPolicy,
-  ModalProcessObservationUnavailableError,
-} from "../src/sandbox/providers/modal";
+import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal/session-policy";
+import { ModalProcessObservationUnavailableError } from "../src/sandbox/errors";
 import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 import type { Tool } from "@openai/agents";
-import { ChannelAConflictError, SandboxChannelAService } from "../src/sandbox/channel-a";
+import { ChannelAConflictError } from "../src/sandbox/channel-a/errors";
+import { SandboxChannelAService } from "../src/sandbox/channel-a";
 
 // Exercise the pinned SDK process map, exec yielding, and terminal output. Only
 // the remote transport is replaced; two adapters share one physical command.

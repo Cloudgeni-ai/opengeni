@@ -17,16 +17,14 @@ import {
   type ClaimSessionWorkForAttemptInput,
   type Database,
 } from "@opengeni/db";
-import { settingsWithEnabledCapabilityMcpServers } from "../src/domain/capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "../src/domain/capabilities/runtime-servers";
 import {
   ConnectionAccountSelectionError,
   freezeConnectionAccounts,
 } from "../src/domain/personal-connection-delegations";
 import { personalGitHubRepositoryResources } from "../src/domain/resources";
-import {
-  sessionToolsForConnectionAccounts,
-  settingsWithSessionMcpServerMetadata,
-} from "../src/domain/sessions";
+import { sessionToolsForConnectionAccounts } from "../src/domain/sessions/connector-picks";
+import { settingsWithSessionMcpServerMetadata } from "../src/domain/sessions/mcp-servers";
 import { workspaceSessionToolPolicyDefaultServerIdsFor } from "../src/domain/session-tool-policy";
 import type { ContinuedConnectionAccountGap } from "../src/domain/session-connection-accounts";
 

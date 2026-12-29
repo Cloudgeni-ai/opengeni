@@ -13,6 +13,9 @@ import { SessionChannelProjectionAuthority } from "@opengeni/react/app/lib/sessi
 import type { Session } from "@opengeni/react/app/types";
 import { siteViewPreviewClient } from "./site-view-preview-client";
 
+// The rail's own handlers use the real hook.
+export { useLatestCallback } from "@opengeni/react/app/app-context";
+
 export const workspaceId = "11111111-1111-4111-8111-111111111111";
 export const subjectId = "sidebar-preview";
 export const redesignId = "00000000-0000-4000-8000-000000000001";
@@ -135,18 +138,15 @@ if (previewParameters.get("scenario") === "sparse-active") {
   rows.splice(
     0,
     rows.length,
-    ...Array.from(
-      { length: 210 },
-      (_, index): Session => ({
-        ...session(
-          1000 + index,
-          `Sparse workstream ${index + 1}`,
-          channels[index % 3] ?? null,
-          index + 1,
-        ),
-        status: runningIndices.has(index) ? "running" : "idle",
-      }),
-    ),
+    ...Array.from({ length: 210 }, (_, index): Session => ({
+      ...session(
+        1000 + index,
+        `Sparse workstream ${index + 1}`,
+        channels[index % 3] ?? null,
+        index + 1,
+      ),
+      status: runningIndices.has(index) ? "running" : "idle",
+    })),
   );
 }
 
@@ -738,6 +738,8 @@ export type SessionSidebarEvidence = {
   releaseHeldPage: () => void;
   /** `?hints=1` only: another device archives a row and the server sends its commit hint. */
   archiveRemotely: (sessionId: string) => void;
+  /** `?hints=1` only: the server names chats that changed. */
+  hintRemotely: (sessionIds: string[], siteSessionIds: string[]) => void;
   snapshot: () => Session[];
 };
 
@@ -765,6 +767,7 @@ export const evidence: SessionSidebarEvidence = {
     row.updatedAt = row.archivedAt;
     publishHint([sessionId]);
   },
+  hintRemotely: (sessionIds, siteSessionIds) => publishHint(sessionIds, siteSessionIds),
   snapshot: () => structuredClone(rows),
 };
 
@@ -799,6 +802,7 @@ function filteredRows(options: SessionListPageOptions): Session[] {
         row.createdBy.subjectId !== options.createdBy.subjectId)
     )
       return false;
+    if (options.mineOnly && row.createdBy.subjectId !== subjectId) return false;
     if (options.search && !row.title?.toLowerCase().includes(options.search.toLowerCase()))
       return false;
     if (options.updatedFrom && row.updatedAt < options.updatedFrom) return false;
@@ -978,6 +982,10 @@ export const client = {
       pinned: [],
       nextCursor,
       filtersApplied: true,
+      // `?counts=1` answers `counts` like a server that has them; here no chat adds anything.
+      ...(previewParameters.has("counts") && options.counts
+        ? { counts: { after: "preview", hiddenSites: "", trees: [], changed: [], gone: [] } }
+        : {}),
       ...(folding ? { scheduledRuns: "group" as const } : {}),
       ...(foldsRuns && options.scheduledTaskId !== undefined
         ? { scheduledTaskId: options.scheduledTaskId }
@@ -1193,12 +1201,13 @@ if (sitesScenario) {
 // hint mode: no list polling, and only a published hint invalidates rows.
 const pendingHints: WorkspaceSessionListEvent[] = [];
 let wakeHintStream = () => {};
-function publishHint(sessionIds: string[] | null) {
+function publishHint(sessionIds: string[] | null, siteSessionIds: string[] = []) {
   pendingHints.push({
     type: "workspace.sessions.changed",
     workspaceId,
     available: true,
     sessionIds,
+    ...(siteSessionIds.length > 0 ? { siteSessionIds } : {}),
   });
   wakeHintStream();
 }
@@ -1379,6 +1388,7 @@ const context = {
       },
     ],
   },
+  refreshPrincipalAccess: async () => true,
   sessionChannelProjectionAuthority: new SessionChannelProjectionAuthority(),
   clientConfig: { fileUploads: { enabled: true }, auth: { mode: "none" } },
   captureWorkspaceInvocation: () => invocation,

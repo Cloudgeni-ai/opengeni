@@ -61,6 +61,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "activateAgentSetup",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/agent-setup/activate",
+    "request": [
+      "ActivateAgentSetupRequest"
+    ],
+    "response": [
+      "ActivateAgentSetupResponse"
+    ]
+  },
+  {
     "id": "activateClaudeSubscriptionAccount",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/claude/accounts/:accountId/activate",
@@ -302,7 +313,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "AntigravityConnectCompleteRequest"
     ],
     "response": [],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser",
+    "browserOnly": "connecting a Google Antigravity account is a Google sign-in, which the account's owner does in their own signed-in browser",
     "secretFields": [
       "request.code",
       "request.connectToken"
@@ -316,7 +327,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "AntigravityConnectStartRequest"
     ],
     "response": [],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+    "browserOnly": "connecting a Google Antigravity account is a Google sign-in, which the account's owner does in their own signed-in browser"
   },
   {
     "id": "appendArchivedSessionEvents",
@@ -401,6 +412,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "SkillWriteReceipt"
     ],
+    "browserOnly": "a Skill change waits so that the person can look at it first, and an agent can't approve its own",
+    "agentAlternative": "The person approves it from its card in the chat or in Knowledge > Review.",
     "permission": "workspace:read"
   },
   {
@@ -700,6 +713,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "AutoConnectSupport"
     ]
+  },
+  {
+    "id": "checkSessionRealtimeSpokenStop",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/spoken-stop",
+    "request": [
+      "CheckSessionRealtimeSpokenStopRequest"
+    ],
+    "response": [
+      "CheckSessionRealtimeSpokenStopResponse"
+    ],
+    "permission": "sessions:control"
   },
   {
     "id": "checkSiteHostname",
@@ -1229,7 +1254,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ConnectionMetadata",
       "ConnectionResponse"
     ],
-    "permission": "connections:write",
     "secretFields": [
       "request.credential"
     ]
@@ -1784,8 +1808,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "PersonalInstructionChange"
     ],
-    "browserOnly": "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
-    "agentAlternative": "Use instruction_policy_save with target \"personal\"; it follows the Instructions learning mode.",
+    "browserOnly": "it can accept a suggested change to a person's own instructions, and that review is the person's",
+    "agentAlternative": "To undo or dismiss a change, use the actions whose path ends in /undo or /dismiss. To accept a suggestion, the person presses Apply on it in the chat or under Knowledge > Instructions > Personal.",
     "permission": "sessions:create"
   },
   {
@@ -1889,7 +1913,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/integrations/teams/bot",
     "request": [],
     "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser",
     "permission": "workspace:admin"
   },
   {
@@ -1897,9 +1920,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/integrations/teams/link",
     "request": [],
-    "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser",
-    "permission": "sessions:read"
+    "response": []
   },
   {
     "id": "DELETE /v1/workspaces/:workspaceId/published-artifacts/:artifactId/publication",
@@ -2072,6 +2093,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "deleteCustomApiOAuthApp",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
+    "request": [],
+    "query": [
+      "expectedVersion"
+    ],
+    "response": [],
+    "permission": "capabilities:manage"
+  },
+  {
     "id": "deleteCustomMcpServer",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/capabilities/:capabilityId",
@@ -2093,6 +2125,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/event-sources/:sourceId",
     "request": [],
     "response": []
+  },
+  {
+    "id": "deleteFile",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/files/:fileId",
+    "request": [],
+    "response": [
+      "DeleteFileResponse"
+    ],
+    "permission": "artifacts:publish"
   },
   {
     "id": "deleteGoal",
@@ -2435,8 +2477,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
     "request": [],
-    "response": [],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+    "response": []
   },
   {
     "id": "disconnectClaudeSubscriptionAccount",
@@ -3082,6 +3123,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/codemode/catalog",
     "request": [],
+    "query": [
+      "tool"
+    ],
     "response": []
   },
   {
@@ -3126,8 +3170,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ConnectionMetadata",
       "ListConnectionsResponse",
       "PersonalGitHubConnectionStatusResponse"
-    ],
-    "permission": "connections:read"
+    ]
   },
   {
     "id": "GET /v1/workspaces/:workspaceId/connections/:connectionId/provider-vaults",
@@ -3450,6 +3493,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/tools/catalog",
     "request": [],
+    "query": [
+      "accounts"
+    ],
     "response": [
       "ToolGatewayCatalog"
     ],
@@ -3708,6 +3754,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "SetupReadiness",
       "SetupReadinessResponse"
+    ]
+  },
+  {
+    "id": "getAgentSetup",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/agent-setup",
+    "request": [],
+    "response": [
+      "AgentSetup",
+      "AgentSetupResponse"
     ]
   },
   {
@@ -4076,8 +4132,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "VaultItemSummary",
       "VaultProviderConnectionSummary",
       "VaultSummary"
-    ],
-    "permission": "connections:read"
+    ]
   },
   {
     "id": "getConnectorToolPermissions",
@@ -4138,6 +4193,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ConsoleSummary"
     ]
+  },
+  {
+    "id": "getDecisionCardSettings",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/decision-card-settings",
+    "request": [],
+    "response": [
+      "DecisionCardSettings"
+    ],
+    "permission": "sessions:read"
   },
   {
     "id": "getDocumentBase",
@@ -4540,6 +4605,24 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getOrganizationInstructionPolicy",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/instruction-policy",
+    "request": [],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
+  },
+  {
+    "id": "getOrganizationInstructionPolicyRevision",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/instruction-policy/revisions/:revisionId",
+    "request": [],
+    "response": [
+      "OrganizationInstructionPolicyRevision"
+    ]
+  },
+  {
     "id": "getOrganizationIntegrationCatalog",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/integration-policy/catalog",
@@ -4850,6 +4933,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "Session"
+    ],
+    "permission": "sessions:read"
+  },
+  {
+    "id": "getSessionAccessDefault",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/session-access-default",
+    "request": [],
+    "response": [
+      "SessionAccessDefault"
     ],
     "permission": "sessions:read"
   },
@@ -5535,6 +5628,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "grantSessionWorkspaceAccess",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/workspace-access",
+    "request": [
+      "GrantSessionWorkspaceAccessRequest"
+    ],
+    "response": [
+      "SessionAdminAccess"
+    ]
+  },
+  {
     "id": "grantWorkspaceCredits",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/allowance/grants",
@@ -5931,8 +6035,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "SubscriptionAccountSummary",
       "SubscriptionPoolSettings"
-    ],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+    ]
   },
   {
     "id": "listApiIntegrations",
@@ -6346,6 +6449,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ConsoleWorkspaceListResponse"
     ]
+  },
+  {
+    "id": "listCustomApiOAuthApps",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps",
+    "request": [],
+    "response": [
+      "ListCustomApiOAuthAppsResponse"
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "listDocumentAuthorityReclassifications",
@@ -6855,6 +6968,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listOrganizationDeploymentModels",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/deployment-models",
+    "request": [],
+    "response": [
+      "OrganizationDeploymentModelsResponse"
+    ]
+  },
+  {
     "id": "listOrganizationDocumentAuthorityReclassifications",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/document-authority-reclassifications",
@@ -7287,7 +7409,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "Session",
       "SessionListEntryResponse",
-      "SessionListResponse"
+      "SessionListResponse",
+      "SessionProjectChatsResponse"
     ],
     "permission": "sessions:read"
   },
@@ -8359,7 +8482,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/integrations/teams/bot/microsoft-sign-in",
     "request": [],
     "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser",
+    "browserOnly": "connecting Teams and linking an account requires the person's own signed-in Opengeni browser",
     "permission": "workspace:admin"
   },
   {
@@ -8368,7 +8491,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/integrations/teams/link",
     "request": [],
     "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser"
+    "browserOnly": "connecting Teams and linking an account requires the person's own signed-in Opengeni browser"
   },
   {
     "id": "POST /v1/workspaces/:workspaceId/integrations/teams/link/microsoft-sign-in",
@@ -8376,7 +8499,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/integrations/teams/link/microsoft-sign-in",
     "request": [],
     "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser"
+    "browserOnly": "connecting Teams and linking an account requires the person's own signed-in Opengeni browser"
   },
   {
     "id": "POST /v1/workspaces/:workspaceId/learning/revisions",
@@ -8401,6 +8524,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [],
     "permission": "workspace:admin"
+  },
+  {
+    "id": "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/dismiss",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/dismiss",
+    "request": [],
+    "response": [],
+    "permission": "sessions:create"
+  },
+  {
+    "id": "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/undo",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/undo",
+    "request": [],
+    "response": [],
+    "permission": "sessions:create"
   },
   {
     "id": "POST /v1/workspaces/:workspaceId/published-artifacts/:artifactId/data/get",
@@ -8531,11 +8670,30 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "connections:write"
   },
   {
+    "id": "POST /v1/workspaces/:workspaceId/tools/approval-review",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/tools/approval-review",
+    "request": [],
+    "response": [
+      "ToolGatewaySiteConsentResponse",
+      "ToolGatewaySiteReadinessResponse",
+      "ToolGatewaySiteSetupResponse",
+      "ToolGatewayTargetApprovalResponse"
+    ],
+    "permission": "workspace:read",
+    "secretFields": [
+      "response.approvalToken"
+    ]
+  },
+  {
     "id": "POST /v1/workspaces/:workspaceId/tools/approvals",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/tools/approvals",
     "request": [
       "ToolGatewayApprovalRequest"
+    ],
+    "query": [
+      "account"
     ],
     "response": [
       "ToolGatewayApprovalResponse",
@@ -8985,6 +9143,19 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "previewSessionArchive",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/session-archive-preview",
+    "request": [],
+    "query": [
+      "idleDays"
+    ],
+    "response": [
+      "SessionArchivePreview"
+    ],
+    "permission": "workspace:admin"
+  },
+  {
     "id": "previewSessionVisibilityChange",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/visibility/preview",
@@ -9068,8 +9239,12 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "PublishSandboxFileArtifactRequest"
     ],
+    "query": [
+      "respondAsync"
+    ],
     "response": [
-      "SandboxFileArtifactReceipt"
+      "SandboxFileArtifactReceipt",
+      "SandboxFileArtifactUploadProgress"
     ],
     "permission": "files:upload"
   },
@@ -9187,7 +9362,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/integrations/teams/bot",
     "request": [],
     "response": [],
-    "browserOnly": "connecting or disconnecting Teams and linking an account requires the person's own signed-in Opengeni browser",
+    "browserOnly": "connecting Teams and linking an account requires the person's own signed-in Opengeni browser",
     "permission": "workspace:admin"
   },
   {
@@ -9658,6 +9833,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "releaseSessionRealtimeConnection",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/connections/:connectionId/release",
+    "request": [
+      "ReleaseSessionRealtimeConnectionRequest"
+    ],
+    "response": [
+      "SessionRealtimeMutationResponse"
+    ],
+    "permission": "sessions:control"
+  },
+  {
     "id": "removeCapabilityInstallation",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/capabilities/:capabilityId/installation",
@@ -9759,8 +9946,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "SubscriptionAccountRenameRequest"
     ],
-    "response": [],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+    "response": []
   },
   {
     "id": "renameClaudeSubscriptionAccount",
@@ -9867,6 +10053,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "AuthRunMutationResponse"
     ]
+  },
+  {
+    "id": "reportSessionRealtimeSpokenStop",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/spoken-stop/ended",
+    "request": [
+      "ReportSessionRealtimeSpokenStopRequest"
+    ],
+    "response": [],
+    "permission": "sessions:control"
   },
   {
     "id": "requestSetupConnection",
@@ -10096,6 +10292,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/admin-access",
     "request": [],
+    "query": [
+      "endedOnly"
+    ],
     "response": [
       "SessionAdminAccess"
     ]
@@ -10141,6 +10340,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "SessionGoal"
     ],
     "permission": "sessions:control"
+  },
+  {
+    "id": "rollbackOrganizationInstructionPolicy",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/instruction-policy/rollback",
+    "request": [
+      "RollbackOrganizationInstructionPolicyRequest"
+    ],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
   },
   {
     "id": "rollbackWorkspaceArtifact",
@@ -10308,7 +10518,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "BrowserDownloadSaveRequest"
     ],
     "query": [
-      "respondAsync"
+      "joinRunning",
+      "respondAsync",
+      "waitMs"
     ],
     "response": [
       "BrowserDownloadSaveProgress",
@@ -10340,6 +10552,21 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ComposerDraft"
     ],
     "permission": "sessions:control"
+  },
+  {
+    "id": "saveCustomApiOAuthApp",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
+    "request": [
+      "SaveCustomApiOAuthAppRequest"
+    ],
+    "response": [
+      "CustomApiOAuthApp"
+    ],
+    "permission": "capabilities:manage",
+    "secretFields": [
+      "request.clientSecret"
+    ]
   },
   {
     "id": "saveGoogleDriveFacetSource",
@@ -10375,6 +10602,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "NewSessionDraft"
     ],
     "permission": "sessions:create"
+  },
+  {
+    "id": "saveOrganizationInstructionPolicy",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/instruction-policy",
+    "request": [
+      "SaveOrganizationInstructionPolicyRequest"
+    ],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
   },
   {
     "id": "savePersonalInstructions",
@@ -10497,8 +10735,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "SubscriptionAccountToggleRequest"
     ],
-    "response": [],
-    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+    "response": []
   },
   {
     "id": "setAtlassianLifecycle",
@@ -10551,6 +10788,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [],
     "permission": "connections:write"
+  },
+  {
+    "id": "setDecisionCardSettings",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/decision-card-settings",
+    "request": [
+      "DecisionCardSettings"
+    ],
+    "response": [
+      "DecisionCardSettings"
+    ],
+    "permission": "sessions:read"
   },
   {
     "id": "setMemberAllowance",
@@ -10651,6 +10900,28 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "OrganizationCompatibleEndpointModel"
+    ]
+  },
+  {
+    "id": "setOrganizationDeploymentModelListPrice",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/deployment-models/:modelId/list-price",
+    "request": [
+      "SetOrganizationDeploymentModelListPriceRequest"
+    ],
+    "response": [
+      "OrganizationDeploymentModel"
+    ]
+  },
+  {
+    "id": "setOrganizationProviderCustomModelDefinition",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models/:customModelId/definition",
+    "request": [
+      "SetCustomModelDefinitionRequest"
+    ],
+    "response": [
+      "OrganizationProviderCustomModel"
     ]
   },
   {
@@ -10772,6 +11043,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "setWorkspaceCustomModelDefinition",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/model-providers/:providerKind/custom-models/:customModelId/definition",
+    "request": [
+      "SetCustomModelDefinitionRequest"
+    ],
+    "response": [
+      "WorkspaceGatewayCustomModel"
+    ]
+  },
+  {
     "id": "setWorkspaceDefaultRig",
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/default-rig",
@@ -10872,6 +11154,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "secretFields": [
       "request.oauthClient.clientSecret"
     ]
+  },
+  {
+    "id": "startCustomApiOAuth",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth/start",
+    "request": [
+      "CustomApiOAuthStartRequest"
+    ],
+    "response": [
+      "OAuthStartResponse"
+    ],
+    "permission": "connections:write"
   },
   {
     "id": "startFikenOAuth",
@@ -11263,6 +11557,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "updateAgentSetup",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/agent-setup",
+    "request": [
+      "UpdateAgentSetupRequest"
+    ],
+    "response": [
+      "AgentSetup",
+      "AgentSetupResponse"
+    ]
+  },
+  {
     "id": "updateAppSync",
     "method": "PATCH",
     "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs/:syncId",
@@ -11404,7 +11710,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ConnectionMetadata",
       "ConnectionResponse"
     ],
-    "permission": "connections:write",
     "secretFields": [
       "request.credential"
     ]
@@ -11925,6 +12230,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "updateSessionAccessDefault",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/session-access-default",
+    "request": [
+      "UpdateSessionAccessDefaultRequest"
+    ],
+    "response": [
+      "SessionAccessDefault"
+    ]
+  },
+  {
     "id": "updateSessionAgent",
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/agent",
@@ -12182,6 +12498,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "Workspace"
     ],
     "permission": "sessions:create"
+  },
+  {
+    "id": "updateWorkspaceArtifactAvatar",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/avatar",
+    "request": [
+      "UpdateWorkspaceArtifactAvatarRequest"
+    ],
+    "response": [
+      "UpdateWorkspaceArtifactAvatarResponse"
+    ],
+    "permission": "artifacts:publish"
   },
   {
     "id": "updateWorkspaceArtifactVisibility",

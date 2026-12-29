@@ -17,6 +17,8 @@ A `409` with `error.details.code: "LAST_ORGANIZATION_OWNER"` and `error.details.
 
 Use this timeline: “You’ll be signed out on all devices immediately. Deletion usually takes a few minutes and can take up to 30 days. We’ll email you when it’s complete.” Accounts created with a passkey and no email address cannot receive email; the hosted flow says so before confirmation.
 
+The timeline covers live data. Where object storage keeps [old file versions](backups.md#old-file-versions), copies of deleted files stay recoverable to operators until the storage's own window removes them, or indefinitely when no window is set.
+
 ## Erasure and retention
 
 The admission transaction serializes against membership changes, self-offboards the person through the standard membership lifecycle, revokes their managed sessions and personal API keys, and durably stores a deletion request. A sole-member organization closes: its schedules and event triggers stop, and its shared workspaces and personal workspaces still retained for former members are erased. In a surviving organization, the organization remains the controller of its workspace data and its personal-workspace retention policy still applies. A scheduled personal-workspace erasure follows the organization's deadline, which can be later than the account-erasure window. Billing records required by law can remain; the closed organization's Stripe customer is removed, and auto top-up is turned off.

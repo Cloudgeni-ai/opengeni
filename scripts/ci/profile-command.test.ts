@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse } from "yaml";
 
 import {
   LiveResourceLog,
@@ -783,6 +784,143 @@ wait
     expect(profile.processGroupSettledNaturally).toBe(true);
     expect(profile.processGroupLeakDetected).toBe(false);
     expect(profile.processGroupSettled).toBe(true);
+  });
+
+  // A longer limit must still say who needs it, and must still end.
+  test("names a slow descendant after a second, within and beyond a longer limit", async () => {
+    if (process.platform === "win32") return;
+    const run = async (seconds: string, settleMs: string) => {
+      const output = join(mkdtempSync(join(tmpdir(), "opengeni-profile-slow-settle-")), "r.json");
+      const child = Bun.spawn(
+        [
+          "bun",
+          "scripts/ci/profile-command.ts",
+          "--name",
+          "slow-settle",
+          "--output",
+          output,
+          "--",
+          "sh",
+          "-c",
+          `sleep ${seconds} >/dev/null 2>&1 &`,
+        ],
+        {
+          stdout: "ignore",
+          stderr: "pipe",
+          env: { ...process.env, OPENGENI_PROFILE_NATURAL_SETTLE_MS: settleMs },
+        },
+      );
+      const [exitCode, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stderr).text(),
+      ]);
+      return { exitCode, stderr, profile: JSON.parse(readFileSync(output, "utf8")) };
+    };
+    const [within, beyond] = await Promise.all([run("2.5", "10000"), run("300", "1500")]);
+    const named = /still running 1000 ms later; waiting up to \d+ ms .*\n {2}pid \d+ .*: sleep\n/;
+
+    expect(within.exitCode).toBe(0);
+    expect(within.stderr).toMatch(named);
+    expect(within.stderr).toMatch(/ended by itself after \d+ ms/);
+    expect(within.profile).toMatchObject({
+      processGroupSettledNaturally: true,
+      processGroupLeakDetected: false,
+      processGroupLeftovers: [{ command: "sleep" }],
+    });
+
+    expect(beyond.exitCode).toBe(70);
+    expect(beyond.stderr).toMatch(named);
+    expect(beyond.stderr).toContain("still running 1500 ms later; stopping it");
+    expect(beyond.profile).toMatchObject({
+      processGroupSettledNaturally: false,
+      processGroupLeakDetected: true,
+      processGroupSettled: true,
+    });
+  });
+
+  test("reports a stop during the wait as a stop, not as a leak or a natural end", async () => {
+    if (process.platform === "win32") return;
+    const run = async (timeoutSeconds: string, cancel: boolean) => {
+      const output = join(mkdtempSync(join(tmpdir(), "opengeni-profile-stop-settle-")), "r.json");
+      const child = Bun.spawn(
+        [
+          "bun",
+          "scripts/ci/profile-command.ts",
+          "--name",
+          "stopped-settle",
+          "--output",
+          output,
+          "--timeout-seconds",
+          timeoutSeconds,
+          "--",
+          "sh",
+          "-c",
+          "sleep 300 >/dev/null 2>&1 &",
+        ],
+        {
+          stdout: "ignore",
+          stderr: "pipe",
+          env: { ...process.env, OPENGENI_PROFILE_NATURAL_SETTLE_MS: "20000" },
+        },
+      );
+      let stderr = "";
+      const decoder = new TextDecoder();
+      for await (const chunk of child.stderr) {
+        stderr += decoder.decode(chunk, { stream: true });
+        if (cancel && stderr.includes("Still running:")) {
+          cancel = false;
+          child.kill("SIGTERM");
+        }
+      }
+      return {
+        exitCode: await child.exited,
+        stderr,
+        profile: JSON.parse(readFileSync(output, "utf8")),
+      };
+    };
+    const [cancelled, timedOut] = await Promise.all([run("60", true), run("2", false)]);
+
+    expect(cancelled.exitCode).toBe(143);
+    expect(timedOut.exitCode).toBe(124);
+    for (const { stderr, profile } of [cancelled, timedOut]) {
+      expect(stderr).toContain("still running 1000 ms later; waiting");
+      expect(stderr).not.toContain("ended by itself");
+      expect(stderr).not.toContain("exit 70");
+      expect(profile).toMatchObject({
+        processGroupSettledNaturally: false,
+        processGroupLeakDetected: false,
+        processGroupSettled: true,
+      });
+    }
+  });
+
+  test("only the unit and shared-module shard steps wait longer than the default", () => {
+    const steps: string[] = [];
+    for (const file of new Bun.Glob("*.yml").scanSync(".github/workflows")) {
+      const workflow = parse(readFileSync(join(".github/workflows", file), "utf8")) as {
+        env?: Record<string, string>;
+        jobs?: Record<
+          string,
+          {
+            env?: Record<string, string>;
+            steps?: { name?: string; env?: Record<string, string> }[];
+          }
+        >;
+      };
+      const variable = "OPENGENI_PROFILE_NATURAL_SETTLE_MS";
+      expect(workflow.env?.[variable]).toBeUndefined();
+      for (const [job, { env, steps: jobSteps }] of Object.entries(workflow.jobs ?? {})) {
+        expect(env?.[variable]).toBeUndefined();
+        for (const step of jobSteps ?? []) {
+          const value = step.env?.[variable];
+          if (value) steps.push(`${file} ${job}: ${step.name} ${value}`);
+        }
+      }
+    }
+    expect(steps.sort()).toEqual([
+      "ci.yml unit-shards: Unit test shard 7000",
+      "pr-ci.yml shared: Test the shared modules' direct unit files 7000",
+    ]);
   });
 
   test("cancellation escalates against a TERM-ignoring descendant group", async () => {

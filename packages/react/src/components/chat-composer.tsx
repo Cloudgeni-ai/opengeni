@@ -8,39 +8,34 @@ import {
   type Ref,
 } from "react";
 import type { SlashCommand } from "../commands/types";
-import type { ComposerState } from "../hooks/use-composer";
+import type { ComposerState } from "../hooks/use-composer/types";
 import type { UseFileAttachmentsResult } from "../hooks/use-file-attachments";
 import type { ComposerQueuedRecall } from "../hooks/use-queued-prompt-recall";
 import type { SlashCommandContext } from "../hooks/use-slash-commands";
 import { OPEN_WORKSTREAM_CONTROL_EVENT } from "../workstream-control-event";
+import { Actions, Controls, Footer, Hint } from "./composer/slots";
 import {
-  Actions,
   AlternateSendButton,
   AttachButton,
-  Attachments,
-  CommandPalette,
-  Confirmation,
-  Controls,
-  Footer,
-  Frame,
-  Help,
-  Hint,
-  Input,
   ModelPicker,
   PauseButton,
   PauseButtonSlot,
-  PausedState,
-  RestoredResources,
+} from "./composer/run-controls";
+import { Attachments, RestoredResources } from "./composer/restored-resources";
+import {
+  CommandPalette,
+  Frame,
   Root,
-  SendButton,
-  Status,
   Surface,
-  useChatComposerController,
   type ChatComposerMessages,
-  type ComposerControlLinks,
-  type ComposerRunControl,
   type ResponsiveBasis,
 } from "./composer";
+import { Confirmation, Input } from "./composer/input";
+import { Help } from "./composer/help";
+import { PausedState, Status } from "./composer/status";
+import { SendButton } from "./composer/send-button";
+import { useChatComposerController } from "./composer/controller";
+import { type ComposerControlLinks, type ComposerRunControl } from "./composer/types";
 import {
   ComposerTranscriptionControl,
   type ComposerTranscriptionControlProps,
@@ -129,6 +124,11 @@ export type ChatComposerProps = {
    * timed wait or a scheduled run) is pending.
    */
   running?: boolean | undefined;
+  /**
+   * A voice call is live or reconnecting here: Stop is not offered while it
+   * lasts (the call's own controls own the row) and comes back when it ends.
+   */
+  callActive?: boolean | undefined;
   /** Up in an empty composer pulls the latest waiting prompt back (`useQueuedPromptRecall`). */
   queuedRecall?: ComposerQueuedRecall | undefined;
   /**
@@ -181,6 +181,7 @@ export function ChatComposer({
   surfaceClassName,
   runControl,
   running,
+  callActive,
   queuedRecall,
   imageTags,
 }: ChatComposerProps) {
@@ -201,6 +202,7 @@ export function ChatComposer({
     messages,
     runControl,
     running,
+    callActive,
     queuedRecall,
     imageTags,
   });
@@ -239,7 +241,7 @@ export function ChatComposer({
               </div>
             ) : null}
             <Input {...inputProps} placeholder={placeholder} autoFocus={autoFocus} />
-            {controller.confirmState ? (
+            {controller.confirmState || controller.stopConfirmation ? (
               <Confirmation />
             ) : footer !== undefined ? (
               footer
@@ -255,9 +257,10 @@ export function ChatComposer({
                     >
                       {controlsLeading}
                       <AttachButton className={attachButtonClassName} />
+                      {/* `layout` alone would also animate the width, by stretching the names inside. */}
                       {models ? (
                         <motion.span
-                          layout
+                          layout="position"
                           transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
                           className="inline-flex min-w-0"
                         >
@@ -270,7 +273,7 @@ export function ChatComposer({
                       ) : null}
                       {controlsStart ? (
                         <motion.span
-                          layout
+                          layout="position"
                           transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
                           className="inline-flex min-w-0 flex-1 items-center gap-1.5"
                         >

@@ -1,4 +1,7 @@
+import { HTTP2_CONNECTION_LOST_CODES } from "@opengeni/network";
 import { AnthropicRequestError } from "./anthropic-request-error";
+import { INCOMPLETE_MODEL_RESPONSE_CODE } from "./model-provider-errors";
+import { chatStreamErrorCategory } from "./provider-stream-failure";
 import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
 
 /**
@@ -14,7 +17,8 @@ import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
  * - `unavailable`: a provider-side fault (HTTP 5xx or a server error code).
  * - `unreachable`: the endpoint could not be reached at all (no route,
  *   temporary name lookup failure, refused connection).
- * - `connection_lost`: a connection that opened and then dropped or stalled.
+ * - `connection_lost`: a connection that opened and then dropped or stalled,
+ *   or a response stream that closed without its final event.
  * - `rejected`: any other answer; the same request cannot succeed by itself.
  */
 export type ModelProviderFailureClass =
@@ -82,13 +86,25 @@ const UNREACHABLE_TRANSPORT_CODE =
 // open in time (Node's ETIMEDOUT while connecting): nothing was sent.
 const TRANSIENT_TRANSPORT_CODE =
   /^(?:ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|ENETUNREACH|EHOSTUNREACH|ENETDOWN)$/i;
+/** ECONNRESET's counterparts on a multiplexed HTTP/2 connection. */
+const HTTP2_CONNECTION_LOST_CODE: ReadonlySet<string> = new Set(HTTP2_CONNECTION_LOST_CODES);
+/**
+ * Our own codes for a response stream that closed, or went silent, before its
+ * final event. A proxy in between often turns a dropped connection into such a
+ * clean close, so it means the same: nothing after it will arrive.
+ */
+const INTERRUPTED_STREAM_CODE: ReadonlySet<string> = new Set([
+  INCOMPLETE_MODEL_RESPONSE_CODE,
+  "anthropic_stream_interrupted",
+]);
 
 /**
  * The provider's own wording, in the OpenAI-compatible error format, for a
  * statusless fault that a retry can clear. Such an error is typically an error
  * event in the middle of a streamed response. One that tells the caller to
  * retry (for example a server that produced a malformed tool call) is a bad
- * generation, not a request fault.
+ * generation, not a request fault. An error event this wording does not cover
+ * is read by its closed code and type (see `fromChatStreamError`).
  */
 const STATUSLESS_TRANSIENT_WORDING =
   /overloaded|an error occurred while processing your request|connection error|service unavailable|bad gateway|gateway timeout|\bplease (?:retry|try again)\b/i;
@@ -101,10 +117,19 @@ const CONTEXT_OVERFLOW_WORDING = [
   /exceeds?\s+(?:the\s+)?context\s+window/i,
   /maximum\s+context\s+length/i,
   /context\s+window[^.]*exceed/i,
+  /\bprompt is too long\b/i,
+  /^input_too_large$/i,
+  /\bmaximum prompt length is \d/i,
+  /\binput token count\b.{0,40}\bexceeds the maximum number of tokens\b/i,
 ];
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether a provider's error text says the request exceeds the model's context window. */
+export function isContextOverflowText(text: string): boolean {
+  return CONTEXT_OVERFLOW_WORDING.some((pattern) => pattern.test(text));
 }
 
 /**
@@ -188,7 +213,12 @@ function transientTransportCode(error: unknown): string | undefined {
     if (seen.has(current)) break;
     seen.add(current);
     const value = current as { code?: unknown; cause?: unknown };
-    if (typeof value.code === "string" && TRANSIENT_TRANSPORT_CODE.test(value.code)) {
+    if (
+      typeof value.code === "string" &&
+      (TRANSIENT_TRANSPORT_CODE.test(value.code) ||
+        HTTP2_CONNECTION_LOST_CODE.has(value.code) ||
+        INTERRUPTED_STREAM_CODE.has(value.code))
+    ) {
       return value.code;
     }
     current = value.cause;
@@ -275,6 +305,26 @@ function fromStreamTerminal(error: ResponsesStreamingTerminalError): ModelProvid
 }
 
 /**
+ * A Chat Completions error event whose wording says nothing: the provider's
+ * closed code or type still names a server fault or a throttle, as it does in
+ * a Responses stream. Refused and unrecognized requests stay unclassified.
+ */
+function fromChatStreamError(error: unknown): ModelProviderFailure | null {
+  switch (chatStreamErrorCategory(error)) {
+    case "rate_limit":
+      return { failureClass: "rate_limited", evidence: "provider_code" };
+    case "unavailable":
+      return {
+        failureClass: "unavailable",
+        evidence: "provider_code",
+        overloaded: overloaded(error, undefined),
+      };
+    default:
+      return null;
+  }
+}
+
+/**
  * Classify a failed model request into its closed class, or `null` when the
  * error carries no model provider evidence at all.
  *
@@ -285,7 +335,8 @@ function fromStreamTerminal(error: ResponsesStreamingTerminalError): ModelProvid
  * transport fault, or an error event in the middle of a stream), and only
  * in the formats this boundary owns: the OpenAI-compatible error body, the
  * runtime fetch's exact statusless messages and the SDK's opaque connection
- * error.
+ * error. What that leaves open, the closed code and type of the chat model's
+ * own error event decide; the same code on any other error means nothing here.
  */
 export function classifyModelProviderFailure(error: unknown): ModelProviderFailure | null {
   const safety = safetyRefusalDetail(error);
@@ -329,7 +380,8 @@ export function classifyModelProviderFailure(error: unknown): ModelProviderFailu
   const transportCode = transientTransportCode(error);
   // Only this error's own transport evidence counts; a wrapper of a
   // connection failure (a checkpoint request, for example) keeps its own class.
-  if (!transportCode && !fetchMessage && !STATUSLESS_TRANSIENT_WORDING.test(message)) return null;
+  if (!transportCode && !fetchMessage && !STATUSLESS_TRANSIENT_WORDING.test(message))
+    return fromChatStreamError(error);
   const unreachable = unreachableEvidence(error);
   if (unreachable) {
     return { failureClass: "unreachable", evidence: fetchMessage ? "fetch_message" : unreachable };

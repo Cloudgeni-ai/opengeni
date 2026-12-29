@@ -23,7 +23,7 @@ import { CHOOSE_MODEL_ACTION_ID, useComposerModelPicker } from "./composer-model
 import { useAppContext } from "../../app-context";
 import { useRail } from "../../components/rail/rail-context";
 import { requestConversationFind } from "../conversation-find-event";
-import { desktopBridge, desktopCapability } from "../desktop";
+import { desktopCapability } from "../desktop";
 import { useNavigate, usePage, useRouterState, useStringifySearch } from "../navigation";
 import { requestSessionSearch } from "../session-search-route";
 import { requestSessionComposerFocus } from "../session-focus";
@@ -47,15 +47,16 @@ import {
   type ChatSwitcherState,
 } from "./chat-switcher";
 import {
-  applicableChords,
   chordAriaKeys,
   chordLabel,
   currentPlatform,
   isTextEntry,
   matchesChord,
-  type ActionSurface,
+  takesTyping,
   type Chord,
 } from "./chords";
+import { appSurface, resolveShortcuts, shortcutsFor, useActionChords } from "./custom-shortcuts";
+import { useCustomShortcuts } from "../custom-shortcuts-context";
 import { copyLink } from "../copy-link";
 import { useChatOperations } from "./chat-operations";
 import {
@@ -86,7 +87,7 @@ type ActionsContextValue = {
   /** Run an action for a chat (row menus) or the current chat. */
   run(action: AppAction, chat?: SessionListRow | null, chord?: Chord): void;
   /** The chords to show for an action on this surface and platform. */
-  chordsFor(action: AppAction): Chord[];
+  chordsFor(action: AppAction): readonly Chord[];
 };
 
 const ActionsContext = createContext<ActionsContextValue | null>(null);
@@ -102,13 +103,12 @@ export function useAppActions(): ActionsContextValue | null {
 export function useActionShortcut(
   actionId: string,
 ): { label: string; ariaKeys: string; chord: Chord } | null {
-  // Keys depend only on the surface and platform, so rows need not re-render
+  // Keys depend only on the surface, platform and the person's own changes, so rows need not re-render
   // when the actions' environment changes.
   const enabled = useSessionUiFeature("keyboardShortcuts");
-  const action = findAction(actionId);
-  if (!enabled || !action) return null;
+  const chords = useActionChords(actionId, surface);
+  if (!enabled) return null;
   const platform = currentPlatform();
-  const chords = applicableChords(action.chords, surface, platform);
   const chord = chords[0];
   if (!chord) return null;
   return {
@@ -118,7 +118,20 @@ export function useActionShortcut(
   };
 }
 
-const surface: ActionSurface = desktopBridge ? "desktop" : "web";
+/**
+ * Opens the keyboard shortcut sheet from a menu, with its key (null when the
+ * person removed it); null where the page has no shortcuts.
+ */
+export function useShortcutSheet(): { label: string | null; open(): void } | null {
+  const actions = useAppActions();
+  const enabled = useSessionUiFeature("keyboardShortcuts");
+  const shortcut = useActionShortcut("help.shortcuts");
+  const action = findAction("help.shortcuts");
+  if (!actions || !enabled || !action) return null;
+  return { label: shortcut?.label ?? null, open: () => actions.run(action) };
+}
+
+const surface = appSurface;
 
 function isRichTextEditor(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && target.isContentEditable;
@@ -130,6 +143,21 @@ function insideOtherOverlay(target: EventTarget | null): boolean {
     '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]',
   );
   return Boolean(overlay && !overlay.closest("[data-og-command-menu],[data-og-shortcut-sheet]"));
+}
+
+/** A menu's row goes away with the menu; what opened the menu stays. */
+function menuOpener(element: Element | null): Element | null {
+  let current = element;
+  for (
+    let menu = current?.closest('[role="menu"]');
+    menu;
+    menu = current?.closest('[role="menu"]')
+  ) {
+    const opener = document.getElementById(menu.getAttribute("aria-labelledby") ?? "");
+    if (!opener || menu.contains(opener)) break;
+    current = opener;
+  }
+  return current;
 }
 
 function insideCommandMenu(target: EventTarget | null): boolean {
@@ -190,6 +218,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
   const workspacePanel = useSessionUiFeature("dock");
   const { inspectorOpen, setInspectorOpen } = app;
   const keyboardShortcuts = useSessionUiFeature("keyboardShortcuts");
+  const shortcutChanges = useCustomShortcuts()?.changes;
   const recorder = useMeetingRecorderControls();
   const platform = useMemo(() => currentPlatform(), []);
   const workspaceId = rail.workspaceId;
@@ -365,7 +394,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       returnFocus.current = drawerTrigger;
       return;
     }
-    const active = document.activeElement;
+    const active = menuOpener(document.activeElement);
     returnFocus.current = active instanceof HTMLElement && active !== document.body ? active : null;
   }, []);
   const openCommandMenu = useCallback(
@@ -537,9 +566,10 @@ export function ActionsProvider(props: { children: ReactNode }) {
   const envRef = useRef(env);
   envRef.current = env;
 
+  const shortcuts = resolveShortcuts(shortcutChanges, surface, platform);
   const chordsFor = useCallback(
-    (action: AppAction) => applicableChords(action.chords, surface, platform),
-    [platform],
+    (action: AppAction) => shortcutsFor(shortcuts, action.id),
+    [shortcuts],
   );
 
   const run = useCallback((action: AppAction, chat?: SessionListRow | null, chord?: Chord) => {
@@ -571,12 +601,12 @@ export function ActionsProvider(props: { children: ReactNode }) {
             id: action.id,
             label: actionTitle(action, env, chat),
             section: action.desktopMenu!,
-            accelerator: menuChord(action, platform),
+            accelerator: menuChord(action, platform, chordsFor(action)),
             enabled: action.available(env, chat),
           };
         }),
     );
-  }, [menuBridge, env, platform]);
+  }, [menuBridge, env, platform, chordsFor]);
   useEffect(() => {
     if (!menuBridge || !menuSignature) return;
     menuBridge.set(JSON.parse(menuSignature));
@@ -607,12 +637,16 @@ export function ActionsProvider(props: { children: ReactNode }) {
         if (action.id === "chat.find") continue;
         // The chat switcher handles Control+Tab itself: it needs Control's release.
         if (action.id === "go.recentChat") continue;
-        const chord = applicableChords(action.chords, surface, platform).find((candidate) =>
-          matchesChord(event, candidate, platform),
-        );
+        const chords = chordsFor(action);
+        const chord = chords.find((candidate) => matchesChord(event, candidate, platform));
         if (!chord) continue;
+        if (chord.character && takesTyping(event)) return;
         // The menu bar delivers the key it shows; the page keeps the others.
-        if (menuOwnsKeys && action.desktopMenu && chord === menuOwnedChord(action, platform))
+        if (
+          menuOwnsKeys &&
+          action.desktopMenu &&
+          chord === menuOwnedChord(action, platform, chords)
+        )
           return;
         if (!chordAppliesAt(action, chord, event.target)) return;
         if (!action.available(current, action.forChat ? current.currentChat : null)) return;
@@ -624,7 +658,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
     }
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
-  }, [keyboardShortcuts, menuBridge, platform, run]);
+  }, [keyboardShortcuts, menuBridge, platform, run, chordsFor]);
 
   // Control+Tab: the recent-chats switcher (desktop app only; browsers keep the key).
   const [switcher, setSwitcherState] = useState<ChatSwitcherState | null>(null);

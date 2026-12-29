@@ -13,7 +13,10 @@ import {
   FakeOpRunner,
   InMemoryOpStreamTransport,
 } from "../../runtime/src/sandbox/selfhosted/op-testing";
-import { connectedCommandOutputLook } from "../src/sandbox/agent-background-commands";
+import {
+  agentBackgroundCommandDeps,
+  connectedCommandOutputLook,
+} from "../src/sandbox/agent-background-commands";
 
 let shared: SharedTestDatabase;
 let client: DbClient;
@@ -173,4 +176,50 @@ test("a look answers false for commands it cannot read, and the stored output st
     lost.readerFor,
   );
   expect(await lostLook(lost.commandId)).toBe(false);
+});
+
+test("a settled command's finish event goes out before its output is released", async () => {
+  // For each finish event published, whether its output was already recorded
+  // as stored, the step before asking the runner to release it.
+  const recordedWhenPublished: boolean[] = [];
+  const outputRecorded = async (commandId: string) => {
+    const [row] = await shared.admin<{ recorded: boolean }[]>`
+      select output_consumed_at is not null as recorded
+      from session_background_commands where id = ${commandId}`;
+    return row!.recorded;
+  };
+  const bus = new (class extends MemoryEventBus {
+    override async publish(...args: Parameters<MemoryEventBus["publish"]>) {
+      for (const event of args[2]) {
+        if (event.type !== "session.command.finished") continue;
+        const { commandId } = event.payload as { commandId: string };
+        recordedWhenPublished.push(await outputRecorded(commandId));
+      }
+      await super.publish(...args);
+    }
+  })();
+  const deps = agentBackgroundCommandDeps(client.db, bus, { accountId, workspaceId, sessionId });
+  const settle = async (exitSeq: string) => {
+    const command = await runningCommand([]);
+    const settled = deps.settleBackgroundCommand!({
+      commandId: command.commandId,
+      controlWorkspaceId: workspaceId,
+      enrollmentId: command.enrollmentId,
+      connectionInstanceId: CONNECTION,
+      opId: command.opId,
+      outcome: "exited",
+      exitCode: 0,
+      reason: "test",
+      outputReceipt: { exitSeq, attachGeneration: "1" },
+    });
+    return { commandId: command.commandId, settled };
+  };
+  const stored = await settle("2");
+  await stored.settled;
+  expect(await outputRecorded(stored.commandId)).toBe(true);
+  expect(recordedWhenPublished).toEqual([false]);
+  // Failing to record the output must not keep the finish from anyone waiting.
+  const unrecorded = await settle("0");
+  await expect(unrecorded.settled).rejects.toThrow("invalid frontier");
+  expect(recordedWhenPublished).toEqual([false, false]);
 });

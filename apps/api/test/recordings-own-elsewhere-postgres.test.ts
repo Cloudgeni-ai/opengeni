@@ -288,6 +288,7 @@ test("own Only me meetings open in place across the organization's workspaces, a
   // Pages continue across workspaces.
   const first = await inTeam(owner, "GET", "/recordings?limit=2");
   expect(ids(first)).toEqual([here, newer]);
+  expect(ids(await inTeam(owner, "GET", "/recordings?limit=2.5"))).toEqual([here, newer]);
   const cursor = first.body.nextBefore;
   const rest = await inTeam(
     owner,

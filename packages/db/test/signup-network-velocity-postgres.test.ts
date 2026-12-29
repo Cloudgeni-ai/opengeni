@@ -27,10 +27,8 @@ import {
   type SignupNetworkSource,
   type SignupNetworkVelocityChanges,
 } from "../src";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 // Migration 1354: signup network velocity. Synthetic accounts and
 // synthetic network hashes only; the API derives real hashes with an HMAC.

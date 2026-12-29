@@ -429,7 +429,7 @@ describe("canonical identity-free OGASC002 spreadsheet commands", () => {
 });
 
 function hex(bytes: Uint8Array): string {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return bytes.toHex();
 }
 
 function rewriteChecksum(bytes: Uint8Array): void {

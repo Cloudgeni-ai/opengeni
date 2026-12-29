@@ -8,6 +8,11 @@
  */
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
+  isTransientImageLoadError,
+  useAutomaticImageRetry,
+  useImageLoadRecovery,
+} from "../../../lib/image-load-recovery";
+import {
   BookOpenIcon,
   BotIcon,
   BriefcaseIcon,
@@ -111,6 +116,29 @@ const SIZE: Record<SessionAvatarSize, { box: string; icon: string; text: string;
   };
 
 export { sessionAvatarFallbackHue, sessionAvatarInitials };
+
+/**
+ * Whether two avatars look the same. Compared field by field, the way the
+ * dialog writes them (letters upper-cased), so an avatar an agent stored as
+ * "ux" doesn't count as changed when only the description is edited.
+ */
+export function sameAvatar(a: SessionAvatarValue | null, b: SessionAvatarValue | null): boolean {
+  if (a === null || b === null) return a === b;
+  switch (a.kind) {
+    case "emoji":
+      return b.kind === "emoji" && a.emoji === b.emoji && a.hue === b.hue;
+    case "icon":
+      return b.kind === "icon" && a.icon === b.icon && a.hue === b.hue;
+    case "letters":
+      return (
+        b.kind === "letters" &&
+        a.letters.toUpperCase() === b.letters.toUpperCase() &&
+        a.hue === b.hue
+      );
+    case "image":
+      return b.kind === "image" && a.artifactId === b.artifactId;
+  }
+}
 
 function solid(hue: number): CSSProperties {
   return { background: sessionAvatarTileCss("solid", hue) };
@@ -240,21 +268,29 @@ function ImageAvatar({
     const cached = retainedImageCache(client).peek<RetainedArtifactMetadata>(`${scope}meta`);
     return cached && usableImage(cached, artifactId) ? cached : null;
   });
+  // Unreachable server: shows the fallback and asks again by itself.
+  const [unreachable, setUnreachable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useAutomaticImageRetry(unreachable, () => setAttempt((value) => value + 1));
   useEffect(() => {
     let active = true;
     void cachedRetainedMetadata(retainedImageCache(client), scope, () =>
       client.getRetainedArtifact(workspaceId, artifactId),
     )
       .then((metadata) => {
-        if (active) setArtifact(usableImage(metadata, artifactId) ? metadata : null);
+        if (!active) return;
+        setUnreachable(false);
+        setArtifact(usableImage(metadata, artifactId) ? metadata : null);
       })
-      .catch(() => {
-        if (active) setArtifact(null);
+      .catch((error: unknown) => {
+        if (!active) return;
+        setUnreachable(isTransientImageLoadError(error));
+        setArtifact(null);
       });
     return () => {
       active = false;
     };
-  }, [client, workspaceId, artifactId, scope]);
+  }, [client, workspaceId, artifactId, scope, attempt]);
   const load = useMemo(
     () =>
       cachedRetainedArtifactLoader(
@@ -292,8 +328,8 @@ function LoadedImageAvatar({
   fallback: React.ReactNode;
 }) {
   const state = useRetainedImageObjectUrl(artifact, load);
-  const [failed, setFailed] = useState(false);
-  if (state.kind !== "ready" || failed) return <>{fallback}</>;
+  const image = useImageLoadRecovery(state.kind === "ready" ? state.url : null);
+  if (state.kind !== "ready" || image.failed) return <>{fallback}</>;
   return (
     <span
       aria-hidden="true"
@@ -305,7 +341,7 @@ function LoadedImageAvatar({
         alt={name}
         className="size-full object-cover"
         draggable={false}
-        onError={() => setFailed(true)}
+        onError={image.onError}
       />
     </span>
   );

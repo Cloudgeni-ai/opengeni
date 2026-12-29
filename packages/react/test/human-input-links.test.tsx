@@ -342,3 +342,16 @@ describe("links in human-input questions", () => {
     expect(mounted.container.querySelectorAll("br")).toHaveLength(4);
   });
 });
+
+test("in a chat, a choice's long text scrolls in a box of its own", async () => {
+  const option = {
+    id: "a",
+    label: "Short",
+    description: "",
+    preview: "Hi,\n\nThe hall is closed.",
+  };
+  mounted = await form([question({ kind: "single_select", prompt: "Which?", options: [option] })]);
+  const preview = mounted.container.querySelector("[data-human-input-preview]")!;
+  expect(preview.className).toContain("max-h-40");
+  expect(preview.className).toContain("overflow-auto");
+});

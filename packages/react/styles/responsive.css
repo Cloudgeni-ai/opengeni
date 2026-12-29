@@ -106,8 +106,13 @@
   height: 2rem;
 }
 
-[data-og-responsive-basis="container"] .og-realtime-primary {
+/* End call is a labelled pill, sized by its own padding. */
+[data-og-responsive-basis="container"] .og-realtime-primary:not([data-ends-call]) {
   width: 2rem;
+}
+
+[data-og-responsive-basis="container"] .og-realtime-end-label {
+  display: inline;
 }
 
 [data-og-responsive-basis="container"] .og-realtime-model-trigger {
@@ -117,7 +122,7 @@
 
 [data-og-responsive-basis="container"]
   .og-realtime-control[data-model-menu="split-desktop"]
-  .og-realtime-primary {
+  .og-realtime-primary:where(:not(:last-child)) {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
@@ -170,23 +175,16 @@
     border-radius: var(--og-radius-md);
   }
 
+  /* In a call it ends the round capsule. */
+  [data-og-responsive-basis="container"]
+    .og-realtime-control[data-model-menu="split-desktop"][data-call-open]
+    .og-realtime-primary {
+    border-radius: var(--og-radius-full);
+  }
+
   [data-og-responsive-basis="container"]
     .og-realtime-control[data-model-menu="split-desktop"]
     .og-realtime-model-trigger {
-    display: none;
-  }
-
-  [data-og-responsive-basis="container"]
-    .og-composer-footer[data-footer-transcription-capturing]
-    .og-composer-controls
-    > :not([data-transcription-capturing]) {
-    display: none;
-  }
-
-  [data-og-responsive-basis="container"]
-    .og-composer-footer[data-footer-transcription-capturing]
-    .og-composer-actions
-    > :not([data-transcription-capturing]) {
     display: none;
   }
 
@@ -202,6 +200,13 @@
     .og-composer-actions
     > :not([data-analytics-action], [data-transcription-attention]) {
     display: none;
+  }
+
+  [data-og-responsive-basis="container"]
+    .og-composer-footer[data-footer-transcription-attention]
+    .og-composer-actions {
+    flex-shrink: 1;
+    min-width: 0;
   }
 
   [data-og-responsive-basis="container"]
@@ -239,12 +244,64 @@
     flex-shrink: 0;
   }
 
+  /* As on a small screen: a call's capsule is as wide as what it holds. */
+  [data-og-responsive-basis="container"]
+    .og-composer-footer[data-footer-realtime-attention]
+    .og-realtime-control[data-call-open] {
+    flex-grow: 0;
+    margin-left: auto;
+  }
+
+  /* As on a small screen: a long "End call" keeps only its icon in any call. */
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-long-end-label]
+    .og-realtime-end-label {
+    display: none;
+  }
+
+  /* As on a small screen: idle dictation makes room for the words. */
+  [data-og-responsive-basis="container"]
+    .og-composer-footer[data-footer-realtime-busy]
+    [data-transcription-status]:not(
+      [data-transcription-capturing],
+      [data-transcription-attention]
+    ) {
+    display: none;
+  }
+
   [data-og-responsive-basis="container"]
     .og-composer-footer
     [data-realtime-attention]
     .og-realtime-failure-label {
     max-width: none;
-    -webkit-line-clamp: 3;
+  }
+
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-composer-actions:has(> .og-realtime-control > .og-realtime-failure) {
+    align-items: flex-end;
+  }
+}
+
+/* As on a small touch screen: beside the voice menu's arrow, even a short
+   "End call" keeps only its icon. */
+@media (pointer: coarse) {
+  @container og-composer (max-width: 25.999rem) {
+    [data-og-responsive-basis="container"]
+      .og-composer-footer:not([data-footer-realtime-attention])
+      .og-realtime-control[data-attached-voice-menu]
+      .og-realtime-end-label {
+      display: none;
+    }
+  }
+
+  @container og-composer (max-width: 21.999rem) {
+    [data-og-responsive-basis="container"]
+      .og-composer-footer:not([data-footer-realtime-attention])
+      .og-realtime-end-label {
+      display: none;
+    }
   }
 }
 
@@ -258,6 +315,44 @@
   }
 }
 
+/* As on a phone: the voice menu's arrow waits until the words are gone, unless
+   its menu is open. */
+@container og-composer (max-width: 26.999rem) {
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
+    .og-realtime-model-trigger {
+    display: none;
+  }
+
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
+    .og-realtime-primary {
+    border-radius: var(--og-radius-full);
+  }
+}
+
+/* As on a small screen: beside the model's name, a call that says what is wrong
+   keeps only the microphone's mute, and "End call" is its icon. */
+@container og-composer (max-width: 55.999rem) {
+  [data-og-responsive-basis="container"]
+    .og-realtime-control[data-live-notice]
+    :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
+    display: none;
+  }
+}
+
+/* In the narrowest composers (a 320px panel) the call capsule, dictation and
+   Send cannot all fit beside a labelled End call at touch size: End call
+   keeps its red hang-up icon and accessible name and drops the visible word.
+   From a 360px panel up the labelled pill fits. */
+@container og-composer (max-width: 20.999rem) {
+  [data-og-responsive-basis="container"] .og-realtime-end-label {
+    display: none;
+  }
+}
+
 @media (pointer: coarse) {
   [data-og-responsive-basis="container"] .og-model-policy-trigger,
   [data-og-responsive-basis="container"] .og-realtime-primary,
@@ -265,7 +360,7 @@
     height: 2.75rem;
   }
 
-  [data-og-responsive-basis="container"] .og-realtime-primary,
+  [data-og-responsive-basis="container"] .og-realtime-primary:not([data-ends-call]),
   [data-og-responsive-basis="container"] .og-realtime-model-trigger {
     width: 2.75rem;
   }

@@ -13,6 +13,17 @@ export type VerifiedHostWorkspaceArchive = {
   kind: "host_spool";
   spool: WorkspaceArchiveSpool;
   descriptor: TarWorkspaceArchiveDescriptor;
-  /** An existing object verified against the box again, never a fresh GC candidate. */
-  revalidated?: { ref: WorkspaceArchiveObjectRef; at: string };
+};
+
+/**
+ * The box still holds exactly the bytes of its published archive, and the
+ * stored object was proved to still hold them. No local copy exists: nothing
+ * is uploaded, and publication only advances the recovery clock. The ref may
+ * record the verified object version for the first time; it is never a fresh
+ * GC candidate.
+ */
+export type StoredWorkspaceArchive = {
+  kind: "stored_object";
+  descriptor: TarWorkspaceArchiveDescriptor;
+  revalidated: { ref: WorkspaceArchiveObjectRef; at: string };
 };

@@ -7,7 +7,8 @@
  * them in one menu with an Agents group and a Workspaces group, so nobody has
  * to guess which is which, and "Not now" beside it.
  */
-import { SlackBotOperationConflictError, type SlackMessageBlock } from "./slack-bot";
+import { SlackBotOperationConflictError } from "./slack-bot/api";
+import { type SlackMessageBlock } from "./slack-bot/messages";
 
 /** One stored option, as the card renders it. */
 export type SlackRouteChoiceCardOption = {

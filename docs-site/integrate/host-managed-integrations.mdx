@@ -47,11 +47,11 @@ For multiple Git installations on one host, return a renewable repository-scoped
 
 ## Webhooks
 
-Up to ten endpoints per workspace, each subscribed to any of:
+Up to ten endpoints per workspace, each subscribed to one or more events. The most used are below; `WORKSPACE_WEBHOOK_EVENT_TYPES` in `@opengeni/sdk` lists them all:
 
 | Event                                                                                | Sent when                                                                                                                        |
 | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| `turn.completed` / `turn.failed` / `turn.cancelled`                                  | A turn settles                                                                                                                   |
+| `turn.completed` / `turn.failed` / `turn.cancelled` / `turn.superseded`              | A turn settles                                                                                                                   |
 | `session.status.changed`                                                             | The session status changes                                                                                                       |
 | `session.requiresAction`                                                             | The agent waits for a tool approval                                                                                              |
 | `session.humanInput.requested`                                                       | The agent asks the user a structured question                                                                                    |

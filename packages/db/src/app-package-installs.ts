@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
+import type { WorkspaceArtifactViewer } from "./workspace-artifacts";
 
 /**
  * Apps installed or upgraded from a package (migration 1669,
@@ -161,14 +162,15 @@ export async function relinkAppPackageSkill(
 
 /**
  * Apps installed from a package that the viewer can see (every workspace app
- * plus their own Only me ones; a null subject sees workspace apps only),
- * including ones installed before installs were recorded, with their latest
- * saved state not yet gone back to. At most 500, most recently changed first.
+ * plus their own Only me ones; without a private subject workspace apps
+ * only), including ones installed before installs were recorded, with their
+ * latest saved state not yet gone back to. At most 500, most recently changed
+ * first.
  */
 export async function listAppPackageInstalls(
   db: Database,
   workspaceId: string,
-  viewer: { subjectId: string | null },
+  viewer: WorkspaceArtifactViewer,
 ): Promise<AppPackageInstallListing[]> {
   return await withWorkspaceRls(db, workspaceId, async (tx) => {
     const rows = await rawRows<
@@ -197,7 +199,8 @@ export async function listAppPackageInstalls(
         where a.workspace_id = ${workspaceId}::uuid
           and (i.artifact_id is not null or a.package_id is not null)
           and (a.visibility = 'workspace_shared'
-            or (${viewer.subjectId}::text is not null and a.owner_subject_id = ${viewer.subjectId}::text))
+            or (${viewer.privateSubject}::text is not null
+              and a.owner_subject_id = ${viewer.privateSubject}::text))
         order by a.updated_at desc, a.id desc
         limit 500`,
     );
@@ -323,19 +326,24 @@ export async function getAppPackageSnapshot(
 
 /**
  * Mark a saved state as gone back to (by this request), so "Restore previous
- * version" offers the one before it and a retry still finds it.
+ * version" offers the one before it and a retry still finds it. Whether this
+ * request holds it: false when another request went back to it first.
  */
 export async function consumeAppPackageSnapshot(
   db: Database,
   workspaceId: string,
   input: { snapshotId: string; restoreKey: string },
-): Promise<void> {
-  await withWorkspaceRls(db, workspaceId, async (tx) => {
-    await tx.execute(
+): Promise<boolean> {
+  return await withWorkspaceRls(db, workspaceId, async (tx) => {
+    const [row] = await rawRows<{ consumed_restore_key: string | null }>(
+      tx,
       sql`update app_package_snapshots
-        set consumed_at = now(), consumed_restore_key = ${input.restoreKey}
+        set consumed_at = coalesce(consumed_at, now()),
+          consumed_restore_key = ${input.restoreKey}
         where workspace_id = ${workspaceId}::uuid and id = ${input.snapshotId}::uuid
-          and consumed_at is null`,
+          and (consumed_at is null or consumed_restore_key = ${input.restoreKey})
+        returning consumed_restore_key`,
     );
+    return row?.consumed_restore_key === input.restoreKey;
   });
 }

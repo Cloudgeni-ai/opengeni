@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { Agent } from "@openai/agents";
 import { OPEN_SUFFIX_RUN_STATE_BLOB, type SessionEvent } from "@opengeni/contracts";
@@ -279,6 +280,7 @@ async function resumeRefusal(
   const { settle, written } = settleFor(scope, claimed);
   const reopened: InteractionPauseCall[][] = [];
   const outcome = await settleOpenSuffixResumeIfNeeded({
+    modelToolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     db: client.db,
     agent: {} as Agent<any, any>,
     accountId: scope.accountId,

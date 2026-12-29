@@ -2,7 +2,7 @@ import {
   getWorkspaceVideoGenerationPolicy,
   ImageGenerationCreditError,
   loadWorkspaceVercelAiGatewayCredentialLease,
-  getExternalLinkTurnAuthorization,
+  authorizeExternalLinkTurnSnapshot,
   getSessionTurnForAttempt,
   ensureSessionReasoningConfiguration,
   ensureSessionAgentInstructions,
@@ -51,12 +51,13 @@ import { VideoReferenceInputError } from "../video-reference-staging";
 import { createVideoGenerationToolAdapter } from "../video-generation-availability";
 import { rigProviderImageContentSourceImage } from "@opengeni/core";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
-import { recordTurnStartupPhase } from "../../observability-metrics";
+import { recordTurnStartupPhase } from "../../observability-metrics/turn-startup";
 import { waitForTurnOperation } from "./sandbox-provision";
-import { publishStartupProgress } from "./model-usage";
+import { publishStartupProgress } from "./model-usage/events";
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
+import { modelInputFileMediaTypesForTurn } from "./recording-media-policy";
 import {
   executeGatewayImageGeneration,
   GatewayImageApiError,
@@ -130,8 +131,10 @@ import {
   type AttemptVaultAccess,
 } from "./secret-resolver";
 import { attemptSecretOutputRedaction } from "./secret-output-redaction";
+import type { TurnStartReads } from "./turn-start-reads";
 
 export type BuildTurnAgentDeps = {
+  turnStartReads: Pick<TurnStartReads, "externalLink" | "promptEpochs">;
   /** Connected-vault providers and the shared read budget for this attempt. */
   vaultAccess: AttemptVaultAccess;
   skillCatalog: NonNullable<BuildAgentOptions["skillCatalog"]>;
@@ -204,6 +207,8 @@ export type BuildTurnAgentDeps = {
    * sessions without an agent configuration. Rendering input only.
    */
   promptToolAvailability?: AgentPromptToolAvailability | undefined;
+  /** `request_human_input` is sent with what it says about decision cards (question-tool-cards.ts). */
+  questionToolKnowsCards: boolean;
   /** Durable router use, read once with the tool runtime. */
   toolRouterInHistory: boolean;
   /** False when nothing this attempt attaches is deferred (see turnToolRouterExpected). */
@@ -294,6 +299,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     codexContext,
     toolsStepStartedAt,
     toolResultFollowUp,
+    turnStartReads,
   } = deps;
   const preparedTools = eventing.preparedTools!;
   // Durable recovery truth is read for every attempt, including reconstruction
@@ -792,6 +798,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         modelKey: promptEpochModelKey(turnExecutionPolicy),
         sessionInstructions: session.instructions ?? null,
         skills: promptEpochSkillVersions(deps.skillCatalog),
+        epoch: (await turnStartReads.promptEpochs.take()).current,
       },
     },
   );
@@ -827,13 +834,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     outcome: "completed",
     durationSeconds: (performance.now() - postToolPreparationStartedAt) / 1_000,
   });
-  const linkedToolAuthority = await getExternalLinkTurnAuthorization(
+  const linkedToolAuthority = await authorizeExternalLinkTurnSnapshot(
     db,
-    {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-    },
-    turn.id,
+    await turnStartReads.externalLink.take(),
   );
   if (linkedToolAuthority && !linkedToolAuthority.authorized)
     throw new Error("Native identity link was revoked");
@@ -1019,6 +1022,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         humanInputEnabled: agentHumanInputEnabled,
         // Frozen at create: only a child session has a parent agent to answer.
         subSession: session.nestedAgentDepth > 0,
+        ...(deps.questionToolKnowsCards ? { decisionCards: true } : {}),
         // Frozen at create: what the model is told and which tools it has.
         ...(sessionStartedUnattended(session) ? { unattended: true } : {}),
         // The current setting: approvals and questions are refused, not awaited.
@@ -1099,7 +1103,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
                       sessionId: input.sessionId,
                       maxBytes,
                     })
-                  ).map((result) => secretOutputRedaction.redactPendingCommand(result)),
+                  ).map((result) => secretOutputRedaction.redactKnown(result)),
                 maxTextBytes: () =>
                   modelToolTextBudgetBytes(
                     eventing.modelRunSettings.modelToolOutputTruncationTokens,
@@ -1243,6 +1247,15 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
             observability.warn("Tool search meaning ranking is unavailable; using keywords", {
               error: error instanceof Error ? error.message : String(error),
             }),
+          usage: {
+            db,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            onError: (error) =>
+              observability.warn("Tool search embedding usage record failed", {
+                error: error instanceof Error ? error.name : typeof error,
+              }),
+          },
         }),
         ...(eventing.toolPreparationReady
           ? {
@@ -1254,7 +1267,10 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           : {}),
         preparationIndependentToolNames,
         supportsImageInput,
-        inputFileMediaTypes: modelInputPolicy.inputFileMediaTypes,
+        inputFileMediaTypes: modelInputFileMediaTypesForTurn(
+          modelInputPolicy.inputFileMediaTypes,
+          resolvedModel ?? null,
+        ),
         ...(resolvedModel
           ? {
               encryptedReasoning:

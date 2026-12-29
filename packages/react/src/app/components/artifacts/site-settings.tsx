@@ -17,6 +17,7 @@ import {
 import { useCallback, useState } from "react";
 import { toast } from "../../lib/toast";
 
+import { AppIconSetting } from "./app-icon-setting";
 import { useSiteAudience } from "./site-audience";
 import { sitePublishFormProps } from "./site-publish-form-props";
 import { PublishMore, SitePublishPage, useSitePublication } from "./site-publishing";
@@ -124,6 +125,7 @@ export function useSiteManagement({
   };
   return {
     canPublish,
+    setArtifact: onArtifactChanged,
     isAdmin,
     manageData,
     workspaceName,
@@ -410,6 +412,13 @@ export function SiteSettings({
           onPublication={publication.setPublication}
           onBack={() => undefined}
           canManage
+        />
+      ) : null}
+      {management.canPublish && !archived ? (
+        <AppIconSetting
+          workspaceId={workspaceId}
+          artifact={artifact}
+          onChanged={management.setArtifact}
         />
       ) : null}
       {workspaceAccess}

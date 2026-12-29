@@ -33,11 +33,13 @@ mkdir -p "$work/lists/partial" "$work/cache/archives/partial" "$out"
 # apt fetches as its unprivileged _apt user, as it does in an ordinary RUN.
 chmod 0755 "$work"
 chown _apt:root "$work/lists/partial" "$work/cache/archives/partial"
-# The step binds debian-archives and docker-archive there: the indexes must be
-# no older than them.
-# shellcheck disable=SC2086 # $apt_target is a command and its options
-sh /run/opengeni-debian-archives/apt-update-current.sh "$work/lists" \
-  /run/opengeni-debian-archives /run/opengeni-docker-archive -- $apt_target update -qq --error-on=any
+# The step binds debian-archives there, and docker-archive when it plans
+# Docker's own packages (the server images): the indexes must be no older
+# than them.
+states=/run/opengeni-debian-archives
+[ ! -d /run/opengeni-docker-archive ] || states="$states /run/opengeni-docker-archive"
+# shellcheck disable=SC2086 # the state dirs are separate words; $apt_target is a command and its options
+sh /run/opengeni-debian-archives/apt-update-current.sh "$work/lists" $states -- $apt_target update -qq --error-on=any
 for set do
   name="${set%%=*}"
   # shellcheck disable=SC2086 # the command, its options and the package names are separate words

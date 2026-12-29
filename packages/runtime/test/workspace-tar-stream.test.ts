@@ -276,6 +276,24 @@ describe("WorkspaceTarStreamValidator", () => {
     // A failed validator stays failed.
     expect(() => validator.push(Buffer.alloc(512))).toThrow(SandboxArchiveError);
   });
+
+  test("a metadata record too large to hold in memory is rejected from its header", () => {
+    for (const type of ["x", "g", "L"]) {
+      const declared = header("PaxHeader", { type, size: 1024 ** 3 });
+      expect(() => new WorkspaceTarStreamValidator().push(declared)).toThrow(SandboxArchiveError);
+    }
+    // A file of that size is not held in memory, so it is fine.
+    new WorkspaceTarStreamValidator().push(header("large.bin", { size: 1024 ** 3 }));
+  });
+
+  test("the longest path Linux allows still passes", () => {
+    const path = `${"d".repeat(200)}/`.repeat(20) + "f".repeat(70);
+    for (const long of [pax({ path }), entry("././@LongLink", `${path}\0`, { type: "L" })]) {
+      const validator = new WorkspaceTarStreamValidator();
+      validator.push(tar(long, entry("short", "x")));
+      validator.finish();
+    }
+  });
 });
 
 function memorySpool(bytes: Uint8Array, declared = bytes): WorkspaceArchiveSpool {

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { parseConfig } from "./backup/config";
+import { recordMetrics, type CommandName } from "./backup/metrics";
 import { BackupRunner, prepareState } from "./backup/runner";
 
 const modes = ["init", "run", "list", "check", "verify", "restore"];
@@ -73,17 +74,48 @@ export async function main(args: string[]): Promise<void> {
     );
     return;
   }
-  if (mode === "run") {
-    await runner.backup();
+  if (mode === "list") {
+    console.log(JSON.stringify(await runner.runs(), null, 2));
     return;
   }
-  const result =
-    mode === "list"
-      ? await runner.runs()
-      : mode === "check"
-        ? await runner.check()
-        : await runner.verify();
-  console.log(JSON.stringify(result, null, 2));
+  const command = mode as CommandName;
+  const started = Date.now();
+  const metrics = {
+    stateDirectory: config.stateDirectory,
+    metricsFile: config.metricsFile,
+    command,
+  };
+  try {
+    if (command === "run") {
+      const result = await runner.backup();
+      const footprint = config.metricsFile ? await runner.footprint() : { databases: [] };
+      const finishedAt = Date.now();
+      await recordMetrics({
+        ...metrics,
+        outcome: "success",
+        at: finishedAt / 1_000,
+        lastRun: {
+          run: result.run,
+          finishedAt: finishedAt / 1_000,
+          durationSeconds: (finishedAt - started) / 1_000,
+          files: result.files.map(({ name, bytes, added, addedPacked }) => ({
+            name,
+            bytes,
+            added,
+            ...(addedPacked === undefined ? {} : { addedPacked }),
+          })),
+          ...footprint,
+        },
+      });
+      return;
+    }
+    const result = command === "check" ? await runner.check() : await runner.verify();
+    await recordMetrics({ ...metrics, outcome: "success", at: Date.now() / 1_000 });
+    console.log(JSON.stringify(result, null, 2));
+  } catch (error) {
+    await recordMetrics({ ...metrics, outcome: "failure", at: Date.now() / 1_000 });
+    throw error;
+  }
 }
 if (import.meta.main) {
   main(process.argv.slice(2)).catch((error) => {

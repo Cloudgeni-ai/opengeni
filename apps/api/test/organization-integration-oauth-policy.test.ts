@@ -20,8 +20,8 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   claimOAuthAcquisition,
   finishOAuthAcquisition,
-  startMcpOAuth,
-} from "../src/integrations/oauth-client";
+} from "../src/integrations/oauth-client/acquisition";
+import { startMcpOAuth } from "../src/integrations/oauth-client/start";
 import {
   completeFikenOAuthCallback,
   prepareFikenTokenInstall,

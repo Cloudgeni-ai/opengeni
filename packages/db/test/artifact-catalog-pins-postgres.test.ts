@@ -15,11 +15,9 @@ import {
 } from "../src";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import {
-  assertRuntimeDatabasePosture,
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 import { sql } from "drizzle-orm";
 
 const postgresTest =
@@ -305,7 +303,7 @@ postgresTest(
             const page = await listArtifactCatalogCandidates(client!.db, scope, {
               query: ArtifactCatalogListQuery.parse({ sort }),
               kinds: ["file", "site", "image", "document", "spreadsheet", "presentation"],
-              siteViewer: { subjectId: null },
+              siteViewer: { privateSubject: null },
               snapshotAt,
               ...(after ? { after } : {}),
               limit: 50,
@@ -337,7 +335,7 @@ postgresTest(
         const first = await listArtifactCatalogCandidates(client!.db, scope, {
           query: ArtifactCatalogListQuery.parse({ sort: "title" }),
           kinds: ["file"],
-          siteViewer: { subjectId: null },
+          siteViewer: { privateSubject: null },
           snapshotAt,
           limit: 1,
         });
@@ -345,7 +343,7 @@ postgresTest(
         const next = await listArtifactCatalogCandidates(client!.db, scope, {
           query: ArtifactCatalogListQuery.parse({ sort: "title" }),
           kinds: ["file"],
-          siteViewer: { subjectId: null },
+          siteViewer: { privateSubject: null },
           snapshotAt,
           after: { key: first[0]!.sort_key, kind: "file", id: sharedId, pinned: true },
           limit: 1,
@@ -358,7 +356,7 @@ postgresTest(
             sourceSessionId: source.id,
           }),
           kinds: ["file"],
-          siteViewer: { subjectId: null },
+          siteViewer: { privateSubject: null },
           snapshotAt,
           limit: 100,
         });

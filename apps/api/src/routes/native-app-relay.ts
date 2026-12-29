@@ -188,5 +188,3 @@ export function createNativeAppRelays(store: NativeAppRelayStore, now: () => num
     },
   };
 }
-
-export type NativeAppRelays = ReturnType<typeof createNativeAppRelays>;

@@ -65,6 +65,11 @@ export type FileRecordingChunkStore = RecordingChunkStore & {
   /** The directory one recording's files live in; the native recorder writes its chunks there. */
   directory(recordingId: string): string;
   /**
+   * How many recordings have audio here but details that can't be read, so
+   * `listRecordings` leaves them out.
+   */
+  unreadableRecordings?(): Promise<number>;
+  /**
    * Save what a capture cut short left behind: chunks still being written
    * are kept up to their last whole AAC frame, and every recording's chunk
    * counts cover the chunk files it has. Recordings `skip` names are left alone.
@@ -130,10 +135,22 @@ export function createFileRecordingChunkStore(input: {
     async listRecordings() {
       const recordings: StoredRecording[] = [];
       for (const name of await fs.list(root)) {
-        const recording = await getRecording(name);
+        // One that can't be read now must not hold back the others.
+        const recording = await getRecording(name).catch(() => null);
         if (recording) recordings.push(recording);
       }
       return recordings;
+    },
+    async unreadableRecordings() {
+      let count = 0;
+      for (const name of await fs.list(root)) {
+        if (await getRecording(name).catch(() => null)) continue;
+        // Without the file the recording was discarded; only leftovers are here.
+        const files = await fs.list(directory(name));
+        if (!files.includes(RECORDING_FILE)) continue;
+        if (files.some((file) => CHUNK.test(file) || PART.test(file))) count += 1;
+      }
+      return count;
     },
     async deleteRecording(recordingId) {
       names.delete(recordingId);
@@ -167,10 +184,9 @@ export function createFileRecordingChunkStore(input: {
       }
     },
     async recover(options = {}) {
-      for (const recordingId of await fs.list(root)) {
-        if (options.skip?.(recordingId)) continue;
+      const recoverOne = async (recordingId: string) => {
         const recording = await getRecording(recordingId);
-        if (!recording) continue;
+        if (!recording) return;
         const folder = directory(recordingId);
         for (const name of await fs.list(folder)) {
           const part = PART.exec(name);
@@ -203,7 +219,14 @@ export function createFileRecordingChunkStore(input: {
           // updatedAt stays: resuming takes it as the time capture ended.
           await putRecording({ ...recording, chunkCounts: counts });
         }
+      };
+      const failures: unknown[] = [];
+      for (const recordingId of await fs.list(root)) {
+        if (options.skip?.(recordingId)) continue;
+        await recoverOne(recordingId).catch((error: unknown) => failures.push(error));
       }
+      // Reported once every other recording is saved.
+      if (failures.length > 0) throw failures[0];
     },
   };
 }

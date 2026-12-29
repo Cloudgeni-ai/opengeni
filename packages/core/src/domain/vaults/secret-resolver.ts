@@ -47,6 +47,7 @@ import {
 } from "@opengeni/contracts";
 import {
   decryptEnvironmentValue,
+  isVaultError,
   listSecretApprovalRules,
   listUsableSecretUseGrants,
   listVaultsForSubject,
@@ -144,6 +145,41 @@ function withFieldName(reference: SecretReference, field: string): SecretReferen
   return { ...reference, target: { form: "path", segments } };
 }
 
+/** One above the most fields a mirrored item has, with room for numbers of deleted ones. */
+const MAX_PROBED_FIELD_NUMBER = 100;
+/** `resolve_secret_reference_candidates` takes at most 500 references a call. */
+const REFERENCE_LOOKUPS_PER_CALL = 500;
+
+/**
+ * The items among `requests` that hold a numbered field of the requested name
+ * ("password (2)" for "password"). There the plain name belonged to a deleted
+ * field (migration 2133), not to a password manager with other names.
+ */
+async function itemsWithNumberedField(
+  db: VaultServiceDeps["db"],
+  context: Parameters<typeof resolveSecretReferenceCandidates>[1],
+  requests: ReadonlyArray<{ itemId: string; field: string }>,
+): Promise<Set<number>> {
+  const probes = requests.flatMap(({ itemId, field }, index) =>
+    Array.from({ length: MAX_PROBED_FIELD_NUMBER - 1 }, (_, offset) => ({
+      index,
+      form: "id" as const,
+      itemId,
+      field: `${field} (${offset + 2})`,
+      otp: false,
+      previous: false,
+    })),
+  );
+  const numbered = new Set<number>();
+  for (let start = 0; start < probes.length; start += REFERENCE_LOOKUPS_PER_CALL) {
+    const found = await resolveSecretReferenceCandidates(db, context, {
+      refs: probes.slice(start, start + REFERENCE_LOOKUPS_PER_CALL),
+    });
+    for (const candidate of found.candidates) numbered.add(candidate.refIndex);
+  }
+  return numbered;
+}
+
 /**
  * Keeps references working across password managers. When a reference names
  * `password`, `credential` or `value` and finds nothing, it is looked up
@@ -152,7 +188,10 @@ function withFieldName(reference: SecretReference, field: string): SecretReferen
  * name of a type's standard field (a card's "cvv", "verification number" or
  * "security code") is looked up the same way under its other names.
  * An exact name always wins, and two matches resolve nothing, so no value is
- * ever guessed. Costs one more lookup, and only for such a miss.
+ * ever guessed. Neither does a match in a connected vault's item that still
+ * has a numbered field of the requested name: the named field was deleted
+ * there. Costs one more lookup, or two for a match in a connected vault, and
+ * only for such a miss.
  */
 export async function withMainSecretFieldFallback(
   db: VaultServiceDeps["db"],
@@ -195,6 +234,17 @@ export async function withMainSecretFieldFallback(
       { ...outcome.candidate, refIndex: alternative.refIndex },
     ]);
   });
+  const connected = [...matches].flatMap(([refIndex, match]) => {
+    const candidate = match.length === 1 ? match[0]! : null;
+    const target = references[refIndex]!.target;
+    const field = target.form === "id" ? target.field : target.segments.at(-1);
+    return candidate && candidate.source !== "opengeni" && field
+      ? [{ refIndex, itemId: candidate.itemId, field }]
+      : [];
+  });
+  for (const index of await itemsWithNumberedField(db, context, connected)) {
+    matches.delete(connected[index]!.refIndex);
+  }
   const result: SecretReferenceCandidate[] = [];
   references.forEach((_, refIndex) => {
     const match = matches.get(refIndex);
@@ -263,11 +313,14 @@ function deniedMessage(meta: SecretResolutionMeta): string {
  * Choose one candidate per reference (§10B.2): drop archived items, keep the
  * lowest tier, prefer names over aliases; more than one remaining target is
  * ambiguous and returns ready references to choose from.
+ * With `wholeItem`, the caller acts on the item, not on a value in it, so an
+ * item without a primary field (a passkey) is chosen too.
  */
 export function chooseSecretCandidate(
   reference: SecretReference,
   candidates: readonly SecretReferenceCandidate[],
   meta: SecretResolutionMeta,
+  options: { wholeItem?: boolean } = {},
 ): { candidate: SecretReferenceCandidate } | { failure: SecretReferenceFailure } {
   const live = candidates.filter((candidate) => !candidate.archived);
   if (live.length === 0) {
@@ -301,6 +354,7 @@ export function chooseSecretCandidate(
     };
   }
   const candidate = [...targets.values()][0]!;
+  if (candidate.missing === "primary_field" && options.wholeItem) return { candidate };
   if (candidate.missing === "primary_field") {
     return {
       failure: {
@@ -722,11 +776,7 @@ export function createSecretResolver(
           maxAgeMs: LINKED_VAULT_MISS_MAX_AGE_MS,
         });
         refreshing = new Set(report.pending);
-        if (
-          report.changed.length > 0 ||
-          report.outcomes.some((outcome) => outcome.result?.status === "superseded")
-        )
-          ({ meta, outcomes } = await choose());
+        if (report.changed.length > 0) ({ meta, outcomes } = await choose());
         if (
           report.outcomes.some((outcome) => outcome.state === "done" || outcome.state === "failed")
         ) {
@@ -805,18 +855,22 @@ export function createSecretResolver(
         const code = isVaultProviderError(error)
           ? providerFailureCode(error.code)
           : "provider_unavailable";
+        const attemptLimit = isVaultProviderError(error) ? error.attemptLimit : undefined;
         for (const entry of group) {
           failures.push({
             raw: entry.reference.raw,
             code,
+            ...(attemptLimit === undefined ? {} : { attemptLimit }),
             message:
-              code === "provider_rate_limited"
-                ? "the connected vault is rate limited; try again later"
-                : code === "provider_auth_expired"
-                  ? "the connected vault needs to be reconnected"
-                  : code === "not_found"
-                    ? "the connected vault no longer has this item"
-                    : "the connected vault is unavailable",
+              attemptLimit !== undefined
+                ? `this turn has used its ${attemptLimit} requests to connected vaults; the vault itself is not limiting requests, and waiting does not help. Run the remaining steps that need the secret in the next turn`
+                : code === "provider_rate_limited"
+                  ? "the connected vault is rate limited; try again later"
+                  : code === "provider_auth_expired"
+                    ? "the connected vault needs to be reconnected"
+                    : code === "not_found"
+                      ? "the connected vault no longer has this item"
+                      : "the connected vault is unavailable",
           });
         }
       }
@@ -917,19 +971,36 @@ export function createSecretResolver(
     }
 
     const { lookupDestination: _lookup, ...audited } = use;
-    await Promise.all([
-      recordVaultSecretUse(deps.db, context, {
-        use: approvalIds.size > 0 ? { ...audited, approvalIds: [...approvalIds] } : audited,
-        items: [...resolved.values()].map((value) => ({
-          itemId: value.itemId,
-          vaultId: value.vaultId,
-          fieldId: value.fieldId,
-          fieldName: value.fieldName,
-          reference: value.reference.raw,
-        })),
-      }),
-      recordResolvedForRedaction(resolved),
-    ]);
+    try {
+      await Promise.all([
+        recordVaultSecretUse(deps.db, context, {
+          use: approvalIds.size > 0 ? { ...audited, approvalIds: [...approvalIds] } : audited,
+          items: [...resolved.values()].map((value) => ({
+            itemId: value.itemId,
+            vaultId: value.vaultId,
+            fieldId: value.fieldId,
+            fieldName: value.fieldName,
+            reference: value.reference.raw,
+          })),
+        }),
+        recordResolvedForRedaction(resolved),
+      ]);
+    } catch (error) {
+      // Never deliver a value whose use was not recorded. An item erased
+      // after it was looked up (2060) is refused as not found.
+      const raws = [...resolved.values()].map((value) => value.reference.raw);
+      resolved.clear();
+      if (isVaultError(error) && error.code === "vault_item_not_found") {
+        throw new SecretReferenceError(
+          raws.map((raw) => ({
+            raw,
+            code: "not_found" as const,
+            message: "the item was deleted while it was being used",
+          })),
+        );
+      }
+      throw error;
+    }
     return resolved;
   }
 

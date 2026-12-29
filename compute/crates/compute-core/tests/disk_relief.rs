@@ -134,6 +134,7 @@ impl Rig {
         self.send(Input::Wants {
             key: SandboxId(id),
             disk,
+            create: true,
         })
     }
 }
@@ -235,6 +236,7 @@ fn a_create_that_fits_only_with_relief_books_it_and_relief_frees_what_it_needs()
     rig.send(Input::Wants {
         key: SandboxId(100),
         disk: DiskSpace::default(),
+        create: true,
     });
     assert_eq!(rig.host.disk().unwrap().free().bytes, 6 * GIB);
 }

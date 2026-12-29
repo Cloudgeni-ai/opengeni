@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  assertTurnExecutionPolicyMatchesConfigV1,
   calculateModelUsageCostBreakdown,
   configuredAllowedModels,
   configuredModelListPricingSchedules,
@@ -58,11 +59,12 @@ describe("GPT-6.3 Astra", () => {
   });
 
   test.each([
-    [astra, "openai", 272_000, 258_400],
-    [codexAstra, "codex-subscription", 272_000, 258_400],
+    // Both Responses routes accept audio in tool results.
+    [astra, "openai", 272_000, 258_400, ["text", "image", "audio"]],
+    [codexAstra, "codex-subscription", 272_000, 258_400, ["text", "image", "audio"]],
   ] as const)(
     "%s declares its route-specific limits and runnable capabilities",
-    (id, providerId, raw, effective) => {
+    (id, providerId, raw, effective, inputModalities) => {
       const model = configuredModels(settings).find((candidate) => candidate.id === id)!;
       expect(model).toMatchObject({
         label: "GPT-6.3 Astra",
@@ -71,7 +73,7 @@ describe("GPT-6.3 Astra", () => {
         executionLimits: { contextWindowTokens: raw, effectiveContextWindowTokens: effective },
         capabilities: {
           reasoning: { efforts: ["low", "medium", "high", "xhigh", "max"] },
-          inputModalities: ["text", "image"],
+          inputModalities: [...inputModalities],
           outputModalities: ["text"],
           promptCaching: { upstream: "supported", runnable: true, mode: "implicit" },
         },
@@ -91,6 +93,50 @@ describe("GPT-6.3 Astra", () => {
       ).toThrow(UnsupportedLatencyModeError);
     },
   );
+
+  test("Codex turns accepted before audio keep their frozen policy", () => {
+    const request = {
+      modelId: codexAstra,
+      requestedModelId: codexAstra,
+      modelSource: "explicit",
+      reasoningEffort: "high",
+      reasoningSource: "explicit",
+      latencyMode: "standard",
+      latencyModeSource: "explicit",
+    } as const;
+    const current = resolveTurnExecutionPolicyV1(settings, request);
+    const accepted = {
+      ...current,
+      definitionVersion: "sha256:f4a601c20d0e7ad8985f29227784268c9c470270befb9e6dcc2aec3212f75ebf",
+    };
+    expect(current.definitionVersion).not.toBe(accepted.definitionVersion);
+    const recovered = assertTurnExecutionPolicyMatchesConfigV1(settings, accepted, request);
+    expect(recovered.model.id).toBe(codexAstra);
+    expect(recovered.model.definitionVersion).toBe(accepted.definitionVersion);
+    expect(recovered.model.capabilities.inputModalities).toEqual(["text", "image"]);
+    // Standard-only declarations with and without audio are both valid.
+    // Fast being added later must not change the recording tool on recovery.
+    for (const audio of [false, true]) {
+      const providers = JSON.parse(settings.modelProvidersJson);
+      const model = providers
+        .find((provider: { id: string }) => provider.id === "codex-subscription")
+        .models.find((candidate: { id: string }) => candidate.id === codexAstra);
+      model.capabilities.latencyModes = model.capabilities.latencyModes.filter(
+        (mode: { id: string }) => mode.id === "standard",
+      );
+      if (!audio) model.capabilities.inputModalities = ["text", "image"];
+      const older = resolveTurnExecutionPolicyV1(
+        { ...settings, modelProvidersJson: JSON.stringify(providers) },
+        request,
+      );
+      const resumed = assertTurnExecutionPolicyMatchesConfigV1(settings, older, request);
+      expect(resumed.model.capabilities.inputModalities).toEqual(
+        model.capabilities.inputModalities,
+      );
+    }
+    const next = assertTurnExecutionPolicyMatchesConfigV1(settings, current, request);
+    expect(next.model.capabilities.inputModalities).toContain("audio");
+  });
 
   test("prices Standard at the published rates and Fast at 2×", () => {
     const schedule = defaultModelPricing[astra]!;

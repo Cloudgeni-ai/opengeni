@@ -18,6 +18,9 @@ import {
   configuredProviders,
   resolveModelProvider,
   type ResolvedModelProvider,
+  DEFAULT_OPENROUTER_MODEL_ID,
+  OPENGENI_OPENROUTER_MODELS,
+  TurnExecutionPolicyModelUnavailableError,
 } from "@opengeni/config";
 import {
   CODEX_MODEL_ID_PREFIX,
@@ -43,7 +46,8 @@ import {
 } from "@opengeni/xai-subscription";
 import { testSettings } from "@opengeni/testing/settings";
 import { ARTIFACT_ORIGIN_KEY, projectHistoryForProvider } from "../src/provider-history-adapter";
-import OpenAI from "openai";
+import OpenAI, { APIError } from "openai";
+import { classifyModelProviderFailure } from "../src/model-provider-failure";
 import {
   buildModelInstance,
   buildOpenGeniAgent,
@@ -691,6 +695,51 @@ describe("Vercel AI Gateway request fence", () => {
         message: "The selected model is temporarily unavailable.",
       },
     });
+  });
+
+  test("passes on that the context window was exceeded and when to retry, never provider text", async () => {
+    const refused = async (status: number, body: string, headers: Record<string, string> = {}) =>
+      await vercelGatewayRoutingFetch(
+        "vercel-gateway-managed",
+        (async () => new Response(body, { status, headers })) as unknown as typeof fetch,
+      )("https://ai-gateway.vercel.sh/v1/responses", {
+        method: "POST",
+        body: JSON.stringify({ model: "moonshotai/kimi-k3" }),
+      });
+    const message = "The selected model is temporarily unavailable.";
+
+    const overflow = await refused(
+      400,
+      JSON.stringify({ error: { message: "maximum context length is 200 tokens; private words" } }),
+    );
+    expect(overflow.status).toBe(400);
+    const body = (await overflow.json()) as { error: object };
+    expect(body).toEqual({
+      error: { type: "model_unavailable", code: "context_length_exceeded", message },
+    });
+    expect(
+      classifyModelProviderFailure(APIError.generate(400, body, undefined, new Headers())),
+    ).toMatchObject({ failureClass: "context_overflow" });
+
+    const byCode = await refused(
+      400,
+      JSON.stringify({ error: { code: "input_too_large", message: "Request rejected." } }),
+    );
+    expect(await byCode.json()).toEqual(body);
+
+    const other = await refused(400, "unsupported parameter");
+    expect(await other.json()).toEqual({ error: { type: "model_unavailable", message } });
+
+    const echoed = await refused(
+      400,
+      JSON.stringify({ error: { message: "Bad tool." }, request: "prompt is too long" }),
+    );
+    expect(await echoed.json()).toEqual({ error: { type: "model_unavailable", message } });
+
+    const limited = await refused(429, "slow down", { "retry-after": "17", "x-private": "1" });
+    expect(limited.headers.get("retry-after")).toBe("17");
+    expect(limited.headers.get("x-private")).toBeNull();
+    expect(await limited.json()).toEqual({ error: { type: "model_unavailable", message } });
   });
 });
 
@@ -1688,7 +1737,7 @@ describe("buildModelInstance — chat vs responses Model selection per provider 
     const settings = testSettings({
       openrouterApiKey: "test-key",
       modelProvidersJson: "[]",
-      resolvedOpenRouterModelsJson: undefined,
+      resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
     });
     const { provider, model: configured } = resolveModelProvider(
       settings,
@@ -3077,6 +3126,34 @@ describe("MultiProviderModelProvider — routes a model NAME to its provider (th
     await expect(
       new MultiProviderModelProvider(settings).getModel(XAI_TURN_MODEL),
     ).rejects.toBeInstanceOf(XaiSubscriptionUnavailableError);
+  });
+
+  test("the removed free OpenRouter model is refused instead of reaching OpenAI or Azure", async () => {
+    const builtins = [
+      { openaiApiKey: "sk-test" },
+      {
+        openaiProvider: "azure" as const,
+        azureOpenaiBaseUrl: "https://example.openai.azure.com/openai/v1",
+        azureOpenaiApiKey: "az-test-key",
+      },
+    ];
+    for (const builtin of builtins) {
+      for (const id of [
+        DEFAULT_OPENROUTER_MODEL_ID,
+        "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
+      ]) {
+        const settings = multiProviderSettings({
+          ...builtin,
+          openrouterApiKey: "or-test-key",
+          resolvedOpenRouterModelsJson: undefined,
+          // The worker sets the default model to the turn's model.
+          openaiModel: id,
+        });
+        await expect(new MultiProviderModelProvider(settings).getModel(id)).rejects.toBeInstanceOf(
+          TurnExecutionPolicyModelUnavailableError,
+        );
+      }
+    }
   });
 
   test("SuperGrok resolves to the subscription proxy on connected-machine and in-process paths", async () => {

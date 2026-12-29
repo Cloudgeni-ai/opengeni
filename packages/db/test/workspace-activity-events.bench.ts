@@ -74,7 +74,7 @@ try {
   });
   // Appends must continue the session's event cursor exactly.
   const [cursor] = await shared.admin<{ last_sequence: number }[]>`
-    select last_sequence from sessions where id = ${session.id}`;
+    select last_sequence from session_event_cursors where session_id = ${session.id}`;
   let sequence = Number(cursor?.last_sequence ?? 0);
   const append = async (type: string) => {
     const from = sequence;

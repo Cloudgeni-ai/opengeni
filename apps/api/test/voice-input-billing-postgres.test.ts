@@ -178,3 +178,124 @@ test("signup trial credits pay for dictation like general credits; chat-scoped c
     code: "insufficient_credits",
   });
 }, 30000);
+
+// Speech-to-text cost reconciles against the provider's meter only when every
+// call leaves one usage record naming the model and what the provider
+// measured: a charged one on its receipt, an uncharged one on its own.
+test("every dictation leaves one usage record with its model, audio length or tokens, and cost", async () => {
+  const id = crypto.randomUUID();
+  const access = await ensureManagedAccessForUser(client!.db, {
+    userId: id,
+    email: `${id}@example.test`,
+    name: "Dictation usage fixture",
+  });
+  const grant = access.workspaceGrants[0]!;
+  const accountId = grant.accountId,
+    workspaceId = grant.workspaceId!;
+  const attribution = { kind: "human" as const, initiatingHumanSubjectId: grant.subjectId };
+  await applyCreditLedgerEntry(client!.db, {
+    accountId,
+    amountMicros: 10000,
+    type: "grant",
+    idempotencyKey: crypto.randomUUID(),
+  });
+  // Charged: the receipt carries the snapshot.
+  const charged = createVoiceInputBilling({
+    db: client!.db,
+    settings: testSettings({ billingMode: "stripe" }),
+  });
+  await charged.settle({
+    accountId,
+    workspaceId,
+    providerId: "azure-speech",
+    model: "MAI-Transcribe-2",
+    pricing: { microsPerMinute: 6000, marginBps: 500 },
+    usage: { kind: "duration", seconds: 5 },
+    billing: { sourceId: `${id}:charged`, attribution },
+  });
+  // Not charged (credit billing off): recorded with nothing debited.
+  const uncharged = createVoiceInputBilling({
+    db: client!.db,
+    settings: testSettings({ billingMode: "none" }),
+  });
+  const tokenUse = {
+    accountId,
+    workspaceId,
+    providerId: "azure-openai",
+    model: "gpt-transcribe",
+    pricing: {
+      microsPerMinute: 6000,
+      inputMicrosPerMillionTokens: 2_500_000,
+      audioInputMicrosPerMillionTokens: 6_000_000,
+      outputMicrosPerMillionTokens: 10_000_000,
+    },
+    usage: {
+      kind: "tokens" as const,
+      inputTokens: 1_000,
+      audioInputTokens: 1_000,
+      textInputTokens: 0,
+      outputTokens: 100,
+    },
+    sourceId: `${id}:uncharged`,
+    audioSeconds: 2.5,
+  };
+  await uncharged.recordUsage!(tokenUse);
+  // A repeat of the same unit records once.
+  await uncharged.recordUsage!(tokenUse);
+  // A subscription call has no price: its cost stays unknown, never 0.
+  await uncharged.recordUsage!({
+    accountId,
+    workspaceId,
+    providerId: "codex-subscription",
+    model: "gpt-transcribe",
+    pricing: null,
+    usage: null,
+    sourceId: `${id}:subscription`,
+    audioSeconds: 4,
+  });
+  const rows = (await listUsageEvents(client!.db, { accountId, workspaceId, limit: 100 })).filter(
+    (row) => row.eventType === "model.cost",
+  );
+  expect(rows).toHaveLength(3);
+  const bySource = (suffix: string) =>
+    rows.find((row) => row.sourceResourceId === `${id}:${suffix}`);
+  expect(bySource("charged")).toMatchObject({
+    quantity: 525,
+    modelCall: {
+      kind: "transcription",
+      model: "azure-speech/MAI-Transcribe-2",
+      audioMilliseconds: 5000,
+      inputTokens: null,
+      providerCostMicros: 500,
+      costSource: "estimate",
+    },
+  });
+  expect(bySource("uncharged")).toMatchObject({
+    quantity: 0,
+    modelCall: {
+      kind: "transcription",
+      model: "azure-openai/gpt-transcribe",
+      inputTokens: 1_000,
+      outputTokens: 100,
+      totalTokens: 1_100,
+      audioMilliseconds: 2500,
+      // 1,000 audio tokens at $6/M plus 100 output tokens at $10/M.
+      providerCostMicros: 7000,
+      costSource: "estimate",
+    },
+  });
+  expect(bySource("subscription")).toMatchObject({
+    quantity: 0,
+    modelCall: {
+      kind: "transcription",
+      model: "codex-subscription/gpt-transcribe",
+      audioMilliseconds: 4000,
+      providerCostMicros: null,
+      costSource: null,
+    },
+  });
+  // Only the charged unit was debited; the reporting records are never reconciled into debits.
+  expect((await getBillingBalance(client!.db, accountId)).balanceMicros).toBe(9475);
+  await charged.reconcile!({ accountId, workspaceId });
+  expect((await getBillingBalance(client!.db, accountId)).balanceMicros).toBe(9475);
+}, 30000);

@@ -33,9 +33,7 @@ test("capability details are centered, bounded, and restore the single catalog o
     for (const { width, height, query } of [
       ...[1440, 390, 320].flatMap((viewportWidth) => [
         { width: viewportWidth, height: 900, query: "" },
-        { width: viewportWidth, height: 900, query: "?plugin" },
         { width: viewportWidth, height: 500, query: "?long" },
-        { width: viewportWidth, height: 500, query: "?plugin&long" },
       ]),
     ]) {
       const page = await browser.newPage({
@@ -72,7 +70,7 @@ test("capability details are centered, bounded, and restore the single catalog o
       await page.keyboard.press("Tab");
       expect(await dialog.evaluate((node) => node.contains(document.activeElement))).toBe(true);
       await page.screenshot({
-        path: `${evidence}${width}-${height}-${query.includes("plugin") ? "plugin" : "integration"}.png`,
+        path: `${evidence}${width}-${height}.png`,
         fullPage: true,
       });
       await page.keyboard.press("Escape");

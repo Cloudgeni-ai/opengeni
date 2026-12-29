@@ -3,19 +3,25 @@ import { join } from "node:path";
 import {
   ACTIVITY_REVISION_SEED_ROUTINE,
   evaluateRuntimeDatabasePosture,
+} from "../src/runtime-posture/contract";
+import {
   inspectRuntimeDatabasePosture,
-  MAINTENANCE_PROBE_OWNER_ROUTINES,
   RuntimeDatabasePostureError,
+} from "../src/runtime-posture/inspection";
+import { MAINTENANCE_PROBE_OWNER_ROUTINES } from "../src/runtime-posture/maintenance-probes";
+import {
   type RuntimeDatabasePosture,
   type RuntimeDatabasePostureOptions,
   type RuntimeRoutinePosture,
-} from "../src/runtime-posture";
+} from "../src/runtime-posture/types";
 
 const migrationsDirectory = join(import.meta.dir, "../drizzle");
 const createTablePattern =
   /\bcreate\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?((?:"[^"]+"|[a-z_][a-z0-9_$]*)(?:\s*\.\s*(?:"[^"]+"|[a-z_][a-z0-9_$]*))?)/gi;
 const createPrivateFunctionPattern =
   /\bcreate\s+(?:or\s+replace\s+)?function\s+"?opengeni_private"?\s*\.\s*("[^"]+"|[a-z_][a-z0-9_$]*)\s*\(/gi;
+const createSubscriptionFunctionPattern =
+  /\bcreate\s+(?:or\s+replace\s+)?function\s+"?opengeni_subscription_internal"?\s*\.\s*("[^"]+"|[a-z_][a-z0-9_$]*)\s*\(/gi;
 // Unqualified or public-qualified: the target schema's owner-internal helpers.
 const createTargetFunctionPattern =
   /\bcreate\s+(?:or\s+replace\s+)?function\s+(?:"?public"?\s*\.\s*)?("[^"]+"|[a-z_][a-z0-9_$]*)\s*\(/gi;
@@ -51,6 +57,12 @@ function privateTablesCreatedBy(sql: string): string[] {
 
 function privateFunctionsCreatedBy(sql: string): string[] {
   return [...withoutComments(sql).matchAll(createPrivateFunctionPattern)].map((match) =>
+    unquote(match[1]!),
+  );
+}
+
+function subscriptionFunctionsCreatedBy(sql: string): string[] {
+  return [...withoutComments(sql).matchAll(createSubscriptionFunctionPattern)].map((match) =>
     unquote(match[1]!),
   );
 }
@@ -115,6 +127,14 @@ export function privateRoutinesCreatedAfter(boundary: string, inclusive: boolean
 }
 
 /**
+ * `opengeni_subscription_internal` functions (names without arguments) first created by migration
+ * files after `boundary` (or at it, when `inclusive`).
+ */
+export function subscriptionRoutinesCreatedAfter(boundary: string, inclusive: boolean): string[] {
+  return createdAfter(boundary, inclusive, subscriptionFunctionsCreatedBy);
+}
+
+/**
  * Target-schema functions (names without arguments) first created by migration files after
  * `boundary` (or at it, when `inclusive`).
  */
@@ -139,6 +159,7 @@ export function postureBeforeMigration(
     ],
     routinesCreatedByLaterMigrations: privateRoutinesCreatedAfter(migration, true),
     targetRoutinesCreatedByLaterMigrations: targetRoutinesCreatedAfter(migration, true),
+    subscriptionRoutinesCreatedByLaterMigrations: subscriptionRoutinesCreatedAfter(migration, true),
   };
 }
 
@@ -155,6 +176,10 @@ export function postureThroughMigration(
     ],
     routinesCreatedByLaterMigrations: privateRoutinesCreatedAfter(migration, false),
     targetRoutinesCreatedByLaterMigrations: targetRoutinesCreatedAfter(migration, false),
+    subscriptionRoutinesCreatedByLaterMigrations: subscriptionRoutinesCreatedAfter(
+      migration,
+      false,
+    ),
   };
 }
 

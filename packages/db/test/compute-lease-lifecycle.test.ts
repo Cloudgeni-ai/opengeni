@@ -5,6 +5,7 @@ import {
   grantDeferredRuntimeAccess,
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { sql } from "drizzle-orm";
 import postgres from "postgres";
 import {
   accrueWarmSeconds,
@@ -12,6 +13,7 @@ import {
   bootstrapWorkspace,
   commitWarmingToWarm,
   computeSandboxNamed,
+  computeSandboxesInUse,
   computeSandboxOfEnrollment,
   createDb,
   createSandboxEnrollment,
@@ -1169,6 +1171,175 @@ describe("the compute orphan sweep's record check", () => {
     expect(await named(stray, "new-box")).toBe(false);
     expect(await named(live, "compute-box", crypto.randomUUID())).toBe(false);
   }, 60_000);
+});
+
+describe("the compute orphan sweep's batch read", () => {
+  test("vouches for exactly the sandboxes the two exact checks would leave alone", async () => {
+    if (!available) return;
+    const { grant, ids } = await fixture("compute");
+    type Box = { sandboxId: string; sandboxGroupId: string; enrollmentId: string };
+    const boxes = new Map<string, Box>();
+    const box = async (
+      label: string,
+      change?: (box: Box, sessionId: string) => Promise<unknown>,
+    ) => {
+      const session = await createSession(db, {
+        accountId: ids.accountId,
+        workspaceId: ids.workspaceId,
+        initialMessage: "",
+        createdBy: { kind: "subject", subjectId: grant.subjectId },
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "compute",
+      });
+      const group = { ...ids, sandboxGroupId: session.sandboxGroupId };
+      await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
+        ...group,
+        kind: "turn",
+        holderId: "turn-1",
+        backend: "compute",
+        leaseTtlMs: 45_000,
+      });
+      const made = {
+        sandboxId: `sbx-${label}`,
+        sandboxGroupId: session.sandboxGroupId,
+        enrollmentId: crypto.randomUUID(),
+      };
+      await commitWarmingToWarm(db, {
+        ...group,
+        expectedEpoch: 0,
+        instanceId: made.sandboxId,
+        leaseTtlMs: 45_000,
+      });
+      await releaseLastHolder(group);
+      await createSandboxEnrollment(db, {
+        ...group,
+        enrollmentId: made.enrollmentId,
+        hasDisplay: false,
+        workspaceRoot: "/workspace",
+      });
+      boxes.set(label, made);
+      await change?.(made, session.id);
+    };
+    const lease = (of: Box, change: Record<string, unknown>) =>
+      admin`update sandbox_leases set ${admin(change)}
+        where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${of.sandboxGroupId}`;
+    const chat = (id: string, change: Record<string, unknown>) =>
+      admin`update sessions set ${admin(change)}
+        where workspace_id = ${ids.workspaceId} and id = ${id}`;
+    const dayOld = new Date(Date.now() - 25 * 3_600_000);
+    await box("live");
+    await box("warming", (of) => lease(of, { liveness: "warming", instance_id: null }));
+    await box("moved-on", (of) => lease(of, { instance_id: "another-box" }));
+    await box("by-enrollment", (of) =>
+      lease(of, {
+        instance_id: "another-box",
+        resume_state: admin.json({
+          sessionState: { providerState: { enrollmentId: of.enrollmentId } },
+        }),
+      }),
+    );
+    await box("by-sandbox-id", (of) =>
+      lease(of, {
+        instance_id: "another-box",
+        resume_state: admin.json({ sessionState: { providerState: { sandboxId: of.sandboxId } } }),
+      }),
+    );
+    await box("revoked", (of) =>
+      revokeSandboxEnrollment(db, {
+        workspaceId: ids.workspaceId,
+        enrollmentId: of.enrollmentId,
+      }),
+    );
+    await box("archived", (_, id) => chat(id, { archived_at: dayOld }));
+    await box("archived-today", (_, id) => chat(id, { archived_at: new Date() }));
+    await box("archived-running", (_, id) =>
+      chat(id, { archived_at: dayOld, status: "requires_action" }),
+    );
+    await box("no-chat", (_, id) => chat(id, { sandbox_group_id: crypto.randomUUID() }));
+    // Another live box's enrollment under this group, and a box never recorded.
+    boxes.set("wrong-group", {
+      ...boxes.get("live")!,
+      sandboxId: "sbx-wrong-group",
+      sandboxGroupId: boxes.get("archived")!.sandboxGroupId,
+    });
+    boxes.set("unknown", {
+      sandboxId: "sbx-unknown",
+      sandboxGroupId: crypto.randomUUID(),
+      enrollmentId: crypto.randomUUID(),
+    });
+
+    const all = [...boxes.values()];
+    const inUse = new Set(
+      await computeSandboxesInUse(db, { workspaceId: ids.workspaceId, sandboxes: all }),
+    );
+    // Asked last: ending a group changes its lease.
+    const exact = new Set<string>();
+    for (const of of all) {
+      const identity = { workspaceId: ids.workspaceId, ...of };
+      if (!(await computeSandboxNamed(db, identity))) continue;
+      if (!(await endComputeGroupOfArchivedChats(db, identity))) exact.add(of.sandboxId);
+    }
+    expect([...inUse].sort()).toEqual([...exact].sort());
+    expect([...inUse].sort()).toEqual(
+      [
+        "archived-running",
+        "archived-today",
+        "by-enrollment",
+        "by-sandbox-id",
+        "live",
+        "no-chat",
+        "warming",
+      ].map((label) => `sbx-${label}`),
+    );
+    // Another workspace, a deleted one and an empty page vouch for nothing.
+    const other = await fixture("compute");
+    for (const workspaceId of [other.ids.workspaceId, crypto.randomUUID()]) {
+      expect(await computeSandboxesInUse(db, { workspaceId, sandboxes: all })).toEqual([]);
+    }
+    expect(
+      await computeSandboxesInUse(db, { workspaceId: ids.workspaceId, sandboxes: [] }),
+    ).toEqual([]);
+    // Past its deadline the read fails; it never answers "none".
+    await expect(
+      computeSandboxesInUse(
+        db,
+        { workspaceId: ids.workspaceId, sandboxes: all },
+        { deadlineAtMs: Date.now() - 1 },
+      ),
+    ).rejects.toThrow();
+  }, 60_000);
+
+  test("leaves its connection's settings as they were", async () => {
+    if (!available) return;
+    const { ids } = await fixture("compute");
+    const single = createDb(shared!.appUrl, { max: 1 });
+    const settings = async () => [
+      ...(await single.db.execute(sql`select pg_backend_pid() as connection,
+        current_setting('plan_cache_mode') as plans,
+        current_setting('statement_timeout') as statement_timeout`)),
+    ];
+    try {
+      const before = await settings();
+      const sandboxes = [
+        {
+          sandboxId: "sbx-any",
+          sandboxGroupId: crypto.randomUUID(),
+          enrollmentId: crypto.randomUUID(),
+        },
+      ];
+      for (const bound of [undefined, { deadlineAtMs: Date.now() + 30_000 }]) {
+        await computeSandboxesInUse(single.db, { workspaceId: ids.workspaceId, sandboxes }, bound);
+        expect(await settings()).toEqual(before);
+      }
+    } finally {
+      await single.close();
+    }
+  });
 });
 
 describe("the sandbox an enrollment runs in", () => {

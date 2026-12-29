@@ -10,11 +10,9 @@ import {
   type SessionGoalSnapshot,
   type SessionSystemUpdateKind,
 } from "@opengeni/contracts";
-import {
-  buildCompactionReplacementHistory,
-  buildRemoteV2ReplacementHistory,
-  type CompactionItem,
-} from "../src/context-compaction";
+import { buildCompactionReplacementHistory } from "../src/compaction/replacement";
+import { buildRemoteV2ReplacementHistory } from "../src/compaction/remote-v2";
+import { type CompactionItem } from "../src/compaction/items";
 import { projectHistoryForProvider } from "../src/provider-history-adapter";
 
 const capturedAt = "2026-08-01T10:00:00.000Z";

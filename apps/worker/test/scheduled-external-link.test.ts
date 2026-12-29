@@ -29,7 +29,7 @@ import {
 } from "@opengeni/db";
 import { ExternalLinkWorkSnapshot } from "@opengeni/contracts/external-identities";
 import { prepareExternalLinkTaskAdmission } from "../../../packages/core/src/application/external-link-work-admission";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
 let shared: SharedTestDatabase;

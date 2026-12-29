@@ -86,7 +86,7 @@ describe("worker ensureRunAllowed — codex bypass", () => {
           false,
           true,
         ),
-      ).rejects.toThrow("monthly token limit reached (100)");
+      ).rejects.toThrow("Monthly token limit reached (100)");
       expect(balanceSpy).not.toHaveBeenCalled();
       expect(usageSpy).toHaveBeenCalled();
     } finally {

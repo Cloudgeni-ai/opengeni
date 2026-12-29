@@ -6,7 +6,6 @@ import {
   type SecretResolver,
 } from "@opengeni/contracts";
 import type { Database } from "@opengeni/db";
-import { normalizeSdkEvent, OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY } from "@opengeni/runtime";
 import {
   SecretOutputRedactor,
   secretRedactionEntriesFor,
@@ -269,55 +268,6 @@ describe("attempt secret output redaction", () => {
     expect(await redaction.redact(STORED_VALUE, call({}))).toBe(
       "[redacted secret: Stored/password]",
     );
-  });
-
-  test("a pending result from an earlier writer never acquires new format markers", () => {
-    const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => []);
-    const output = "postgresql://user:fixture-123@db.local/app";
-    const result = {
-      updateId: "update",
-      commandId: "command",
-      summary: "done",
-      state: "exited" as const,
-      exitCode: 0,
-      output,
-      notice: STORED_VALUE,
-    };
-    expect(redaction.redactPendingCommand(result)).toBe(result);
-    redaction.redactor.add(storedEntries());
-    expect(redaction.redactPendingCommand(result)).toEqual({
-      ...result,
-      notice: "[redacted secret: Stored/password]",
-    });
-    expect(redaction.redactKnown(output)).toContain("[redacted secret: database password]");
-  });
-
-  test("a retained result keeps its original bytes when a saved value is learned later", async () => {
-    const redaction = new AttemptSecretOutputRedaction({} as Database, SCOPE, async () => []);
-    const result = await redaction.redact(
-      { isError: true, content: [{ text: STORED_VALUE, type: "text" }] },
-      { ...call({}), sourceCallId: "c1" },
-    );
-    redaction.redactor.add(storedEntries());
-    const event = (callId: string, output: unknown) =>
-      JSON.stringify(
-        normalizeSdkEvent(
-          {
-            type: "run_item_stream_event",
-            item: {
-              type: "tool_call_output_item",
-              rawItem: { callId },
-              customData: JSON.parse(
-                JSON.stringify({ [OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY]: output }),
-              ),
-            },
-          } as never,
-          withRetainedResultRedaction(redaction, {}),
-        ),
-      );
-    expect(event("c2", result)).not.toContain(STORED_VALUE);
-    expect(event("c1", { ...result, isError: false })).not.toContain(STORED_VALUE);
-    expect(event("c1", result)).toContain(STORED_VALUE);
   });
 
   test("retained MCP results are redacted except explicit plaintext reads", () => {

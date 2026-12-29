@@ -26,7 +26,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { prepareAgentChatCreate } from "../src/agent-chats";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
-import { listSlackAgentChatsForSession } from "../src/integrations/slack-interactions";
+import { listSlackAgentChatsForSession } from "../src/integrations/slack-interactions/agent-handoff";
 import { registerKnowledgeEntryTools } from "../src/mcp/knowledge-entries";
 
 let shared: SharedTestDatabase | null = null;
@@ -269,6 +269,7 @@ describe("an agent's Memory (real PostgreSQL)", () => {
       expect(refused.isError).toBe(true);
       expect(errorOf(refused)).toMatchObject({ code: "agent_memory_read_only" });
       expect(errorOf(refused)!.message).toContain("nothing from a private chat");
+      expect(errorOf(refused)!.message).toContain("If the person asked you to save");
       // ...nor change or archive what is already there...
       const archived = await privateChat.callTool({
         name: "knowledge_archive",
@@ -306,6 +307,7 @@ describe("an agent's Memory (real PostgreSQL)", () => {
         expect(refused.isError).toBe(true);
         expect(errorOf(refused)).toMatchObject({ code: "agent_memory_read_only" });
         expect(errorOf(refused)!.message).toContain("private Slack chat");
+        expect(errorOf(refused)!.message).toContain("If the person asked you to save");
         expect(errorOf(refused)!.message).not.toContain("save it");
         // The timeline is told it was not saved.
         expect(JSON.stringify(refused._meta ?? {})).toContain("not_permitted");
@@ -462,6 +464,7 @@ describe("an agent's Memory (real PostgreSQL)", () => {
       const refused = await first.callTool(saveFact("Ship on Mondays", [fixture.collectionId]));
       expect(errorOf(refused)).toMatchObject({ code: "agent_memory_read_only" });
       expect(errorOf(refused)!.message).toContain("Memory is off");
+      expect(errorOf(refused)!.message).toContain("If the person asked you to save");
       // Nor is the collection read.
       for (const call of [
         { name: "knowledge_browse", arguments: { groupId: fixture.collectionId } },

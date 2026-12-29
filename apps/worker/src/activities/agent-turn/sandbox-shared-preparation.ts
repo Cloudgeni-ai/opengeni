@@ -8,7 +8,7 @@ import {
   type Database,
 } from "@opengeni/db";
 
-import type { ResumedTurnSandbox } from "../../sandbox-resume";
+import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
 
 type SharedRigSetupCoordinatorInput = {
   specHash: string;

@@ -1,4 +1,4 @@
-import type { BrowserCdpConnection } from "./cdp-driver";
+import type { BrowserCdpConnection } from "./cdp-driver/types";
 
 const METADATA_TIMEOUT_MS = 5_000;
 

@@ -29,6 +29,13 @@ pub const RELAY_SUBJECT: &str = "_compute.relay";
 /// directory.
 pub const DEFAULT_ACTIVITY_DIR: &str = "/run/compute/activity";
 
+/// The name of the directory beside the activity directory where the agent
+/// registers the commands it runs (`/run/compute/running` by default): files
+/// `agent.<pid>`, each a decimal count of running commands, quiet or not. A
+/// guest that knows it tells its host how many commands a sandbox runs as it pauses;
+/// it never keeps the sandbox awake, and guests that predate it never read it.
+pub const RUNNING_DIR_NAME: &str = "running";
+
 /// How long a stream may carry nothing, or a running command write nothing,
 /// before it stops keeping its sandbox awake (compute's stream silence
 /// limit), unless the link file says.
@@ -84,6 +91,10 @@ pub struct ComputeConfig {
     pub nats_url: String,
     /// Where the agent registers its activity file.
     pub activity_dir: PathBuf,
+    /// Where the agent registers the commands it runs ([`RUNNING_DIR_NAME`]
+    /// beside [`ComputeConfig::activity_dir`]); `None` when that has no
+    /// parent.
+    pub running_dir: Option<PathBuf>,
     /// How long a silent stream, or a running command that writes nothing,
     /// still counts as in use.
     pub stream_silence: Duration,
@@ -136,12 +147,16 @@ impl ComputeConfig {
             Some(0) => return Err(invalid("stream_silence_secs must be positive".to_string())),
             Some(seconds) => Duration::from_secs(seconds),
         };
+        let running_dir = activity_dir
+            .parent()
+            .map(|parent| parent.join(RUNNING_DIR_NAME));
         Ok(Self {
             workspace_id: file.workspace_id,
             agent_id: file.agent_id,
             workspace_root: file.workspace_root,
             nats_url: file.nats_url,
             activity_dir,
+            running_dir,
             stream_silence,
         })
     }
@@ -317,6 +332,7 @@ mod tests {
                 workspace_root: PathBuf::from("/workspace"),
                 nats_url: "nats://127.0.0.1:3958".to_string(),
                 activity_dir: PathBuf::from(DEFAULT_ACTIVITY_DIR),
+                running_dir: Some(PathBuf::from("/run/compute/running")),
                 stream_silence: DEFAULT_STREAM_SILENCE,
             }
         );
@@ -337,6 +353,7 @@ mod tests {
         )
         .expect("link file");
         assert_eq!(config.activity_dir, PathBuf::from("/tmp/activity"));
+        assert_eq!(config.running_dir, Some(PathBuf::from("/tmp/running")));
         assert_eq!(config.stream_silence, Duration::from_secs(30));
     }
 

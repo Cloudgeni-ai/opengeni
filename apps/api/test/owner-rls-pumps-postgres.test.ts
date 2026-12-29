@@ -7,7 +7,7 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { waitFor } from "@opengeni/testing/process";
 import { testSettings } from "@opengeni/testing/settings";
-import { startSlackInteractionPump } from "../src/integrations/slack-interactions";
+import { startSlackInteractionPump } from "../src/integrations/slack-interactions/pump";
 import { startScheduledTaskLifecyclePump } from "../src/scheduled-task-lifecycle";
 
 // Under a migration owner without BYPASSRLS (docs/deployment.md), the Slack

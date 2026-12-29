@@ -9,6 +9,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { ScriptedModel, assistantMessage } from "@opengeni/testing/scripted-model";
 import {
   activateWorkspaceInstructionPolicyRevision,
+  addSessionSystemUpdate,
   appendSessionEvents,
   bootstrapWorkspace,
   createDb,
@@ -254,6 +255,27 @@ async function sendNext(f: Fixture, sessionId: string, text: string, subjectId =
       initiator: { kind: "subject", subjectId },
     }),
   );
+}
+
+/** A child chat's result arrives, in the name of the person whose turn started the child. */
+async function childFinishes(f: Fixture, sessionId: string, summary: string) {
+  const childSessionId = crypto.randomUUID();
+  const [parentTurn] = await shared.admin<{ id: string }[]>`
+    select id from session_turns where session_id = ${sessionId}
+    order by created_at desc limit 1`;
+  await addSessionSystemUpdate(app.db, {
+    accountId: f.accountId,
+    workspaceId: f.workspaceId,
+    sessionId,
+    kind: "child_terminal_result",
+    classification: "success",
+    sourceId: childSessionId,
+    dedupeKey: `result:${childSessionId}`,
+    summary,
+    payload: { type: "child_terminal_result", childSessionId, status: "idle" },
+    lineage: { parentSessionId: sessionId, childSessionId, parentTurnId: parentTurn!.id },
+    personalConnectionDelegations: [],
+  });
 }
 
 /** The second request sends the first one's bytes again, then only appends. */
@@ -517,4 +539,63 @@ test("in a shared chat each turn brings its sender's own instructions, after the
   expect(thirdTail).toContain("OWNER_RULE");
   expect(thirdTail).not.toContain("MEMBER_RULE");
   expect(thirdTail.indexOf("OWNER_RULE")).toBeLessThan(thirdTail.indexOf("OWNER_QUESTION"));
+});
+
+test("a suspended person's instructions leave the next request, after the kept prefix", async () => {
+  const f = await fixture();
+  await f.savePersonal("SUSPENDED_PERSON_RULE");
+  const session = await f.newSession();
+  await start(f, session.id);
+  const scripted = new RecordingModel([
+    { output: [assistantMessage("first done")] },
+    { output: [assistantMessage("second done")] },
+    { output: [assistantMessage("third done")] },
+    { output: [assistantMessage("new chat done")] },
+  ]);
+  expect(await runTurn(f, session.id, scripted)).toMatchObject({ status: "idle" });
+  const first = scripted.sent[0]!;
+  expect(JSON.stringify(first.input)).toContain("SUSPENDED_PERSON_RULE");
+
+  const fresh = await f.newSession();
+  await start(f, fresh.id);
+  await shared.admin`
+    insert into organization_memberships (account_id, subject_id, status)
+    values (${f.accountId}, ${f.subjectId}, 'suspended')`;
+  // Suspending someone cancels their waiting messages; a child's late result still starts.
+  await shared.admin`
+    update session_turns set status = 'cancelled', finished_at = now()
+    where session_id = ${fresh.id} and status = 'queued'`;
+  await childFinishes(f, session.id, "SECOND_RESULT");
+  expect(await runTurn(f, session.id, scripted)).toMatchObject({ status: "idle" });
+  const second = scripted.sent[1]!;
+  // What was sent stays as it was; the existing "(none)" item replaces it.
+  expectPrefixKept(first, second);
+  const secondTail = JSON.stringify(second.input.slice(first.input.length));
+  expect(secondTail).not.toContain("SUSPENDED_PERSON_RULE");
+  expect(secondTail).toContain("<opengeni_personal_instructions>");
+  expect(secondTail).toContain("(none)");
+  expect(secondTail.indexOf("(none)")).toBeLessThan(secondTail.indexOf("SECOND_RESULT"));
+
+  // It is said once.
+  await childFinishes(f, session.id, "THIRD_RESULT");
+  expect(await runTurn(f, session.id, scripted)).toMatchObject({ status: "idle" });
+  const third = scripted.sent[2]!;
+  expectPrefixKept(second, third);
+  const thirdTail = JSON.stringify(third.input.slice(second.input.length));
+  expect(thirdTail).toContain("THIRD_RESULT");
+  expect(thirdTail).not.toContain("opengeni_personal_instructions");
+
+  // A chat whose first request comes now never gets them.
+  await childFinishes(f, fresh.id, "FRESH_RESULT");
+  expect(await runTurn(f, fresh.id, scripted)).toMatchObject({ status: "idle" });
+  // Every one of those turns ran in the suspended person's name.
+  expect(
+    await shared.admin`
+      select initiating_human_subject_id as person from session_turns
+      where session_id in ${shared.admin([session.id, fresh.id])} and source = 'system'`,
+  ).toEqual([{ person: f.subjectId }, { person: f.subjectId }, { person: f.subjectId }]);
+  const newChat = JSON.stringify(scripted.sent[3]);
+  expect(newChat).toContain("FRESH_RESULT");
+  expect(newChat).not.toContain("SUSPENDED_PERSON_RULE");
+  expect(newChat).not.toContain("<opengeni_personal_instructions>");
 });

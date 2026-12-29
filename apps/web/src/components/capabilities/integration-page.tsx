@@ -8,7 +8,6 @@ import {
   OutcomeList,
   TechnicalDetails,
 } from "@opengeni/react/ui/capability-page";
-import { integrationDisclosureElementId } from "@/components/capabilities/integration-sheet";
 import { ConnectorToolPermissions } from "@opengeni/react/app/components/capabilities/connector-tool-permissions";
 import {
   INTEGRATION_LOCKED_SENTENCE,
@@ -37,12 +36,16 @@ import { cn } from "@opengeni/react/app/lib/utils";
 
 /* ----------------------------------------------------------------------------
    The page for an integration Opengeni runs itself (Slack bot, GitHub, Google
-   Drive, Jira & Confluence sync, Outlook, OneDrive). Same view-model the old
-   sheet rendered, laid out on the one Capabilities page anatomy: the connect
-   or repair action in the header, Disconnect in the ⋯ menu, accounts and
-   settings as flat sections, facts in the aside and tool names behind
-   Technical details.
+   Drive, Jira & Confluence sync, Outlook, OneDrive). Every adapter's
+   view-model, laid out on the one Capabilities page anatomy: the connect or
+   repair action in the header, Disconnect in the ⋯ menu, accounts and settings
+   as flat sections, facts in the aside and tool names behind Technical details.
    -------------------------------------------------------------------------- */
+
+/** Stable element id for a disclosure so affordances can aria-describedby it. */
+export function integrationDisclosureElementId(disclosureId: string): string {
+  return `integration-disclosure-${disclosureId}`;
+}
 
 function describedBy(disclosureId: string | undefined): string | undefined {
   return disclosureId ? integrationDisclosureElementId(disclosureId) : undefined;

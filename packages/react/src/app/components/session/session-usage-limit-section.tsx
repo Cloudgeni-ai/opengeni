@@ -17,6 +17,7 @@ import { toast } from "../../lib/toast";
 import { Button } from "../../../ui/button";
 import { Field, TextInput } from "../../../ui/field";
 import { HelpLink, HelpTip, InlineHelp } from "../../../ui/inline-help";
+import { RetryLink } from "../../../ui/retry-button";
 import { SegmentedControl } from "../../../ui/segmented-control";
 import { SettingRow } from "../../../ui/setting-row";
 import { Skeleton } from "../../../ui/skeleton";
@@ -254,11 +255,7 @@ export function SessionUsageLimitSection(props: {
     usage === null ? (
       limit.error ? (
         <InlineHelp
-          action={
-            <HelpLink onClick={() => void refresh()} className="text-xs">
-              Try again
-            </HelpLink>
-          }
+          action={<RetryLink onRetry={() => refresh()} className="text-xs font-medium" />}
         >
           Couldn't read this chat's usage limit.
         </InlineHelp>
@@ -306,11 +303,7 @@ export function SessionUsageLimitSection(props: {
           ))}
         {summary.stale ? (
           <InlineHelp
-            action={
-              <HelpLink onClick={() => void refresh()} className="text-xs">
-                Try again
-              </HelpLink>
-            }
+            action={<RetryLink onRetry={() => refresh()} className="text-xs font-medium" />}
           >
             <span data-usage-limit-stale>{LABELS.staleNote}</span>
           </InlineHelp>

@@ -6,7 +6,7 @@ import {
   SessionCommandReceipt,
   SubmitComposerDraftRequest,
 } from "@opengeni/contracts";
-import { canonicalSessionCommandHash } from "../../db/src/session-control";
+import { canonicalSessionCommandHash } from "../../db/src/session-control/command-receipts";
 import { OpenGeniEmbeddingClient as OpenGeniClient } from "../src/embedding-client";
 import { createSessionProxyHandler, type SessionProxyHandlerOptions } from "../src/session-proxy";
 import type { ComposerDraft as SdkComposerDraft } from "../src/types";

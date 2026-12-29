@@ -2,8 +2,10 @@ import type { Settings } from "@opengeni/config";
 import {
   type ConnectionCredentialsPort,
   type GitCredentialRepositoryRef,
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
   type McpPersonalConnectionDelegation,
 } from "@opengeni/contracts";
+import type { ConnectionUseDenialReason } from "@opengeni/contracts/connection-authority";
 import {
   isPersonalGitHubConnection,
   PersonalGitHubConnectionMetadata,
@@ -30,6 +32,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
+import { PersonalGitHubUnavailableError } from "./personal-github-unavailable";
 
 const PERSONAL_GITHUB_SERVER_ID = "github:personal";
 
@@ -45,6 +48,34 @@ export function personalGitHubGatewayProxyPass(
   if (!settings.githubPersonalOauthEnabled || !secret) return () => null;
   return (pass) => sealPersonalGitHubGatewayProxyPass(secret, pass);
 }
+
+/**
+ * Denials that mean the person's access is gone. The others (a lost attempt, a
+ * changed snapshot, an identity that doesn't match) are errors.
+ */
+const ACCESS_GONE_REASONS: ReadonlySet<ConnectionUseDenialReason> = new Set([
+  // The connection had already lapsed when the turn was accepted, so the turn
+  // carries the selection without authority for it.
+  "accepted_attempt_authority_required",
+  "accepted_account_binding_required",
+  // The chat's access changed (for example it became private) after the
+  // selection was accepted. A lost attempt is session_identity_changed.
+  "session_authority_epoch_changed",
+  "workspace_access_inactive",
+  "connection_missing",
+  "connection_generation_changed",
+  "connection_status_inactive",
+  "connection_owner_changed",
+  "owner_membership_inactive",
+  "authority_missing",
+  "authority_generation_changed",
+  "authority_status_inactive",
+  "grant_missing",
+  "grant_generation_changed",
+  "grant_status_inactive",
+  "grant_expired",
+  "grant_already_consumed",
+]);
 
 /**
  * Build the standalone personal-GitHub credential consumer. It returns only an
@@ -82,7 +113,10 @@ export function buildPersonalGitHubGitCredentials(
       turn.id !== request.turnId ||
       turn.executionGeneration !== request.executionGeneration ||
       !isDeepStrictEqual(turn.initiator, request.initiator) ||
-      !isDeepStrictEqual(turn.initiatorContext, request.initiatorContext) ||
+      !isDeepStrictEqual(
+        contextWithoutLimit(turn.initiatorContext),
+        contextWithoutLimit(request.initiatorContext),
+      ) ||
       session.rootSessionId !== request.rootSessionId
     ) {
       throw new Error("personal GitHub Git credential authority is no longer current");
@@ -114,8 +148,13 @@ export function buildPersonalGitHubGitCredentials(
       subjectScope: "subject",
       ownerSubjectId: delegation.ownerSubjectId,
     });
+    if (resolution.status !== "authorized") {
+      const message = "personal GitHub Git connection authority is no longer current";
+      throw ACCESS_GONE_REASONS.has(resolution.reason)
+        ? new PersonalGitHubUnavailableError(`${message}: ${resolution.reason}`)
+        : new Error(message);
+    }
     if (
-      resolution.status !== "authorized" ||
       resolution.originWorkspaceId !== delegation.originWorkspaceId ||
       resolution.attribution.connectionId !== delegation.connectionId ||
       resolution.attribution.connectionGeneration !== snapshot.connectionAuthorityGeneration ||
@@ -142,7 +181,7 @@ export function buildPersonalGitHubGitCredentials(
       !personalGitHubTokenScopesAccepted(connection.grantedScopes) ||
       !isPersonalGitHubConnection(connection)
     ) {
-      throw new Error("personal GitHub Git connection is unavailable");
+      throw new PersonalGitHubUnavailableError("personal GitHub Git connection is unavailable");
     }
     const metadata = PersonalGitHubConnectionMetadata.parse(connection.metadata);
     const currentSelection = await getPersonalGitHubRepositorySelectionState(db, {
@@ -156,10 +195,11 @@ export function buildPersonalGitHubGitCredentials(
       currentSelection.credentialBindingId !== snapshot.credentialBindingId ||
       currentSelection.credentialBindingId !== metadata.credentialBindingId
     ) {
-      throw new Error("personal GitHub repository authority changed");
+      throw new PersonalGitHubUnavailableError("personal GitHub repository authority changed");
     }
     // The shared Your GitHub allowlist decision (All my repositories or the
     // saved list). The Git broker also asks GitHub on every Git request.
+    const refusedUris: string[] = [];
     for (const repository of repositories) {
       const decision = personalGitHubRepositoryAuthority({
         current: currentSelection,
@@ -175,8 +215,14 @@ export function buildPersonalGitHubGitCredentials(
             decision.selected.canonicalUrl !== repository.canonicalUrl ||
             decision.selected.selectionGeneration !== repository.selectionGeneration))
       ) {
-        throw new Error("personal GitHub repository authority changed");
+        refusedUris.push(repository.canonicalUrl);
       }
+    }
+    if (refusedUris.length > 0) {
+      throw new PersonalGitHubUnavailableError(
+        "personal GitHub repository authority changed",
+        refusedUris,
+      );
     }
 
     const identity = {
@@ -301,6 +347,17 @@ export function personalGitBrokerOrigin(settings: Settings): string | null {
   return url.origin;
 }
 
+/**
+ * A limited credential answering a running turn adds its limit to the turn's
+ * context. Which accounts the turn may use doesn't change with it.
+ */
+function contextWithoutLimit(
+  context: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  const { [LIMITED_CREDENTIAL_CONTEXT_KEY]: _limited, ...own } = context ?? {};
+  return own;
+}
+
 function exactPersonalGitHubDelegation(
   delegations: McpPersonalConnectionDelegation[],
   credentialBindingId: string,
@@ -312,15 +369,17 @@ function exactPersonalGitHubDelegation(
       delegation.personalGitHubRepositorySelection?.credentialBindingId === credentialBindingId,
   );
   const delegation = matches[0];
+  if (!delegation) {
+    throw new PersonalGitHubUnavailableError("personal GitHub Git delegation is unavailable");
+  }
   if (
     matches.length !== 1 ||
-    !delegation ||
     delegation.providerDomain !== "github.com" ||
     delegation.kind !== "oauth2" ||
     !delegation.originWorkspaceId ||
     !delegation.personalGitHubRepositorySelection
   ) {
-    throw new Error("personal GitHub Git delegation is unavailable");
+    throw new Error("personal GitHub Git delegation is invalid");
   }
   return delegation;
 }
@@ -329,7 +388,9 @@ function exactPersonalGitHubDelegation(
  * The requested repositories, each exactly as the turn accepted it. A request
  * may name fewer than the accepted set: a repository removed from the chat
  * since the turn started is left out, and the others keep working (the
- * broker also checks live chat membership on every Git request).
+ * broker also checks live chat membership on every Git request). A request
+ * beyond the accepted set is refused with every repository it isn't accepted
+ * for, so the caller can ask again for the others.
  */
 export function acceptedRequestedRepositories(
   refs: GitCredentialRepositoryRef[],
@@ -338,14 +399,17 @@ export function acceptedRequestedRepositories(
     McpPersonalConnectionDelegation["personalGitHubRepositorySelection"]
   >["repositories"],
 ): Array<Omit<PersonalGitHubGitBrokerRepositoryClaim, "routeId">> {
-  if (refs.length === 0 || refs.length > snapshots.length) {
-    throw new Error("personal GitHub Git request does not match the accepted repository set");
+  if (refs.length === 0) {
+    throw new PersonalGitHubUnavailableError(
+      "personal GitHub Git request does not match the accepted repository set",
+    );
   }
   const byCanonicalUrl = new Map(
     snapshots.map((repository) => [repository.canonicalUrl, repository]),
   );
   const seen = new Set<string>();
-  return refs.map((ref) => {
+  const refusedUris = new Set<string>();
+  const accepted = refs.flatMap((ref) => {
     const snapshot = byCanonicalUrl.get(ref.uri);
     if (
       !snapshot ||
@@ -358,9 +422,17 @@ export function acceptedRequestedRepositories(
       ref.ref !== snapshot.ref ||
       ref.access !== snapshot.access
     ) {
-      throw new Error("personal GitHub Git request exceeds the accepted repository authority");
+      refusedUris.add(ref.uri);
+      return [];
     }
     seen.add(ref.uri);
-    return snapshot;
+    return [snapshot];
   });
+  if (refusedUris.size > 0) {
+    throw new PersonalGitHubUnavailableError(
+      "personal GitHub Git request exceeds the accepted repository authority",
+      [...refusedUris],
+    );
+  }
+  return accepted;
 }

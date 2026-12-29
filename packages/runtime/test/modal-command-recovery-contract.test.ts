@@ -19,15 +19,13 @@ import {
   isProviderCommandObservationUnavailableError,
 } from "../src/sandbox/provider-command-session";
 import { ModalCommandStartOutcomeUnknownError } from "../src/sandbox/providers/modal-command-start-errors";
-import { agentRunFailurePayload } from "../../../apps/worker/src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../../../apps/worker/src/activities/agent-turn/errors/failure-payload";
 import { ModalCommandStartRejectedError } from "../src/sandbox/providers/modal-command-router-wire";
 import { isModalCommandObservationTransportError } from "../src/sandbox/providers/modal-command-observation-errors";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildAgentCapabilities } from "../src/index";
-import {
-  RoutingSandboxSession,
-  type ResolvedActiveBackend,
-} from "../src/sandbox/routing/routing-session";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import { type ResolvedActiveBackend } from "../src/sandbox/routing/routing-session/types";
 
 const prefix = "/modal.task_command_router.TaskCommandRouter/";
 const definition = (method: string, input: string, output: string, streaming = false) => ({

@@ -137,20 +137,6 @@ export async function saveSlackAgentUpdateSettings(
   });
 }
 
-/**
- * Whether Opengeni may send direct messages about agents through this
- * installation. "Channel posts only" means agents are announced only through
- * channel intro posts.
- */
-export async function slackAgentDirectMessagesAllowed(
-  db: Database,
-  home: SlackAgentUpdateHome,
-  connectionId: string,
-): Promise<boolean> {
-  const settings = await getSlackAgentUpdateSettings(db, home, { connectionId });
-  return !settings.channelPostsOnly;
-}
-
 export type SlackAgentUpdateSweepInstallation = {
   accountId: string;
   workspaceId: string;
@@ -643,29 +629,6 @@ export async function markSlackAgentUpdateDeliveryFailed(
         updatedAt: sql`now()`,
       })
       .where(and(eq(table.workspaceId, home.workspaceId), eq(table.id, input.deliveryId)));
-  });
-}
-
-/** The deliveries recorded for one person, newest first. */
-export async function listSlackAgentUpdateDeliveriesFor(
-  db: Database,
-  home: SlackAgentUpdateHome,
-  input: { connectionId: string; slackUserId: string },
-): Promise<SlackAgentUpdateDeliveryRecord[]> {
-  return await withRlsContext(db, home, async (scopedDb) => {
-    const table = schema.slackAgentUpdateDeliveries;
-    const rows = await scopedDb
-      .select()
-      .from(table)
-      .where(
-        and(
-          eq(table.workspaceId, home.workspaceId),
-          eq(table.connectionId, input.connectionId),
-          eq(table.slackUserId, input.slackUserId),
-        ),
-      )
-      .orderBy(sql`${table.createdAt} desc`);
-    return rows.map(mapDelivery);
   });
 }
 

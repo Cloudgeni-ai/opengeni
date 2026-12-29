@@ -26,6 +26,12 @@ pub const LINK_FILE: &str = "/run/compute/agent/link.json";
 /// a decimal count of what keeps the sandbox awake.
 pub const ACTIVITY_DIR: &str = "/run/compute/activity";
 
+/// Where the agent registers the commands it runs: files `<label>.<pid>`, each
+/// holding a decimal count of its running commands, quiet or not. It never
+/// keeps the sandbox awake: the host asks for it only as the sandbox pauses,
+/// to learn whether processes would end with its VM.
+pub const RUNNING_DIR: &str = "/run/compute/running";
+
 /// The loopback port the agent's NATS client dials.
 pub const NATS_PORT: u16 = 3958;
 
@@ -111,6 +117,12 @@ pub fn activity_count(text: &str) -> Option<u32> {
 #[must_use]
 pub fn activity_answer(running: u32) -> String {
     format!("commands {running}\n")
+}
+
+/// The guest's answer to the host's `running` question.
+#[must_use]
+pub fn running_answer(running: u32) -> String {
+    format!("running {running}\n")
 }
 
 /// When the agent is told to reconnect at once: once for the connections it
@@ -243,5 +255,6 @@ mod tests {
         assert_eq!(activity_count(""), None);
         assert_eq!(activity_count("-1"), None);
         assert_eq!(activity_answer(2), "commands 2\n");
+        assert_eq!(running_answer(3), "running 3\n");
     }
 }

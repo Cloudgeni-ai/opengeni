@@ -16,6 +16,7 @@ import {
   type OpenAIResponsesWarmupSkip,
 } from "../src/model-provider-client";
 import { WORKER_RUNTIME_EXTERNALS } from "../../../scripts/assemble-server-runtime";
+import { copyRuntimeDependencies } from "../../../scripts/copy-runtime-dependencies";
 import { withModelTransportStartedObserver } from "../src/model-preparation-diagnostics";
 import { ReplayableJsonOpenAI } from "../src/replayable-json-body";
 
@@ -120,6 +121,19 @@ test("an Azure OpenAI turn's warmed socket carries its first model request", asy
   expect(sockets).toHaveLength(1);
   expect(dispatchCheckpoints).toBe(1);
   expect(httpCalls).toEqual([]);
+
+  // Warming for the same model keeps the connection; another model's turn gets
+  // its own, opened ahead of its first request.
+  await inTurn(() =>
+    warmOpenAIResponsesWebSocket({ provider, client, upstreamModelId: "gpt-fixture" }, settings),
+  );
+  expect(sockets).toHaveLength(1);
+  await inTurn(() =>
+    warmOpenAIResponsesWebSocket({ provider, client, upstreamModelId: "gpt-other" }, settings),
+  );
+  expect(sockets).toHaveLength(2);
+  expect(sockets[0]!.readyState).toBe(3);
+  expect(sockets[1]!.sent).toEqual([]);
 });
 
 test("a warm-up never sends a request over HTTP", async () => {
@@ -151,11 +165,14 @@ test("the SDK request headers resolve without a runtime package lookup", () => {
 });
 
 test("the SDK request headers resolve inside the production worker bundle", async () => {
-  const outdir = await mkdtemp(join(tmpdir(), "warmup-bundle-"));
+  const runtime = await mkdtemp(join(tmpdir(), "warmup-bundle-"));
   try {
-    // The worker's bundle options (scripts/build-runtime-processes.ts): only
-    // its runtime externals stay outside, and nothing else is resolvable from
-    // node_modules at run time.
+    // Stage the native external this entry loads in the worker's real layout.
+    // The SDK must still resolve from the bundle, not the checkout or a download.
+    await copyRuntimeDependencies(join(import.meta.dir, "../../.."), runtime, "apps/worker", [
+      "sharp",
+    ]);
+    const outdir = join(runtime, "apps/worker/dist/process");
     const built = await Bun.build({
       entrypoints: [join(import.meta.dir, "fixtures/openai-agents-request-headers-entry.ts")],
       outdir,
@@ -166,11 +183,15 @@ test("the SDK request headers resolve inside the production worker bundle", asyn
     });
     expect(built.success).toBe(true);
     const entry = built.outputs.find((output) => output.kind === "entry-point")!.path;
-    const run = Bun.spawnSync(["bun", entry], { cwd: outdir, env: { ...process.env } });
+    const run = Bun.spawnSync([process.execPath, "--no-install", entry], {
+      cwd: outdir,
+      env: { ...process.env, NODE_PATH: "" },
+    });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
     const headers = JSON.parse(run.stdout.toString().trim()) as Record<string, string> | null;
     expect(headers?.["User-Agent"]).toBe(openAIAgentsRequestHeaders()!["User-Agent"]);
   } finally {
-    await rm(outdir, { recursive: true, force: true });
+    await rm(runtime, { recursive: true, force: true });
   }
 }, 120_000);
 

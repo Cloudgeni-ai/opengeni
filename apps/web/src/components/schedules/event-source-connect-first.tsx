@@ -7,14 +7,20 @@
  */
 import { useEffect, useState } from "react";
 
+import { automationListReturn } from "@/lib/automation-return";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { githubConnectedOf, githubConnectHref } from "@opengeni/react/app/lib/github-connect";
 import { Notice } from "@opengeni/react/ui/notice";
 import type { GitHubAppInfo } from "@opengeni/sdk";
 
 /** Where Connected tools opens the GitHub connection. */
-export function connectGitHubHref(workspaceId: string): string {
-  return githubConnectHref(workspaceId);
+export function connectGitHubHref(
+  workspaceId: string,
+  search: Record<string, unknown> = {},
+): string {
+  const href = githubConnectHref(workspaceId);
+  const { from, fromLabel } = automationListReturn(search);
+  return from && fromLabel ? `${href}&${new URLSearchParams({ from, fromLabel })}` : href;
 }
 
 /**

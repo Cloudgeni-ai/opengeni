@@ -32,7 +32,13 @@ export const WORKSPACE_ARCHIVE_READBACK_RETRY_DELAYS_MS: readonly number[] = [
 export type UploadWorkspaceArchiveSpoolOptions = {
   readbackRetryDelaysMs?: readonly number[];
   sleep?: (ms: number) => Promise<void>;
+  /** Bytes sent (`write`) and read back to verify them (`readback`). */
+  onTransfer?: (event: { kind: "write" | "readback"; bytes: number }) => void;
 };
+
+/** The stored version whose every byte matched. Keys are written once, so a
+ * later HEAD with the same version proves the same bytes without a read. */
+export type VerifiedWorkspaceArchiveObject = { versionTokenSha256: string };
 
 /** Restore classification shared with runtime without importing runtime. */
 export class WorkspaceArchiveStorageError extends Error {
@@ -57,7 +63,7 @@ export async function uploadWorkspaceArchiveSpool(
   key: string,
   spool: WorkspaceArchiveSpool,
   options: UploadWorkspaceArchiveSpoolOptions = {},
-): Promise<void> {
+): Promise<VerifiedWorkspaceArchiveObject> {
   requireBoundedReads(storage);
   if (!storage.putObjectStream) {
     throw new WorkspaceArchiveStorageError(
@@ -85,6 +91,7 @@ export async function uploadWorkspaceArchiveSpool(
         }
         bytes += chunk.byteLength;
         digest.update(chunk);
+        reportTransfer(options.onTransfer, "write", chunk.byteLength);
         yield chunk;
       }
       if (bytes !== expected.bytes || digest.digest("hex") !== expected.sha256) {
@@ -118,7 +125,7 @@ export async function uploadWorkspaceArchiveSpool(
       );
     }
     // A successful PUT and SHA metadata are not proof of stored content.
-    await verifyFreshUpload(storage, key, expected, options);
+    return await verifyFreshUpload(storage, key, expected, options);
   } catch (error) {
     const failure = streamFailed ? streamFailure : error;
     if (failure instanceof WorkspaceArchiveStorageError) throw failure;
@@ -144,14 +151,17 @@ async function verifyFreshUpload(
   key: string,
   expected: ExpectedArchive,
   options: UploadWorkspaceArchiveSpoolOptions,
-): Promise<void> {
+): Promise<VerifiedWorkspaceArchiveObject> {
   const delays = options.readbackRetryDelaysMs ?? WORKSPACE_ARCHIVE_READBACK_RETRY_DELAYS_MS;
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const onTransfer = options.onTransfer;
+  const count = onTransfer
+    ? async (bytes: Uint8Array) => reportTransfer(onTransfer, "readback", bytes.byteLength)
+    : undefined;
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await verifyRanges(storage, key, expected);
-      return;
+      return await verifyRanges(storage, key, expected, count);
     } catch (error) {
       const notVisibleYet =
         error instanceof WorkspaceArchiveStorageError &&
@@ -181,6 +191,8 @@ export type DownloadWorkspaceArchiveSpoolOptions = {
   temporaryDirectory?: WorkspaceArchiveTemporaryDirectory;
   /** Optional pre-approved version of an independently retained object. */
   versionTokenSha256?: string;
+  /** Bytes read from storage, including those of a download that then fails. */
+  onTransfer?: (event: { kind: "read"; bytes: number }) => void;
 };
 
 /** Caller owns the returned private spool and must dispose it after use. */
@@ -205,6 +217,7 @@ export async function downloadWorkspaceArchiveSpool(
       key,
       expected,
       async (chunk) => {
+        reportTransfer(options.onTransfer, "read", chunk.byteLength);
         let offset = 0;
         while (offset < chunk.byteLength) {
           const { bytesWritten } = await handle!.write(chunk, offset, chunk.byteLength - offset);
@@ -253,6 +266,83 @@ export async function downloadWorkspaceArchiveSpool(
   }
 }
 
+export type VerifyStoredWorkspaceArchiveOptions = {
+  /** The version a full readback already proved (`WorkspaceArchiveObjectRef`). */
+  versionTokenSha256?: string;
+  onTransfer?: (event: { kind: "read"; bytes: number }) => void;
+};
+
+/**
+ * Proves that an existing object still holds exactly the expected bytes,
+ * without keeping a local copy. When the object is still at the version a
+ * full readback proved, one HEAD is the proof: keys are written once and any
+ * write changes the provider version. Otherwise (an older locator without a
+ * recorded version, or a changed version) every byte is read and hashed once,
+ * and the returned version lets the next proof be a HEAD again.
+ */
+export async function verifyStoredWorkspaceArchiveObject(
+  storage: ObjectStorage,
+  key: string,
+  inputExpected: ExpectedArchive,
+  options: VerifyStoredWorkspaceArchiveOptions = {},
+): Promise<VerifiedWorkspaceArchiveObject & { readBytes: number }> {
+  const expected = { bytes: inputExpected.bytes, sha256: inputExpected.sha256 };
+  requireBoundedReads(storage);
+  validateExpected(expected);
+  try {
+    if (options.versionTokenSha256 !== undefined) {
+      const head = await storage.headObject!(key);
+      if (!head)
+        throw new WorkspaceArchiveStorageError(
+          "archive_object_missing",
+          "Workspace archive object is missing",
+          false,
+        );
+      const version = head.VersionToken;
+      if (
+        head.ContentLength === expected.bytes &&
+        typeof version === "string" &&
+        version.length > 0 &&
+        version.length <= 2048 &&
+        versionTokenDigest(version) === options.versionTokenSha256
+      ) {
+        return { versionTokenSha256: options.versionTokenSha256, readBytes: 0 };
+      }
+    }
+    let readBytes = 0;
+    const verified = await verifyRanges(storage, key, expected, async (chunk) => {
+      readBytes += chunk.byteLength;
+      reportTransfer(options.onTransfer, "read", chunk.byteLength);
+    });
+    return { ...verified, readBytes };
+  } catch (error) {
+    if (error instanceof WorkspaceArchiveStorageError) throw error;
+    throw new WorkspaceArchiveStorageError(
+      "archive_hydration_failed",
+      "Workspace archive verification failed",
+      true,
+      { cause: error },
+    );
+  }
+}
+
+function versionTokenDigest(version: string): string {
+  return createHash("sha256").update(version).digest("hex");
+}
+
+function reportTransfer<K extends string>(
+  observe: ((event: { kind: K; bytes: number }) => void) | undefined,
+  kind: K,
+  bytes: number,
+): void {
+  if (!observe || bytes <= 0) return;
+  try {
+    observe({ kind, bytes });
+  } catch {
+    // Accounting must never change a transfer's outcome.
+  }
+}
+
 function requireBoundedReads(storage: ObjectStorage): void {
   if (!storage.headObject || !storage.getObjectRange) {
     throw new WorkspaceArchiveStorageError(
@@ -283,7 +373,7 @@ async function verifyRanges(
   expected: ExpectedArchive,
   consume?: (bytes: Uint8Array) => Promise<void>,
   versionTokenSha256?: string,
-): Promise<void> {
+): Promise<VerifiedWorkspaceArchiveObject> {
   const head = await storage.headObject!(key);
   if (!head)
     throw new WorkspaceArchiveStorageError(
@@ -305,10 +395,7 @@ async function verifyRanges(
       false,
     );
   }
-  if (
-    versionTokenSha256 !== undefined &&
-    createHash("sha256").update(version).digest("hex") !== versionTokenSha256
-  )
+  if (versionTokenSha256 !== undefined && versionTokenDigest(version) !== versionTokenSha256)
     throw new WorkspaceArchiveStorageError(
       "archive_hash_mismatch",
       "Workspace archive object version differs from the approved version",
@@ -388,4 +475,5 @@ async function verifyRanges(
       false,
     );
   }
+  return { versionTokenSha256: versionTokenDigest(version) };
 }

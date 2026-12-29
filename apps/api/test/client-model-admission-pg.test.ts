@@ -81,6 +81,7 @@ async function fixture(
     workflowClient: {
       wakeSessionWorkflow: async () => undefined,
       requestSessionWorkflowWakeDispatch: async () => undefined,
+      syncScheduledTask: async () => undefined,
     } as never,
     managedAuth: null,
   });
@@ -896,3 +897,76 @@ test("PG: without credit billing a saved credits-off switch blocks nothing", asy
   });
   expect(created.status).toBe(202);
 }, 180_000);
+
+test("PG: an effort the model does not offer is refused where it is chosen, and a saved one is fitted", async () => {
+  const f = await fixture({
+    openaiAllowedModels: "gpt-6-sol,gpt-6-luna",
+    openaiModel: "gpt-6-luna",
+    openaiAllowedReasoningEfforts: "low,medium,high",
+    openaiReasoningEffort: "medium",
+  });
+  const root = `/v1/workspaces/${f.grant.workspaceId}`;
+  const chosen = { model: "gpt-6-sol", reasoningEffort: "max" };
+  const refused = async (response: Response) => {
+    const text = await response.text();
+    expect({ status: response.status, text }).toMatchObject({
+      status: 422,
+      text: expect.stringContaining("does not offer reasoning effort"),
+    });
+  };
+  const start = (body: Record<string, unknown>) =>
+    f.request(`${root}/sessions`, {
+      initialMessage: "Test effort",
+      visibility: "workspace",
+      tools: [],
+      ...body,
+    });
+  await refused(await start(chosen));
+  // Not offered either, but the adapters run it.
+  expect((await start({ ...chosen, reasoningEffort: "minimal" })).status).toBe(202);
+  const created = await start({ ...chosen, reasoningEffort: "high" });
+  expect(created.status).toBe(202);
+  const session = await created.json();
+
+  const send = (payload: Record<string, unknown>) =>
+    f.request(`${root}/sessions/${session.id}/events`, {
+      type: "user.message",
+      clientEventId: crypto.randomUUID(),
+      payload: { text: "Again", ...payload },
+    });
+  await refused(await send(chosen));
+  // A chat saved with such an effort before runs again without a new choice.
+  await shared!.admin`update sessions set reasoning_effort = 'max' where id = ${session.id}`;
+  const sent = await send({});
+  expect({ status: sent.status, body: sent.ok ? null : await sent.text() }).toMatchObject({
+    body: null,
+  });
+  const [turn] = await shared!.admin<{ effort: string }[]>`
+    select reasoning_effort as effort from session_turns
+    where session_id = ${session.id} order by created_at desc limit 1`;
+  expect(turn!.effort).toBe("high");
+
+  const schedule = (agentConfig: Record<string, unknown>) =>
+    f.request(`${root}/scheduled-tasks`, {
+      name: "Effort",
+      schedule: { type: "manual" },
+      runMode: "new_session_per_run",
+      agentConfig: { prompt: "Report", tools: [], ...agentConfig },
+    });
+  await refused(await schedule(chosen));
+  const saved = await schedule({ ...chosen, reasoningEffort: "high" });
+  const task = await saved.json();
+  expect({ ok: saved.ok, task }).toMatchObject({ ok: true });
+  const patch = (body: Record<string, unknown>) =>
+    f.request(`${root}/scheduled-tasks/${task.id}`, body, f.grant, "PATCH");
+  await refused(await patch({ agentConfigPatch: { reasoningEffort: "max" } }));
+  await refused(
+    await patch({ agentConfig: { ...task.agentConfig, prompt: "New", reasoningEffort: "max" } }),
+  );
+  // A schedule saved with it before can still be edited; its runs fit it.
+  await shared!.admin`
+    update scheduled_tasks
+    set agent_config = jsonb_set(agent_config, '{reasoningEffort}', '"max"') where id = ${task.id}`;
+  const edited = await patch({ agentConfigPatch: { prompt: "New" } });
+  expect({ status: edited.status, text: await edited.text() }).toMatchObject({ status: 200 });
+}, 60_000);

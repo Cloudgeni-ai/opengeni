@@ -22,6 +22,11 @@ export type AgentCanUseRuleSet = {
   /** The agent the rules belong to, named when one of them decides a call. */
   agent: { id: string; name: string } | null;
   rules: readonly AgentToolPermissionRule[];
+  /**
+   * An agent setup's first look: its Ask first lets through a call that
+   * Opengeni's own connector lists as only reading (`onlyReads`).
+   */
+  readsRun?: boolean;
 };
 
 export type AgentCanUse = {
@@ -80,7 +85,7 @@ export function agentCanUseFor(input: {
 /** The strictest agent's choice for one call, or null when no rule names it. */
 export function agentCanUseDecision(
   canUse: AgentCanUse,
-  call: Pick<ConnectorActionToolCall, "serverId" | "toolName">,
+  call: Pick<ConnectorActionToolCall, "serverId" | "toolName" | "onlyReads">,
 ): AgentToolPermission | null {
   return agentCanUseMatch(canUse, call)?.rule.permission ?? null;
 }
@@ -91,12 +96,13 @@ export function agentCanUseDecision(
  */
 export function agentCanUseMatch(
   canUse: AgentCanUse,
-  call: Pick<ConnectorActionToolCall, "serverId" | "toolName">,
+  call: Pick<ConnectorActionToolCall, "serverId" | "toolName" | "onlyReads">,
 ): { agent: AgentCanUseRuleSet["agent"]; rule: AgentToolPermissionRule } | null {
   let strictest: { agent: AgentCanUseRuleSet["agent"]; rule: AgentToolPermissionRule } | null =
     null;
   for (const set of canUse.ruleSets) {
     const rule = ruleSetDecision(canUse, set.rules, call);
+    if (rule?.permission === "ask" && set.readsRun && call.onlyReads === true) continue;
     if (
       rule !== null &&
       (strictest === null || STRICTNESS[rule.permission] > STRICTNESS[strictest.rule.permission])

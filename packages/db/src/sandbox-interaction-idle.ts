@@ -84,11 +84,20 @@ export async function countInteractionOnlyWarmLeasesByIdle(
             from sandbox_leases lease
             join sandbox_lease_holders holder
               on holder.lease_id = lease.id and holder.workspace_id = lease.workspace_id
+            -- The IDs are computed before the joins. Row security keeps a join
+            -- condition that contains a cast out of the primary key, and each
+            -- holder then reads every session of the workspace. OFFSET 0 keeps
+            -- the planner from putting the expressions back.
+            cross join lateral (
+              select ${heldSession("browser-session:")} as browser_session_id,
+                ${heldSession("computer-session:")} as computer_session_id
+              offset 0
+            ) held
             left join browser_sessions browser
-              on holder.holder_id = 'browser-session:' || browser.id::text
+              on browser.id = held.browser_session_id
               and browser.workspace_id = lease.workspace_id
             left join computer_sessions computer
-              on holder.holder_id = 'computer-session:' || computer.id::text
+              on computer.id = held.computer_session_id
               and computer.workspace_id = lease.workspace_id
             where lease.account_id = ${accountId}
               and lease.workspace_id = ${workspaceId}
@@ -110,4 +119,11 @@ export async function countInteractionOnlyWarmLeasesByIdle(
     }
   }
   return counts;
+}
+
+/** The session a holder id names, for a lookup by primary key; null for another holder. */
+function heldSession(prefix: string) {
+  const id = sql`substr(holder.holder_id, ${prefix.length + 1}::integer)`;
+  return sql`case when starts_with(holder.holder_id, ${prefix}) and pg_input_is_valid(${id}, 'uuid')
+                then ${id}::uuid end`;
 }

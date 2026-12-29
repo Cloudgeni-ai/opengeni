@@ -16,6 +16,7 @@ import {
   type HumanInputQuestion,
   secretUseApprovalIdFromQuestionId,
 } from "@opengeni/contracts";
+import type { StoredSessionAdmissionBlock } from "./session-admission-block";
 import {
   capacityWaitProviderName,
   capacityWaitResetText,
@@ -80,6 +81,27 @@ export function childRequiresActionDedupeKey(input: {
   return `${CHILD_LIFECYCLE_DEDUPE_PREFIX.requiresAction}:${input.childSessionId}:${input.turnId}:${input.turnGeneration}`;
 }
 
+/**
+ * One notice for each time a message can't go on, and cause: a block that an
+ * access change releases and the next start puts back is not news to the
+ * parent. Once the message has run, a later block is.
+ */
+export function childAdmissionBlockedDedupeKey(input: {
+  childSessionId: string;
+  turnId: string;
+  turnGeneration: number;
+  reason: StoredSessionAdmissionBlock["reason"];
+}): string {
+  return `${CHILD_LIFECYCLE_DEDUPE_PREFIX.requiresAction}:${input.childSessionId}:${input.turnId}:admission:${input.reason}:${input.turnGeneration}`;
+}
+
+/** A `child_requires_action` of a child that can't start: there is nothing to answer. */
+export function isChildAdmissionBlockedNotice(
+  payload: Pick<ChildRequiresActionPayload, "requests" | "truncated">,
+): boolean {
+  return payload.requests.length === 0 && !payload.truncated;
+}
+
 export function childRequiresActionResolvedDedupeKey(input: {
   childSessionId: string;
   turnId: string;
@@ -98,12 +120,18 @@ export function childWaitingCapacityDedupeKey(input: {
   childSessionId: string;
   waiterId: string;
   /**
-   * Set for a notice restating the reset of a wait the parent was already
-   * told about (ISO, or null when it became unknown); the first notice of a
-   * waiter has no suffix.
+   * The reset a restatement names (ISO, or null when none is known). A key
+   * from it alone is kept for notices written before every restatement
+   * carried `restatedReasonSequence`; the first notice of a waiter has no
+   * suffix.
    */
   restatedResetsAt?: string | null;
-  /** Sequence of the child's new waiting event when the explanation changes. */
+  /**
+   * Sequence of the child's waiting event appended with the restatement.
+   * Every restatement carries it and it takes precedence over
+   * `restatedResetsAt`, so a restatement whose text recurs within one wait
+   * (a second "no reset time is known") is never dropped as a duplicate.
+   */
   restatedReasonSequence?: number;
 }): string {
   const base = `${CHILD_LIFECYCLE_DEDUPE_PREFIX.waitingCapacity}:${input.childSessionId}:${input.waiterId}`;
@@ -292,6 +320,22 @@ export function childRequiresActionSummary(
   return lines.join(" ");
 }
 
+const CHILD_ADMISSION_BLOCKED: Record<StoredSessionAdmissionBlock["reason"], string> = {
+  initiator_membership_required:
+    "the person its message was sent for no longer has access to this workspace. A workspace admin can restore their access, and the worker then starts by itself.",
+  personal_resource_grant_required:
+    "it needs a person's approval to use a personal machine or another personal resource. They can give it in the worker's chat, and the worker then starts by itself.",
+  database_claim_rejected:
+    "the server refused its message. The worker's chat says more, and a person can try again there.",
+};
+
+export function childAdmissionBlockedSummary(
+  childSessionId: string,
+  reason: StoredSessionAdmissionBlock["reason"],
+): string {
+  return `Worker ${childSessionId} can't start: ${CHILD_ADMISSION_BLOCKED[reason]} No result comes until then.`;
+}
+
 export function childRequiresActionResolvedSummary(
   childSessionId: string,
   payload: ChildRequiresActionResolvedPayload,
@@ -325,6 +369,11 @@ export function childWaitingCapacitySummary(
         ? ` That account is expected to have room again around ${reset}.`
         : "";
     return `Worker ${childSessionId} is blocked. ${explanation}${roomAgain} To switch the worker back to automatic account choice, call the setSessionModelAccount action for it with connectionId null and provider ${payload.provider}; its waiting turn then continues on another account.`;
+  }
+  if (explanation && options.waitReason === "accepted_authority_unavailable") {
+    // The work's own account access is missing, so no other model continues
+    // it: the explanation says what does.
+    return `Worker ${childSessionId} is blocked. ${explanation}`;
   }
   if (explanation) {
     return `Worker ${childSessionId} is blocked. ${explanation}${reset ? ` Expected around ${reset}.` : ""} To continue on a different model, use session_set_model; its waiting turn then continues on that model.`;

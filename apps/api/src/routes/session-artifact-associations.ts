@@ -152,7 +152,7 @@ async function hasRetainedArtifactSessionLink(
           limit: 100,
         },
         kinds: ["file", "image"],
-        siteViewer: { subjectId: null },
+        siteViewer: { privateSubject: null },
         snapshotAt: new Date().toISOString(),
         limit: 201,
       },

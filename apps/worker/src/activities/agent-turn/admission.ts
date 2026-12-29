@@ -13,7 +13,6 @@ import {
   resolveTurnExecutionPolicyV1,
   type Settings,
 } from "@opengeni/config";
-import { selectCodexCredentialId } from "@opengeni/codex";
 import {
   byokPaidCreditRefusalMessage,
   byokPlatformFeeActive,
@@ -21,10 +20,12 @@ import {
   ownModelFunding,
   connectedSubscriptionsRefusedForOrigin,
   ownSubscriptionPlanAllows,
+  type AgentRunAdmissionDenial,
 } from "@opengeni/core";
 import type { TurnActivityServices as ActivityServices } from "../types";
 import {
   API_CREDITS_REQUIRED_MESSAGE,
+  BYOK_UPGRADE_REQUIRED_MESSAGE,
   SUBSCRIPTION_PLAN_REQUIRED_MESSAGE,
   SUBSCRIPTION_API_UNAVAILABLE_MESSAGE,
   type AllowanceExhaustedRefusal,
@@ -37,7 +38,7 @@ import {
 } from "@opengeni/contracts";
 import { SESSION_USAGE_LIMIT_SEGMENT } from "@opengeni/contracts/session-usage-limit-refusal";
 import { createHash } from "node:crypto";
-import { startOfUtcMonth } from "./model-usage";
+import { startOfUtcMonth } from "./model-usage/settlement";
 import { flushHeldSessionUsageReceipts } from "./session-usage-custody";
 import { errorMessage } from "@opengeni/contracts/values";
 
@@ -52,13 +53,31 @@ import { errorMessage } from "@opengeni/contracts/values";
  */
 export class TurnAdmissionRefusedError extends Error {
   readonly stopsAsBudgetLimit: boolean;
+  /** Stable `turn.failed` code; the same vocabulary as `AgentRunAdmissionDenial`. */
+  readonly code: TurnAdmissionRefusalCode;
 
-  constructor(message: string, options: { stopsAsBudgetLimit?: boolean } = {}) {
+  constructor(
+    message: string,
+    options: { code: TurnAdmissionRefusalCode; stopsAsBudgetLimit?: boolean },
+  ) {
     super(message);
     this.name = "TurnAdmissionRefusedError";
+    this.code = options.code;
     this.stopsAsBudgetLimit = options.stopsAsBudgetLimit ?? false;
   }
 }
+
+/**
+ * Why admission refused a claimed turn: the service admission vocabulary this
+ * check can produce, plus the token cap only it enforces. Readers tolerate
+ * new codes.
+ */
+export type TurnAdmissionRefusalCode =
+  | Exclude<
+      AgentRunAdmissionDenial,
+      "subscription_unavailable" | "allowance_exhausted" | "monthly_model_cost_limit"
+    >
+  | "monthly_token_limit";
 
 /**
  * The host's entitlements port refused the run. Its reason is the host's free
@@ -260,17 +279,6 @@ export function legacyTurnExecutionPolicyInput(
   };
 }
 
-/** A retryable provider fault recovers the accepted turn itself. Goal state is
- * irrelevant: autonomous continuation and infrastructure recovery are separate
- * concerns. */
-export function selectCodexCredentialForTurn(args: {
-  sessionPinnedCredentialId: string | null;
-  activeCredentialId: string | null;
-  connectedIds: Set<string>;
-}): string | null {
-  return selectCodexCredentialId(args);
-}
-
 export function stableHumanInputRequestId(
   sessionId: string,
   turnId: string,
@@ -349,7 +357,6 @@ export function stableInteractionInterventionUuid(
 export class BudgetExhaustedError extends Error {
   constructor(
     message: string,
-    readonly serializedRunState: string | null,
     readonly allowance: AllowanceRefusal | null = null,
     /** A reached per-task usage limit: its own stop marker, never credits. */
     readonly sessionUsageLimit: SessionUsageLimitReachedRefusal | null = null,
@@ -447,7 +454,7 @@ export async function ensureSessionUsageLimitAllowsBetweenModelCalls(
     await ensureSessionUsageLimitAllows(db, input);
   } catch (error) {
     if (!(error instanceof SessionUsageLimitReachedError)) throw error;
-    throw new BudgetExhaustedError(error.message, null, null, error.refusal);
+    throw new BudgetExhaustedError(error.message, null, error.refusal);
   }
 }
 
@@ -483,7 +490,6 @@ export async function ensureRunAllowedBetweenModelCalls(input: {
   byok?: boolean;
   /** Served by the person's own subscription: needs a paid plan, no fee. */
   ownSubscription?: boolean;
-  serializedRunState?: () => string | null;
 }): Promise<number | undefined> {
   try {
     return await ensureRunAllowed(
@@ -509,15 +515,8 @@ export async function ensureRunAllowedBetweenModelCalls(input: {
     // recovery lane retries the turn, and is never presented as a credit or
     // usage-limit stop that would settle the turn with no answer.
     if (!isAdmissionRefusal(limitError)) throw limitError;
-    let serializedRunState: string | null = null;
-    try {
-      serializedRunState = input.serializedRunState?.() ?? null;
-    } catch {
-      // Durable history remains authoritative when the SDK state cannot serialize.
-    }
     throw new BudgetExhaustedError(
       errorMessage(limitError),
-      serializedRunState,
       limitError instanceof AllowanceExhaustedError ? limitError.refusal : null,
       limitError instanceof SessionUsageLimitReachedError ? limitError.refusal : null,
     );
@@ -554,7 +553,9 @@ export async function ensureRunAllowed(
   ownSubscription = false,
 ): Promise<number | undefined> {
   if (ownSubscription && connectedSubscriptionsRefusedForOrigin(settings, billingOrigin)) {
-    throw new TurnAdmissionRefusedError(SUBSCRIPTION_API_UNAVAILABLE_MESSAGE);
+    throw new TurnAdmissionRefusedError(SUBSCRIPTION_API_UNAVAILABLE_MESSAGE, {
+      code: "subscription_api_unavailable",
+    });
   }
   // A denied organization runs no agent work, whatever started the turn and
   // whoever pays for it. The read fails open and is cached briefly.
@@ -588,7 +589,9 @@ export async function ensureRunAllowed(
     }),
     ensureStaticUsageLimits(settings, db, workspaceId, countsTowardTokenCap),
   ]);
-  if (await denied) throw new TurnAdmissionRefusedError(ACCOUNT_DENIED_MESSAGE);
+  if (await denied) {
+    throw new TurnAdmissionRefusedError(ACCOUNT_DENIED_MESSAGE, { code: "account_denied" });
+  }
   if (sessionLimit.status === "rejected") throw sessionLimit.reason;
   if (funding.status === "rejected") throw funding.reason;
   if (allowance.status === "rejected") throw allowance.reason;
@@ -673,13 +676,17 @@ async function ensureRunFunding(
       // Plan credit never pays for API work: say which balance is empty.
       throw new TurnAdmissionRefusedError(
         billingOrigin === "api" ? API_CREDITS_REQUIRED_MESSAGE : "insufficient workspace credits",
-        { stopsAsBudgetLimit: true },
+        {
+          code: billingOrigin === "api" ? "api_credits_required" : "insufficient_credits",
+          stopsAsBudgetLimit: true,
+        },
       );
     }
   } else if (!chargesOpenGeniCredits && ownSubscription) {
     // The person's own subscription pays no fee; it needs a paid plan.
     if (!(await ownSubscriptionPlanAllows(db, settings, accountId))) {
       throw new TurnAdmissionRefusedError(SUBSCRIPTION_PLAN_REQUIRED_MESSAGE, {
+        code: "subscription_plan_required",
         stopsAsBudgetLimit: true,
       });
     }
@@ -687,10 +694,14 @@ async function ensureRunFunding(
     // The person's own API key pays a platform fee, payable only from paid credit.
     const balance = await getByokFeeSpendableBalance(db, accountId, billingOrigin);
     if (balance.balanceMicros <= 0) {
-      throw new TurnAdmissionRefusedError(
-        byokPaidCreditRefusalMessage(balance, chargeBillingOrigin(billingOrigin)),
-        { stopsAsBudgetLimit: true },
-      );
+      const message = byokPaidCreditRefusalMessage(balance, chargeBillingOrigin(billingOrigin));
+      throw new TurnAdmissionRefusedError(message, {
+        code:
+          message === BYOK_UPGRADE_REQUIRED_MESSAGE
+            ? "byok_upgrade_required"
+            : "byok_paid_credit_required",
+        stopsAsBudgetLimit: true,
+      });
     }
   }
   return creditPolicyRevision;
@@ -715,7 +726,8 @@ async function ensureStaticUsageLimits(
       // the race/backstop case where another admission already exceeded the cap.
       if (used > limits.maxMonthlyAgentRunsPerWorkspace) {
         throw new TurnAdmissionRefusedError(
-          `monthly agent run limit reached (${limits.maxMonthlyAgentRunsPerWorkspace})`,
+          `Monthly agent run limit reached (${limits.maxMonthlyAgentRunsPerWorkspace})`,
+          { code: "monthly_agent_run_limit" },
         );
       }
     }
@@ -727,7 +739,8 @@ async function ensureStaticUsageLimits(
       });
       if (used >= limits.maxMonthlyTokensPerWorkspace) {
         throw new TurnAdmissionRefusedError(
-          `monthly token limit reached (${limits.maxMonthlyTokensPerWorkspace})`,
+          `Monthly token limit reached (${limits.maxMonthlyTokensPerWorkspace})`,
+          { code: "monthly_token_limit" },
         );
       }
     }

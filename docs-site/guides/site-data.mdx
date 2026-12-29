@@ -18,6 +18,17 @@ Agents create collections (ask Opengeni, or use the `app_data_define_collection`
 
 The app's managers (its owner, workspace admins, and agents acting for them) can read and change everything from the **Data** tab and agent tools, unless a `per_viewer` collection is marked private. The app page itself always acts as a viewer, even for its owner, so a page someone else republished cannot read everyone's records. An **Only me** app's data is reachable only by its owner. Collections can also require unique values (for example one record per email) and validate records with a JSON Schema.
 
+## Who data is for
+
+Each collection also has an audience, on top of its access mode:
+
+- `app`: everyone the app reaches, by its sharing, the access mode and the collection's guest access. A collection whose audience was never set works this way.
+- `members`: only signed-in members of the app's workspace, whatever the sharing or guest access say. Guests, invited people and other users can't read or write it.
+
+Agents change it with `app_data_set_audience` (target `collection:<name>`). Narrowing to `members` works at any time; widening back to `app` works only while the collection is empty. Widening changes only the audience: data from a connected tool that it held before still shows only to members who can use that tool until a manager resets the collection.
+
+Data from the workspace's shared accounts goes only into `members` collections, as the next sections describe. Members see a connected tool's data only if they can use that tool themselves, so an audience never shows anyone more than before.
+
 ## In app code
 
 ```ts
@@ -48,6 +59,8 @@ Another service can send data into an app: ask the agent to add a webhook to a c
 ## Data syncs
 
 A data sync refills a collection, or one of the app's SQL tables, from a connected tool on a schedule or event, with no model run. Ask Opengeni to set one up (agents use the `app_sync_*` tools). A sync can page through results, and with `removeMissing` it deletes records it wrote that the tool no longer returns.
+
+A shared sync runs on its owner's connection and fills one copy of the data for the whole app, so its collection is for workspace members only: its first run makes a collection whose audience was never set `members`, and a sync into a collection set to `app` is refused. Saving a sync changes nothing about its collection. Members who can't use the sync's tool themselves don't see its data, and guests never do, whatever the collection's guest access says. Server code that uses the workspace's tools or vault secrets works the same way: a collection it writes becomes `members`, and collections it never writes, such as a guest form, keep their audience.
 
 A personal sync fills each person's own records from their own account. People join from the app: Opengeni lists the personal syncs they haven't joined next to the app, and app code can ask with `site.data.syncs.optIn(id)`. Either way Opengeni shows its own confirmation naming the tool, the account and the collection, and joins only after the person confirms. People with several accounts of the tool choose one. When a personal sync runs on new mail or GitHub activity, each person's own Gmail or GitHub starts it for them.
 

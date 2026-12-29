@@ -1,6 +1,6 @@
 import type { SessionEvent } from "@opengeni/contracts";
 import { canonicalizePersistedHistoryItem, omitOutputOnlyHistoryItemFields } from "@opengeni/codex";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { Database } from "./database";
 import { fromPostgresLosslessJson, LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
@@ -205,6 +205,19 @@ export function interruptedToolCallResult(input: {
   return null;
 }
 
+/** Person-facing output of a started call whose durable outcome is unknown. */
+export function interruptedToolCallEventOutput(reason: string): unknown {
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: `Tool execution was interrupted by ${reason}; its side-effect outcome is unknown.`,
+      },
+    ],
+  };
+}
+
 export type ClosePendingSessionToolCallsInput = {
   accountId: string;
   workspaceId: string;
@@ -221,6 +234,12 @@ export type ClosePendingSessionToolCallsInput = {
    * safe) instead of outcome unknown.
    */
   notStartedCallIds?: readonly string[];
+  /**
+   * What a person already answered a question call with, by call id, as the
+   * call's own result would have said it. The turn ends without resuming, and
+   * the model reads the answer instead of an unknown outcome.
+   */
+  answeredCalls?: ReadonlyMap<string, string>;
 };
 
 function mapEvent(row: typeof schema.sessionEvents.$inferSelect): SessionEvent {
@@ -353,6 +372,41 @@ async function callIdsStillAwaitingApproval(
   return new Set(candidates.filter((callId) => !approvedIds.has(callId)));
 }
 
+function answeredCallResult(
+  call: { callId: string; callItem: Record<string, unknown> },
+  answer: string | undefined,
+): Record<string, unknown> | null {
+  if (answer === undefined) return null;
+  return {
+    type: "function_call_result",
+    name: typeof call.callItem.name === "string" ? call.callItem.name : "tool",
+    callId: call.callId,
+    status: "completed",
+    output: { type: "text", text: answer },
+  };
+}
+
+/**
+ * Order one turn's pending calls as the model made them. All calls of a
+ * response commit in one transaction and so share `created_at`; their created
+ * events commit with them, in the model's order. A call without a created
+ * event is registered in its own transaction, so its time already places it.
+ */
+export function pendingToolCallModelOrder(): SQL[] {
+  const pending = schema.sessionPendingToolCalls;
+  // The length bound lets this use the partial session_events_tool_call_page_idx.
+  const createdSequence = sql`(
+    select min(created.sequence) from ${schema.sessionEvents} created
+    where created.workspace_id = ${pending.workspaceId}
+      and created.session_id = ${pending.sessionId}
+      and created.turn_id = ${pending.turnId}
+      and created.tool_call_id = ${pending.callId}
+      and created.type = 'agent.toolCall.created'
+      and octet_length(created.tool_call_id) <= 2048
+  )`;
+  return [asc(pending.createdAt), asc(createdSequence), asc(pending.id)];
+}
+
 /**
  * Close raw tool calls for a logical turn while its owning session/turn locks
  * are held. Recoverable transitions preserve interruption rows because those
@@ -378,7 +432,7 @@ export async function closePendingSessionToolCallsInTransaction(
         eq(schema.sessionPendingToolCalls.turnId, input.turnId),
       ),
     )
-    .orderBy(asc(schema.sessionPendingToolCalls.createdAt), asc(schema.sessionPendingToolCalls.id))
+    .orderBy(...pendingToolCallModelOrder())
     .for("update");
   const pending = pendingRows
     .filter((row) => !(input.preserveInterruptionRows && row.interruptionKind !== null))
@@ -387,7 +441,7 @@ export async function closePendingSessionToolCallsInTransaction(
       callItem: fromPostgresLosslessJson(row.callItem, row.callItemCodecVersion),
       resultItem:
         row.resultItem === null
-          ? null
+          ? answeredCallResult(row, input.answeredCalls?.get(row.callId))
           : fromPostgresLosslessJson(row.resultItem, row.resultItemCodecVersion),
       eventOutput:
         row.eventOutput === null
@@ -590,15 +644,7 @@ export async function closePendingSessionToolCallsInTransaction(
               ],
             }
           : resolution.interrupted
-            ? {
-                isError: true,
-                content: [
-                  {
-                    type: "text",
-                    text: `Tool execution was interrupted by ${input.reason}; its side-effect outcome is unknown.`,
-                  },
-                ],
-              }
+            ? interruptedToolCallEventOutput(input.reason)
             : resolution.call.eventOutput !== null
               ? resolution.call.eventOutput.value
               : ((resolution.existingResult?.item ?? resolution.call.resultItem)?.output ??

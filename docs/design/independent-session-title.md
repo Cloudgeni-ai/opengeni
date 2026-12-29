@@ -43,8 +43,11 @@ database-only settlement from a retained response. The human-set or newer title
 wins via the canonical title mutation's compare-and-set. Title failure does not
 fail or hold the conversation turn.
 
-Admission runs concurrently with the first request; the source joins only that
-database/Temporal admission promise before settlement, never title generation.
+Admission starts at dispatch, except for a title sharing a switchable API route:
+it starts at the first response event on the settled route (or when the request
+ends without output), so a first quota refusal cannot pin the title to the
+refused route. The source joins only the database/Temporal admission promise
+before settlement, never title generation.
 Known-unsent transient failures retry the same job. Reclaim and terminal
 settlement remove the exact owner lease without deleting request evidence.
 Responded jobs retry only atomic usage, title CAS and terminal settlement.

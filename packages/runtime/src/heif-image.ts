@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { withImageMemory } from "./image-memory";
 
 /**
  * HEIC/HEIF photos (the default camera format on iPhones) are not an image
@@ -183,7 +184,7 @@ async function decodeToJpeg(
     raw: { width, height, channels: 4 },
   });
   const opaque = hasAlpha ? raw.flatten({ background: "#ffffff" }) : raw.removeAlpha();
-  const data = await opaque.jpeg({ quality }).toBuffer();
+  const data = await withImageMemory(() => opaque.jpeg({ quality }).toBuffer());
   return { data, width, height };
 }
 

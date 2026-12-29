@@ -1,4 +1,8 @@
-import { parseVerifiedAttemptToolCatalog, verifyAttemptToolCatalog } from "@opengeni/codemode";
+import {
+  parseVerifiedAttemptToolCatalog,
+  verifyAttemptToolCatalog,
+  withKnownCatalogEntries,
+} from "@opengeni/codemode";
 import type { AttemptToolCatalog } from "@opengeni/contracts";
 import { and, eq } from "drizzle-orm";
 import type { Database } from "./database";
@@ -65,6 +69,7 @@ export async function persistAttemptToolCatalog(
         }
 
         const encoded = encodeAttemptToolCatalogContent(catalog);
+        // Entries are stored once per workspace; the session holds references.
         await writeSessionContentBlobs(
           tx,
           {
@@ -73,6 +78,7 @@ export async function persistAttemptToolCatalog(
             sessionId: catalog.sessionId,
           },
           encoded.blobs,
+          { shared: true },
         );
         const [inserted] = await tx
           .insert(schema.sessionAttemptToolCatalogs)
@@ -168,8 +174,9 @@ export async function loadVerifiedAttemptToolCatalogTx(
     digest: head.digest,
   });
   if (!stored) return null;
+  // The catalogs kept here share the tools they have in common.
   const { catalog, byteLength } = verifyAttemptToolCatalog(
-    await hydrateStoredAttemptToolCatalog(tx, stored),
+    withKnownCatalogEntries(await hydrateStoredAttemptToolCatalog(tx, stored)),
   );
   if (
     catalog.digest === head.digest &&

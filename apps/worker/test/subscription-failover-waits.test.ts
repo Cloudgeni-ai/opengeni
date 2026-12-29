@@ -2,10 +2,8 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { getSettings } from "@opengeni/config";
 import * as db from "@opengeni/db";
 import { acceptedPolicy } from "../../../packages/contracts/test/fixtures/turn-serving-policy";
-import {
-  CODEX_CORE_WAIT_BINDING,
-  evaluateCoreCodexBlockedTurn,
-} from "../src/activities/subscription-core-codex-waits";
+import { evaluateCoreCodexBlockedTurn } from "../src/activities/subscription-core-codex-waits";
+import { CODEX_CORE_WAIT_BINDING } from "../src/activities/subscription-core-codex-wait-binding";
 import * as registry from "../src/activities/subscription-core-wait-bindings";
 import * as catalog from "../src/activities/agent-turn/subscription-serving-catalog";
 

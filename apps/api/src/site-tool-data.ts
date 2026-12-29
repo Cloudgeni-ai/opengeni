@@ -7,6 +7,7 @@ import { hasPermission, type ApiRouteDeps } from "@opengeni/core";
 import {
   getWorkspaceGrant,
   listSiteToolDataSources,
+  markMembersSiteToolData,
   markSiteToolData,
   resetSiteToolData,
   SITE_TOOL_DATA_RESET_GRACE_MS,
@@ -165,7 +166,11 @@ export async function resetToolData(
 
 /**
  * Keep a shared sync's target marked when the sync is changed or deleted, so
- * data it stored stays restricted after it switches mode or target.
+ * data it stored stays restricted after it switches mode or target. Only a
+ * members-only target can hold that data, so only one is marked: marking an
+ * `app` target would narrow it again after a manager widened it while empty.
+ * The audience is checked under the target's row lock, so a widening that
+ * lands at the same time is never undone.
  */
 export async function keepSyncToolDataMarked(
   deps: Pick<ApiRouteDeps, "db">,
@@ -176,10 +181,54 @@ export async function keepSyncToolDataMarked(
   if (!action || typeof action !== "object" || (action as { mode?: unknown }).mode !== "shared")
     return;
   const source = sourceOfSyncAction(action);
-  if (source) await markSiteToolData(deps.db, scope, siteId, [source]);
+  if (source) await markMembersSiteToolData(deps.db, scope, siteId, [source]);
 }
 
-/** Mark targets before shared-account tool data is stored in them. */
+/**
+ * Mark a sync's target right before a page of shared-account tool data is
+ * stored in it, restarting the reset grace. The target must be members-only,
+ * checked under its row lock. One whose audience was never chosen becomes
+ * members-only here, under that lock: saving a sync narrows nothing (a save
+ * that fails, or a task the scheduler refused, leaves no trace), and until
+ * this first write the saved sync itself already limits reads to members
+ * who may use its connector (`siteToolDataSources`). One set to app,
+ * including by a manager who widened it while the sync was reading (it was
+ * empty, so that was allowed), is refused, never narrowed back, and nothing
+ * is stored.
+ */
+export async function markToolDataBeforeSyncWrite(
+  deps: Pick<ApiRouteDeps, "db">,
+  scope: Scope,
+  siteId: string,
+  sources: readonly SiteToolDataSource[],
+): Promise<void> {
+  const outcomes = await markMembersSiteToolData(deps.db, scope, siteId, sources, {
+    restart: true,
+    claimUnset: true,
+  });
+  for (const [target, outcome] of outcomes) {
+    if (outcome === "marked") continue;
+    const name = target === "sql" ? null : target.slice("collection:".length);
+    if (outcome === "missing")
+      throw new SiteDataError(
+        "not_found",
+        name === null ? "This app has no SQL database." : `${name} doesn't exist.`,
+      );
+    throw new SiteDataError(
+      "forbidden",
+      `${name === null ? "This app's database" : name} isn't for workspace members only, so data from the workspace's shared accounts can't be stored in it. Set its audience to members with app_data_set_audience, then try again.`,
+      name === null
+        ? { reason: "audience_too_broad" }
+        : { reason: "audience_too_broad", collection: name },
+    );
+  }
+}
+
+/**
+ * Mark targets before shared-account tool data is stored in them, whatever
+ * their audience: server code's own writes, which make an unmarked target
+ * members-only on their first write (docs/app-server-code.md).
+ */
 export async function markToolData(
   deps: Pick<ApiRouteDeps, "db">,
   scope: Scope,

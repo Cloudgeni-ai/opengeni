@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parse } from "yaml";
+import { YAML } from "bun";
 import {
   assertTrustedPublishingNpm,
   exchangeNpmPublishToken,
@@ -27,7 +27,7 @@ const NPM_WRITE =
 function npmWritingJobs(): { file: string; job: any; workflow: any }[] {
   const found: { file: string; job: any; workflow: any }[] = [];
   for (const [file, text] of workflows) {
-    const workflow = parse(text);
+    const workflow = YAML.parse(text);
     for (const job of Object.values(workflow.jobs ?? {}) as any[]) {
       if (
         (job.steps ?? []).some((step: any) =>

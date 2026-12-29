@@ -179,6 +179,66 @@ export type NangoClientOptions = {
   timeoutMs?: number;
 };
 
+const TOOL_PAGE_SIZE = 100;
+const MAX_TOOL_PAGES = 10;
+
+/**
+ * Every tool (and deprecated action) of an integration, whoever sends the
+ * requests: `readPage` answers `/integrations/{key}/functions?{query}`.
+ */
+export async function listNangoTools(
+  readPage: (query: string) => Promise<unknown>,
+): Promise<NangoToolDescriptor[]> {
+  const tools: NangoToolDescriptor[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
+    const body = (await readPage(`page=${page}&limit=${TOOL_PAGE_SIZE}`)) as {
+      data?: unknown;
+      pagination?: { total?: unknown };
+    } | null;
+    const data = body?.data;
+    if (!Array.isArray(data)) break;
+    const known = seen.size;
+    for (const entry of data) {
+      const raw = entry as Record<string, unknown>;
+      const key = JSON.stringify([raw.type, raw.name]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if ((raw.type !== "tool" && raw.type !== "action") || raw.enabled === false) continue;
+      if (typeof raw.name !== "string") continue;
+      const schema = raw.input_json_schema ?? raw.json_schema;
+      const endpoint = raw.endpoint as { method?: unknown } | undefined;
+      const method =
+        typeof raw.method === "string"
+          ? raw.method
+          : typeof endpoint?.method === "string"
+            ? endpoint.method
+            : undefined;
+      tools.push({
+        name: raw.name,
+        description:
+          typeof raw.description === "string" && raw.description.trim()
+            ? raw.description.slice(0, 4000)
+            : raw.name,
+        inputSchema:
+          schema && typeof schema === "object" && !Array.isArray(schema)
+            ? (schema as Record<string, unknown>)
+            : { type: "object", properties: {} },
+        ...(method ? { method } : {}),
+      });
+    }
+    const total = body?.pagination?.total;
+    if (typeof total === "number") {
+      if ((page + 1) * TOOL_PAGE_SIZE >= total) break;
+    } else if (data.length < TOOL_PAGE_SIZE || seen.size === known) {
+      // Without a total, the last page is a short one, or one that only
+      // repeats an earlier page.
+      break;
+    }
+  }
+  return tools;
+}
+
 /** Minimal Nango HTTP API client. Never logs or returns the secret key. */
 export class NangoClient {
   readonly baseUrl: string;
@@ -475,45 +535,15 @@ export class NangoClient {
 
   /** Tools (and deprecated actions) available to an integration, with input schemas. */
   async listTools(providerConfigKey: string): Promise<NangoToolDescriptor[]> {
-    const tools: NangoToolDescriptor[] = [];
-    for (let page = 0; page < 10; page += 1) {
-      const query = new URLSearchParams({ page: String(page), limit: "100" });
-      const { body } = await this.ok(
-        "GET",
-        `/integrations/${encodeURIComponent(providerConfigKey)}/functions?${query.toString()}`,
-      );
-      const data = (body as { data?: unknown[] } | null)?.data;
-      if (!Array.isArray(data)) break;
-      for (const entry of data) {
-        const raw = entry as Record<string, unknown>;
-        if ((raw.type !== "tool" && raw.type !== "action") || raw.enabled === false) continue;
-        if (typeof raw.name !== "string") continue;
-        const schema =
-          (raw.input_json_schema as Record<string, unknown> | null | undefined) ??
-          (raw.json_schema as Record<string, unknown> | null | undefined);
-        const endpoint = raw.endpoint as { method?: unknown } | undefined;
-        const method =
-          typeof raw.method === "string"
-            ? raw.method
-            : typeof endpoint?.method === "string"
-              ? endpoint.method
-              : undefined;
-        tools.push({
-          name: raw.name,
-          description:
-            typeof raw.description === "string" ? raw.description.slice(0, 4000) : raw.name,
-          inputSchema:
-            schema && typeof schema === "object" && !Array.isArray(schema)
-              ? schema
-              : { type: "object", properties: {} },
-          ...(method ? { method } : {}),
-        });
-      }
-      const pagination = (body as { pagination?: { total?: unknown } } | null)?.pagination;
-      const total = typeof pagination?.total === "number" ? pagination.total : 0;
-      if ((page + 1) * 100 >= total) break;
-    }
-    return tools;
+    return await listNangoTools(
+      async (query) =>
+        (
+          await this.ok(
+            "GET",
+            `/integrations/${encodeURIComponent(providerConfigKey)}/functions?${query}`,
+          )
+        ).body,
+    );
   }
 
   /** Calls a tool synchronously; its output is returned as Nango sends it. */

@@ -233,13 +233,6 @@ export function decodeEditableArtifactSerializedCommit(
   });
 }
 
-export function assertCanonicalEditableArtifactSerializedCommit(
-  bytes: Uint8Array,
-  durableModality: EditableArtifactSerializedModality,
-): void {
-  decodeEditableArtifactSerializedCommit(bytes, durableModality);
-}
-
 type NormalizedSerializedCommit = EditableArtifactSerializedCommitInput &
   Readonly<{
     requestHash: string;

@@ -13,15 +13,21 @@ const html = (body: string) =>
 e2e(
   "a tab that closed says when and who closed it, and how to carry on",
   async () => {
+    const seen = Promise.withResolvers<void>();
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: (request) => {
+      idleTimeout: 0,
+      fetch: async (request) => {
         const path = new URL(request.url).pathname;
+        if (path === "/finish") {
+          await seen.promise;
+          return new Response(null, { status: 204 });
+        }
         if (path === "/popup")
-          // Closes itself a moment after it opens, as a sign-in popup does.
+          // Closes itself, as a sign-in popup does, once the test has seen it.
           return html(
-            `<title>Popup</title><p>Popup</p><script>setTimeout(() => window.close(), 1500)</script>`,
+            `<title>Popup</title><p>Popup</p><script>fetch("/finish").then(() => window.close())</script>`,
           );
         return html(
           `<title>Opener</title><button onclick="window.open('/popup', 'popup', 'popup')">Open popup</button>`,
@@ -69,6 +75,7 @@ e2e(
       const popup = await waitFor(async () =>
         (await driver.listTargets()).find((target) => target.url.endsWith("/popup")),
       );
+      seen.resolve();
       // The page closed its own tab.
       await waitFor(async () =>
         (await driver.listTargets()).every((target) => target.id !== popup.id),

@@ -49,13 +49,14 @@ import {
   listGitHubInstallationAccessForWorkspace,
   withAgentRepositoryResources,
   type Database,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 import { withOrganizationIntegrationPolicyFence } from "@opengeni/db/organization-integration-policy";
 import type { Observability } from "@opengeni/observability";
 
-import { hasPermission } from "../access";
+import { hasPermission } from "../access/index";
 import { agentTemplateByKey } from "../agent-templates";
-import { buildCapabilityCatalog } from "./capabilities";
+import { buildCapabilityCatalog } from "./capabilities/catalog";
 import { activePersonalGitHubConnection } from "./personal-github-reader";
 
 type ReadinessDeps = {
@@ -432,7 +433,7 @@ export async function eventTriggersUseGitHub(
 export async function agentsReadinessPurposes(
   db: Database,
   workspaceId: string,
-  viewerSubjectId: string | null,
+  viewerSubjectId: PrivateSubjectId | null,
   agents: readonly { id: string; templateKey?: string | null | undefined }[],
 ): Promise<SetupCheckPurpose[]> {
   const templated = agents.filter((agent) => agent.templateKey);

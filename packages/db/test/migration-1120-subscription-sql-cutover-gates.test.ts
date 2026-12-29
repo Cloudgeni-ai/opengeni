@@ -10,11 +10,9 @@ import postgres from "postgres";
 import { bootstrapWorkspace, createDb, type DbClient } from "../src";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import {
-  assertRuntimeDatabasePosture,
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 const postureOptions = { rlsStrategy: "force", targetSchema: "public" } as const;
 // The database stops before 1120, so tables later migrations add are absent

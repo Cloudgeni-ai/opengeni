@@ -1,11 +1,11 @@
 // The "Who should answer in #channel?" picker must say which options are
 // agents and which are workspaces.
 import { describe, expect, test } from "bun:test";
+import { SlackBotOperationConflictError } from "../src/integrations/slack-bot/api";
 import {
-  SlackBotOperationConflictError,
   slackMessageWireBlocks,
   type SlackMessageBlock,
-} from "../src/integrations/slack-bot";
+} from "../src/integrations/slack-bot/messages";
 import {
   legacySlackRouteChoiceWithAgentsBlocks,
   postSlackRouteChoiceWithAgentsCard,

@@ -1,4 +1,5 @@
 /** Live synthetic Azure checkpoint canary; --durable uses disposable PostgreSQL. */
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { getSettings, type Settings } from "@opengeni/config";
@@ -124,7 +125,11 @@ export async function main(args: string[] = process.argv.slice(2)) {
   ];
   const original = JSON.stringify(history);
   const estimatedBefore = estimateTokens(history);
-  const prepared = prepareCompactionPromptInput(sanitizeHistoryItemsForModel(history), 214_200);
+  const prepared = prepareCompactionPromptInput(
+    sanitizeHistoryItemsForModel(history, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    214_200,
+    DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+  );
   let summaryUsage: unknown;
   const summarize = (activeSettings: typeof settings, input: Item[]) =>
     summarizeForCompaction(activeSettings, input, {
@@ -163,7 +168,10 @@ export async function main(args: string[] = process.argv.slice(2)) {
     throw new CompactionVerificationError("Long-history/shrink assertion failed");
   // Replacement consists of retained user messages and the summary message.
   // Internal summary markers are durable metadata, not Responses wire fields.
-  const input = sanitizeHistoryItemsForModel(replacement).map((item) => {
+  const input = sanitizeHistoryItemsForModel(
+    replacement,
+    DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+  ).map((item) => {
     if (item.type !== "message" || item.role !== "user" || typeof item.content !== "string")
       throw new CompactionVerificationError(
         "Unexpected replacement shape; use the SDK converter for new types",

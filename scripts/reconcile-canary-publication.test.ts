@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { parse } from "yaml";
+import { YAML } from "bun";
 import {
   acknowledgedPlan,
   archiveManifest,
@@ -444,7 +444,9 @@ describe("protected recovery admission", () => {
     expect(admitFailedPublisher(f.run, f.jobs, f.artifacts, origin).id).toBe(10);
   });
   test("admits exactly the publisher workflow's jobs, and every job after publish needs it", () => {
-    const workflow = parse(readFileSync(join(import.meta.dir, "..", PUBLISHER_PATH), "utf8")) as {
+    const workflow = YAML.parse(
+      readFileSync(join(import.meta.dir, "..", PUBLISHER_PATH), "utf8"),
+    ) as {
       jobs: Record<string, { name?: string; needs?: string | string[] }>;
     };
     const jobs = Object.entries(workflow.jobs);
@@ -1159,7 +1161,7 @@ describe("bounded GET-only recovery", () => {
 });
 
 describe("recovery workflow authority", () => {
-  const workflow = parse(readFileSync(join(import.meta.dir, "..", RECOVERY_PATH), "utf8")) as {
+  const workflow = YAML.parse(readFileSync(join(import.meta.dir, "..", RECOVERY_PATH), "utf8")) as {
     on: JsonObject;
     permissions: JsonObject;
     concurrency: JsonObject;

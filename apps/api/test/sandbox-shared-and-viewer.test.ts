@@ -30,7 +30,7 @@ import {
   type DbClient,
   type LeaseSnapshot,
 } from "@opengeni/db";
-import { signDelegatedAccessToken, type AccessGrant } from "@opengeni/contracts";
+import { GitShowResponse, signDelegatedAccessToken, type AccessGrant } from "@opengeni/contracts";
 import { createSessionForRequest } from "@opengeni/core";
 import { UNSERVED_HOST_SANDBOX_BACKEND_MESSAGE, admitSandboxCreate } from "@opengeni/config";
 import {
@@ -2717,28 +2717,32 @@ describe("API-direct operations always end and release their holder", () => {
           lostCalls += 1;
           throw new Error("Modal process handle is unavailable (missing_handle)");
         };
-        const exec = provider.exec as (...args: unknown[]) => Promise<unknown>;
-        // The command starts; from then on every call about it fails, so its
-        // timeout's cancellation can never get exit proof (on Modal this was
-        // the 11-hour stdin loop; the failure budget is covered in the runtime
-        // tests).
-        provider.exec = async (...args: unknown[]) => {
-          const started = await exec.apply(handle.homeSession, args);
-          provider.exec = lost;
-          provider.writeStdin = lost;
-          provider.execCommand = lost;
-          provider.stopDurableProcess = lost;
-          provider.cancelSupervisedCommand = lost;
-          return started;
-        };
+        // The command starts, through whichever method the backend uses; from
+        // then on every call about it fails, so its timeout's cancellation can
+        // never get exit proof (on Modal this was the 11-hour stdin loop; the
+        // failure budget is covered in the runtime tests).
+        for (const method of ["exec", "execCommand"]) {
+          const start = provider[method] as (...args: unknown[]) => Promise<unknown>;
+          provider[method] = async (...args: unknown[]) => {
+            const started = await start.apply(handle.homeSession, args);
+            // The sandbox's own setup commands run before it and stay intact.
+            if (!JSON.stringify(args).includes("sleep 30")) return started;
+            provider.exec = lost;
+            provider.writeStdin = lost;
+            provider.execCommand = lost;
+            return started;
+          };
+        }
         const pending = handle.service.terminalExec({
-          command: "sleep 600",
+          command: "sleep 30",
           cwd: "",
           timeoutMs: 1_000,
           emitStream: false,
         });
-        await Bun.sleep(1_500);
-        whileRunning = await retainedProcesses();
+        for (let attempt = 0; attempt < 80 && whileRunning.length === 0; attempt += 1) {
+          await Bun.sleep(50);
+          whileRunning = await retainedProcesses();
+        }
         return await pending;
       },
     ).then(
@@ -2769,6 +2773,7 @@ describe("API-direct operations always end and release their holder", () => {
     ]);
     // Nothing keeps calling the provider after the request answered.
     const after = lostCalls;
+    expect(after).toBeGreaterThan(0);
     await Bun.sleep(1_500);
     expect(lostCalls).toBe(after);
   }, 120_000);
@@ -2796,6 +2801,136 @@ describe("API-direct operations always end and release their holder", () => {
       counters.filter((c) => c.name === "opengeni_sandbox_direct_operation_abandoned_total"),
     ).toEqual([]);
   }, 60_000);
+
+  test("a client that disconnects while a commit loads stops Git in the sandbox", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = (await getSession(db, workspaceId, sessionId))!;
+    const { counters, observability } = recordingObservability();
+    const inBox = async (command: string) =>
+      (
+        await withChannelA(
+          { db, settings: localDeploymentSettings, bus: new MemoryEventBus() },
+          { accountId, workspaceId, session, subjectId: "terminal-script" },
+          async ({ service }) =>
+            await service.terminalExec({
+              command,
+              cwd: "",
+              timeoutMs: 30_000,
+              emitStream: false,
+            }),
+        )
+      ).stdout;
+    // Printing this commit's patch takes ten minutes: Git calls the script.
+    await inBox(
+      [
+        "git init -q -b main . && printf 'one\\n' > a.txt && git add a.txt",
+        "git -c user.name=T -c user.email=t@example.com commit -q -m first",
+        "printf '#!/bin/sh\\necho $PPID $$ > .git/new && mv .git/new .git/stalled\\n' > .git/stall",
+        "printf 'while :; do sleep 0.2; done\\n' >> .git/stall && chmod +x .git/stall",
+      ].join(" && "),
+    );
+
+    const delegationSecret = "commit-view-delegation-secret";
+    const app = new Hono();
+    registerSessionRoutes(app, {
+      settings: testSettings({
+        ...localDeploymentSettings,
+        productAccessMode: "managed",
+        delegationSecret,
+      }),
+      db,
+      bus: new MemoryEventBus(),
+      observability,
+      workflowClient: stubWorkflowClient(),
+      githubStateSecret: "x",
+      objectStorage: null,
+      documentIndexer: { indexDocument: async () => {} },
+      getDocumentServices: () => ({}) as never,
+    } as unknown as ApiRouteDeps);
+    const answered: number[] = [];
+    const server = Bun.serve({
+      port: 0,
+      idleTimeout: 60,
+      fetch: async (request) => {
+        const response = await app.fetch(request);
+        answered.push(response.status);
+        return response;
+      },
+    });
+    const token = await signDelegatedAccessToken(delegationSecret, {
+      accountId,
+      workspaceId,
+      subjectId: "commit-viewer",
+      permissions: ["files:read"],
+      principalKind: "human_session",
+      exp: Math.floor(Date.now() / 1000) + 3_600,
+    });
+    const show = (signal?: AbortSignal) =>
+      fetch(new URL(`/v1/workspaces/${workspaceId}/sessions/${sessionId}/git/show`, server.url), {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ ref: "HEAD" }),
+        ...(signal ? { signal } : {}),
+      });
+    const eventually = async (condition: () => Promise<boolean> | boolean) => {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if (await condition()) return true;
+        await Bun.sleep(100);
+      }
+      return false;
+    };
+    // Git itself and the script it waits for.
+    let pids: number[] = [];
+    const running = () =>
+      pids.filter((pid) => {
+        try {
+          return process.kill(pid, 0);
+        } catch {
+          return false;
+        }
+      });
+    try {
+      const shown = await show();
+      expect(shown.status).toBe(200);
+      const body = GitShowResponse.parse(await shown.json());
+      expect(body.files.map((file) => [file.path, file.status, file.hunks.length])).toEqual([
+        ["a.txt", "added", 1],
+      ]);
+
+      await inBox('git config diff.external "$PWD/.git/stall"');
+      const viewer = new AbortController();
+      const request = show(viewer.signal).then(
+        () => "answered",
+        () => "disconnected",
+      );
+      await eventually(async () => {
+        const recorded = await inBox("cat .git/stalled 2>/dev/null");
+        pids = recorded.split(/\s+/).filter(Boolean).map(Number);
+        return pids.length > 0;
+      });
+      expect(running()).toHaveLength(2);
+
+      viewer.abort();
+      expect(await request).toBe("disconnected");
+      expect(await eventually(() => running().length === 0)).toBe(true);
+      expect(await eventually(() => answered.length === 2)).toBe(true);
+      expect(answered).toEqual([200, 499]);
+      expect(await directHolders(workspaceId, sandboxGroupId)).toEqual([]);
+      expect(
+        counters
+          .filter((c) => c.name === "opengeni_channel_a_operation_failures_total")
+          .map((c) => c.labels?.reason),
+      ).toEqual(["request_cancelled"]);
+      expect(
+        counters.filter((c) => c.name === "opengeni_sandbox_direct_operation_abandoned_total"),
+      ).toEqual([]);
+    } finally {
+      for (const pid of running()) process.kill(pid, "SIGKILL");
+      await server.stop(true);
+    }
+  }, 90_000);
 });
 
 describe("a stored host-backend session the deployment does not serve", () => {

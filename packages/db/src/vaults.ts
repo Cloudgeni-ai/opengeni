@@ -27,6 +27,7 @@ import {
   withRlsContext,
   type Database,
 } from "./database";
+import { nestedPostgresSqlState } from "./persistence-errors";
 
 export type VaultDbContext =
   | { kind: "subject"; accountId: string; workspaceId: string; subjectId: string }
@@ -193,6 +194,8 @@ export type VaultRow = {
   providerCacheEpoch?: string;
   availability: { allowedWorkspaceIds: string[] | null; allowPersonalWorkspaces: boolean } | null;
   isDefault: boolean;
+  /** The connected vault its owner chose for the secrets their agents save. */
+  takesNewSecrets: boolean;
   itemCount: number;
   /** A user vault owned by the caller's membership. */
   ownedByCaller: boolean;
@@ -385,6 +388,12 @@ export type VaultItemWrite = {
   expectedGeneration?: number;
   createdByKind?: VaultVersionCreatedByKind;
   passkeySignCount?: number;
+  /**
+   * secret_save from an agent attempt (2060): a new item remembers the chat
+   * that created it, which may later erase it for good, and that chat's own
+   * updates keep it so. Ignored for every other caller.
+   */
+  chatOrigin?: "secret_save";
   fields?: VaultFieldWrite[];
 };
 
@@ -466,6 +475,7 @@ export async function updateVault(
     name?: string;
     description?: string | null;
     availability?: { allowedWorkspaceIds: string[] | null; allowPersonalWorkspaces: boolean };
+    takesNewSecrets?: boolean;
     allowOrganization?: boolean;
   },
 ): Promise<VaultRow> {
@@ -492,13 +502,24 @@ export async function deleteVault(
   });
 }
 
+export type DefaultVaultRow = VaultRow & {
+  /** "user" only: the connected vault the person chose for new secrets, if any. */
+  newSecretsVault?: {
+    id: string;
+    name: string;
+    /** Whether its owner made it available in this workspace. */
+    availableHere: boolean;
+    reachable: boolean;
+  } | null;
+};
+
 export async function ensureDefaultVault(
   db: Database,
   context: VaultDbContext,
   input: { workspaceId: string; ownerKind: "user" | "workspace" },
-): Promise<VaultRow> {
+): Promise<DefaultVaultRow> {
   return await inVaultContext(db, context, (scoped, principal) =>
-    one<VaultRow>(
+    one<DefaultVaultRow>(
       scoped,
       sql`select ensure_default_vault(${input.workspaceId}::uuid, ${input.ownerKind},
         ${principal}::jsonb) as value`,
@@ -569,6 +590,25 @@ export async function getVaultItem(
   );
 }
 
+/** `getVaultItem` for several items, in the order given and in one transaction.
+ * An item that cannot be read fails the whole read, as it would alone. */
+export async function getVaultItems(
+  db: Database,
+  context: VaultDbContext,
+  input: { itemIds: readonly string[] },
+): Promise<VaultItemRow[]> {
+  if (input.itemIds.length === 0) return [];
+  return await inVaultContext(db, context, (scoped, principal) =>
+    many<VaultItemRow>(
+      scoped,
+      sql`select get_vault_item(item.id::uuid, ${principal}::jsonb) as value
+        from jsonb_array_elements_text(${JSON.stringify(input.itemIds)}::jsonb)
+          with ordinality as item(id, position)
+        order by item.position`,
+    ),
+  );
+}
+
 /**
  * Create (`vaultId`), upsert by name (`vaultId` + `mode: "upsert"`) or update
  * (`itemId`) one hosted item in one transaction.
@@ -597,9 +637,14 @@ export async function archiveVaultItem(
   db: Database,
   context: VaultDbContext,
   input: { itemId: string },
-): Promise<VaultItemRow> {
+): Promise<
+  VaultItemRow & {
+    /** Only for an agent: its own chat created this item (2060). */
+    createdInThisChat?: true;
+  }
+> {
   return await inVaultContext(db, context, (scoped, principal) =>
-    one<VaultItemRow>(
+    one<VaultItemRow & { createdInThisChat?: true }>(
       scoped,
       sql`select archive_vault_item(${input.itemId}::uuid, ${principal}::jsonb) as value`,
     ),
@@ -736,6 +781,30 @@ export async function readVaultFieldCiphertext(
   );
 }
 
+/** `readVaultFieldCiphertext` of the current version of several fields, in the
+ * order given and in one transaction. A field that cannot be read fails them all. */
+export async function readVaultFieldCiphertexts(
+  db: Database,
+  context: VaultDbContext,
+  input: {
+    fieldIds: readonly string[];
+    purpose: "reveal" | "agent_read" | "internal";
+    metadata?: Record<string, unknown>;
+  },
+): Promise<VaultFieldCiphertext[]> {
+  if (input.fieldIds.length === 0) return [];
+  return await inVaultContext(db, context, (scoped, principal) =>
+    many<VaultFieldCiphertext>(
+      scoped,
+      sql`select read_vault_field_ciphertext(field.id::uuid, null, ${input.purpose},
+          ${principal}::jsonb, ${json(input.metadata)}::jsonb) as value
+        from jsonb_array_elements_text(${JSON.stringify(input.fieldIds)}::jsonb)
+          with ordinality as field(id, position)
+        order by field.position`,
+    ),
+  );
+}
+
 export async function listVaultFieldVersions(
   db: Database,
   context: VaultDbContext,
@@ -819,6 +888,116 @@ export async function recordVaultSecretUse(
   });
 }
 
+/**
+ * A reference stored for later (a credential profile, a schedule) counts as a
+ * use outside any one chat: every item it may name is no longer erasable by
+ * the chat that created it (2060). `references` carry an item id or the
+ * reference's names; matching by name may forget more than the reference
+ * resolves to, which only ever turns an erase back into an archive.
+ */
+export async function forgetVaultItemChatOriginsForSavedReferences(
+  db: Database,
+  context: VaultDbContext,
+  input: { references: Array<{ itemId?: string; names: string[] }> },
+): Promise<void> {
+  if (input.references.length === 0) return;
+  const principalJson = context.kind === "principal" ? JSON.stringify(context.principal) : null;
+  await inVaultContext(db, context, async (scoped) => {
+    await scoped.execute(
+      sql`select record_vault_secret_use(${principalJson}::jsonb,
+        ${JSON.stringify({ surface: "reference_saved" })}::jsonb,
+        ${JSON.stringify(input.references)}::jsonb)`,
+    );
+  });
+}
+
+/**
+ * The secret references, each once, in what this workspace stored for later
+ * since `since`: schedules (app syncs included) and their event triggers, and
+ * credential profiles (the workspace's and every chat's). For secret_delete's
+ * erase, which notes them again just before it erases, because a release
+ * before 2060 (or one rolled back to) saves them without noting them. Reads
+ * the workspace as the system does, private chats included: the references
+ * are never shown to the caller, and noting them only ever turns an erase
+ * back into an archive. Each is the reference text as stored in a JSON
+ * string (an escaped one too, which is noted as well); callers parse them.
+ * Bounded by `timeoutMs` (it then throws, and the erase archives instead):
+ * the scan reads every row saved since `since`.
+ */
+export async function listSavedSecretReferencesSince(
+  db: Database,
+  input: { accountId: string; workspaceId: string; since: Date; timeoutMs?: number },
+): Promise<string[]> {
+  const since = input.since.toISOString();
+  const timeoutMs = Math.max(1, Math.floor(input.timeoutMs ?? 5_000));
+  return await withoutSessionRlsActor(
+    async () =>
+      await withRlsContext(
+        db,
+        { accountId: input.accountId, workspaceId: input.workspaceId },
+        async (scoped) => {
+          await scoped.execute(
+            sql`select set_config('statement_timeout', ${`${timeoutMs}ms`}, true)`,
+          );
+          const rows = await rawRows<{ reference: string }>(
+            scoped,
+            sql`select distinct found.match[1] as reference from (
+                select to_jsonb(task) as value from scheduled_tasks task
+                where task.workspace_id = ${input.workspaceId}::uuid
+                  and task.deleted_at is null and task.updated_at >= ${since}::timestamptz
+                union all
+                select pg_catalog.jsonb_build_array(event_trigger.arguments, event_trigger.conditions)
+                from event_triggers event_trigger
+                join scheduled_tasks task on task.id = event_trigger.task_id
+                  and task.workspace_id = event_trigger.workspace_id and task.deleted_at is null
+                where event_trigger.workspace_id = ${input.workspaceId}::uuid
+                  and event_trigger.updated_at >= ${since}::timestamptz
+                union all
+                -- Two branches, so each of the table's partial indexes applies.
+                select profile.entries from credential_profiles profile
+                where profile.workspace_id = ${input.workspaceId}::uuid
+                  and profile.session_id is null and profile.updated_at >= ${since}::timestamptz
+                union all
+                select profile.entries from credential_profiles profile
+                where profile.workspace_id = ${input.workspaceId}::uuid
+                  and profile.session_id is not null and profile.updated_at >= ${since}::timestamptz
+              ) holder,
+              lateral pg_catalog.jsonb_path_query(holder.value, 'strict $.**') node,
+              lateral pg_catalog.regexp_matches(node #>> '{}',
+                '(\\{\\{secret(?:file)?:[^{}]*\\}\\})', 'g') found(match)
+              where pg_catalog.strpos(holder.value::text, '{{secret') > 0
+                and pg_catalog.jsonb_typeof(node) = 'string'`,
+          );
+          return rows.map((row) => row.reference);
+        },
+      ),
+  );
+}
+
+/** Each name's key as the vault compares names (vault_name_key: NFC, trimmed, lower case). */
+export async function vaultNameKeys(
+  db: Database,
+  input: { accountId: string; workspaceId: string; names: string[] },
+): Promise<Map<string, string>> {
+  const names = [...new Set(input.names)];
+  if (names.length === 0) return new Map();
+  return await withoutSessionRlsActor(
+    async () =>
+      await withRlsContext(
+        db,
+        { accountId: input.accountId, workspaceId: input.workspaceId },
+        async (scoped) => {
+          const rows = await rawRows<{ name: string; key: string }>(
+            scoped,
+            sql`select name, vault_name_key(name) as key
+              from pg_catalog.jsonb_array_elements_text(${JSON.stringify(names)}::jsonb) name`,
+          );
+          return new Map(rows.map((row) => [row.name, row.key]));
+        },
+      ),
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Session policy
 // ---------------------------------------------------------------------------
@@ -881,6 +1060,86 @@ export async function leaseVaultPasskeys(
   );
 }
 
+const LOAD_VAULT_PASSKEYS =
+  "opengeni_private.load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)";
+const WITHHELD_RECHECK_MS = 60_000;
+const passkeyLoadGrants = new WeakMap<Database, { granted: boolean; at: number }>();
+
+/** False while the routine's runtime EXECUTE is withheld
+ * (DEFERRED_RUNTIME_PRIVATE_ROUTINES) or it does not exist yet. A withheld
+ * grant is asked about again after a minute, a given one once a call fails. */
+async function vaultPasskeyLoadAvailable(db: Database): Promise<boolean> {
+  const known = passkeyLoadGrants.get(db);
+  if (known && (known.granted || Date.now() - known.at < WITHHELD_RECHECK_MS)) return known.granted;
+  const [row] = await rawRows<{ granted: boolean | null }>(
+    db,
+    sql`select has_function_privilege(to_regprocedure(${LOAD_VAULT_PASSKEYS})::oid, 'EXECUTE') as granted`,
+  );
+  const granted = row?.granted === true;
+  passkeyLoadGrants.set(db, { granted, at: Date.now() });
+  return granted;
+}
+
+/** What a browser already holds: the load's fingerprint, and when it was read. */
+export type VaultPasskeyLoadMark = { fingerprint: string; readAtMs: number };
+
+export type VaultPasskeyLoad = VaultPasskeyLoadMark & {
+  /** The person the attempt acts for. */
+  subjectId: string | null;
+  /** Whether secrets are on in the attempt's chat. */
+  secretsEnabled: boolean;
+  itemIds: string[];
+  /** Null when the browser's set is still right. */
+  items: Array<{
+    item: VaultItemRow;
+    /** Fields a person must approve each use of; "" is the whole item. */
+    approvalFieldKeys: string[];
+    providerItemRef: string | null;
+    providerConnectionId: string | null;
+    providerVaultRef: string | null;
+    providerCacheEpoch: string;
+  }> | null;
+};
+
+/**
+ * Lease every passkey the principal may use and read what loading them takes,
+ * in one statement, so the fingerprint always stands for the rows it came
+ * with. The items are left out when the fingerprint is the one `held` names,
+ * except when some live in a connected password manager and were read
+ * `connectedMaxAgeMs` ago or longer. Null while the database does not offer it
+ * to this role yet.
+ */
+export async function loadVaultPasskeys(
+  db: Database,
+  context: VaultDbContext,
+  input: {
+    holder: string;
+    ttlSeconds: number;
+    held: VaultPasskeyLoadMark | null;
+    connectedMaxAgeMs: number;
+  },
+): Promise<VaultPasskeyLoad | null> {
+  if (!(await vaultPasskeyLoadAvailable(db))) return null;
+  try {
+    return await inVaultContext(db, context, (scoped, principal) =>
+      one<VaultPasskeyLoad>(
+        scoped,
+        sql`select opengeni_private.load_vault_passkeys_v1(${principal}::jsonb, ${input.holder},
+        ${input.ttlSeconds}::integer, ${input.held?.fingerprint ?? null},
+        ${input.held?.readAtMs ?? null}::bigint, ${input.connectedMaxAgeMs}::integer) as value`,
+      ),
+    );
+  } catch (error) {
+    // The vault's own refusals (also 42501) stand. Otherwise the grant may have
+    // been withdrawn, or the routine dropped, since it was last seen.
+    if (error instanceof VaultError) throw error;
+    if (!["42501", "42883"].includes(nestedPostgresSqlState(error) ?? "")) throw error;
+    passkeyLoadGrants.delete(db);
+    if (await vaultPasskeyLoadAvailable(db)) throw error;
+    return null;
+  }
+}
+
 export async function releaseVaultPasskeyLeases(
   db: Database,
   context: VaultDbContext,
@@ -918,25 +1177,6 @@ export type ProviderVaultItemMirror = {
 };
 
 /**
- * Replace a connected vault's metadata mirror with one complete inventory
- * (at most `VAULT_LIMITS.itemsPerVault` items; more is refused with
- * `provider_inventory_incomplete` and the old mirror kept). Items missing
- * from `items` are removed, and the vault's cache epoch advances (0789).
- */
-export async function upsertProviderVaultItems(
-  db: Database,
-  context: VaultDbContext,
-  input: { vaultId: string; contentVersion: string | null; items: ProviderVaultItemMirror[] },
-): Promise<void> {
-  await inVaultContext(db, context, async (scoped, principal) => {
-    await scoped.execute(
-      sql`select upsert_provider_vault_items(${input.vaultId}::uuid, ${input.contentVersion},
-        ${JSON.stringify(input.items)}::jsonb, ${principal}::jsonb)`,
-    );
-  });
-}
-
-/**
  * Record a connected vault's sync state. `operations` and `freshness` are
  * optional (0789): absent keeps the stored value, null clears it. The optional
  * mirror and status settle atomically, comparing `expectedCacheEpoch` under
@@ -966,6 +1206,23 @@ export async function setVaultSyncStatus(
   await inVaultContext(db, context, async (scoped, principal) => {
     await scoped.execute(
       sql`select set_vault_sync_status(${vaultId}::uuid, ${JSON.stringify(status)}::jsonb, ${principal}::jsonb)`,
+    );
+  });
+}
+
+/**
+ * After a write to a connected vault: advance the cache epoch of every vault on
+ * its connection, whoever can see them, because one item may be in several. A
+ * refresh that began before the write is superseded. Nothing else changes (2237).
+ */
+export async function advanceConnectionCacheEpochs(
+  db: Database,
+  context: VaultDbContext,
+  vaultId: string,
+): Promise<void> {
+  await inVaultContext(db, context, async (scoped, principal) => {
+    await scoped.execute(
+      sql`select set_vault_sync_status(${vaultId}::uuid, ${JSON.stringify({ connectionChanged: true })}::jsonb, ${principal}::jsonb)`,
     );
   });
 }
@@ -1079,6 +1336,27 @@ export async function getProviderVaultItemRef(
   );
 }
 
+/** `getProviderVaultItemRef` for several mirrored items, in the order given and in
+ * one transaction. An item whose vault refuses it fails the whole read. */
+export async function getProviderVaultItemRefs(
+  db: Database,
+  context: VaultDbContext,
+  input: { items: ReadonlyArray<{ vaultId: string; itemId: string }> },
+): Promise<ProviderVaultItemRefRow[]> {
+  if (input.items.length === 0) return [];
+  const items = input.items.map(({ vaultId, itemId }) => ({ vaultId, itemId }));
+  return await inVaultContext(db, context, (scoped, principal) =>
+    many<ProviderVaultItemRefRow>(
+      scoped,
+      sql`select provider_vault_item_ref((item.value ->> 'vaultId')::uuid,
+          (item.value ->> 'itemId')::uuid, null, ${principal}::jsonb) as value
+        from jsonb_array_elements(${JSON.stringify(items)}::jsonb)
+          with ordinality as item(value, position)
+        order by item.position`,
+    ),
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Ask-card answers
 // ---------------------------------------------------------------------------
@@ -1090,12 +1368,27 @@ export type SecretAnswerWrite = {
   item: VaultItemWrite & { name: string };
 };
 
+/**
+ * The connected vault a person chose for new secrets, for an answer to one
+ * turn's secret question. `reachable`: that turn may read it.
+ * `privateVaultId`: their Private vault, when the turn may read it.
+ */
+export type AnswerNewSecretsVault = {
+  id: string;
+  name: string;
+  mode: VaultRow["mode"];
+  syncStatus: VaultRow["syncStatus"];
+  availableHere: boolean;
+  reachable: boolean;
+  privateVaultId: string | null;
+};
+
 /** Where this person's answer could be read by the turn that asked for it. */
-export async function listHumanInputSecretSaveTargets(
+export async function getHumanInputSecretDestinations(
   db: Database,
   context: Extract<VaultDbContext, { kind: "subject" }>,
   input: { sessionId: string; turnId: string },
-): Promise<SecretSaveTo[]> {
+): Promise<{ saveTargets: SecretSaveTo[]; newSecretsVault: AnswerNewSecretsVault | null }> {
   const principal = JSON.stringify({
     kind: "human",
     accountId: context.accountId,
@@ -1104,12 +1397,21 @@ export async function listHumanInputSecretSaveTargets(
     humanInputTurnId: input.turnId,
   });
   const result = await inVaultContext(db, context, (scoped) =>
-    one<{ secretSaveTargets?: SecretSaveTo[] }>(
+    one<{ secretSaveTargets?: SecretSaveTo[]; newSecretsVault?: AnswerNewSecretsVault | null }>(
       scoped,
       sql`select session_secrets_view(${input.sessionId}::uuid, ${principal}::jsonb) as value`,
     ),
   );
-  return result.secretSaveTargets ?? ["task"];
+  return {
+    saveTargets: result.secretSaveTargets ?? ["task"],
+    newSecretsVault: result.newSecretsVault ?? null,
+  };
+}
+
+export async function listHumanInputSecretSaveTargets(
+  ...args: Parameters<typeof getHumanInputSecretDestinations>
+): Promise<SecretSaveTo[]> {
+  return (await getHumanInputSecretDestinations(...args)).saveTargets;
 }
 
 /**

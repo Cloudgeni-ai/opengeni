@@ -25,7 +25,7 @@ import {
 } from "@opengeni/core";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { createOpenGeniSlackBotInteractionClient } from "../integrations/slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "../integrations/slack-bot/create-client";
 import { parseRequestJson } from "../http/request-body";
 
 export function registerMemorySlackPublicationRoutes(app: Hono, deps: ApiRouteDeps): void {

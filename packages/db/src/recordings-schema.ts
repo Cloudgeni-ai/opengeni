@@ -32,11 +32,16 @@ export const recordingTrackSourceValues = [
   "upload",
   // Migration 0945. A browser tab an agent recorded.
   "browser_tab",
+  // Migration 2057. The camera or screen a caller shared in a voice call,
+  // kept as one JPEG frame per chunk.
+  "shared_video",
 ] as const;
 export const recordingTrackKindValues = ["audio", "video"] as const;
 // Migration 0945. "browser": an agent's browser recording, kept out of meeting lists.
 // Migration 0962. "dictation": speech recorded to type it; private and short-lived.
-export const recordingPurposeValues = ["meeting", "browser", "dictation"] as const;
+// Migration 2057. "call": what a caller said and showed in a voice call, on the
+// call's clock; private to the caller, never listed, deleted a day after the call.
+export const recordingPurposeValues = ["meeting", "browser", "dictation", "call"] as const;
 // Migration 1132. Where a recording's title came from; see RecordingTitleSource.
 export const recordingTitleSourceValues = [
   "person",
@@ -115,6 +120,12 @@ export const recordings = pgTable(
     transcription: jsonb("transcription").$type<Record<string, unknown>>().notNull().default({}),
     // Migration 0946. When the workspace retention deleted the audio.
     audioDeletedAt: timestamp("audio_deleted_at", { withTimezone: true }),
+    // Migration 2057. A call recording's chat and call; the chat a dictation
+    // was taken into, when, and the turn whose message carried its reference.
+    sessionId: uuid("session_id"),
+    realtimeId: uuid("realtime_id"),
+    takenAt: timestamp("taken_at", { withTimezone: true }),
+    attachedTurnId: uuid("attached_turn_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -124,6 +135,13 @@ export const recordings = pgTable(
     index("recordings_external_ref_idx")
       .on(table.workspaceId, table.externalRef)
       .where(sql`${table.externalRef} is not null`),
+    // Migrations 2058 and 2059.
+    uniqueIndex("recordings_call_realtime_uq")
+      .on(table.workspaceId, table.realtimeId)
+      .where(sql`${table.purpose} = 'call' and ${table.realtimeId} is not null`),
+    index("recordings_session_idx")
+      .on(table.workspaceId, table.sessionId)
+      .where(sql`${table.sessionId} is not null`),
   ],
 );
 
@@ -220,6 +238,8 @@ export const recordingChunks = pgTable(
     sha256: text("sha256").notNull(),
     startMilliseconds: integer("start_milliseconds").notNull(),
     durationMilliseconds: integer("duration_milliseconds").notNull(),
+    /** The chunk begins a new run (a new container, or a new share); see RecordingChunkDescriptor. */
+    startsRun: boolean("starts_run").notNull().default(false),
     objectKey: text("object_key").notNull(),
     state: text("state", { enum: recordingChunkStateValues }).notNull().default("pending"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

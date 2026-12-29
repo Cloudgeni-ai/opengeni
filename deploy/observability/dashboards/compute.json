@@ -368,6 +368,13 @@
           "legendFormat": "{{host_name}} reclaimable",
           "editorMode": "code",
           "range": true
+        },
+        {
+          "refId": "D",
+          "expr": "max by (host_name) (compute_fleet_host_memory_paused_holding_commands_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"})",
+          "legendFormat": "{{host_name}} asleep with commands running",
+          "editorMode": "code",
+          "range": true
         }
       ],
       "gridPos": {
@@ -435,7 +442,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Sandboxes per host",
-      "description": "Sandboxes each host holds, and those awake on it.",
+      "description": "Sandboxes each host holds, those awake on it, and those asleep with commands running that end if their VM ends unsaved.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -474,6 +481,13 @@
           "refId": "B",
           "expr": "max by (host_name) (compute_fleet_host_sandboxes_awake{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"})",
           "legendFormat": "{{host_name}} awake",
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "C",
+          "expr": "max by (host_name) (compute_fleet_host_sandboxes_paused_holding_commands{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"})",
+          "legendFormat": "{{host_name}} asleep with commands running",
           "editorMode": "code",
           "range": true
         }
@@ -1640,7 +1654,7 @@
       "id": 39,
       "type": "timeseries",
       "title": "Bytes moved by step",
-      "description": "Bytes each kind of step moves, by why it ran: uploaded to and copied within object storage, fetched from it, and disk space given back. Scheduled checkpoints here are the disk backups of running sandboxes.",
+      "description": "Bytes each kind of step moves, by why it ran: uploaded to and copied within object storage, fetched from it, and disk space given back; of the disks fetches bring back, also what was written on the host and what stayed shared with the image there; of the files copies store, what was read here to find what changed, and what was read again to pack it anew. Scheduled checkpoints here are the disk backups of running sandboxes.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1998,6 +2012,13 @@
           "refId": "B",
           "expr": "sum (increase(compute_memory_processes_ended_total{host_name=~\"$host\"}[$__rate_interval]))",
           "legendFormat": "programs ended",
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (compute_ended_by, compute_commands) (increase(compute_memory_vms_ended_total{host_name=~\"$host\"}[$__rate_interval]))",
+          "legendFormat": "VMs ended by {{compute_ended_by}}, commands {{compute_commands}}",
           "editorMode": "code",
           "range": true
         }

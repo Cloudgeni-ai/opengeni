@@ -9,7 +9,7 @@ import { TooltipProvider } from "../src/components/tooltip";
 registerDom();
 
 describe("CopyButton", () => {
-  test("a closed tooltip does not publish its trigger through a mount-time update", async () => {
+  test("mounting renders the button once and no tooltip", async () => {
     let commits = 0;
     const r = await renderComponent(
       <Profiler id="copy-tooltip" onRender={() => (commits += 1)}>
@@ -20,7 +20,7 @@ describe("CopyButton", () => {
     );
     await flush();
 
-    expect(commits).toBe(2);
+    expect(commits).toBe(1);
     await r.unmount();
   });
 

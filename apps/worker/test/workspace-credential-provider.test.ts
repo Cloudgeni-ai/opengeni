@@ -102,6 +102,7 @@ function turn(): SessionTurn {
 
 async function bind(options: { hostPort?: RunCredentialsResolution } = {}) {
   return await bindRunCredentialResolver({
+    personWhoLeft: async () => null,
     effectiveTools: [],
     db: client.db,
     settings,

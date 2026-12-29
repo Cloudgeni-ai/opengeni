@@ -278,6 +278,22 @@ describe("workspace control event API", () => {
       action: "pause",
     });
 
+    // Someone else changed the workspace meanwhile: a conflict, not a failure.
+    const stale = await app.request(
+      `http://x/v1/workspaces/${grant.workspaceId}/inference-control`,
+      {
+        method: "POST",
+        headers: { authorization: auth, "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "resume",
+          clientEventId: crypto.randomUUID(),
+          expectedRevision: 0,
+        }),
+      },
+    );
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: "CONTROL_CHANGED" });
+
     const replay = await app.request(
       `http://x/v1/workspaces/${grant.workspaceId}/control-events?after=0&limit=10`,
       { headers: { authorization: auth } },

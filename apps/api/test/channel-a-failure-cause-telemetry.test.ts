@@ -10,13 +10,10 @@ import {
   BrowserControlTransportError,
   SynchronousCommandOutcomeUnknownError,
 } from "@opengeni/runtime/sandbox";
-import {
-  machineControllerTracker,
-  mapChannelAError,
-  observeChannelAOperationFailure,
-  runChannelAReadWithFreshHandleRetry,
-  type ChannelAServices,
-} from "../src/sandbox/channel-a";
+import { machineControllerTracker } from "../src/sandbox/channel-a";
+import { mapChannelAError, observeChannelAOperationFailure } from "../src/sandbox/channel-a/errors";
+import { runChannelAReadWithFreshHandleRetry } from "../src/sandbox/channel-a/handle-cache";
+import { type ChannelAServices } from "../src/sandbox/channel-a/types";
 
 function observedLines(
   error: unknown,

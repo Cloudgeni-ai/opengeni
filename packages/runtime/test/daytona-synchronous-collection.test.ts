@@ -13,10 +13,8 @@ import {
 } from "../src/sandbox/native-synchronous-collection";
 import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
 import { withDaytonaNativeCommand } from "./fixtures/daytona-native-command";
-import {
-  cancellableSynchronousShellCommand,
-  createTurnToolCancellationController,
-} from "../src/sandbox/turn-tool-cancellation";
+import { cancellableSynchronousShellCommand } from "../src/sandbox/turn-tool-cancellation/shell-scripts";
+import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 
 test("registered Daytona read-only collection remains functional without a mutation admission", async () => {
   const root = await mkdtemp(join(tmpdir(), "daytona-native-readonly-"));

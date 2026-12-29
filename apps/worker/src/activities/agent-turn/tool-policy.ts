@@ -299,12 +299,12 @@ export function openAiHostedImageProviderBindingForTurn(
 /** Exact model-catalog modality gate; null preserves the legacy built-in path. */
 export function modelSupportsImageInputForTurn(
   resolvedModel: {
-    configured: { capabilities?: { inputModalities: string[] } };
+    configured?: { capabilities?: { inputModalities?: readonly string[] } };
   } | null,
 ): boolean {
   return (
     resolvedModel === null ||
-    resolvedModel.configured.capabilities?.inputModalities.includes("image") !== false
+    resolvedModel.configured?.capabilities?.inputModalities?.includes("image") !== false
   );
 }
 

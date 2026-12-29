@@ -306,6 +306,7 @@ describe("shared deployment decision category", () => {
   test("uses the typed endpoint, model and usage hook rather than chat completions", async () => {
     const bodies: Array<Record<string, unknown>> = [];
     const usage: DecisionUsage[] = [];
+    const recordedIds: string[] = [];
     const choose = configuredToolDecisionModel({
       settings: testSettings({
         decisionModelProvider: "openrouter",
@@ -324,7 +325,8 @@ describe("shared deployment decision category", () => {
           usage: { input_tokens: 100, output_tokens: 0, cost: 0.00001 },
         });
       }) as typeof fetch,
-      recordUsage: async (_id, event) => {
+      recordUsage: async (id, event) => {
+        recordedIds.push(id);
         usage.push(event);
       },
       onUnavailable: () => {
@@ -347,6 +349,57 @@ describe("shared deployment decision category", () => {
       inputTokens: 100,
       costSource: "provider-reported",
     });
+    // OpenRouter's own host runs it: recorded under the API's provider.
+    expect(recordedIds).toEqual(["openrouter/openai/gpt-6-luna-decisions"]);
+  });
+  test("usage from an Azure resource serving the decisions API is recorded as Azure", async () => {
+    for (const [settings, expected] of [
+      [
+        {
+          decisionModelProvider: "openrouter" as const,
+          decisionModelEndpoint:
+            "https://resource.services.ai.azure.com/providers/microsoft/v1/systemone",
+        },
+        "azure-ai-foundry/decision-deployment",
+      ],
+      [
+        {
+          decisionModelProvider: "openai" as const,
+          decisionModelBaseUrl: "https://resource.openai.azure.com/openai/v1",
+        },
+        "azure-openai/decision-deployment",
+      ],
+    ] as const) {
+      const recordedIds: string[] = [];
+      const choose = configuredToolDecisionModel({
+        settings: testSettings({
+          ...settings,
+          decisionModelId: "decision-deployment",
+          decisionModelApiKey: "test-key-configured",
+        }),
+        fetch: (async () =>
+          Response.json({
+            model: "decision-deployment",
+            // Each API's own answer shape.
+            answers:
+              settings.decisionModelProvider === "openai"
+                ? [{ name: "0", type: "predicate", probability: 0.9 }]
+                : { 0: { type: "noul", noul: 0.9 } },
+            usage: { input_tokens: 100, output_tokens: 0 },
+          })) as unknown as typeof fetch,
+        recordUsage: async (id) => {
+          recordedIds.push(id);
+        },
+        onUnavailable: () => {
+          throw new Error("available");
+        },
+      })!;
+      await createToolSelector(choose)({
+        query: "read task",
+        candidates: [{ name: "tasks__read", description: "Read task", inputFields: ["id"] }],
+      });
+      expect(recordedIds).toEqual([expected]);
+    }
   });
   test("each decision request is a span and a duration sample, a hedge loser included", async () => {
     const spans: Array<{ name: string; attributes: Record<string, unknown>; error?: unknown }> = [];

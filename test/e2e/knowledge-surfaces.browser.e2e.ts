@@ -1438,7 +1438,14 @@ async function expectSchedulesScroll(
   tailTask: SeededScheduledTask,
 ): Promise<void> {
   await page.goto(`${baseUrl}/workspaces/${workspaceId}/automations`);
-  await page.getByRole("heading", { level: 1, name: "Automations", exact: true }).waitFor();
+  // In the full console the list is the Automations tab of Capabilities.
+  await page.getByRole("heading", { level: 1, name: "Capabilities", exact: true }).waitFor();
+  expect(
+    await page
+      .getByRole("navigation", { name: "Capabilities", exact: true })
+      .getByRole("link", { name: "Automations", exact: true })
+      .getAttribute("aria-current"),
+  ).toBe("page");
   // One flat list; every schedule is a row that links to its own page.
   const schedules = page.getByRole("list", { name: "Automations", exact: true });
   const tailRow = schedules.getByRole("listitem").last();

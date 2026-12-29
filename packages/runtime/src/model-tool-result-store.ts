@@ -9,6 +9,7 @@ import {
   TOOL_RESULT_STORED_META_KEY,
   TOOL_RESULT_STORED_TYPE,
   ToolResultStoredReceipt,
+  ignoredToolArgumentsNote,
   type AttemptToolIdentity,
   type AttemptToolResult as AttemptToolResultValue,
   type ToolResultStoredReceipt as ToolResultStoredReceiptValue,
@@ -18,6 +19,9 @@ import { projectCommandReadToolResultForModel } from "./command-read-model-proje
 import { projectKnowledgeToolResultForModel } from "./knowledge-model-projection";
 import { mcpResultModelContent } from "./mcp-result-custom-data";
 import { MCP_MAX_TOOL_RESULT_BYTES, mcpSerializedSizeBytes } from "./mcp-network";
+
+/** The tool servers Opengeni itself serves. */
+const FIRST_PARTY_SERVER_IDS: ReadonlySet<string> = new Set(["opengeni", "files", "docs"]);
 
 /**
  * Lossless model-visible tool results.
@@ -372,14 +376,34 @@ export async function projectAttemptToolResultForCaller(
           )
         : own;
       const inlineMaxBytes = store?.inlineMaxBytes() ?? modelToolOutputInlineMaxBytes();
-      if (modelToolResultFits(visible, inlineMaxBytes)) return visible;
-      return await storedAttemptToolResult(visible, context.operationId, store);
+      return withIgnoredArgumentsNote(
+        modelToolResultFits(visible, inlineMaxBytes)
+          ? visible
+          : await storedAttemptToolResult(visible, context.operationId, store),
+        identity,
+        result,
+      );
     }
     default: {
       const unexpected: never = context.caller.kind;
       throw new Error(`unhandled tool caller ${unexpected}`);
     }
   }
+}
+
+/**
+ * The model's view of a first-party result, followed by the names of the
+ * arguments its tool does not have. Added last, so the projections above and
+ * the stored text see only the tool's own answer.
+ */
+function withIgnoredArgumentsNote(
+  view: AttemptToolResultValue,
+  identity: AttemptToolIdentity | undefined,
+  result: AttemptToolResultValue,
+): AttemptToolResultValue {
+  if (!identity || !FIRST_PARTY_SERVER_IDS.has(identity.serverId)) return view;
+  const note = ignoredToolArgumentsNote(result._meta);
+  return note ? { ...view, content: [...view.content, { type: "text", text: note }] } : view;
 }
 
 function toolOwnModelProjection(

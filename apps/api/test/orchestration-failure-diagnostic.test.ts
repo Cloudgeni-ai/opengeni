@@ -20,7 +20,7 @@ function failure() {
     params: [sentinel],
     detail: sentinel,
   });
-  driver.stack = `PostgresError: ${sentinel}\n at ${sentinel} (/host/${sentinel}/packages/db/src/index.ts:123:4)`;
+  driver.stack = `PostgresError: ${sentinel}\n at ${sentinel} (/host/${sentinel}/packages/db/src/sessions/claim.ts:123:4)`;
   const outer = new Error(sentinel, { cause: driver });
   outer.stack = `Error: ${sentinel}\n at secret (/host/${sentinel}/apps/api/src/mcp/server.ts:500:8)`;
   return outer;
@@ -39,7 +39,10 @@ test("all orchestration phases retain bounded safe cause evidence without a sink
       retryDecision: "unknown",
       causes: [
         { kind: "Error", frames: [{ source: "apps/api/src/mcp/server.ts", line: 500 }] },
-        { kind: "PostgresError", frames: [{ source: "packages/db/src/index.ts", line: 123 }] },
+        {
+          kind: "PostgresError",
+          frames: [{ source: "packages/db/src/sessions/claim.ts", line: 123 }],
+        },
       ],
     });
     expect(result.diagnostic).not.toHaveProperty("attempts", expect.any(String));

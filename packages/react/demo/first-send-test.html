@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>First send and message footer regression</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body,
+      #root {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        background: #f4f6f8;
+        font: 14px sans-serif;
+      }
+      .first-send-app {
+        display: flex;
+        height: 640px;
+        min-height: 0;
+        flex-direction: column;
+        overflow: hidden;
+        margin: 0 auto;
+        max-width: 100%;
+      }
+      .first-send-timeline {
+        min-height: 0;
+        flex: 1;
+      }
+      .first-send-shell {
+        display: flex;
+        height: 100%;
+        min-height: 0;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .first-send-shell > div {
+        min-height: 0;
+        flex: 1;
+        overflow-y: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/first-send-test-harness.tsx"></script>
+  </body>
+</html>

@@ -3,7 +3,7 @@ import {
   readOrganizationIntegrationPolicyForServing,
   withOrganizationIntegrationAcquisition,
 } from "@opengeni/db/organization-integration-policy";
-import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client/acquisition";
 import { oauthAccountFailureMessage } from "./oauth-account-identity";
 import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import {
@@ -48,7 +48,6 @@ import {
   encryptEnvironmentValue,
   getConnectionMetadata,
   integrationsOperatorOAuthClientKey,
-  legacyOperatorClientSecretCopy,
   loadConnectionCredentialForBroker,
   persistProviderOAuthConnection,
   getConnectAttempt,
@@ -88,10 +87,9 @@ import {
 import {
   integrationBaseUrl,
   oauthStateFailureReturn,
-  oauthStateTtlMs,
-  requireIntegrationsStateSecret,
   workspaceIntegrationsPath,
-} from "./oauth-client";
+} from "./oauth-client/state";
+import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
 
 const PROVIDER_OAUTH_CALLBACK_PATH = "/v1/integrations/provider-oauth/callback";
 const PROVIDER_OAUTH_STATE_KIND = "provider_oauth";
@@ -551,11 +549,8 @@ export async function completeApiIntegrationProviderOAuth(
         scope: grantedScopes.join(" "),
         token_endpoint: definition.authentication.tokenUrl,
         client_id: client.clientId,
-        // Refresh reads the configured client's current secret through the
-        // connection's oauth_client binding; this copy only serves earlier releases.
-        ...(client.clientSecret
-          ? legacyOperatorClientSecretCopy(client.clientSecret, client.tokenEndpointAuthMethod)
-          : { token_endpoint_auth_method: "none" }),
+        // The configured client's secret and auth method stay in settings:
+        // refresh reads them through the connection's oauth_client binding.
       }),
     );
     const ownerSubjectId = state.ownership === "personal" ? state.subjectId : null;

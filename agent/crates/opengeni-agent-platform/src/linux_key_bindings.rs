@@ -713,7 +713,7 @@ mod tests {
         for rebind in [Some(A), None] {
             let (conn, screen) = X11Display::named(&display).connect().unwrap();
             let root = conn.setup().roots[screen].root;
-            let keycode = *super::super::keyboard_mapping(&conn)
+            let keycode = *super::super::keyboard::keyboard_mapping(&conn)
                 .unwrap()
                 .spare_keycodes()
                 .last()
@@ -759,7 +759,7 @@ mod tests {
         };
         let (conn, screen) = X11Display::named(&display).connect().unwrap();
         let root = conn.setup().roots[screen].root;
-        let keycode = *super::super::keyboard_mapping(&conn)
+        let keycode = *super::super::keyboard::keyboard_mapping(&conn)
             .unwrap()
             .spare_keycodes()
             .last()

@@ -13,7 +13,8 @@ import {
   withModelTransportStartedObserver,
 } from "../src/model-preparation-diagnostics";
 import { instrumentedModelFetch } from "../src/model-provider-client";
-import { ModelRequestCaptureModel, withModelCallLifecycle } from "../src/model-request-capture";
+import { withModelCallLifecycle } from "../src/model-call-lifecycle";
+import { ModelRequestCaptureModel } from "../src/model-request-capture";
 import { ReplayableJsonOpenAI } from "../src/replayable-json-body";
 
 // Runtime receives admission errors from its host; it must preserve their

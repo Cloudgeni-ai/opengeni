@@ -3,7 +3,7 @@ import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { ListRowSkeleton } from "@opengeni/react/ui/list-row";
-import { RowButton } from "@opengeni/react/ui/page-actions";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { accountReachLabel } from "@opengeni/react/app/components/models/models-ui";
 import { ModelSettingsPlaceholder } from "@opengeni/react/app/components/models/model-settings-placeholder";
 import type { SubscriptionAccountPlaces } from "./subscription-account-detail";
@@ -63,7 +63,7 @@ export function SubscriptionAccountPoolRows<T extends Account>({
         <ErrorMessage
           variant="inline"
           title={`Couldn't load ${providerName} accounts.`}
-          action={<RowButton onClick={() => void pool.refresh()}>Try again</RowButton>}
+          action={<RetryButton onRetry={() => pool.refresh()} />}
         >
           {pool.loadError}
         </ErrorMessage>

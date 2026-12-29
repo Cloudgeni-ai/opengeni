@@ -9,8 +9,8 @@ import {
   listSubscriptionCoreServingConnections,
   subscriptionCoreConnectionAllowlist,
   subscriptionCoreConnectionAllowsModel,
-  subscriptionCoreWorkspaceReady,
   type SubscriptionCoreServingConnection,
+  type SubscriptionCoreServingScope,
 } from "./subscription-core/catalog";
 import { SUBSCRIPTION_CORE_CODEX } from "./subscription-core-codex-adapter";
 
@@ -33,19 +33,8 @@ export const subscriptionCoreCodexConnectionAllowlist = subscriptionCoreConnecti
  */
 export async function listSubscriptionCoreCodexServingConnections(
   db: Database,
-  input: { accountId: string; workspaceId: string; subjectId: string | null },
+  input: SubscriptionCoreServingScope,
   now: Date = new Date(),
 ): Promise<SubscriptionCoreCodexServingConnection[]> {
   return await listSubscriptionCoreServingConnections(db, SUBSCRIPTION_CORE_CODEX, input, now);
-}
-
-/**
- * Codex readiness on the core: at least one connection can serve new work of
- * this subject here.
- */
-export async function subscriptionCoreCodexWorkspaceReady(
-  db: Database,
-  input: { accountId: string; workspaceId: string; subjectId: string | null },
-): Promise<boolean> {
-  return await subscriptionCoreWorkspaceReady(db, SUBSCRIPTION_CORE_CODEX, input);
 }

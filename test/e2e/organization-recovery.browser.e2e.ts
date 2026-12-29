@@ -24,6 +24,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
 
 import { createApp } from "../../apps/api/src/app";
+import { settleDeferredManagedAuthEmails } from "../../apps/api/src/auth/managed-auth-deferred-email";
 import { apiRequestBindingsForTransportPeer } from "../../apps/api/src/http/request-source";
 import {
   dispatchOrganizationRecoveryNotifications,
@@ -144,16 +145,12 @@ const REAUTH_REQUIRED =
 
 async function chooseTarget(page: Page, name: string): Promise<void> {
   await page.getByRole("combobox", { name: /^Member to make an owner/u }).click();
-  await page.getByRole("option", { name: new RegExp(`^${escapeRegExp(name)}`, "u") }).click();
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  await page.getByRole("option", { name: new RegExp(`^${RegExp.escape(name)}`, "u") }).click();
 }
 
 function accountMenuTrigger(page: Page, displayName: string) {
   return page.getByRole("button", {
-    name: new RegExp(`^Account menu\\. ${escapeRegExp(displayName)} is active\\.$`),
+    name: new RegExp(`^Account menu\\. ${RegExp.escape(displayName)} is active\\.$`),
   });
 }
 
@@ -241,7 +238,7 @@ async function reauthenticateAccount(
       .filter({ hasText: "Browser accounts" })
       .last();
     const slot = accountMenu.getByRole("menuitem", {
-      name: new RegExp(escapeRegExp(account.name)),
+      name: new RegExp(RegExp.escape(account.name)),
     });
     await slot.hover();
     const reauthenticate = page.getByRole("menuitem", {
@@ -495,6 +492,8 @@ async function signUpAccount(input: {
     }),
   });
   expect(signup.status).toBeLessThan(300);
+  // The account is created just after the answer.
+  await settleDeferredManagedAuthEmails();
   const [user] = await owned.admin<{ id: string }[]>`
     update auth_users set email_verified = true where email = ${input.email}
     returning id`;

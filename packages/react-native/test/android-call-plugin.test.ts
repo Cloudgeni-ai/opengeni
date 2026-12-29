@@ -29,6 +29,8 @@ const plugin = require("../plugin/with-android-call.cjs") as {
   MESSAGING_SERVICE: string;
   META_ENABLED: string;
   META_APP_MESSAGING_SERVICE: string;
+  setCallRecordingInManifest(manifest: unknown, enabled: boolean): Manifest;
+  META_CALL_RECORDING: string;
 };
 const withNativeCall = require("../plugin/with-native-call.cjs") as (
   config: Record<string, unknown>,
@@ -219,5 +221,25 @@ describe("Android rings through the app's own messaging service", () => {
     expect(source).toMatch(
       /@JvmStatic\n\s+fun handle\(context: Context, data: Map<String, String>\): Boolean/,
     );
+  });
+  test("records calls on Android only when call.recordCalls sets the manifest flag", () => {
+    const manifest = appManifest();
+    const flags = (result: Manifest) =>
+      (result.manifest.application[0]?.["meta-data"] ?? []).filter(
+        (entry) => entry.$["android:name"] === plugin.META_CALL_RECORDING,
+      );
+    expect(flags(plugin.setCallRecordingInManifest(manifest, false))).toEqual([]);
+    plugin.setCallRecordingInManifest(manifest, true);
+    expect(flags(plugin.setCallRecordingInManifest(manifest, true))).toEqual([
+      { $: { "android:name": plugin.META_CALL_RECORDING, "android:value": "true" } },
+    ]);
+    expect(flags(plugin.setCallRecordingInManifest(manifest, false))).toEqual([]);
+    // The Kotlin side reads the same name and installs its tap only when true.
+    const source = readFileSync(
+      new URL("../android/src/main/java/dev/opengeni/call/CallRecording.kt", import.meta.url),
+      "utf8",
+    );
+    expect(source).toContain(`const val META_ENABLED = "${plugin.META_CALL_RECORDING}"`);
+    expect(source).toMatch(/getBoolean\(META_ENABLED, false\) == true/);
   });
 });

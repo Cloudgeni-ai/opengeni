@@ -3,6 +3,7 @@ import type {
   CodexRealtimeControllerClient,
   RealtimeControllerTransportStarter,
 } from "./codex-realtime-controller";
+import { RealtimeResponseRequests } from "./realtime-response-requests";
 import { withoutAudioTags } from "./realtime-transcript";
 import type { RealtimeWebsocketProtocol } from "./types";
 import { isRecord } from "@opengeni/contracts/values";
@@ -135,11 +136,17 @@ export function createRealtimeWebsocketTransportStarter(): RealtimeControllerTra
           websocket.close(1000, "Opengeni realtime startup failed");
         }
       };
-      const outbox = new RealtimeWebsocketContextOutbox(websocket, codec);
-      const channel = new RealtimeWebsocketDataChannel((payload) => outbox.deliver(payload));
+      const outbox = new RealtimeWebsocketContextOutbox(websocket, codec, () =>
+        audio.soundEndsAt(),
+      );
+      const channel = new RealtimeWebsocketDataChannel(
+        (payload) => outbox.deliver(payload),
+        () => outbox.undeliveredSize(),
+      );
       const closeSocketAndAudio = cleanupStartup;
       cleanupStartup = () => {
         try {
+          outbox.stop();
           channel.close();
         } finally {
           closeSocketAndAudio();
@@ -149,6 +156,7 @@ export function createRealtimeWebsocketTransportStarter(): RealtimeControllerTra
       let stopped = false;
       let currentOutputItemId: string | null = null;
       const finalizedAssistantItems = new Set<string>();
+      const lateAudio = new InterruptedResponseAudio();
       const microphoneTracks = input.media.getAudioTracks();
       const onMicrophoneEnded = (): void => {
         if (!stopped) input.onMicrophoneEnded();
@@ -172,6 +180,7 @@ export function createRealtimeWebsocketTransportStarter(): RealtimeControllerTra
           websocket,
           audio,
           outbox,
+          lateAudio,
           finalizedAssistantItems,
           getCurrentOutputItemId: () => currentOutputItemId,
           setCurrentOutputItemId: (value) => {
@@ -198,6 +207,7 @@ export function createRealtimeWebsocketTransportStarter(): RealtimeControllerTra
         websocket.removeEventListener("error", onError);
         for (const track of microphoneTracks)
           track.removeEventListener?.("ended", onMicrophoneEnded);
+        outbox.stop();
         channel.close();
         audio.dispose();
         if (
@@ -264,6 +274,7 @@ function handleRealtimeEvent(input: {
   websocket: WebSocket;
   audio: RealtimeWebsocketAudio;
   outbox: RealtimeWebsocketContextOutbox;
+  lateAudio: InterruptedResponseAudio;
   finalizedAssistantItems: Set<string>;
   getCurrentOutputItemId(): string | null;
   setCurrentOutputItemId(value: string | null): void;
@@ -282,16 +293,49 @@ function handleRealtimeEvent(input: {
     return;
   }
   if (event.type === "speech-started" || event.type === "input_audio_buffer.speech_started") {
-    const itemId = input.getCurrentOutputItemId();
-    if (itemId && input.audio.isPlaying()) {
-      const audioEndMs = input.audio.playbackOffsetMs();
-      input.audio.stopPlayback();
-      send(input.websocket, input.codec.truncate(itemId, Math.max(0, Math.round(audioEndMs))));
+    // Audio arrives faster than it plays, so later items can be waiting behind
+    // the one the person is hearing. They were heard not at all.
+    const cut = input.audio.stopPlayback();
+    for (const item of cut) {
+      if (item.itemId) send(input.websocket, input.codec.truncate(item.itemId, item.playedMs));
     }
+    input.lateAudio.speechStarted(cut.map((item) => item.responseId));
+    // The person is speaking in this call. Their transcript can arrive after
+    // the tool call their words lead to.
+    input.channel.providerEvent({ type: "input_audio.speech_started", event_id: eventId });
     // The reply to this speech is the next moment the model reads context.
     input.outbox.flush();
+    input.outbox.responses.speechStarted(cut.map((item) => item.responseId));
     return;
   }
+  if (
+    event.type === "speech-stopped" ||
+    event.type === "input_audio_buffer.speech_stopped" ||
+    event.type === "audio-committed" ||
+    event.type === "input_audio_buffer.committed"
+  ) {
+    input.lateAudio.speechStopped();
+    input.outbox.responses.speechStopped();
+    return;
+  }
+  const responseId = providerResponseId(event);
+  if (event.type === "response-created" || event.type === "response.created") {
+    if (responseId) input.lateAudio.responseStarted(responseId);
+    input.outbox.responses.responseStarted(responseId ?? eventId);
+    return;
+  }
+  if (event.type === "response-done" || event.type === "response.done") {
+    const response = isRecord(event.response) ? event.response : null;
+    const status = stringValue(event.status) ?? stringValue(response?.status);
+    if (responseId) input.lateAudio.responseEnded(responseId, status);
+    input.outbox.responses.responseEnded(responseId, status);
+    return;
+  }
+  const isAudio =
+    event.type === "audio-delta" ||
+    event.type === "response.output_audio.delta" ||
+    event.type === "response.audio.delta";
+  if (responseId || isAudio) input.outbox.responses.responseActivity(responseId, isAudio);
   if (
     event.type === "input-transcription-completed" ||
     event.type === "conversation.item.input_audio_transcription.completed"
@@ -307,17 +351,15 @@ function handleRealtimeEvent(input: {
     }
     return;
   }
-  if (
-    event.type === "audio-delta" ||
-    event.type === "response.output_audio.delta" ||
-    event.type === "response.audio.delta"
-  ) {
+  if (isAudio) {
     const delta = stringValue(event.delta);
     if (!delta) return;
     const itemId = stringValue(event.itemId) ?? stringValue(event.item_id);
-    if (itemId) input.setCurrentOutputItemId(itemId);
-    input.audio.play(delta);
-    input.channel.providerEvent({ type: "output_audio.delta", event_id: eventId, audio: delta });
+    input.lateAudio.admit(responseId, () => {
+      if (itemId) input.setCurrentOutputItemId(itemId);
+      input.audio.play(delta, input.getCurrentOutputItemId(), responseId);
+      input.channel.providerEvent({ type: "output_audio.delta", event_id: eventId, audio: delta });
+    });
     return;
   }
   if (
@@ -361,7 +403,7 @@ function handleRealtimeEvent(input: {
           JSON.stringify({ error: "Unsupported realtime tool" }),
         ),
       );
-      send(input.websocket, input.codec.responseCreate());
+      input.outbox.responses.owe();
       return;
     }
     const request = delegationRequest(stringValue(event.arguments) ?? "");
@@ -386,12 +428,85 @@ function handleRealtimeEvent(input: {
   }
   if (event.type === "error") {
     const nested = isRecord(event.error) ? event.error : null;
+    const code = stringValue(event.code) ?? stringValue(nested?.code);
+    const message = stringValue(event.message) ?? stringValue(nested?.message);
+    if (isActiveResponseRefusal(code, message)) {
+      // Only a response request is refused this way, and it is made again when
+      // the running response ends, so nothing went wrong for the person.
+      input.outbox.responses.requestRefused();
+      return;
+    }
     input.channel.providerEvent({
       type: "error",
       event_id: eventId,
-      message:
-        stringValue(event.message) ?? stringValue(nested?.message) ?? "Realtime provider error",
+      message: message ?? "Realtime provider error",
     });
+  }
+}
+
+function isActiveResponseRefusal(code: string | null, message: string | null): boolean {
+  return (
+    code === "conversation_already_has_active_response" ||
+    /already has an active response/i.test(message ?? "")
+  );
+}
+
+function providerResponseId(event: RealtimeServerEvent): string | null {
+  const response = isRecord(event.response) ? event.response : null;
+  return (
+    stringValue(event.responseId) ?? stringValue(event.response_id) ?? stringValue(response?.id)
+  );
+}
+
+/**
+ * Decides whether audio that arrives after the person began to speak is played.
+ *
+ * The provider needs up to a second to cancel the response they interrupted and
+ * keeps sending its audio until then. The rest of a response that was already
+ * heard is dropped: the provider has been told where it was cut. A response not
+ * heard yet waits, since the sound may have been a noise the provider ignores:
+ * it is dropped if the response is cancelled, else played when the person stops
+ * speaking or the response ends.
+ */
+class InterruptedResponseAudio {
+  private readonly running = new Set<string>();
+  private readonly cut = new Set<string>();
+  private readonly held = new Map<string, Array<() => void>>();
+
+  responseStarted(id: string): void {
+    this.running.add(id);
+  }
+
+  /** `cutResponseIds`: responses whose audio was stopped. */
+  speechStarted(cutResponseIds: readonly (string | null)[]): void {
+    for (const id of this.running) {
+      if (cutResponseIds.includes(id)) this.cut.add(id);
+      else if (!this.cut.has(id) && !this.held.has(id)) this.held.set(id, []);
+    }
+  }
+
+  speechStopped(): void {
+    for (const id of this.held.keys()) this.release(id);
+  }
+
+  responseEnded(id: string, status: string | null): void {
+    this.running.delete(id);
+    this.cut.delete(id);
+    if (status === "cancelled" || status === "canceled") this.held.delete(id);
+    else this.release(id);
+  }
+
+  admit(responseId: string | null, play: () => void): void {
+    if (responseId !== null && this.cut.has(responseId)) return;
+    const held = responseId === null ? undefined : this.held.get(responseId);
+    if (held) held.push(play);
+    else play();
+  }
+
+  private release(id: string): void {
+    const held = this.held.get(id);
+    this.held.delete(id);
+    for (const play of held ?? []) play();
   }
 }
 
@@ -400,8 +515,19 @@ class RealtimeWebsocketDataChannel extends ChannelEventTarget {
   private pendingOutbound: Array<Record<string, unknown>> = [];
   private outboundScheduled = false;
 
-  constructor(private readonly outbound: (messages: Array<Record<string, unknown>>) => void) {
+  constructor(
+    private readonly outbound: (messages: Array<Record<string, unknown>>) => void,
+    private readonly undelivered: () => number,
+  ) {
     super();
+  }
+
+  /**
+   * Above zero while an answer is not spoken yet, so it is not recorded as
+   * delivered and a connection that replaces this one is sent it again.
+   */
+  get bufferedAmount(): number {
+    return this.undelivered();
   }
 
   asRtcDataChannel(): RTCDataChannel {
@@ -451,20 +577,29 @@ const HELD_CONTEXT_MAX_CHARS = 32_768;
 const HELD_CONTEXT_TRUNCATION_MARKER = "…[earlier progress truncated]\n";
 
 /**
- * Delivers the session's context to the voice model. A speakable update goes
- * out at once with a response request. Progress and other unspoken context is
- * held and sent as one item at the two moments the model reads it: when the
- * person starts speaking, and just before a response this client requests.
+ * Delivers the session's context to the voice model. An answer to speak waits
+ * until a response can be requested and goes out together with that request:
+ * no response the provider started by itself can then have read it, so it is
+ * neither lost nor said twice. Progress and other unspoken context is held and
+ * sent as one item at the two moments the model reads it: when the person
+ * starts speaking, and just before a response this client requests.
  * Sending every streamed progress fragment as its own item as it arrived
  * flooded providers that keep user items unread until a response is
  * requested; Eleven Realtime rejects more than ten.
  */
 class RealtimeWebsocketContextOutbox {
   private held: Array<{ key: string; wrapper: string; text: string }> = [];
+  private answers: string[] = [];
+  readonly responses = new RealtimeResponseRequests({
+    waiting: () => this.answers.length > 0,
+    request: () => this.requestResponse(),
+    soundEndsAt: () => this.soundEndsAt(),
+  });
 
   constructor(
     private readonly websocket: WebSocket,
     private readonly codec: RealtimeWireCodec,
+    private readonly soundEndsAt: () => number,
   ) {}
 
   deliver(messages: Array<Record<string, unknown>>): void {
@@ -491,6 +626,7 @@ class RealtimeWebsocketContextOutbox {
         text: `${existing?.text ?? ""}${text}`,
       });
     }
+    let answered = false;
     for (const [key, group] of groups) {
       const wrapper =
         group.type === "delegation.context.append"
@@ -502,12 +638,34 @@ class RealtimeWebsocketContextOutbox {
         this.hold(key, wrapper, group.text);
         continue;
       }
-      this.flush();
       // The delegation's tool call was already answered as running, so its
       // result is a new item rather than a second output for the same call.
-      send(this.websocket, this.codec.textItem(`<${wrapper}>\n${group.text}\n</${wrapper}>`));
-      send(this.websocket, this.codec.responseCreate());
+      this.answers.push(`<${wrapper}>\n${group.text}\n</${wrapper}>`);
+      answered = true;
     }
+    if (answered) this.responses.contextWaiting();
+  }
+
+  /** Above zero while an answer is not spoken yet, sent or not. */
+  undeliveredSize(): number {
+    const waiting = this.answers.reduce((total, text) => total + text.length, 0);
+    return waiting || (this.responses.pending() ? 1 : 0);
+  }
+
+  stop(): void {
+    this.responses.stop();
+    this.held = [];
+    this.answers = [];
+  }
+
+  private requestResponse(): void {
+    this.flush();
+    if (this.answers.length > 0) {
+      const text = this.answers.join("\n");
+      this.answers = [];
+      send(this.websocket, this.codec.textItem(text));
+    }
+    send(this.websocket, this.codec.responseCreate());
   }
 
   /** Sends everything held as one item. */
@@ -532,6 +690,15 @@ class RealtimeWebsocketContextOutbox {
   }
 }
 
+/** The audio of one output item, in the clips it arrived in. */
+type PlayedItem = {
+  itemId: string | null;
+  responseId: string | null;
+  /** Seconds of clips that played to their end. */
+  finished: number;
+};
+type PlayingClip = { item: PlayedItem; startAt: number; duration: number };
+
 class RealtimeWebsocketAudio {
   private captureContext: AudioContext | null = null;
   private captureSource: MediaStreamAudioSourceNode | null = null;
@@ -539,8 +706,8 @@ class RealtimeWebsocketAudio {
   private playbackContext: AudioContext | null = null;
   private playbackGain: GainNode | null = null;
   private playbackTime = 0;
-  private playbackStartedAt = 0;
-  private activeSources = new Set<AudioBufferSourceNode>();
+  private latestItem: PlayedItem | null = null;
+  private activeSources = new Map<AudioBufferSourceNode, PlayingClip>();
   private outputState: CodexRealtimeAudibleOutputState = "inactive";
   private muted = false;
 
@@ -572,18 +739,18 @@ class RealtimeWebsocketAudio {
     await context.resume();
   }
 
-  play(encoded: string): void {
+  play(encoded: string, itemId: string | null, responseId: string | null): void {
     const context = (this.playbackContext ??= new AudioContext({ sampleRate: AUDIO_SAMPLE_RATE }));
     if (context.state !== "running") {
       void this.resume().then((resumed) => {
-        if (resumed) this.schedule(encoded);
+        if (resumed) this.schedule(encoded, itemId, responseId);
       });
       return;
     }
-    this.schedule(encoded);
+    this.schedule(encoded, itemId, responseId);
   }
 
-  private schedule(encoded: string): void {
+  private schedule(encoded: string, itemId: string | null, responseId: string | null): void {
     const context = this.playbackContext;
     if (!context) return;
     const samples = decodePcm16(encoded);
@@ -593,19 +760,33 @@ class RealtimeWebsocketAudio {
     source.buffer = buffer;
     source.connect(this.outputNode(context));
     const startAt = Math.max(context.currentTime, this.playbackTime);
-    if (this.activeSources.size === 0) this.playbackStartedAt = startAt;
+    const latest = this.latestItem;
+    const item =
+      latest && latest.itemId === itemId && latest.responseId === responseId
+        ? latest
+        : (this.latestItem = { itemId, responseId, finished: 0 });
     source.start(startAt);
     this.playbackTime = startAt + buffer.duration;
-    this.activeSources.add(source);
+    this.activeSources.set(source, { item, startAt, duration: buffer.duration });
     this.publish("audible");
     source.onended = () => {
-      this.activeSources.delete(source);
+      // A clip that was stopped ends too, but did not play to its end.
+      if (!this.activeSources.delete(source)) return;
+      item.finished += buffer.duration;
       if (this.activeSources.size === 0) this.publish("inactive");
     };
   }
 
-  stopPlayback(): void {
-    for (const source of this.activeSources) {
+  /**
+   * Stops all audio. Returns the items it cut off, in the order they play, with
+   * how much of each was heard: never more than was received for that item.
+   */
+  stopPlayback(): Array<{ itemId: string | null; responseId: string | null; playedMs: number }> {
+    const now = this.playbackContext?.currentTime ?? 0;
+    const heard = new Map<PlayedItem, number>();
+    for (const [source, { item, startAt, duration }] of this.activeSources) {
+      const played = Math.min(duration, Math.max(0, now - startAt));
+      heard.set(item, (heard.get(item) ?? item.finished) + played);
       try {
         source.stop();
       } catch {
@@ -613,14 +794,14 @@ class RealtimeWebsocketAudio {
       }
     }
     this.activeSources.clear();
+    this.latestItem = null;
     if (this.playbackContext) this.playbackTime = this.playbackContext.currentTime;
     this.publish("inactive");
-  }
-
-  playbackOffsetMs(): number {
-    return this.playbackContext
-      ? Math.max(0, (this.playbackContext.currentTime - this.playbackStartedAt) * 1000)
-      : 0;
+    return [...heard].map(([{ itemId, responseId }, seconds]) => ({
+      itemId,
+      responseId,
+      playedMs: Math.floor(seconds * 1000),
+    }));
   }
 
   audibleOutputState(): CodexRealtimeAudibleOutputState {
@@ -636,6 +817,13 @@ class RealtimeWebsocketAudio {
 
   isPlaying(): boolean {
     return this.activeSources.size > 0;
+  }
+
+  /** When the received sound ends or ended; 0 while the browser blocks playback. */
+  soundEndsAt(): number {
+    const context = this.playbackContext;
+    if (!context || context.state !== "running") return 0;
+    return Date.now() + (this.playbackTime - context.currentTime) * 1000;
   }
 
   async resume(): Promise<boolean> {

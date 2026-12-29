@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ApiIntegrationRuntime } from "@opengeni/db";
 import { digestCanonicalJson } from "@opengeni/tool-gateway";
-import { targetFenceIntegrationRoutes } from "../src/workspace-tool-gateway";
+import { targetFenceIntegrationRoutes } from "../src/workspace-tool-gateway/prepare";
 
 // The route part of a targeted fence digests the API integration routes at
 // preparation and again immediately before the provider request. The

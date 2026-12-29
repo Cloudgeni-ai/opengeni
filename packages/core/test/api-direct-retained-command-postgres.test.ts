@@ -7,6 +7,7 @@ import {
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { SandboxChannelAService, type ChannelASession } from "@opengeni/runtime/sandbox";
 import { synchronousNativeOutputFixture } from "../../runtime/test/synchronous-output-fixture";
@@ -93,7 +94,7 @@ test("API-direct synchronous and nested commands retain exact custody without fa
   }
   const leaseEpoch = committed.lease.leaseEpoch;
 
-  const importMarkers = new Map<number, string>();
+  const bus = new MemoryEventBus();
   const stdinPolls = new Map<number, number>();
   const commandOutputs = new Map<number, ReturnType<typeof synchronousNativeOutputFixture>>();
   const outputReceipts = new Map<unknown, ReturnType<typeof synchronousNativeOutputFixture>>();
@@ -146,9 +147,31 @@ test("API-direct synchronous and nested commands retain exact custody without fa
       if (command === "ordinary foreground") {
         return outputReceipt("started", "", null, 82);
       }
-      const importMarker = command.match(/__OPENGENI_WORKSPACE_IMPORT_[a-f0-9]+_OK__/iu)?.[0];
-      if (importMarker) {
-        importMarkers.set(93, importMarker);
+      if (command === "outlived by its sandbox") {
+        return outputReceipt("started", "", null, 84);
+      }
+      if (command === "after the sandbox is gone") {
+        throw Object.assign(new Error("sandbox not found"), { code: "SANDBOX_NOT_FOUND" });
+      }
+      // The transfer job: its launch prints the marker and becomes the job,
+      // which keeps running after the launch yields.
+      const launch = command.match(/__OPENGENI_WORKSPACE_IMPORT_([a-f0-9]+)_LAUNCHED__/iu);
+      if (launch) {
+        return outputReceipt(`${launch[0]}\tstarted`, "", null, 92);
+      }
+      // A status check finds the job done: it put the download in place
+      // itself and reports what it did.
+      const poll = command.match(/__OPENGENI_TRANSFER_([a-f0-9]+)_STATE__/iu);
+      if (poll) {
+        return outputReceipt(
+          `${poll[0]}\tdone\t0\n__OPENGENI_WORKSPACE_IMPORT_${poll[1]}_OK__\tcreated`,
+          "",
+          0,
+        );
+      }
+      // Removing the finished job, a nested synchronous command; its
+      // observation first fails.
+      if (command.includes('rm -rf -- "$dir"') && command.includes("workspace-transfers/import-")) {
         return outputReceipt("", "", null, 93);
       }
       if (command.includes("base64 -d") && command.includes("inline.txt")) {
@@ -165,7 +188,7 @@ test("API-direct synchronous and nested commands retain exact custody without fa
         throw new Error("temporary provider observation failure");
       }
       if (providerSessionId === 93) {
-        return outputReceipt(`${importMarkers.get(93)}\tcreated`, "", 0, providerSessionId);
+        return outputReceipt("", "", 0, providerSessionId);
       }
       return outputReceipt("completed", "", 0, providerSessionId);
     },
@@ -196,7 +219,7 @@ test("API-direct synchronous and nested commands retain exact custody without fa
       backendId: "modal",
     };
     return wrapChannelABoxWithRouting(
-      { db: client!.db, settings },
+      { db: client!.db, settings, bus },
       {
         accountId: account.id,
         workspaceId: workspace.id,
@@ -312,10 +335,46 @@ test("API-direct synchronous and nested commands retain exact custody without fa
     where workspace_id = ${workspace.id} and session_id = ${sessionId}
       and actor_kind = 'direct' and actor_id = ${compositeRequestId}
     order by workspace_generation`;
-  expect(admissions.map(({ operation }) => operation)).toEqual(["importWorkspaceFiles", "exec"]);
+  // The outer import, the transfer job and removing the finished job.
+  expect(admissions.map(({ operation }) => operation)).toEqual([
+    "importWorkspaceFiles",
+    "exec",
+    "exec",
+  ]);
   expect(admissions[0]).toMatchObject({ provider_outcome: "resolved" });
   expect(admissions[0]?.settled_at).toBeInstanceOf(Date);
   expect(admissions[1]).toMatchObject({ provider_outcome: "retained", settled_at: null });
+  expect(admissions[2]).toMatchObject({ provider_outcome: "retained", settled_at: null });
+
+  // The transfer job outlives the request as a direct-owned retained process
+  // under its own process holder. It is never observed by the request and
+  // never becomes a session background command.
+  const [transferJob] = await shared.admin<
+    {
+      id: string;
+      parent_admission_id: string;
+      holder_id: string;
+      owner_actor_kind: string;
+      owner_actor_id: string;
+      state: string;
+    }[]
+  >`
+    select id, parent_admission_id, holder_id, owner_actor_kind, owner_actor_id, state
+    from sandbox_retained_processes
+    where workspace_id = ${workspace.id} and session_id = ${sessionId}
+      and provider_session_id = 92`;
+  expect(transferJob).toMatchObject({
+    parent_admission_id: admissions[1]!.id,
+    holder_id: "process:" + transferJob?.id,
+    owner_actor_kind: "direct",
+    owner_actor_id: compositeRequestId,
+    state: "active",
+  });
+  const [transferJobHolderCount] = await shared.admin<{ count: number }[]>`
+    select count(*)::int as count from sandbox_lease_holders
+    where kind = 'process' and holder_id = ${`process:${transferJob?.id}`}`;
+  expect(transferJobHolderCount?.count).toBe(1);
+  expect(stdinPolls.get(92)).toBeUndefined();
 
   const [retainedChild] = await shared.admin<
     {
@@ -340,7 +399,7 @@ test("API-direct synchronous and nested commands retain exact custody without fa
     where workspace_id = ${workspace.id} and session_id = ${sessionId}
       and provider_session_id = 93`;
   expect(retainedChild).toMatchObject({
-    parent_admission_id: admissions[1]!.id,
+    parent_admission_id: admissions[2]!.id,
     holder_id: "process:" + retainedChild?.id,
     owner_actor_id: compositeRequestId,
     provider_backend: "modal",
@@ -387,4 +446,28 @@ test("API-direct synchronous and nested commands retain exact custody without fa
     select count(*)::int as count from session_background_commands
     where workspace_id = ${workspace.id} and session_id = ${sessionId}`;
   expect(backgroundCountAfterRecovery?.count).toBe(1);
+
+  // Losing the whole sandbox ends its running command, live as well: a wait on
+  // that command follows the event rather than the database.
+  const lostRequestId = crypto.randomUUID();
+  const lostRoute = await makeRouted(lostRequestId, `direct:${lostRequestId}`);
+  const lostSession = lostRoute.session as ChannelASession;
+  await lostSession.execCommand?.({ cmd: "outlived by its sandbox" });
+  const [lostCommand] = await shared.admin<{ id: string }[]>`
+    select id from session_background_commands
+    where workspace_id = ${workspace.id} and session_id = ${sessionId} and state = 'running'`;
+  expect(lostCommand?.id).toBeTruthy();
+  bus.published.length = 0;
+  await expect(
+    (async () => await lostSession.execCommand?.({ cmd: "after the sandbox is gone" }))(),
+  ).rejects.toThrow();
+  const live = bus.published.flat();
+  expect(live).toContainEqual(
+    expect.objectContaining({
+      type: "session.command.finished",
+      sessionId,
+      payload: expect.objectContaining({ commandId: lostCommand!.id }),
+    }),
+  );
+  expect(live.map((event) => event.type)).toContain("sandbox.box.lost");
 }, 180_000);

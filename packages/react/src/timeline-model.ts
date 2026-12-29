@@ -40,6 +40,11 @@ export {
 export type { ActivityGroup, ReadableWorkOptions, TurnGroup } from "./timeline/work-presentation";
 export { timelineGroupContainsPresentedImage } from "./timeline/presented-image";
 export { mcpToolLeaf, toolDisplayName } from "./timeline/tool-display-name";
+export { toolResultPictures, type ToolResultPictures } from "./timeline/tool-pictures";
+export {
+  createSessionRetainedScreenshotLoader,
+  type RetainedScreenshotLoaderClient,
+} from "./timeline/retained-loaders";
 export { commandStepTitle } from "./timeline/command-step";
 export { redactPayload, redactSignedUrls } from "./timeline/credential-redaction";
 export type { CredentialContext } from "./timeline/credential-redaction";
@@ -68,26 +73,24 @@ export {
   tailPeek,
   unwrapMcpOutput,
 } from "./timeline/parsers";
-export { formatClockTime } from "./lib/format";
+export { formatClockTime } from "./lib/clock-time";
 export {
   applyPatchPresentation,
-  askPresentation,
-  callStepPhase,
-  execPresentation,
-  genericToolIconKind,
-  genericToolPresentation,
   pathBasename,
   pathDirname,
+} from "./timeline/tool-presentation/patches";
+export { askPresentation, runOnPresentation } from "./timeline/tool-presentation/coordination";
+export { callStepPhase, genericToolPresentation } from "./timeline/tool-presentation/generic";
+export { execPresentation, writeStdinPresentation } from "./timeline/tool-presentation/commands";
+export { genericToolIconKind } from "./timeline/tool-presentation/step-icons";
+export {
   plainToolRow,
   presentedToolKind,
   presentsToolOutputPreview,
-  runOnPresentation,
   toolRowPresentation,
-  truncatePreview,
-  webSearchPresentation,
-  withComputePreview,
-  writeStdinPresentation,
 } from "./timeline/tool-presentation";
+export { truncatePreview, withComputePreview } from "./timeline/tool-presentation/text";
+export { webSearchPresentation } from "./timeline/tool-presentation/web-search";
 export type {
   PresentedToolKind,
   ToolBody,
@@ -100,10 +103,10 @@ export type {
   ToolPreview,
   ToolRowPresentation,
   WebSearchResult,
-} from "./timeline/tool-presentation";
+} from "./timeline/tool-presentation/types";
 export { isStaticToolRow } from "./timeline/tool-rows";
 export type { ToolRows } from "./timeline/tool-rows";
-export { knownSkillTitles } from "./timeline/tool-presentation";
+export { knownSkillTitles } from "./timeline/tool-presentation/skills";
 
 export {
   namedAgentTitle,
@@ -123,6 +126,8 @@ export {
   defaultHumanInputFormMessages,
   mergeHumanInputFormMessages,
   emptyDraft,
+  humanInputNothingToSend,
+  humanInputSaysNone,
   formatDeadline,
   humanInputAgentMayDecide,
   humanInputHeading,
@@ -132,11 +137,15 @@ export {
   SECRET_SAVE_TO_ORDER,
   secretAnswerFromReading,
   secretAnswerLabel,
+  secretAnswerRefusalText,
   secretAutocomplete,
   secretCanGenerate,
   secretConcealed,
   secretFieldLabel,
   secretInputMode,
+  secretNewVaultDescriptionText,
+  secretNewVaultFor,
+  secretNewVaultProblemText,
   secretPatternMismatch,
   secretSaveToChange,
   secretSaveToChangeText,
@@ -214,6 +223,7 @@ export {
   isAutomationRunBatch,
   MACHINE_INPUT_META,
   machineInputBatchLabel,
+  machineInputMemberLabel,
   machineInputSummaryIsUseful,
   readableMachineInputSource,
 } from "./components/machine-input-display";
@@ -243,4 +253,10 @@ export {
   type AllowanceLabels,
 } from "./usage/allowance-copy";
 export { DEFAULT_SESSION_USAGE_LIMIT_LABELS } from "./usage/session-usage-limit";
-export { learningRefusalBody, learningRefusalTitle } from "./timeline/learning-refusal-copy";
+export { DecisionCardLinkProvider, useOpenDecisionCard } from "./timeline/decision-card-link";
+export {
+  learningRefusalBody,
+  learningRefusalTitle,
+  type ShownLearningRefusal,
+} from "./timeline/learning-refusal-copy";
+export { refusedUpdateText } from "./timeline/refused-update-copy";

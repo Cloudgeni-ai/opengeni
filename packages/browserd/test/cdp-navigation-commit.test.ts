@@ -914,3 +914,48 @@ test("a cross-site frame that moved process before its old session detached leav
     await fixture.driver.close();
   }
 });
+
+test("a request that ends with a long network error is listed and stops holding the page busy", async () => {
+  const fixture = navigationFixture();
+  try {
+    await fixture.driver.start();
+    fixture.holdRequest("request-long-error");
+    fixture.event({
+      method: "Network.responseReceived",
+      sessionId: "session-1",
+      params: {
+        requestId: "request-long-error",
+        type: "Fetch",
+        response: { status: 200, mimeType: "application/json" },
+      },
+    });
+    // The error text alone fills a diagnostic message's whole length.
+    const errorText = "net::ERR_HTTP2_PROTOCOL_ERROR ".repeat(400).slice(0, 8_192);
+    fixture.event({
+      method: "Network.loadingFailed",
+      sessionId: "session-1",
+      params: { requestId: "request-long-error", type: "Fetch", errorText },
+    });
+    const receipt = await fixture.controller.run(
+      await fixture.command({ type: "wait", condition: "network_idle", timeoutMs: 1_500 }),
+    );
+    expect(receipt.error ?? null).toBeNull();
+    expect(receipt.state).toBe("completed");
+    expect(receipt.notes ?? []).toEqual([]);
+    const listed = await fixture.driver.debug("target-1", { kinds: ["request"] });
+    expect(listed.entries).toHaveLength(1);
+    const [entry] = listed.entries;
+    expect(entry).toMatchObject({
+      kind: "request",
+      level: "error",
+      method: "GET",
+      url: "https://example.test/a/poll",
+      status: 200,
+    });
+    expect(entry!.message).toHaveLength(8_192);
+    expect(entry!.message).toStartWith("HTTP 200, then net::ERR_HTTP2_PROTOCOL_ERROR");
+    expect(entry!.message).toEndWith(" (Fetch)");
+  } finally {
+    await fixture.driver.close();
+  }
+});

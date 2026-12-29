@@ -8,6 +8,7 @@ import {
   draftFromPublication,
   formatLimitAmount,
   formatPlatformAmount,
+  formatRecordedAmount,
   formatUsdMicros,
   labelProblemMessage,
   normalizeLabelInput,
@@ -262,6 +263,12 @@ describe("App publishing helpers", () => {
     expect(viewAsVisitorUrl(saved)).toBeNull();
     expect(formatPlatformAmount("requests", 1_234_567)).toBe("1.2M");
     expect(formatPlatformAmount("storage_bytes", 1_400_000_000)).toBe("1.4 GB");
+    expect(formatRecordedAmount("server_outbound_bytes", 250_000_000)).toBe("250 MB");
+    expect(formatRecordedAmount("server_run_ms", 30)).toBe("30 ms");
+    expect(formatRecordedAmount("server_run_ms", 12_400)).toBe("12 s");
+    expect(formatRecordedAmount("server_run_ms", 270_000)).toBe("4.5 min");
+    expect(formatRecordedAmount("server_run_ms", 36_000_000)).toBe("10 h");
+    expect(formatRecordedAmount("server_host_calls", 1_000_000)).toBe("1M");
     const refusal = (status: number, code: string, detail: string) =>
       new OpenGeniApiError(
         status,

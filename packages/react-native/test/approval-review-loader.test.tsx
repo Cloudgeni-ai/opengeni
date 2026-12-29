@@ -414,6 +414,159 @@ describe("ApprovalStrip loadReview", () => {
     expect(button("Move card")).toBeUndefined();
     expect(button("Decline")?.disabled).toBe(false);
     expect(text()).toContain("Sam");
+    expect(text()).not.toContain("couldn't be recovered");
+  });
+
+  /*
+   * A current host review may offer only Decline. Offering just Decline says
+   * nothing about the action's age: the card says why only from what the
+   * review states, its own reason, or a neutral line when it gives none.
+   */
+  test("a current review that offers only Decline says the host's reason alone, never that it is old", async () => {
+    const decided: string[] = [];
+    mounted = await renderComponent(
+      strip(
+        async () =>
+          hostReview({
+            availableActions: ["reject"],
+            reason: "Moves to Done on this board need a lead's sign-off.",
+          }),
+        [approval],
+        decided,
+      ),
+    );
+    await flush();
+    expect(text()).toContain("Move “Fix the login page” to Done?");
+    expect(text()).toContain("Moves to Done on this board need a lead's sign-off.");
+    expect(text()).not.toContain("couldn't be recovered");
+    expect(text()).not.toContain("older");
+    expect(text()).not.toContain("can't be approved here");
+    expect(button("Move card")).toBeUndefined();
+    await act(async () => button("Decline")!.click());
+    await flush();
+    expect(decided).toEqual(["call-move:reject"]);
+  });
+
+  test("a current review that offers only Decline with no reason gets a neutral line", async () => {
+    mounted = await renderComponent(
+      strip(async () => hostReview({ availableActions: ["reject"], reason: "  " })),
+    );
+    await flush();
+    expect(text()).toContain("The card leaves In progress");
+    expect(text()).toContain("This action can't be approved here. You can decline it.");
+    expect(text()).not.toContain("couldn't be recovered");
+    expect(button("Move card")).toBeUndefined();
+    expect(button("Decline")?.disabled).toBe(false);
+  });
+
+  /*
+   * A server review always carries a coded policy reason in English. It says
+   * why the action asks first, not why it can't be approved, so the card shows
+   * the neutral line from the host's catalog, never the raw English reason.
+   */
+  test("a server review that offers only Decline shows the neutral line, not its coded English reason", async () => {
+    mounted = await renderComponent(
+      <OpenGeniMessagesProvider
+        messages={{ "toolActionReview.declineOnly": "Denne kan ikke godkjennes her." }}
+      >
+        {strip(async () =>
+          hostReview({
+            availableActions: ["reject"],
+            reason: "This action asks first by default.",
+            reasonCode: "asks_by_default",
+          }),
+        )}
+      </OpenGeniMessagesProvider>,
+    );
+    await flush();
+    expect(text()).toContain("Denne kan ikke godkjennes her.");
+    expect(text()).not.toContain("This action asks first by default.");
+    expect(text()).not.toContain("couldn't be recovered");
+    expect(button("Move card")).toBeUndefined();
+    expect(button("Decline")?.disabled).toBe(false);
+  });
+
+  test("a new loader reads a Decline-only review again; Approve waits meanwhile", async () => {
+    const reads: string[] = [];
+    const pending = deferred<ToolActionReview>();
+    const first = async () => {
+      reads.push("first");
+      return hostReview({ availableActions: ["reject"], reason: "Read by the first loader." });
+    };
+    const second = () => {
+      reads.push("second");
+      return pending.promise;
+    };
+    mounted = await renderComponent(strip(first));
+    await flush();
+    expect(text()).toContain("Read by the first loader.");
+    await mounted.rerender(strip(second));
+    await flush();
+    expect(reads).toEqual(["first", "second"]);
+    // The first loader's answer is not shown under the second.
+    expect(text()).not.toContain("Read by the first loader.");
+    expect(button("Approve")?.disabled).toBe(true);
+    expect(button("Decline")?.disabled).toBe(false);
+    await act(async () =>
+      pending.resolve(
+        hostReview({ availableActions: ["reject"], reason: "Read by the second loader." }),
+      ),
+    );
+    await flush();
+    expect(text()).toContain("Read by the second loader.");
+    expect(button("Move card")).toBeUndefined();
+    expect(text()).not.toContain("couldn't be recovered");
+  });
+
+  test("in a stack, Approve all leaves a Decline-only review out and Decline all includes it", async () => {
+    const decided: string[] = [];
+    const item = (id: string): PendingApproval => ({
+      ...approval,
+      id,
+      arguments: { ...(approval.arguments as Record<string, unknown>), cardId: id },
+    });
+    const approvals = [item("a"), item("only-decline"), item("b")];
+    const loadReview = async (value: PendingApproval) =>
+      value.id === "only-decline"
+        ? hostReview({ id: value.id, availableActions: ["reject"], reason: "Needs a lead." })
+        : hostReview({ id: value.id, title: `Move ${value.id}` });
+    mounted = await renderComponent(strip(loadReview, approvals, decided));
+    await flush();
+    expect(button("Approve all 2")).toBeDefined();
+    const next = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Next action"]')!;
+    await act(async () => next().click());
+    await flush();
+    expect(text()).toContain("Needs a lead.");
+    expect(text()).not.toContain("couldn't be recovered");
+    expect(button("Move card")).toBeUndefined();
+    await act(async () => button("Approve all 2")!.click());
+    await flush();
+    expect(decided).toEqual(["a:approve", "b:approve"]);
+  });
+
+  test("Decline all in a stack declines the Decline-only review too", async () => {
+    const decided: string[] = [];
+    const item = (id: string): PendingApproval => ({
+      ...approval,
+      id,
+      arguments: { ...(approval.arguments as Record<string, unknown>), cardId: id },
+    });
+    const loadReview = async (value: PendingApproval) =>
+      value.id === "only-decline"
+        ? hostReview({ id: value.id, availableActions: ["reject"], reason: "Needs a lead." })
+        : hostReview({ id: value.id });
+    mounted = await renderComponent(strip(loadReview, [item("a"), item("only-decline")], decided));
+    await flush();
+    // One action it could approve: no Approve all, but Decline all for both.
+    expect(
+      [...mounted.container.querySelectorAll("button")].some((entry) =>
+        entry.textContent?.startsWith("Approve all"),
+      ),
+    ).toBe(false);
+    await act(async () => button("Decline all")!.click());
+    await flush();
+    expect(decided).toEqual(["a:reject", "only-decline:reject"]);
   });
 
   test("a server's question on the call is never read as a review", async () => {

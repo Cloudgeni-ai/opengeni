@@ -4,9 +4,10 @@ import type {
   SubscriptionPlan,
 } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
-import Stripe from "stripe";
+import type Stripe from "stripe";
 import type { BillingSubscriptionOperationKind } from "@opengeni/db";
 import type { SubscriptionAccountStore, SubscriptionStore } from "./billing-subscription-store";
+import { stripeSdk } from "./stripe-sdk-loader";
 
 const terminal = (subscription: Stripe.Subscription) =>
   subscription.status === "canceled" || subscription.status === "incomplete_expired";
@@ -107,6 +108,9 @@ export function subscriptionWebhookEvent(event: Stripe.Event): boolean {
   ].includes(event.type);
 }
 
+/** The catalog's optional lookup of an older price: short, and never retried. */
+export const LEGACY_PRICE_LOOKUP = { timeout: 3_000, maxNetworkRetries: 0 } as const;
+
 export class StripeSubscriptions {
   constructor(
     private readonly stripe: Stripe,
@@ -123,16 +127,50 @@ export class StripeSubscriptions {
   async catalog(accountId: string): Promise<BillingSubscriptionCatalog> {
     this.requireEnabled();
     const catalog = await this.store.catalog();
-    return await this.store.locked(accountId, async (tx) => ({
+    const { plan, state } = await this.store.locked(accountId, async (tx) => ({
+      plan: await tx.balance(),
+      state: await tx.state(),
+    }));
+    const subscribed = await this.legacySubscribedPrice(catalog.plans, state);
+    return {
       accountId,
       revision: catalog.revision,
-      plans: catalog.plans.map((plan) => ({ ...plan, selfService: selfServicePlan(plan) })),
-      plan: await tx.balance(),
-    }));
+      plans: catalog.plans.map((entry) => ({ ...entry, selfService: selfServicePlan(entry) })),
+      plan,
+      ...(subscribed === null ? {} : { subscribedMonthlyPriceMicros: subscribed }),
+    };
   }
 
-  private async paidPlan(key: string) {
-    const { plans } = await this.store.catalog();
+  /**
+   * After a price change, existing subscribers stay on a legacy price, so the
+   * plan's current price is not what they pay. Stripe is asked only when the
+   * organization's plan has legacy prices; a failed read shows the plan price.
+   */
+  private async legacySubscribedPrice(
+    plans: SubscriptionPlan[],
+    state: { plan_key: string; stripe_subscription_id: string | null } | null,
+  ): Promise<number | null> {
+    const subscriptionId = state?.stripe_subscription_id;
+    const legacy = plans.find((entry) => entry.key === state?.plan_key)?.legacyStripePriceIds;
+    if (!subscriptionId || !legacy?.length) return null;
+    try {
+      // Optional: a slow Stripe shows the plan price promptly instead of
+      // holding the whole catalog for the client's long timeout and retries.
+      const subscription = await this.stripe.subscriptions.retrieve(
+        subscriptionId,
+        {},
+        LEGACY_PRICE_LOOKUP,
+      );
+      const item = subscription.items.data.length === 1 ? subscription.items.data[0] : undefined;
+      if (!item || !legacy.includes(item.price.id) || item.price.unit_amount === null) return null;
+      return item.price.unit_amount * 10_000;
+    } catch {
+      return null;
+    }
+  }
+
+  private async paidPlan(store: Pick<SubscriptionStore, "catalog">, key: string) {
+    const { plans } = await store.catalog();
     const plan = plans.find((candidate) => candidate.key === key && selfServicePlan(candidate));
     if (!plan) throw new HTTPException(422, { message: "plan is not available for self-service" });
     const price = await this.stripe.prices.retrieve(plan.stripePriceId!);
@@ -200,7 +238,7 @@ export class StripeSubscriptions {
     promotionCode?: string | undefined;
   }) {
     this.requireEnabled();
-    const plan = await this.paidPlan(input.planKey);
+    const plan = await this.paidPlan(this.store, input.planKey);
     const promotionCodeId = input.promotionCode
       ? await this.planPromotionCode(input.promotionCode, plan.stripeProductId)
       : undefined;
@@ -235,7 +273,7 @@ export class StripeSubscriptions {
       } catch (error) {
         // Stripe refuses a code whose other restrictions this purchase doesn't
         // meet (first purchase only, another customer's code).
-        if (promotionCodeId && error instanceof Stripe.errors.StripeInvalidRequestError) {
+        if (promotionCodeId && error instanceof stripeSdk().errors.StripeInvalidRequestError) {
           throw new HTTPException(422, { message: "This code can't be used for this plan." });
         }
         throw error;
@@ -330,8 +368,8 @@ export class StripeSubscriptions {
       return await run();
     } catch (error) {
       if (
-        error instanceof Stripe.errors.StripeCardError ||
-        error instanceof Stripe.errors.StripeInvalidRequestError
+        error instanceof stripeSdk().errors.StripeCardError ||
+        error instanceof stripeSdk().errors.StripeInvalidRequestError
       )
         throw new SubscriptionMutationRejected(error.message);
       throw error;
@@ -400,10 +438,10 @@ export class StripeSubscriptions {
       "upgrade",
       input,
       async (tx) => {
-        const target = await this.paidPlan(input.planKey);
+        const target = await this.paidPlan(tx, input.planKey);
         const subscription = await this.current(tx, input.accountId);
         const item = subscriptionItem(subscription);
-        const previous = planForExistingPrice((await this.store.catalog()).plans, item.price.id);
+        const previous = planForExistingPrice((await tx.catalog()).plans, item.price.id);
         if (!previous || target.monthlyPriceMicros! <= previous.monthlyPriceMicros!) {
           throw new HTTPException(422, { message: "upgrade requires a higher-priced plan" });
         }
@@ -471,10 +509,10 @@ export class StripeSubscriptions {
       "change",
       input,
       async (tx) => {
-        const target = await this.paidPlan(input.planKey);
+        const target = await this.paidPlan(tx, input.planKey);
         const subscription = await this.current(tx, input.accountId);
         const item = subscriptionItem(subscription);
-        const previous = planForExistingPrice((await this.store.catalog()).plans, item.price.id);
+        const previous = planForExistingPrice((await tx.catalog()).plans, item.price.id);
         if (
           !previous ||
           target.monthlyPriceMicros! >= previous.monthlyPriceMicros! ||
@@ -689,7 +727,7 @@ export class StripeSubscriptions {
     // checkout. Later invoice.paid re-reads the active provider state normally.
     if (subscription.status === "incomplete") return;
     const item = subscriptionItem(subscription);
-    const plan = planForExistingPrice((await this.store.catalog()).plans, item.price.id);
+    const plan = planForExistingPrice((await tx.catalog()).plans, item.price.id);
     if (!plan)
       throw new Error(`Subscription ${subscription.id} price is not in the self-service catalog`);
     if (

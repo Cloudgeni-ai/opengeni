@@ -73,6 +73,74 @@ describe("failSessionAttempt child-terminal identity", () => {
     expect(recovery).toHaveBeenCalledTimes(1);
     expect(terminal).not.toHaveBeenCalled();
   });
+  test("DB-only sandbox capacity wait spends no budget and backs off instead of asking a full fleet at once", async () => {
+    const recovery = mock(async () => ({ action: "recovering", events: [] }) as any);
+    const terminal = mock(async () => ({ action: "settled", events: [] }) as any);
+    const activities = createSessionStateActivities(
+      async () => ({ db: {}, bus: {}, settings: {}, observability: {} }) as any,
+      {
+        requireSession: mock(async () => ({ status: "running" }) as any),
+        getSessionTurnForAttempt: mock(
+          async () =>
+            ({
+              id: "turn-1",
+              triggerEventId: "trigger-1",
+              executionGeneration: 4,
+              metadata: { providerRecoveryCount: 12 },
+            }) as any,
+        ),
+        requestSessionTurnRecovery: recovery as any,
+        applySessionTurnSettlement: terminal as any,
+        publishDurableSessionEvents: mock(async () => undefined),
+        countQueuedTurns: mock(async () => 0),
+        recordTurnsQueuedGauge: mock(() => undefined),
+      },
+    );
+    const input = {
+      accountId: "account-1",
+      workspaceId: "workspace-1",
+      sessionId: "session-1",
+      attemptId: "attempt-1",
+      postClaimDatabaseRecovery: {
+        turnId: "turn-1",
+        triggerEventId: "trigger-1",
+        executionGeneration: 4,
+        code: "db_failure" as const,
+        providerFailureCode: "sandbox_capacity_unavailable",
+        providerRecoveryCount: 13,
+      },
+    };
+    const result = (await activities.failSessionAttempt(input)) as {
+      action: string;
+      continueDelayMs?: number;
+    };
+    expect(result.action).toBe("recovering");
+    expect(result.continueDelayMs).toBeGreaterThanOrEqual(60_000);
+    expect(result.continueDelayMs).toBeLessThanOrEqual(65_000);
+    const request = recovery.mock.calls[0]?.[2];
+    expect(request).toMatchObject({
+      reason: "sandbox_capacity_unavailable",
+      retryAfterMs: result.continueDelayMs,
+      detail: { code: "sandbox_capacity_unavailable" },
+    });
+    expect(request).not.toHaveProperty("providerRecoveryCount");
+    expect(request.detail).not.toHaveProperty("providerRecoveryCount");
+    // The wire still carries an exact-attempt count, and a delay this code
+    // never sends is refused.
+    for (const delta of [
+      { providerRecoveryCount: 14 },
+      { providerRecoveryContinueDelayMs: 1_000 },
+    ]) {
+      expect(
+        await activities.failSessionAttempt({
+          ...input,
+          postClaimDatabaseRecovery: { ...input.postClaimDatabaseRecovery, ...delta },
+        } as any),
+      ).toEqual({ action: "stale" });
+    }
+    expect(recovery).toHaveBeenCalledTimes(1);
+    expect(terminal).not.toHaveBeenCalled();
+  });
   test("DB-only internal MCP wait preserves pacing and exact-attempt CAS after many retries", async () => {
     const recovery = mock(async () => ({ action: "recovering", events: [] }) as any);
     const terminal = mock(async () => ({ action: "settled", events: [] }) as any);
@@ -386,47 +454,68 @@ describe("failSessionAttempt child-terminal identity", () => {
     expect(count).not.toHaveBeenCalled();
   });
 
-  test("parks exact rejected admission without retry wakes or terminal input settlement", async () => {
-    const block = mock(async () => ({ action: "blocked" as const, events: [] }));
-    const wake = mock(async () => undefined);
-    const terminal = mock(async () => ({ action: "failed" as const, events: [], turnId: null }));
-    const activities = createSessionStateActivities(
-      async () => ({ db: {}, bus: {}, settings: {}, observability: {} }) as any,
-      {
-        requireSession: mock(async () => ({ status: "queued" }) as any),
-        getSessionTurnForAttempt: mock(async () => null),
-        getSessionAttemptActivityRef: mock(async () => null),
-        blockSessionWorkBeforeAttemptClaim: block,
-        enqueueSessionWorkflowWake: wake as any,
-        failSessionWorkBeforeAttemptClaim: terminal,
-        publishDurableSessionEvents: mock(async () => undefined),
-      },
-    );
-    const fence = { lastSequence: 10, controlVersion: 2 };
-    expect(
-      await activities.failSessionAttempt({
-        accountId: "a",
-        workspaceId: "w",
-        sessionId: "s",
-        attemptId: "attempt",
-        admissionFence: fence,
-        preClaimFailure: {
-          disposition: "blocked",
-          code: "db_failure",
-          sqlState: "42501",
-          reason: "database_claim_rejected",
-          retryPolicy: "explicit_recheck",
+  test.each([
+    ["parks", null, "blocked"],
+    ["hands a waiting Steer", { events: [] }, "stale"],
+  ])(
+    "%s an exact rejected admission without retry wakes or terminal settlement, and tells its parent",
+    async (_, handedOver, action) => {
+      const block = mock(async () => ({
+        action: "blocked" as const,
+        events: [],
+        parentNoticeKey: "notice",
+      }));
+      const deliver = mock(async () => undefined);
+      const handOver = mock(async () => handedOver as any);
+      const wake = mock(async () => undefined);
+      const terminal = mock(async () => ({ action: "failed" as const, events: [], turnId: null }));
+      const activities = createSessionStateActivities(
+        async () => ({ db: {}, bus: {}, settings: {}, observability: {} }) as any,
+        {
+          requireSession: mock(async () => ({ status: "queued" }) as any),
+          getSessionTurnForAttempt: mock(async () => null),
+          getSessionAttemptActivityRef: mock(async () => null),
+          blockSessionWorkBeforeAttemptClaim: block,
+          deliverChildLifecycleOutboxToParent: deliver,
+          enqueueSessionWorkflowWake: wake as any,
+          failSessionWorkBeforeAttemptClaim: terminal,
+          handOverCurrentWaitToSteer: handOver,
+          publishDurableSessionEvents: mock(async () => undefined),
         },
-      }),
-    ).toEqual({ action: "blocked" });
-    expect(block.mock.calls[0]?.[2]).toMatchObject({
-      fence,
-      attemptId: "attempt",
-      sqlState: "42501",
-    });
-    expect(wake).not.toHaveBeenCalled();
-    expect(terminal).not.toHaveBeenCalled();
-  });
+      );
+      const fence = { lastSequence: 10, controlVersion: 2 };
+      expect(
+        await activities.failSessionAttempt({
+          accountId: "a",
+          workspaceId: "w",
+          sessionId: "s",
+          attemptId: "attempt",
+          admissionFence: fence,
+          preClaimFailure: {
+            disposition: "blocked",
+            code: "db_failure",
+            sqlState: "42501",
+            reason: "database_claim_rejected",
+            retryPolicy: "explicit_recheck",
+            turnIds: ["turn-refused"],
+          },
+        }),
+      ).toEqual({ action });
+      expect(block.mock.calls[0]?.[2]).toMatchObject({
+        fence,
+        attemptId: "attempt",
+        sqlState: "42501",
+        turnIds: ["turn-refused"],
+      });
+      // The chat that started this one hears it at once.
+      expect(deliver).toHaveBeenCalledTimes(1);
+      expect(deliver.mock.calls[0]?.slice(1)).toEqual(["w", "s", "notice"]);
+      // A Steer that waits for the refused turn takes over, if there is one.
+      expect(handOver).toHaveBeenCalledTimes(1);
+      expect(wake).not.toHaveBeenCalled();
+      expect(terminal).not.toHaveBeenCalled();
+    },
+  );
   test("reports existing failed and cancelled session truth as terminal", async () => {
     for (const status of ["failed", "cancelled"] as const) {
       const getTurn = mock(async () => null);
@@ -986,6 +1075,92 @@ describe("failSessionAttempt child-terminal identity", () => {
     expect(publishCalls).toHaveLength(1);
     expect(parentWakeCalls).toHaveLength(1);
   });
+
+  for (const status of ["queued", "failed"]) {
+    test(`drops a named refused update of a ${status} chat, logs and counts it, and goes on`, async () => {
+      const refusedUpdate = { id: "update-1", kind: "child_terminal_result" };
+      const settle = mock(async () => ({
+        action: "refused" as const,
+        turnId: null,
+        events: [{ id: "event-1", type: "system.update.cancelled" }],
+      }));
+      const warn = mock((_message: string, _attributes: unknown) => undefined);
+      const incrementCounter = mock((_counter: unknown) => undefined);
+      const notifyParent = mock(async () => undefined);
+      const publish = mock(async () => undefined);
+      const activities = createSessionStateActivities(
+        async () =>
+          ({
+            db: {},
+            bus: { publish: async () => undefined },
+            settings: {},
+            observability: { warn, incrementCounter },
+            wakeSessionWorkflow: null,
+          }) as any,
+        {
+          requireSession: mock(
+            async () => ({ status, temporalWorkflowId: "session-child-1" }) as any,
+          ),
+          getSessionTurnForAttempt: mock(async () => null),
+          getSessionAttemptActivityRef: mock(async () => null),
+          failSessionWorkBeforeAttemptClaim: settle as any,
+          publishDurableSessionEvents: publish,
+          deliverFailedChildTurnToParent: notifyParent,
+        },
+      );
+      const input = {
+        accountId: "account-1",
+        workspaceId: "workspace-1",
+        sessionId: "child-1",
+        attemptId: "attempt-never-created",
+        workflowId: "session-child-1",
+        preClaimFailureDisposition: "permanent" as const,
+        preClaimFailure: {
+          disposition: "permanent" as const,
+          code: "claim_invariant" as const,
+          errorClass: "TypeError",
+          refusedUpdate,
+        },
+        trigger: { kind: "next" } as const,
+        error: "Agent turn admission failed before attempt claim.",
+      };
+      expect(await activities.failSessionAttempt(input)).toEqual({ action: "stale" });
+      expect(settle).toHaveBeenCalledWith(
+        expect.anything(),
+        "workspace-1",
+        expect.objectContaining({ refusedUpdate }),
+      );
+      const dropped = () =>
+        warn.mock.calls.filter(([message]) => message.startsWith("Dropped a pending update"));
+      expect(dropped()).toHaveLength(1);
+      expect(dropped()[0]![1]).toEqual({
+        sessionId: "child-1",
+        workspaceId: "workspace-1",
+        updateId: "update-1",
+        updateKind: "child_terminal_result",
+        errorClass: "TypeError",
+      });
+      expect(incrementCounter.mock.calls).toEqual([
+        [
+          expect.objectContaining({
+            name: "opengeni_worker_refused_system_updates_total",
+            labels: { kind: "child_terminal_result", error_class: "TypeError" },
+          }),
+        ],
+      ]);
+      expect(publish).toHaveBeenCalledTimes(1);
+      // The chat has not failed, so no failure is reported to its parent here.
+      expect(notifyParent).not.toHaveBeenCalled();
+
+      // The retry finds nothing left to drop: no second line or count.
+      settle.mockImplementation(
+        async () => ({ action: "stale" as const, turnId: null, events: [] }) as any,
+      );
+      expect(await activities.failSessionAttempt(input)).toEqual({ action: "stale" });
+      expect(dropped()).toHaveLength(1);
+      expect(incrementCounter).toHaveBeenCalledTimes(1);
+    });
+  }
 
   test("retries contract skew and records a permanent failure's error class", async () => {
     const enqueue = mock(async () => 1);

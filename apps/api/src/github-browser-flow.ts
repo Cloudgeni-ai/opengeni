@@ -28,6 +28,30 @@ export function githubBrowserGrantClaims(
   };
 }
 
+/**
+ * On a managed deployment, the Opengeni person who asked for this link. Only
+ * they can finish it: opened by someone else, it would connect that person's
+ * GitHub to the starter's workspace. API keys, services, external users and
+ * agent work no person started carry no claim, and a state from before this
+ * claim is honoured for its normal ten minutes.
+ */
+export function githubStarterClaims(
+  settings: Pick<Settings, "productAccessMode">,
+  starterSubjectId: string | null | undefined,
+): Record<string, unknown> {
+  return settings.productAccessMode === "managed" && starterSubjectId?.startsWith("user:")
+    ? { starterSubjectId }
+    : {};
+}
+
+/** Whether the signed-in person may continue this link. */
+export function githubStarterAccepted(
+  payload: GitHubSignedStatePayload,
+  signedInSubjectId: string,
+): boolean {
+  return payload.starterSubjectId === undefined || payload.starterSubjectId === signedInSubjectId;
+}
+
 export function continuedGitHubBrowserGrantClaims(
   payload: GitHubSignedStatePayload,
 ): Record<string, unknown> {
@@ -41,15 +65,19 @@ export function continuedGitHubBrowserGrantClaims(
       : {};
   return {
     ...browserGrant,
+    ...(payload.starterSubjectId === undefined
+      ? {}
+      : { starterSubjectId: payload.starterSubjectId }),
     ...(typeof payload.returnPath === "string" ? { returnPath: payload.returnPath } : {}),
   };
 }
 
 /**
  * GitHub may return only to the session that initiated setup, or to the
- * same workspace's Get started or Enable page (their Connect step returns to
- * the step it came from). This rejects absolute/protocol-relative URLs and
- * paths for another workspace before the value is signed into provider state.
+ * same workspace's Get started, Enable or agents setup page, or one agent's
+ * page (their Connect step returns to the step it came from). This rejects
+ * absolute/protocol-relative URLs and paths for another workspace before the
+ * value is signed into provider state.
  */
 export function githubSessionReturnPath(
   value: string | undefined | null,
@@ -61,11 +89,24 @@ export function githubSessionReturnPath(
   const parsed = new URL(value, "https://opengeni.local");
   const workspacePrefix = `/workspaces/${encodeURIComponent(workspaceId)}`;
   const sessionPrefix = `${workspacePrefix}/sessions/`;
-  const setupPages = [`${workspacePrefix}/get-started`, `${workspacePrefix}/enable`];
+  const setupPages = [
+    `${workspacePrefix}/get-started`,
+    `${workspacePrefix}/enable`,
+    `${workspacePrefix}/agents/setup`,
+  ];
+  const agentPrefix = `${workspacePrefix}/agents/`;
+  const agentId = parsed.pathname.startsWith(agentPrefix)
+    ? parsed.pathname.slice(agentPrefix.length)
+    : "";
+  const isAgentPage = agentId.length > 0 && !agentId.includes("/");
   if (
     parsed.origin !== "https://opengeni.local" ||
     parsed.pathname.startsWith("//") ||
-    !(parsed.pathname.startsWith(sessionPrefix) || setupPages.includes(parsed.pathname))
+    !(
+      parsed.pathname.startsWith(sessionPrefix) ||
+      setupPages.includes(parsed.pathname) ||
+      isAgentPage
+    )
   ) {
     return null;
   }

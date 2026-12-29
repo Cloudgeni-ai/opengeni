@@ -10,6 +10,7 @@ import {
   interactionInterventionMetricObserver,
   interactionOperationMetricObserver,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
   parseHeaders,
   recordTenancyCompatibilityLaneUse,
   sandboxOperationMetricObserver,
@@ -114,6 +115,31 @@ describe("observability", () => {
     expect(sample("sum", "2xx")).toBeCloseTo(2.4);
     expect(sample("count", "4xx")).toBe(100);
     expect(sample("bucket", "4xx", "0.5")).toBe(100);
+  });
+
+  test("quick refusals share one latency route; counts, slow refusals and 5xx keep theirs", async () => {
+    const obs = createObservability(settings, { component: "api" });
+    const record = (route: string, status: number, durationSeconds: number) =>
+      obs.recordHttpRequest({ method: "GET", route, status, durationSeconds });
+    for (let index = 0; index < 50; index += 1) {
+      record(`/v1/route-${index}`, 401, 0.004);
+      record(`/v1/route-${index}`, 404, 0.999);
+    }
+    record("/v1/slow", 409, 1);
+    record("/v1/broken", 500, 0.004);
+    record("/v1/works", 200, 0.004);
+    const metrics = (await obs.prometheusMetrics()).split("\n");
+    const routes = (name: string) =>
+      metrics
+        .filter((line) => line.startsWith(`${name}{`))
+        .map((line) => [/route="([^"]+)"/.exec(line)![1]!, Number(line.split(" ").at(-1))]);
+    expect(routes("opengeni_http_request_duration_seconds_count").sort()).toEqual([
+      ["/v1/broken", 1],
+      ["/v1/slow", 1],
+      ["/v1/works", 1],
+      ["rejected", 100],
+    ]);
+    expect(routes("opengeni_http_requests_total")).toHaveLength(103);
   });
 
   test("HTTP duration status classes have a closed vocabulary", async () => {
@@ -716,13 +742,17 @@ describe("observability", () => {
         attempt: 1,
         attempts: 3,
         delayMs: 100,
-        error: new Error("temporarily unavailable"),
+        error: new Error("temporarily unavailable at private-host", {
+          cause: Object.assign(new Error("connect private-host"), { code: "ECONNREFUSED" }),
+        }),
       });
     } finally {
       console.warn = originalWarn;
     }
 
-    expect(observed).toEqual(["Startup dependency Temporal check failed; retrying (1/3 in 100ms)"]);
+    expect(observed).toEqual([
+      "Startup dependency Temporal check failed; retrying (1/3 in 100ms); cause_class=Error; cause_code=ECONNREFUSED",
+    ]);
   });
 
   test("snapshot logs preserve closed provider classification and opaque lease correlation", () => {
@@ -1029,6 +1059,35 @@ describe("observability", () => {
       origin: "observability",
     });
     expect(observed[0]).not.toContain("must remain private");
+  });
+
+  test("names a startup dependency that has not answered yet", () => {
+    const observed: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (message?: unknown) => observed.push(String(message));
+    try {
+      const obs = createObservability(
+        { ...settings, observabilityStructuredLogs: true },
+        { component: "worker" },
+      );
+      logStartupDependencyWaiting(obs, { label: "NATS", waitedMs: 15_004 });
+      logStartupDependencyWaiting(obs, { label: "nats://user:secret@host", waitedMs: 15_004 });
+      logStartupDependencyWaiting(obs, { label: "Modal private-registry image", waitedMs: 1_000 });
+    } finally {
+      console.warn = originalWarn;
+    }
+    expect(JSON.parse(observed[0]!)).toMatchObject({
+      dependency: "NATS",
+      errorClass: "StartupDependencyError",
+      errorCode: "startup_dependency_waiting",
+    });
+    expect(observed[0]).toContain(
+      "NATS is not ready after 15s; still waiting. Check that it is running",
+    );
+    expect(observed[1]).not.toContain("secret");
+    // A step that builds or downloads is slow without anything being wrong.
+    expect(observed[2]).toContain("Modal private-registry image is not ready after 1s");
+    expect(observed[2]).not.toContain("credentials");
   });
 
   test("public structured logs omit identifiers and arbitrary source fields", () => {

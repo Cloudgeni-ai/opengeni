@@ -215,6 +215,55 @@ describe.skipIf(!enabled)("C2 serving recovery on restricted PostgreSQL app role
     expect(readTurnPendingServingPolicyV1(stored!.metadata)).toBeNull();
   });
 
+  test("SUB-FAIL-08 D-58 an unknown request of a closed earlier attempt does not stop a serving switch", async () => {
+    const { org, work, baseline, recovery, connectionId } = await setup();
+    const next = await fixture.recover(work);
+    expect(
+      await record(fixture.client.db, {
+        ...baseline,
+        attemptId: next.attemptId,
+        executionGeneration: next.executionGeneration,
+      }),
+    ).toMatchObject({ accepted: true });
+    const recoverNext = {
+      ...recovery,
+      attemptId: next.attemptId,
+      subscriptionServingTarget: {
+        ...recovery.subscriptionServingTarget,
+        executionGeneration: next.executionGeneration,
+      },
+    };
+    const operationId = crypto.randomUUID();
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`insert into subscription_operation_leases(account_id, workspace_id, operation_id, attempt_id,
+        operation_kind, session_id, turn_id, provider, connection_id, holder_id, generation, leased_until,
+        request_id, transport_attempt, request_reserved_at, request_outcome)
+        values (${org.accountId}::uuid, ${org.workspaceId}::uuid, ${operationId}::uuid, ${next.attemptId}::uuid,
+          'model', ${work.identity.sessionId}::uuid, ${work.identity.turnId}::uuid, 'codex', ${connectionId}::uuid,
+          'fixture', ${next.executionGeneration}, clock_timestamp(), 'unknown-request', 1, clock_timestamp(), 'unknown')`;
+    });
+    const ownedBy = async (attemptId: string, generation: number) =>
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update subscription_operation_leases set attempt_id = ${attemptId}::uuid,
+          generation = ${generation} where operation_id = ${operationId}::uuid`;
+      });
+    // The running attempt's own request still blocks the switch.
+    await expect(
+      requestSessionTurnRecovery(fixture.client.db, org.workspaceId, recoverNext),
+    ).rejects.toThrow("unresolved model");
+    // The interrupted attempt's does not: it closed and cannot write any more.
+    await ownedBy(work.attemptId, work.executionGeneration);
+    expect(
+      await requestSessionTurnRecovery(fixture.client.db, org.workspaceId, recoverNext),
+    ).toMatchObject({ action: "recovering" });
+    const [stored] = await shared.admin<{ request_outcome: string }[]>`
+      select request_outcome from subscription_operation_leases
+      where operation_id = ${operationId}::uuid`;
+    expect(stored).toEqual({ request_outcome: "unknown" });
+  });
+
   test("SUB-ACCT-01 SUB-ACCT-02 SUB-FAIL-08 cross-provider recovery preserves completed history and deduplicates usage with its original attribution", async () => {
     const { org, work, baseline, recovery, connectionId } = await setup();
     const targetId = await fixture.connection(org, SUBSCRIPTION_CORE_XAI);
@@ -235,10 +284,11 @@ describe.skipIf(!enabled)("C2 serving recovery on restricted PostgreSQL app role
       { type: "function_call_result", callId: "finished", name: "work", output: "done" },
     ];
     for (const [position, item] of items.entries())
-      await shared.admin`insert into session_history_items(account_id, workspace_id, session_id, turn_id, position, item)
+      await shared.admin`insert into session_history_items(account_id, workspace_id, session_id, turn_id, position, item_ordered)
         values (${org.accountId}::uuid, ${org.workspaceId}::uuid, ${work.identity.sessionId}::uuid,
           ${work.identity.turnId}::uuid, ${100 + position}, ${shared.admin.json(item)}::jsonb)`;
-    const readHistory = () => shared.admin`select id, position, item from session_history_items
+    const readHistory =
+      () => shared.admin`select id, position, item_ordered::jsonb as item from session_history_items
       where turn_id = ${work.identity.turnId}::uuid order by position`;
     const originalHistory = await readHistory();
     const fact = {
@@ -311,7 +361,7 @@ describe.skipIf(!enabled)("C2 serving recovery on restricted PostgreSQL app role
   test("SUB-FAIL-08 history provenance is tenant/session scoped without altering canonical bytes", async () => {
     const { org, work } = await setup();
     const id = crypto.randomUUID();
-    await shared.admin`insert into session_history_items(id, account_id, workspace_id, session_id, turn_id, position, item)
+    await shared.admin`insert into session_history_items(id, account_id, workspace_id, session_id, turn_id, position, item_ordered)
       values (${id}::uuid, ${org.accountId}::uuid, ${org.workspaceId}::uuid, ${work.identity.sessionId}::uuid,
         ${work.identity.turnId}::uuid, 1, '{"type":"message","role":"user","content":"original"}')`;
     const provenance = await readSubscriptionHistoryProvenance(
@@ -342,7 +392,8 @@ describe.skipIf(!enabled)("C2 serving recovery on restricted PostgreSQL app role
         )
       ).turnMetadata.size,
     ).toBe(0);
-    const [row] = await shared.admin`select item from session_history_items where id = ${id}::uuid`;
+    const [row] =
+      await shared.admin`select item_ordered::jsonb as item from session_history_items where id = ${id}::uuid`;
     expect(row!.item).toEqual({ type: "message", role: "user", content: "original" });
   });
 });

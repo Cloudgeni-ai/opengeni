@@ -13,7 +13,7 @@ import {
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { useAccount } from "@/account";
-import { useAiConsent } from "@/ai-consent";
+import { useAiConsent, useAiConsentSnapshot } from "@/ai-consent";
 import {
   forgetOpenedSession,
   getLastOpenedSessionId,
@@ -79,6 +79,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
   // A call shares what's said with the AI providers, so it waits for the
   // person's permission before it starts.
   const consent = useAiConsent();
+  // A call is prepared in advance only once AI processing is allowed:
+  // preparing shares the conversation with the voice provider.
+  const consentState = useAiConsentSnapshot(consent);
+  const prepareCalls =
+    consentState.supported === false ||
+    (consentState.status !== null && !consentState.status.required);
   const callAdapter = useMemo(() => sharedCallAdapter(), []);
   useEffect(() => (callAdapter ? connectCallAudioToWebRtc(callAdapter) : undefined), [callAdapter]);
   useVoiceCommandCatalog(
@@ -110,6 +116,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       webrtc={webrtc}
       resolveOutsideCall={resolveOutsideCall}
       beforeCall={consent.ensure}
+      prepareCalls={prepareCalls}
+      // Calls are recorded for the chat's agent (app.json `call.recordCalls`).
+      recordCalls
       onCallStarting={onCallStarting}
       renderSurface={renderSurface}
     >

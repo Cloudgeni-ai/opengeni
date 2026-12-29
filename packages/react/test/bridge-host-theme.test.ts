@@ -42,7 +42,9 @@ const sources = `@source "../src";
 @source not "../src/**/*.test.tsx";
 @source not "../src/components/artifacts/visualization-assets";
 @source not "../src/components/artifacts/visualization-assets.gen.ts";
-@source not "../src/components/artifacts/visualization-icons.gen.ts";`;
+@source not "../src/components/artifacts/visualization-icons.gen.ts";
+@source not "../src/decision-card-html.ts";
+@source not "../src/testing/decision-cards-html-fixture.ts";`;
 
 /**
  * Tailwind's measurement scale, shared with the host on purpose: a host that
@@ -166,6 +168,22 @@ function namesRoot(selector: Selector): boolean {
     found = true;
   });
   return found;
+}
+
+/** Opengeni's own theme context on one element: `[data-og-theme]` or `.og-light`. */
+function isThemeContext(selector: Selector): boolean {
+  let combinator = false;
+  let context = false;
+  selector.walkCombinators(() => {
+    combinator = true;
+  });
+  selector.walkAttributes((attribute) => {
+    if (attribute.attribute === "data-og-theme") context = true;
+  });
+  selector.walkClasses((className) => {
+    if (className.value === "og-light") context = true;
+  });
+  return context && !combinator;
 }
 
 /** An og-namespaced class or `data-og-*` attribute: markup only Opengeni renders. */
@@ -295,12 +313,14 @@ describe("Tailwind v4 bridge in a host with its own theme", () => {
     expect([...declared(compiled)].filter((name) => !inBridge.has(name))).toEqual([]);
   });
 
-  test("the session app's speaker palette is scoped to Opengeni's roots", () => {
+  test("the session app's speaker palette is scoped to Opengeni's roots and theme contexts", () => {
     const scopes: string[] = [];
     poisoned.walkDecls(/^--og-chart-\d$/u, (declaration) => {
       const rule = declaration.parent as Rule;
       for (const selector of selectorParser().astSync(rule.selector).nodes) {
-        if (!namesRoot(selector)) scopes.push(selector.toString().trim());
+        if (!namesRoot(selector) && !isThemeContext(selector)) {
+          scopes.push(selector.toString().trim());
+        }
       }
     });
     expect(scopes).toEqual([]);

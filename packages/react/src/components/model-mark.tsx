@@ -1,3 +1,4 @@
+import { useImageLoadRecovery } from "../lib/image-load-recovery";
 import { CHATGPT_MARK_PATH, modelMarkVendor } from "../model-mark-paths";
 import {
   modelDisplayName,
@@ -6,7 +7,7 @@ import {
   type ModelDisplayInput,
 } from "@opengeni/sdk/model-display";
 import { SparklesIcon } from "lucide-react";
-import { useState, type ReactNode, type SVGProps } from "react";
+import type { ReactNode, SVGProps } from "react";
 import { cn } from "../lib/cn";
 import { ClaudeMark } from "./claude-mark";
 import { GrokMark } from "./grok-mark";
@@ -40,19 +41,21 @@ export function ModelMark(props: {
   "aria-label"?: string | undefined;
 }) {
   const logoUrl = modelLogoUrl(props.model);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const logo = useImageLoadRecovery(logoUrl ? displayImageSrc(logoUrl) : null, {
+    referrerPolicy: "no-referrer",
+  });
   const vendor = modelVendor(props.model);
   const className = cn("size-3.5 shrink-0", props.className);
   const label = props["aria-label"];
   const a11y = label ? { role: "img" as const, "aria-label": label } : { "aria-hidden": true };
   const mark =
-    logoUrl && logoUrl !== failedUrl ? (
+    logoUrl && !logo.failed ? (
       <img
         src={displayImageSrc(logoUrl)}
         alt=""
         className="size-full object-contain"
         referrerPolicy="no-referrer"
-        onError={() => setFailedUrl(logoUrl)}
+        onError={logo.onError}
       />
     ) : vendor === "openai" ? (
       <ChatGptMark className="size-full" />

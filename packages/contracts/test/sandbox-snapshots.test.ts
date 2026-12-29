@@ -57,6 +57,22 @@ describe("workspace archive physical locator", () => {
     }
   });
 
+  test("keeps a well-formed verified object version and drops a malformed one", () => {
+    const versionTokenSha256 = "b".repeat(64);
+    expect(parseWorkspaceArchiveObjectRef({ ...ref, versionTokenSha256 })).toEqual({
+      ...ref,
+      versionTokenSha256,
+    });
+    for (const bad of ["B".repeat(64), "b".repeat(63), 7, null]) {
+      expect(parseWorkspaceArchiveObjectRef({ ...ref, versionTokenSha256: bad })).toEqual(ref);
+    }
+    expect(snapshots.sameWorkspaceArchiveObject(ref, { ...ref, versionTokenSha256 })).toBe(true);
+    expect(snapshots.sameWorkspaceArchiveObject(ref, { ...ref, bytes: 13 })).toBe(false);
+    expect(snapshots.sameWorkspaceArchiveObject(ref, { ...ref, sha256: "c".repeat(64) })).toBe(
+      false,
+    );
+  });
+
   test("rejects malformed UUID suffixes and path extensions", () => {
     for (const suffix of [
       "garbage",

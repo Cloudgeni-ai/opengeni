@@ -1,5 +1,5 @@
 import type { AttemptToolResult } from "@opengeni/contracts";
-import type { CodemodeCallOptions, CodemodeClient } from "./index";
+import type { CodemodeCallOptions, CodemodeClient } from "./client";
 import { environmentCodemodeClient, type CodemodeClientProvider } from "./environment";
 
 export class CodemodeToolExecutionError extends Error {

@@ -19,13 +19,13 @@ import { RowButton } from "@opengeni/react/ui/page-actions";
 import { SettingRow, SettingRowSkeleton } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 
+import type { EnableStep } from "@/lib/enable-route";
 import {
   ENABLE_STEPS,
   connectControlOf,
   orderedConnections,
   requiredSummary,
   type EnableStage,
-  type EnableStep,
 } from "./enable-subject";
 
 export type EnableFact = { label: string; description?: string | undefined };

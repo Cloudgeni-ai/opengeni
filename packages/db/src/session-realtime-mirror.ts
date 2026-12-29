@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import {
   approvalIdentifier,
   McpElicitationApprovalRequest,
@@ -11,6 +9,7 @@ import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import type { Database } from "./database";
 import { fromPostgresLosslessJson, LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import * as schema from "./schema";
+import { deterministicUuid } from "./deterministic-uuid";
 
 const SESSION_REALTIME_MIRROR_MAX_TEXT_BYTES = 131_072;
 const SESSION_REALTIME_MIRROR_MAX_PAYLOAD_BYTES = 131_072;
@@ -45,14 +44,6 @@ export type MirrorSessionRealtimeContextResult = {
   entry: typeof schema.sessionRealtimeEntries.$inferSelect;
   replay: boolean;
 } | null;
-
-function deterministicUuid(seed: string): string {
-  const bytes = createHash("sha256").update(seed, "utf8").digest().subarray(0, 16);
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 function takeUtf8Head(value: string, maximumBytes: number): string {
   const bytes = Buffer.from(value, "utf8");
@@ -605,6 +596,6 @@ function eventPayloadRecord(
     : {};
 }
 
-function escapeXmlText(value: string): string {
+export function escapeXmlText(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }

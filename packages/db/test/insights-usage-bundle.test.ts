@@ -4,17 +4,12 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
 import {
-  aggregateWarmSecondsByGroup,
   createDb,
   createSession,
   ensureManagedAccessForUser,
   getOrganizationPrivateSessionSettings,
   readWorkspaceInsightsUsageBundle,
   registerDbBinding,
-  sumUsageQuantityByDay,
-  sumUsageQuantityByHour,
-  sumUsageQuantityInRange,
-  sumUsageQuantitySinceForInsights,
   transitionSessionVisibility,
   updateOrganizationPrivateSessionSettings,
   withSessionRlsActorContext,
@@ -23,6 +18,13 @@ import {
   type WorkspaceInsightsUsageBundle,
   type WorkspaceInsightsUsageBundleInput,
 } from "../src";
+import {
+  aggregateWarmSecondsByGroup,
+  sumUsageQuantityByDay,
+  sumUsageQuantityByHour,
+  sumUsageQuantityInRange,
+  sumUsageQuantitySinceForInsights,
+} from "./insights-reference-reads";
 import { writerApplicationName } from "../src/application-name";
 import * as schema from "../src/schema";
 
@@ -293,6 +295,87 @@ function instrumentedDb(statements: string[]): { db: Database; close: () => Prom
 }
 
 describe("Workspace Insights usage bundle", () => {
+  test("equal warm groups use the same ID ordering before and after the candidate limit and folding", async () => {
+    if (!shared || !client) return;
+    const { workspaceId, ownerSubjectId, input } = await fixture();
+    const groups =
+      await shared.admin`with ids as materialized (select gen_random_uuid() as id from generate_series(1,160))
+      insert into sessions(id,account_id,workspace_id,initial_message,model,reasoning_effort,latency_mode,
+        sandbox_backend,sandbox_group_id,tool_policy,root_session_id,status,visibility)
+      select ids.id,w.account_id,w.id,'tie','test','medium','standard','none',ids.id,
+        '{"mode":"explicit","inheritedFromSessionId":null}',ids.id,'idle','workspace_shared'
+      from ids cross join workspaces w where w.id=${workspaceId} returning id`;
+    const ids = groups.map((group) => String(group.id)).sort();
+    const until = new Date(Date.now() - 86400000),
+      since = new Date(+until - 86400000);
+    await shared.admin`insert into usage_events(account_id,workspace_id,event_type,quantity,unit,session_id,
+        source_resource_id,idempotency_key,occurred_at)
+      select account_id,workspace_id,'sandbox.warm_seconds',600,'seconds',id,id::text||':1',id::text,
+        ${until}::timestamptz-interval '12 hours' from sessions where workspace_id=${workspaceId} and id in ${shared.admin(ids)}`;
+    const read = async () =>
+      withSessionRlsActorContext({ subjectId: ownerSubjectId }, async () =>
+        (
+          await readWorkspaceInsightsUsageBundle(client!.db, { ...input, since, until })
+        ).warmGroups.map((group) => group.groupId),
+      );
+    expect(await read()).toEqual(ids.slice(0, 24));
+    await shared.admin.begin(async (tx) => {
+      await tx`select set_config('opengeni.session_variable_set_attachments_v1','1',true)`;
+      await tx`select opengeni_private.maintain_activity_hours_v1() from generate_series(1,16)`;
+      const [row] = await tx`select count(*)::int as n from opengeni_private.activity_usage_hours
+        where workspace_id=${workspaceId} and not daily and quantity=600`;
+      expect(row?.n).toBe(160);
+    });
+    expect(await read()).toEqual(ids.slice(0, 24));
+  });
+
+  test("Activity usage keeps complete amounts but only shows accessible warm groups", async () => {
+    if (!shared || !client) return;
+    const { workspaceId: w, ownerSubjectId } = await fixture();
+    const role = decodeURIComponent(new URL(shared.appUrl).username);
+    await shared.admin.begin(async (tx) => {
+      await tx`select set_config('opengeni.session_variable_set_attachments_v1','1',true)`;
+      const [rights] = await tx`select has_function_privilege(${role},
+        'opengeni_private.activity_usage_hours_v1(uuid,timestamptz,timestamptz,text[])','EXECUTE') as reader,
+        has_table_privilege(${role},'opengeni_private.activity_usage_hours','SELECT') as direct`;
+      expect(rights).toEqual({ reader: true, direct: false });
+      const [scope] =
+        await tx`select account_id from opengeni_private.activity_scopes where workspace_id=${w}`;
+      // Move the entire fixture into a closed hour, including the owner-only group.
+      await tx`update usage_events set occurred_at=date_trunc('hour',now(),'UTC')-interval '2 hours' where workspace_id=${w}`;
+      await tx`set local role ${tx(role)}`;
+      await tx`select set_config('opengeni.account_id',${scope!.account_id},true),set_config('opengeni.workspace_id',${w},true)`;
+      for (const folded of [false, true]) {
+        // The account also owns a personal workspace. The queue is global.
+        if (folded)
+          await tx`select opengeni_private.maintain_activity_hours_v1() from generate_series(1,8)`;
+        for (const actor of [ownerSubjectId, "user:other"]) {
+          await tx`select set_config('opengeni.subject_id',${actor},true)`;
+          const [diff] = await tx`with params as (
+            select date_trunc('hour',now(),'UTC')-interval '2 hours' as lo,
+              array['model.cost','sandbox.warm_seconds','model.tokens','agent_run.created'] as kinds
+          ), expected as (
+            select event_type,case when event_type='sandbox.warm_seconds' then split_part(source_resource_id,':',1) end as gid,sum(quantity)
+            from params p cross join lateral opengeni_private.complete_workspace_insights_usage_projection(${w},lo,'infinity',kinds) group by 1,2
+          ), actual as (
+            select event_type,source_resource_id,sum(quantity) from params p cross join lateral
+              opengeni_private.activity_usage_hours_v1(${w},lo,'infinity',kinds) group by 1,2
+          ) select count(*)::int as n from ((table expected except all table actual) union all (table actual except all table expected)) d`;
+          expect(diff?.n).toBe(0);
+        }
+      }
+      await expect(
+        tx.savepoint(async (sp) => {
+          await sp`select * from opengeni_private.activity_usage_hours_v1(${crypto.randomUUID()},now(),now(),array['model.cost'])`;
+        }),
+      ).rejects.toMatchObject({ code: "42501" });
+      await tx`reset role`;
+      const [folded] =
+        await tx`select count(*)::int as n from opengeni_private.activity_usage_hours where workspace_id=${w}`;
+      expect(folded?.n).toBeGreaterThan(0);
+    });
+  });
+
   test("aggregates the current window in one grouping-sets pass without materializing it", async () => {
     const source = await Bun.file(
       new URL("../src/insights-usage-bundle.ts", import.meta.url),
@@ -400,7 +483,7 @@ describe("Workspace Insights usage bundle", () => {
       (total, statement) => total + (statement.match(new RegExp(source, "g"))?.length ?? 0),
       0,
     );
-    const projection = "complete_workspace_insights_usage_projection";
+    const projection = "activity_usage_hours_v1";
     const bundleQueries = bundledStatements.filter((statement) => statement.includes(projection));
     const bundledInvocations = bundleQueries.reduce(
       (total, statement) => total + (statement.match(new RegExp(projection, "g"))?.length ?? 0),

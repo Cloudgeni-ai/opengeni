@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import OpenAI from "openai";
 import {
   ACTIVE_HISTORY_INLINE_PAYLOAD_OMISSION,
   ACTIVE_SESSION_HISTORY_MAX_JSON_BYTES,
@@ -12,7 +13,11 @@ import {
   withWorkspaceRls,
 } from "@opengeni/db";
 import * as schema from "@opengeni/db/schema";
-import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
+import {
+  createProductionAgentRuntime,
+  OpenGeniChatCompletionsModel,
+  type OpenGeniRuntime,
+} from "@opengeni/runtime";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
@@ -124,28 +129,46 @@ describe("stored-history footprint compaction", () => {
   /** Runs one ordinary turn on a chat route, which has no per-request image limit. */
   async function runTurn(scope: Awaited<ReturnType<typeof screenshotSession>>) {
     const scriptedModel = new ScriptedModel([{ outputText: "Continued the checkout flow." }]);
-    const summarizerRequests: string[] = [];
-    const summarizerClient = {
-      chat: {
-        completions: {
-          create: async (body: unknown) => {
-            summarizerRequests.push(JSON.stringify(body));
-            return {
-              id: "chatcmpl-footprint-compaction",
-              usage: { prompt_tokens: 321, completion_tokens: 12, total_tokens: 333 },
-              choices: [
-                {
-                  message: {
-                    content: "The checkout flow is half done; the cart page is open.",
-                  },
-                  finish_reason: "stop",
-                },
-              ],
-            };
+    // A chat route summarizes on the agent's prepared request through the
+    // route's own chat model. Its wire bodies are what the summarizer sent.
+    const summarizerBodies: string[] = [];
+    const summaryClient = new OpenAI({
+      apiKey: "fixture",
+      baseURL: "https://footprint-compaction.example.test/v1",
+      maxRetries: 0,
+      fetch: async (_url, init) => {
+        summarizerBodies.push(String(init?.body));
+        const chunk = (delta: Record<string, unknown>, finish: string | null) => ({
+          id: "chatcmpl-footprint-compaction",
+          object: "chat.completion.chunk",
+          created: 0,
+          model: "scripted-model",
+          choices: [{ index: 0, delta, finish_reason: finish }],
+        });
+        const events = [
+          chunk({ content: "The checkout flow is half done; the cart page is open." }, null),
+          chunk({}, "stop"),
+          {
+            id: "chatcmpl-footprint-compaction",
+            object: "chat.completion.chunk",
+            created: 0,
+            model: "scripted-model",
+            choices: [],
+            usage: { prompt_tokens: 321, completion_tokens: 12, total_tokens: 333 },
           },
-        },
+        ];
+        return new Response(
+          `${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        );
       },
-    } as unknown as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"];
+    });
+    const summaryModel = new OpenGeniChatCompletionsModel(
+      summaryClient,
+      "scripted-model",
+      undefined,
+      "test-chat",
+    );
     const productionRuntime = createProductionAgentRuntime({ model: scriptedModel });
     const modelRequests: number[] = [];
     const runtime: OpenGeniRuntime = {
@@ -159,8 +182,8 @@ describe("stored-history footprint compaction", () => {
           api: "chat",
           builtin: false,
         },
-        client: summarizerClient,
-        model: scriptedModel,
+        client: summaryClient,
+        model: summaryModel,
         configured: {
           id: "scripted-model",
           label: "Scripted model",
@@ -203,7 +226,7 @@ describe("stored-history footprint compaction", () => {
       after: 0,
       limit: 1_000,
     });
-    return { result, events, summarizerRequests, modelRequests, scriptedModel };
+    return { result, events, summarizerRequests: summarizerBodies, modelRequests, scriptedModel };
   }
 
   test("a long screenshot-heavy session compacts before the materialization guard and continues", async () => {

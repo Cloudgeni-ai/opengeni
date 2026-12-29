@@ -12,6 +12,14 @@ use std::collections::BTreeMap;
 use opengeni_agent_proto::v1::{AgentError, ErrorCode};
 use thiserror::Error;
 
+/// The `detail` key an [`ErrorCode::Unsupported`] error uses to say why, when
+/// the control plane may word that reason itself. Its values are fixed codes,
+/// such as [`UNSUPPORTED_PLATFORM`]; the free-form message never is one.
+pub const UNSUPPORTED_DETAIL_KEY: &str = "unsupported";
+
+/// [`UNSUPPORTED_DETAIL_KEY`]'s value for [`PlatformError::UnsupportedPlatform`].
+pub const UNSUPPORTED_PLATFORM: &str = "platform";
+
 /// A typed error raised by a [`Platform`](crate::Platform) operation.
 ///
 /// Variants map 1:1 onto the proto [`ErrorCode`] discriminants via
@@ -25,6 +33,15 @@ pub enum PlatformError {
     /// streams are the M8 seam). Maps to [`ErrorCode::Unsupported`].
     #[error("unsupported operation: {0}")]
     Unsupported(String),
+
+    /// This computer's system cannot run the operation at all, and neither a
+    /// retry nor updating or reinstalling the agent changes that (for example
+    /// a Linux without the system loader the browser controller needs). Maps
+    /// to [`ErrorCode::Unsupported`], with [`UNSUPPORTED_DETAIL_KEY`] set to
+    /// [`UNSUPPORTED_PLATFORM`] so the control plane can tell it apart from a
+    /// missing or outdated component.
+    #[error("unsupported operation: {0}")]
+    UnsupportedPlatform(String),
 
     /// The referenced path / ref / target does not exist. Maps to
     /// [`ErrorCode::NotFound`].
@@ -115,7 +132,7 @@ impl PlatformError {
     #[must_use]
     pub fn code(&self) -> ErrorCode {
         match self {
-            Self::Unsupported(_) => ErrorCode::Unsupported,
+            Self::Unsupported(_) | Self::UnsupportedPlatform(_) => ErrorCode::Unsupported,
             Self::NotFound(_) => ErrorCode::NotFound,
             Self::ConsentRequired(_) => ErrorCode::ConsentRequired,
             Self::Timeout(_) => ErrorCode::Timeout,
@@ -148,6 +165,10 @@ impl PlatformError {
     pub fn to_agent_error(&self) -> AgentError {
         let detail = match self {
             Self::Os { detail, .. } => detail.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            Self::UnsupportedPlatform(_) => std::collections::HashMap::from([(
+                UNSUPPORTED_DETAIL_KEY.to_string(),
+                UNSUPPORTED_PLATFORM.to_string(),
+            )]),
             _ => std::collections::HashMap::new(),
         };
         AgentError {
@@ -196,6 +217,26 @@ mod tests {
     fn consent_maps_to_consent_required() {
         let err = PlatformError::ConsentRequired("screen-control".to_string());
         assert_eq!(err.to_agent_error().code, ErrorCode::ConsentRequired as i32);
+    }
+
+    #[test]
+    fn an_unsupported_platform_is_unsupported_with_its_fixed_detail_code() {
+        let err = PlatformError::UnsupportedPlatform("no loader here".to_string());
+        let proto = err.to_agent_error();
+        assert_eq!(proto.code, ErrorCode::Unsupported as i32);
+        assert_eq!(proto.message, "unsupported operation: no loader here");
+        assert!(!proto.retryable);
+        assert_eq!(
+            proto.detail,
+            std::collections::HashMap::from([(
+                UNSUPPORTED_DETAIL_KEY.to_string(),
+                UNSUPPORTED_PLATFORM.to_string()
+            )])
+        );
+        // Any other unsupported operation carries no such code.
+        let other = PlatformError::Unsupported("no relay".to_string()).to_agent_error();
+        assert_eq!(other.code, ErrorCode::Unsupported as i32);
+        assert!(other.detail.is_empty());
     }
 
     #[test]

@@ -11,7 +11,7 @@ import {
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 
 import {
   DropdownMenu,
@@ -60,6 +60,7 @@ export function InboxList({ label, children }: { label: string; children: ReactN
 
 /** One inbox row. */
 export function InboxRow(props: {
+  rowRef?: Ref<HTMLLIElement>;
   icon: ReactNode;
   unread: boolean;
   title: string;
@@ -72,6 +73,8 @@ export function InboxRow(props: {
    * something `body` can't show (an agent's facts, or a link).
    */
   full?: { content: ReactNode; addsMore: boolean; onOpen?: (() => void) | undefined };
+  /** What the person needs to know before deciding, always shown whole. */
+  details?: ReactNode;
   meta: string[];
   when: string;
   actions?: ReactNode;
@@ -102,7 +105,7 @@ export function InboxRow(props: {
   }, [hasFull, open, props.body]);
   const offerMore = hasFull && (open || cut || Boolean(full?.addsMore));
   return (
-    <li className="relative min-w-0">
+    <li ref={props.rowRef} className="relative min-w-0">
       <div
         className={cn(
           "group/row relative isolate flex min-w-0 gap-3 rounded-[10px] px-3 py-3.5 transition-colors duration-[120ms]",
@@ -153,6 +156,7 @@ export function InboxRow(props: {
               {props.body}
             </div>
           ) : null}
+          {props.details}
           <p className="mt-0.5 flex min-w-0 items-baseline text-xs leading-[18px] text-fg-subtle">
             {props.meta.length > 0 ? (
               <>

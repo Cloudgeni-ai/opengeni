@@ -5,9 +5,18 @@
 // leaf). The full B1–B7 capture scenarios run against a REAL docker box + DB in
 // test/integration/workspace-capture.integration.ts (doctrine: verify real
 // behavior, not a mock proxy).
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,10 +31,18 @@ import {
   type WorkspaceCaptureRepo,
 } from "@opengeni/contracts";
 import type { ObjectStorage } from "@opengeni/storage";
-import { ChannelAUnavailableError, type ChannelASession } from "@opengeni/runtime/sandbox";
+import {
+  ChannelAUnavailableError,
+  SandboxChannelAService,
+  type ChannelASession,
+} from "@opengeni/runtime/sandbox";
 import {
   blobKey,
   BoxExitingError,
+  CaptureDiagnostics,
+  CAPTURE_PHASES,
+  CAPTURE_TIMEOUT_MS,
+  CapturePhaseTimings,
   captureWorkspaceRevision,
   captureWhileIdle,
   changeFingerprint,
@@ -359,6 +376,612 @@ describe("workspace-capture — repository read authority", () => {
 
     expect(result).toEqual({ complete: true, status, diff });
     expect(fromRefs).toEqual(["HEAD", "origin/HEAD"]);
+  });
+});
+
+describe("workspace-capture — branch view reuses the working-tree untracked read", () => {
+  const roots: string[] = [];
+  const cleanup = () => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  };
+
+  function git(root: string, script: string): void {
+    execFileSync("/bin/bash", ["-c", script], { cwd: root, stdio: "pipe" });
+  }
+
+  // A real repository behind the real Channel-A service. Only the transport is
+  // local; Git, the diff framing and the untracked snapshot are the shipped code.
+  function realService(root: string) {
+    const commands: string[] = [];
+    const svc = new SandboxChannelAService({
+      workspaceRoot: root,
+      session: {
+        exec: async (args: { cmd: string }) => {
+          commands.push(args.cmd);
+          const child = Bun.spawn(["/bin/bash", "-c", args.cmd], {
+            cwd: root,
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const [stdout, stderr, exitCode] = await Promise.all([
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+            child.exited,
+          ]);
+          return { stdout, stderr, exitCode };
+        },
+      } as unknown as ChannelASession,
+    });
+    const untrackedReads = () =>
+      commands.filter((cmd) => cmd.includes("opengeni-untracked-list")).length;
+    return { svc, untrackedReads };
+  }
+
+  const setup = [
+    "git init -q -b main",
+    "git config user.email test@opengeni.local",
+    "git config user.name Opengeni",
+    "git config commit.gpgsign false",
+    "printf 'base\\n' > shared.txt",
+    "printf 'move me\\nline two\\nline three\\n' > old-name.txt",
+    "printf '\\000\\001\\002binary' > image.png",
+    "git add -A",
+    "git commit -q -m base",
+    "git update-ref refs/remotes/origin/main main",
+    "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main",
+    "git switch -q -c feature",
+  ];
+
+  // The request the branch read made before this change: untracked included.
+  async function previousBranchView(svc: SandboxChannelAService) {
+    return await svc.gitDiff({
+      path: "",
+      staged: false,
+      includeUntracked: true,
+      fromRef: "origin/HEAD",
+      mergeBase: true,
+      pathspec: [],
+      contextLines: 3,
+      maxBytesPerFile: PER_FILE_DIFF_GUARD_BYTES,
+    });
+  }
+
+  test("renames, binary files and untracked text and binary files match the previous branch view", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-capture-branch-view-"));
+    roots.push(root);
+    try {
+      git(
+        root,
+        [
+          ...setup,
+          "git mv old-name.txt new-name.txt",
+          "printf 'branch work\\n' > feature.txt",
+          "git add -A",
+          "git commit -q -m feature",
+          // Uncommitted tracked edits, a binary edit and untracked files.
+          "printf 'base\\nworking edit\\n' > shared.txt",
+          "printf '\\000\\003\\004changed' > image.png",
+          "printf 'note one\\nnote two\\n' > notes.txt",
+          "mkdir -p docs && printf 'nested\\n' > docs/readme.md",
+          "printf '\\000\\377\\376untracked-binary' > blob.bin",
+        ].join(" && "),
+      );
+      const { svc, untrackedReads } = realService(root);
+      const expected = await previousBranchView(svc);
+      const before = untrackedReads();
+      const result = await readCaptureRepository(svc, "");
+      expect(result.complete).toBe(true);
+      if (!result.complete) return;
+      expect(result.branchDiff).toEqual(expected);
+      // The fixture really exercises each case.
+      const byPath = new Map(expected.files.map((file) => [file.path, file]));
+      expect(byPath.get("new-name.txt")?.status).toBe("renamed");
+      expect(byPath.get("new-name.txt")?.oldPath).toBe("old-name.txt");
+      expect(byPath.get("image.png")?.isBinary).toBe(true);
+      expect(byPath.get("notes.txt")?.status).toBe("untracked");
+      expect(byPath.get("docs/readme.md")?.status).toBe("untracked");
+      expect(byPath.get("blob.bin")?.status).toBe("untracked");
+      expect(byPath.get("blob.bin")?.isBinary).toBe(true);
+      // Untracked files are read once per repository, not once per diff.
+      expect(untrackedReads() - before).toBe(1);
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  test("untracked-only changes match the previous branch view", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-capture-untracked-only-"));
+    roots.push(root);
+    try {
+      git(
+        root,
+        [...setup, "printf 'fresh\\n' > fresh.txt", "printf '\\000bin' > fresh.bin"].join(" && "),
+      );
+      const { svc, untrackedReads } = realService(root);
+      const expected = await previousBranchView(svc);
+      const before = untrackedReads();
+      const result = await readCaptureRepository(svc, "");
+      expect(result.complete).toBe(true);
+      if (!result.complete) return;
+      expect(result.branchDiff).toEqual(expected);
+      expect(expected.files.map((file) => file.path).sort()).toEqual(["fresh.bin", "fresh.txt"]);
+      expect(result.diff.files.map((file) => file.path).sort()).toEqual(["fresh.bin", "fresh.txt"]);
+      expect(untrackedReads() - before).toBe(1);
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  test("a repository without origin/HEAD still has no branch view", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-capture-no-origin-"));
+    roots.push(root);
+    try {
+      git(
+        root,
+        [
+          "git init -q -b main",
+          "git config user.email test@opengeni.local",
+          "git config user.name Opengeni",
+          "git config commit.gpgsign false",
+          "printf 'base\\n' > a.txt",
+          "git add -A",
+          "git commit -q -m base",
+          "printf 'new\\n' > b.txt",
+        ].join(" && "),
+      );
+      const { svc } = realService(root);
+      const result = await readCaptureRepository(svc, "");
+      expect(result.complete).toBe(true);
+      if (!result.complete) return;
+      expect(result).not.toHaveProperty("branchDiff");
+      expect(result.diff.files.map((file) => file.path)).toEqual(["b.txt"]);
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  test("the branch request asks for tracked changes only", async () => {
+    const requests: Array<{ fromRef?: string; includeUntracked: boolean }> = [];
+    const status = {
+      isRepo: true as const,
+      head: "main",
+      headOid: null,
+      detached: false,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      files: [],
+      revision: 0,
+    };
+    await readCaptureRepository(
+      {
+        gitStatus: async () => status,
+        gitDiff: async (request) => {
+          requests.push({ fromRef: request.fromRef, includeUntracked: request.includeUntracked });
+          return { files: [], revision: 0 };
+        },
+      },
+      "api",
+    );
+    expect(requests).toEqual([
+      { fromRef: "HEAD", includeUntracked: true },
+      { fromRef: "origin/HEAD", includeUntracked: false },
+    ]);
+  });
+});
+
+describe("workspace-capture — each repository's index is refreshed once per read", () => {
+  const SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin";
+  // 2001-01-01T00:00:00Z: every tracked file's on-disk time after the fixture
+  // touches it, so an index entry carrying it was refreshed after the commit.
+  const REFRESHED_MTIME = 978_307_200;
+  const roots: string[] = [];
+  const temporary = (prefix: string) => {
+    const root = mkdtempSync(join(tmpdir(), prefix));
+    roots.push(root);
+    return root;
+  };
+  const cleanup = () => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  };
+
+  /** A repository whose index is stale for every tracked file (as after a
+   * checkout, build or file sync), while another Git process holds its lock
+   * unless `locked` is false. */
+  function staleLockedRepository(locked = true) {
+    const root = temporary("opengeni-capture-private-index-");
+    const script = [
+      "git init -q -b main",
+      "git config user.email test@opengeni.local",
+      "git config user.name Opengeni",
+      "git config commit.gpgsign false",
+      "mkdir -p src",
+      'for i in $(seq 1 400); do printf \'line %s\\n\' "$i" > "src/file-$i.txt"; done',
+      "git add -A",
+      "git commit -q -m base",
+      "git update-ref refs/remotes/origin/main HEAD",
+      "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main",
+      "printf 'changed\\n' >> src/file-7.txt",
+      "printf 'new\\n' > untracked-1.txt",
+      "printf 'new\\n' > untracked-2.txt",
+      "find src -type f -exec touch -m -d '2001-01-01 00:00:00 UTC' {} +",
+      // The concurrent Git process: its lock stays for the whole capture.
+      locked ? ": > .git/index.lock" : ":",
+    ].join(" && ");
+    execFileSync("/bin/bash", ["-c", script], {
+      cwd: root,
+      stdio: "pipe",
+      env: { ...process.env, PATH: `${SYSTEM_PATH}:${process.env.PATH ?? ""}` },
+    });
+    return root;
+  }
+
+  /** The real Channel-A service over a local shell. A Git wrapper records,
+   * for every `git diff`, whether the index it reads already holds the
+   * refreshed stat data (a stale entry makes Git hash the file again). */
+  function realService(root: string, signal?: AbortSignal) {
+    const spool = temporary("opengeni-capture-private-tmp-");
+    const bin = temporary("opengeni-capture-private-bin-");
+    const log = join(bin, "diff-index-mtimes");
+    const realGit = Bun.which("git", { PATH: SYSTEM_PATH });
+    if (!realGit) throw new Error("test requires git");
+    writeFileSync(
+      join(bin, "git"),
+      [
+        "#!/bin/bash",
+        'for arg in "$@"; do',
+        '  if [ "$arg" = diff ]; then',
+        `    ${JSON.stringify(realGit)} ls-files --debug -- src/file-1.txt | sed -n 's/^  mtime: \\([0-9]*\\):.*/\\1/p' >> ${JSON.stringify(log)}`,
+        "    break",
+        "  fi",
+        "done",
+        `exec ${JSON.stringify(realGit)} "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    const commands: string[] = [];
+    const svc = new SandboxChannelAService({
+      workspaceRoot: root,
+      ...(signal ? { signal } : {}),
+      session: {
+        exec: async (args: { cmd: string }) => {
+          commands.push(args.cmd);
+          const child = Bun.spawn(["/bin/bash", "-c", args.cmd], {
+            cwd: root,
+            env: { ...process.env, TMPDIR: spool, PATH: `${bin}:${SYSTEM_PATH}` },
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const [stdout, stderr, exitCode] = await Promise.all([
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+            child.exited,
+          ]);
+          return { stdout, stderr, exitCode };
+        },
+      } as unknown as ChannelASession,
+    });
+    const diffIndexMtimes = () =>
+      existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map(Number) : [];
+    const privateIndexes = () =>
+      readdirSync(spool).filter((name) => name.startsWith("opengeni-capture-index."));
+    return { svc, commands, diffIndexMtimes, privateIndexes };
+  }
+
+  const indexState = (root: string) => ({
+    index: readFileSync(join(root, ".git/index")).toString("base64"),
+    indexMtimeMs: statSync(join(root, ".git/index")).mtimeMs,
+    lockSize: statSync(join(root, ".git/index.lock")).size,
+  });
+
+  test("status refreshes once and every diff reuses it while the user's index is locked", async () => {
+    try {
+      const root = staleLockedRepository();
+      const before = indexState(root);
+      const { svc, diffIndexMtimes, privateIndexes } = realService(root);
+      const diagnostics = new CaptureDiagnostics();
+      const result = await readCaptureRepository(svc, "", new CapturePhaseTimings(), diagnostics);
+
+      expect(result.complete).toBe(true);
+      if (!result.complete) return;
+      expect(result.diff.files.map((file) => file.path).sort()).toEqual([
+        "src/file-7.txt",
+        "untracked-1.txt",
+        "untracked-2.txt",
+      ]);
+      expect(result.branchDiff?.files.map((file) => file.path).sort()).toEqual([
+        "src/file-7.txt",
+        "untracked-1.txt",
+        "untracked-2.txt",
+      ]);
+      // Every diff read an index that already held the refresh: no diff
+      // rehashed the repository.
+      const mtimes = diffIndexMtimes();
+      expect(mtimes.length).toBeGreaterThanOrEqual(3);
+      expect(mtimes.every((mtime) => mtime === REFRESHED_MTIME)).toBe(true);
+      // The user's index and the other process's lock were not touched, and
+      // the private copy is gone.
+      expect(indexState(root)).toEqual(before);
+      expect(privateIndexes()).toEqual([]);
+      expect(diagnostics.summary()).toContain("repo1[index=private,tracked=400,");
+      expect(diagnostics.summary()).toContain("statusIndexWritten=1");
+      expect(diagnostics.summary()).toContain("cleanup=ok]");
+      expect(diagnostics.summary()).not.toContain("src/");
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  test("the private index is removed when a diff fails", async () => {
+    try {
+      const root = staleLockedRepository();
+      const before = indexState(root);
+      const { svc, privateIndexes } = realService(root);
+      const diagnostics = new CaptureDiagnostics();
+      let opened = 0;
+      const result = await readCaptureRepository(
+        {
+          gitStatus: (request) => svc.gitStatus(request),
+          gitDiff: async () => {
+            opened = privateIndexes().length;
+            throw new ChannelAUnavailableError("diff transport failed");
+          },
+          gitCaptureStatus: (path) => svc.gitCaptureStatus(path),
+          closePrivateGitIndex: (index) => svc.closePrivateGitIndex(index),
+        },
+        "",
+        new CapturePhaseTimings(),
+        diagnostics,
+      );
+      expect(result).toEqual({ complete: false, degradedReason: "repository_read_unavailable" });
+      expect(opened).toBe(1);
+      expect(privateIndexes()).toEqual([]);
+      expect(indexState(root)).toEqual(before);
+      expect(diagnostics.summary()).toContain("cleanup=ok]");
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  test("the private index is removed after the capture is cancelled mid-read", async () => {
+    try {
+      const root = staleLockedRepository();
+      const before = indexState(root);
+      const owner = new AbortController();
+      const { svc, commands, privateIndexes } = realService(root, owner.signal);
+      let opened = 0;
+      const outcome = await readCaptureRepository(
+        {
+          gitStatus: (request) => svc.gitStatus(request),
+          gitCaptureStatus: async (path) => {
+            const status = await svc.gitCaptureStatus(path);
+            // The capture deadline fires between status and the diffs.
+            opened = privateIndexes().length;
+            owner.abort("capture deadline");
+            return status;
+          },
+          gitDiff: (request, options) => svc.gitDiff(request, options),
+          closePrivateGitIndex: (index) => svc.closePrivateGitIndex(index),
+        },
+        "",
+      ).then(
+        (value) => value,
+        (error: unknown) => error,
+      );
+      expect(outcome).toEqual({ complete: false, degradedReason: "repository_read_unavailable" });
+      expect(opened).toBe(1);
+      expect(commands.some((cmd) => cmd.includes("opengeni-untracked-list"))).toBe(false);
+      expect(privateIndexes()).toEqual([]);
+      expect(indexState(root)).toEqual(before);
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  test("without a lock, status saves its refresh into the user's index and adds no operations", async () => {
+    try {
+      const root = staleLockedRepository(false);
+      const { svc, commands, diffIndexMtimes, privateIndexes } = realService(root);
+      const diagnostics = new CaptureDiagnostics();
+      const result = await readCaptureRepository(svc, "", new CapturePhaseTimings(), diagnostics);
+      expect(result.complete).toBe(true);
+      // Status refreshed and saved the user's index, so no diff rehashed and
+      // the next capture starts from a fresh index.
+      const mtimes = diffIndexMtimes();
+      expect(mtimes.length).toBeGreaterThanOrEqual(3);
+      expect(mtimes.every((mtime) => mtime === REFRESHED_MTIME)).toBe(true);
+      expect(privateIndexes()).toEqual([]);
+      expect(diagnostics.summary()).toContain("repo1[index=user,tracked=400,");
+      expect(diagnostics.summary()).toContain("statusIndexWritten=1");
+      expect(diagnostics.summary()).not.toContain("cleanup=");
+      // The same provider operations as a plain status read.
+      const plainRoot = staleLockedRepository(false);
+      const plain = realService(plainRoot);
+      await readCaptureRepository(
+        {
+          gitStatus: (request) => plain.svc.gitStatus(request),
+          gitDiff: (r) => plain.svc.gitDiff(r),
+        },
+        "",
+      );
+      expect(commands.length).toBe(plain.commands.length);
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
+  test("a service without private indexes reads the user's index as before", async () => {
+    try {
+      const root = staleLockedRepository();
+      const { svc } = realService(root);
+      const diagnostics = new CaptureDiagnostics();
+      const result = await readCaptureRepository(
+        {
+          gitStatus: (request) => svc.gitStatus(request),
+          gitDiff: (request) => svc.gitDiff(request),
+        },
+        "",
+        new CapturePhaseTimings(),
+        diagnostics,
+      );
+      expect(result.complete).toBe(true);
+      expect(diagnostics.summary()).toContain("repo1[index=user]");
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+});
+
+describe("workspace-capture — content-free phase timing", () => {
+  test("diagnostics carry only numbers and fixed labels", () => {
+    const diagnostics = new CaptureDiagnostics();
+    expect(diagnostics.suffix()).toBe("");
+    diagnostics.hostPressure = { cpuSome10: 1.234, memAvailableMiB: 2048, load1: 7 };
+    diagnostics.discovery = "command_timed_out";
+    const first = diagnostics.repository();
+    first.index = "private";
+    first.cleanup = "ok";
+    first.report = {
+      trackedFiles: 80_000,
+      untrackedFiles: 300,
+      changedFiles: 2,
+      statusReadMs: 40,
+      statusRefreshMs: 61_000,
+      statusWorktreesMs: 61_100,
+      statusIndexMs: 5,
+      statusUntrackedMs: 900,
+      statusIndexWritten: true,
+    };
+    diagnostics.repository().index = "split_index";
+    expect(diagnostics.suffix()).toBe(
+      " host[cpuSome10=1.23,memAvailableMiB=2048,load1=7] discovery=command_timed_out" +
+        " repo1[index=private,tracked=80000,changed=2,untracked=300,statusRead=40ms," +
+        "statusRefresh=61000ms,statusWorktrees=61100ms,statusIndex=5ms,statusUntracked=900ms," +
+        "statusIndexWritten=1,cleanup=ok] repo2[index=split_index]",
+    );
+  });
+
+  test("many repositories list the first and the slowest only", () => {
+    const diagnostics = new CaptureDiagnostics();
+    diagnostics.discovery = "ok";
+    for (let position = 0; position < 256; position++) {
+      const repository = diagnostics.repository();
+      repository.index = "private";
+      repository.report = {
+        trackedFiles: 10,
+        untrackedFiles: 0,
+        changedFiles: 0,
+        statusReadMs: 1,
+        statusRefreshMs: position === 200 ? 50_000 : 1,
+        statusWorktreesMs: 1,
+        statusIndexMs: 1,
+        statusUntrackedMs: 1,
+        statusIndexWritten: false,
+      };
+    }
+    const summary = diagnostics.summary();
+    expect(summary.match(/repo\d+\[/g)).toHaveLength(16);
+    expect(summary).toContain("repo1[");
+    expect(summary).toContain("repo8[");
+    expect(summary).toContain("repo201[");
+    expect(summary).toContain("repos+240more");
+    expect(summary.length).toBeLessThan(4_096);
+  });
+
+  test("reports completed and running phases with durations and counts only", async () => {
+    let now = 1_000;
+    const timings = new CapturePhaseTimings(() => now);
+    await timings.time("git_status", async () => {
+      now += 812;
+    });
+    for (const ms of [50, 200, 50]) {
+      await timings.time("file_read", async () => {
+        now += ms;
+      });
+    }
+    let finish!: () => void;
+    const running = timings.time(
+      "working_diff",
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    now += 5_000;
+    expect(timings.summary()).toBe(
+      "git_status=812ms,working_diff=5000ms(running),file_read=300ms/3max200ms",
+    );
+    finish();
+    await running;
+    expect(timings.summary()).toBe(
+      "git_status=812ms,working_diff=5000ms,file_read=300ms/3max200ms",
+    );
+  });
+
+  test("the longest call includes one still running", async () => {
+    let now = 0;
+    const timings = new CapturePhaseTimings(() => now);
+    await timings.time("file_read", async () => {
+      now += 10;
+    });
+    void timings.time("file_read", () => new Promise<void>(() => undefined));
+    now += 7_000;
+    expect(timings.summary()).toBe("file_read=7010ms/2max7000ms(running)");
+  });
+
+  test("a failed phase still records its time", async () => {
+    let now = 0;
+    const timings = new CapturePhaseTimings(() => now);
+    await expect(
+      timings.time("branch_diff", async () => {
+        now += 40;
+        throw new Error("no origin/HEAD");
+      }),
+    ).rejects.toThrow("no origin/HEAD");
+    expect(timings.summary()).toBe("branch_diff=40ms");
+    expect(new CapturePhaseTimings().summary()).toBe("none");
+  });
+
+  test("phase names are fixed identifiers", () => {
+    for (const phase of CAPTURE_PHASES) expect(phase).toMatch(/^[a-z_]+$/);
+    expect(new Set(CAPTURE_PHASES).size).toBe(CAPTURE_PHASES.length);
+  });
+
+  test("a repository read times status and both diffs, and shows the one still running", async () => {
+    let now = 0;
+    const timings = new CapturePhaseTimings(() => now);
+    let release!: () => void;
+    const hung = new Promise<void>((resolve) => (release = resolve));
+    const read = readCaptureRepository(
+      {
+        gitStatus: async () => {
+          now += 10;
+          return {
+            isRepo: true as const,
+            head: "main",
+            headOid: null,
+            detached: false,
+            upstream: null,
+            ahead: 0,
+            behind: 0,
+            files: [],
+            revision: 0,
+          };
+        },
+        gitDiff: async (request) => {
+          if (request.fromRef === "HEAD") {
+            await hung;
+          }
+          return { files: [], revision: 0 };
+        },
+      },
+      "api",
+      timings,
+    );
+    await Bun.sleep(0);
+    await Bun.sleep(0);
+    now += 90_000;
+    expect(timings.summary()).toBe("git_status=10ms,working_diff=90000ms(running),branch_diff=0ms");
+    release();
+    await read;
   });
 });
 
@@ -998,7 +1621,44 @@ describe("workspace-capture — pre-service skip gates", () => {
     });
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("stage=open_read_session reason=operation_failed");
+    expect(warnings[0]).toMatch(/ phases=open_read_session=\d+ms; review cache not updated$/);
     expect(warnings[0]).not.toContain("secret-token");
+  });
+
+  test("a capture failed at its deadline reports its reads again once they settle", async () => {
+    jest.useFakeTimers();
+    try {
+      const warnings: string[] = [];
+      const infos: string[] = [];
+      let release!: (session: ChannelASession) => void;
+      const capture = captureWorkspaceRevision({
+        ...baseInput(),
+        settings: testSettings({ workspaceCaptureEnabled: true }),
+        objectStorage: forbiddenStorage(),
+        openReadSession: () => new Promise<ChannelASession>((resolve) => (release = resolve)),
+        observability: {
+          warn: (message: string) => warnings.push(message),
+          info: (message: string) => infos.push(message),
+          incrementCounter: () => {},
+          incrementGauge: () => {},
+        } as unknown as typeof observability,
+      });
+      await Promise.resolve();
+      jest.advanceTimersByTime(CAPTURE_TIMEOUT_MS + 1);
+      await capture;
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("reason=deadline_exceeded");
+      expect(warnings[0]).toContain("open_read_session=");
+      expect(infos).toEqual([]);
+      release(dummySession);
+      for (let i = 0; i < 20 && infos.length === 0; i++) await Promise.resolve();
+      expect(infos).toHaveLength(1);
+      expect(infos[0]).toMatch(
+        /^workspace capture reads settled after its deadline — durationMs=\d+ phases=open_read_session=\d+ms$/,
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("storage null → returns without touching db", async () => {

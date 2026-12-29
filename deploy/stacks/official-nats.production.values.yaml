@@ -8,7 +8,8 @@
 # disconnects in our measurements). This keeps the autoscaler from evicting
 # it, so it moves only during node upgrades and your own rollouts. There is
 # deliberately no PodDisruptionBudget: with one replica it would block node
-# drains outright.
+# drains outright. official-nats.ha.values.yaml, applied after this file, runs
+# three servers instead, with a budget, so drains no longer restart NATS.
 podTemplate:
   merge:
     metadata:

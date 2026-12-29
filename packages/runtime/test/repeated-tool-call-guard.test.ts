@@ -91,86 +91,18 @@ describe("repeated tool call guard", () => {
     expect(runs).toBe(REPEATED_CALL_LIMIT * 4);
   });
 
-  test("per-call metadata the runtime adds to a command result does not make it differ", async () => {
+  test("compares the exact result: a line that differs on every call is a new result", async () => {
     const time = clock();
     const guard = createRepeatedToolCallGuard(time.now);
     let runs = 0;
-    let output = "";
-    // Shapes a command result takes: a provider receipt line, and the SDK's
-    // chunk id and wall time, each new on every call.
-    const call = () =>
-      guardRepeatedToolCall(guard, "exec_command", '{"cmd":"true"}', async () => {
+    for (let index = 0; index < REPEATED_CALL_LIMIT * 2; index += 1) {
+      const result = await guardRepeatedToolCall(guard, "status", "{}", async () => {
         runs += 1;
-        const receipt = crypto.randomUUID();
-        return runs % 2
-          ? `Provider output receipt: ${receipt}\nProcess exited with code 0\nOutput:\n${output}`
-          : `Native output receipt: ${receipt}\nChunk ID: ${receipt.slice(0, 6)}\nWall time: 0.0${runs} seconds\nProcess exited with code 0\nOutput:\n${output}`;
-      });
-    for (let index = 0; index < REPEATED_CALL_LIMIT; index += 1) {
-      expect(await call()).not.toBe(REPEATED_CALL_NOTICE);
-      time.advance(2_000);
-    }
-    expect(await call()).toBe(REPEATED_CALL_NOTICE);
-    expect(runs).toBe(REPEATED_CALL_LIMIT);
-
-    // Output that changes, or a different exit code, is a different result.
-    const changing = createRepeatedToolCallGuard(time.now);
-    let polls = 0;
-    for (let index = 0; index < REPEATED_CALL_LIMIT * 2; index += 1) {
-      const result = await guardRepeatedToolCall(
-        changing,
-        "exec_command",
-        '{"cmd":"date"}',
-        async () => {
-          polls += 1;
-          return `Provider output receipt: ${crypto.randomUUID()}\nProcess exited with code ${polls % 2}\nOutput:\nline ${polls % 3 ? "a" : "b"}`;
-        },
-      );
-      expect(result).not.toBe(REPEATED_CALL_NOTICE);
-    }
-    // A receipt-like line in the command's own output is compared as written.
-    const printed = createRepeatedToolCallGuard(time.now);
-    for (let index = 0; index < REPEATED_CALL_LIMIT * 2; index += 1) {
-      const result = await guardRepeatedToolCall(
-        printed,
-        "exec_command",
-        '{"cmd":"uuidgen"}',
-        async () =>
-          `Process exited with code 0\nOutput:\nProvider output receipt: ${crypto.randomUUID()}`,
-      );
-      expect(result).not.toBe(REPEATED_CALL_NOTICE);
-    }
-  });
-
-  test("polling a command that is still running, or a tool's own text, keeps every line", async () => {
-    const time = clock();
-    const guard = createRepeatedToolCallGuard(time.now);
-    let polls = 0;
-    // A running command with no new output: only the wall time differs, and
-    // waiting on it is not a repeat.
-    for (let index = 0; index < REPEATED_CALL_LIMIT * 2; index += 1) {
-      const result = await guardRepeatedToolCall(
-        guard,
-        "write_stdin",
-        '{"session_id":7,"chars":""}',
-        async () => {
-          polls += 1;
-          return `Chunk ID: ${crypto.randomUUID().slice(0, 6)}\nWall time: ${polls}.0 seconds\nProcess running with session ID 7\nOutput:\n`;
-        },
-      );
-      expect(result).not.toBe(REPEATED_CALL_NOTICE);
-      time.advance(2_000);
-    }
-    // Text a tool wrote itself, without the runtime's chunk id or receipt.
-    const own = createRepeatedToolCallGuard(time.now);
-    let runs = 0;
-    for (let index = 0; index < REPEATED_CALL_LIMIT * 2; index += 1) {
-      const result = await guardRepeatedToolCall(own, "benchmark", "{}", async () => {
-        runs += 1;
-        return `Wall time: ${runs}.0 seconds\nProcess exited with code 0\nOutput:\nsame`;
+        return `Wall time: ${runs}.0 seconds\nstate: running`;
       });
       expect(result).not.toBe(REPEATED_CALL_NOTICE);
     }
+    expect(runs).toBe(REPEATED_CALL_LIMIT * 2);
   });
 
   test("two identical calls that alternate are each counted", async () => {
@@ -230,26 +162,38 @@ describe("repeated tool call guard", () => {
       ).rejects.toThrow("boom");
   });
 
-  test("guards the agent's function tools, its clones and tools bound by name", async () => {
-    let runs = 0;
-    const facts = tool({
-      name: "privacy_facts",
-      description: "Facts.",
-      parameters: z.object({}),
-      execute: async () => {
-        runs += 1;
-        return "facts";
-      },
-    });
-    type FakeAgent = {
-      getAllTools: (runContext: unknown) => Promise<(typeof facts)[]>;
-      clone: (config: unknown) => FakeAgent;
+  type FakeTool = ReturnType<typeof countedTool>["tool"];
+  type FakeAgent = {
+    mcpServers: { modelToolOnlyReads?: (name: string) => boolean }[];
+    getAllTools: (runContext: unknown) => Promise<FakeTool[]>;
+    clone: (config: unknown) => FakeAgent;
+  };
+  function countedTool(name: string) {
+    const counts = { runs: 0 };
+    return {
+      counts,
+      tool: tool({
+        name,
+        description: "Fixture.",
+        parameters: z.object({}),
+        execute: async () => {
+          counts.runs += 1;
+          return "same";
+        },
+      }),
     };
-    const makeAgent = (): FakeAgent => ({
-      getAllTools: async () => [facts],
-      clone: () => makeAgent(),
-    });
-    const agent = makeAgent();
+  }
+  function fakeAgent(listed: FakeTool, readOnly: readonly string[]): FakeAgent {
+    return {
+      mcpServers: [{}, { modelToolOnlyReads: (name) => readOnly.includes(name) }],
+      getAllTools: async () => [listed],
+      clone: () => fakeAgent(listed, readOnly),
+    };
+  }
+
+  test("guards the agent's read-only tools, its clones and tools bound by name", async () => {
+    const { counts, tool: facts } = countedTool("privacy_facts");
+    const agent = fakeAgent(facts, ["privacy_facts"]);
     installRepeatedToolCallGuard(agent);
     const [first] = await agent.getAllTools(new RunContext());
     const [cloned] = await agent.clone({}).getAllTools(new RunContext());
@@ -259,9 +203,31 @@ describe("repeated tool call guard", () => {
     const outputs: unknown[] = [];
     for (let index = 0; index <= REPEATED_CALL_LIMIT; index += 1)
       outputs.push(await tools[index % 3]!.invoke(new RunContext(), "{}"));
-    expect(runs).toBe(REPEATED_CALL_LIMIT);
+    expect(counts.runs).toBe(REPEATED_CALL_LIMIT);
     expect(outputs.at(-1)).toBe(REPEATED_CALL_NOTICE);
     // Stable per tool.
     expect((await agent.getAllTools(new RunContext()))[0]).toBe(first);
+  });
+
+  test("an action always runs, however often it is repeated with the same result", async () => {
+    // Pressing Tab again and again returns the same text and moves on each time.
+    const { counts, tool: press } = countedTool("browser_press");
+    const agent = fakeAgent(press, ["privacy_facts"]);
+    installRepeatedToolCallGuard(agent);
+    const [listed] = await agent.getAllTools(new RunContext());
+    const times = REPEATED_CALL_LIMIT * 3;
+    for (let index = 0; index < times; index += 1)
+      expect(await listed!.invoke(new RunContext(), "{}")).toBe("same");
+    expect(counts.runs).toBe(times);
+  });
+
+  test("the built-in tool list is read-only without a tool server", async () => {
+    const { counts, tool: list } = countedTool("tool_list");
+    const agent = fakeAgent(list, []);
+    installRepeatedToolCallGuard(agent);
+    const [listed] = await agent.getAllTools(new RunContext());
+    for (let index = 0; index < REPEATED_CALL_LIMIT * 2; index += 1)
+      await listed!.invoke(new RunContext(), "{}");
+    expect(counts.runs).toBe(REPEATED_CALL_LIMIT);
   });
 });

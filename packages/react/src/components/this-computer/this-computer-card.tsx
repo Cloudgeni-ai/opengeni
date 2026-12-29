@@ -11,7 +11,11 @@ import {
   computerUseProblemText,
   computerUseState,
 } from "./computer-use";
-import { useReadWhileUnknown, type UseThisComputerResult } from "./use-this-computer";
+import {
+  useReadWhileUnknown,
+  useWatchThisComputer,
+  type UseThisComputerResult,
+} from "./use-this-computer";
 
 /** A personal machine that can take work now. */
 function machineReachable(machine: MachineView): boolean {
@@ -112,6 +116,7 @@ export function ThisComputerCard({
   const status = computer?.status ?? null;
   const use = computer ? computerUseState(computer) : ({ kind: "hidden" } as const);
   useReadWhileUnknown(computer);
+  useWatchThisComputer(computer);
   const own = (machines ?? []).filter(
     (machine) => machine.scope === "user" && machine.enrollmentId,
   );

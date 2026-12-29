@@ -19,6 +19,7 @@ import {
   type ArtifactLoadErrorView,
 } from "./artifact-chrome";
 import { EditableArtifactWorkbenchHost } from "./editable-artifact-workbench";
+import { importLeftOutLine } from "./import-left-out";
 import { useOpenGeniText } from "../../messages/runtime";
 
 /**
@@ -214,20 +215,28 @@ export function EditableArtifactView({
       ? (signal: AbortSignal) => exportArtifact(opened, "pdf", signal)
       : undefined;
   const pdf = downloadPdf ? { downloadPdf } : {};
+  const leftOut = importLeftOutLine(t, artifact.importLeftOut, artifact.importFormulaValues);
   return (
-    <div className="h-full min-h-0 bg-og-bg text-og-fg">
-      <EditableArtifactWorkbenchHost
-        sessionKey={sessionKey}
-        createSession={createSession}
-        document={{ ...surface, download: exportFor(downloadArtifact), ...pdf }}
-        spreadsheet={{ ...surface, download: exportFor(downloadArtifact ?? downloadSpreadsheet) }}
-        presentation={{
-          ...surface,
-          download: exportFor(downloadArtifact),
-          ...pdf,
-          ...(presentationDisplay ? { display: presentationDisplay } : {}),
-        }}
-      />
+    <div className="flex h-full min-h-0 flex-col bg-og-bg text-og-fg">
+      {leftOut ? (
+        <p className="max-h-24 shrink-0 overflow-y-auto px-3 py-1.5 text-og-xs text-og-fg-muted">
+          {leftOut}
+        </p>
+      ) : null}
+      <div className="min-h-0 flex-1">
+        <EditableArtifactWorkbenchHost
+          sessionKey={sessionKey}
+          createSession={createSession}
+          document={{ ...surface, download: exportFor(downloadArtifact), ...pdf }}
+          spreadsheet={{ ...surface, download: exportFor(downloadArtifact ?? downloadSpreadsheet) }}
+          presentation={{
+            ...surface,
+            download: exportFor(downloadArtifact),
+            ...pdf,
+            ...(presentationDisplay ? { display: presentationDisplay } : {}),
+          }}
+        />
+      </div>
     </div>
   );
 }

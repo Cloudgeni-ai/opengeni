@@ -10,6 +10,13 @@ import {
   LOSSLESS_JSON_STRING_PREFIX,
 } from "./lossless-json";
 import * as schema from "./schema";
+import { typedCandidateRows } from "./sessions/event-pages";
+import {
+  noteWholeToolCalls,
+  requireWholePayloads,
+  STORED_PAYLOAD_KEY,
+  storedPayloadMarker,
+} from "./sessions/stored-payload";
 import { excludeUnclaimedHumanPromptEventFilter } from "./session-prompt-visibility";
 
 export type SessionEventSliceOptions = ListSessionEventPageOptions & {
@@ -118,8 +125,6 @@ async function listSessionEventSlicesInternal(
   ];
   if (options.before !== undefined && options.before <= 2_147_483_647)
     predicates.push(lt(schema.sessionEvents.sequence, options.before));
-  if (filters.includeTypes.length)
-    predicates.push(inArray(schema.sessionEvents.type, filters.includeTypes));
   if (filters.excludeTypes.length)
     predicates.push(notInArray(schema.sessionEvents.type, filters.excludeTypes));
   // Losslessly encoded strings are decoded by the bounded view reader. An
@@ -175,7 +180,20 @@ async function listSessionEventSlicesInternal(
                 : asc(schema.sessionEvents.sequence),
             )
             .limit(limit + 1);
-        if (!indexedToolName && !indexedCallId) return query();
+        if (!indexedToolName && !indexedCallId) {
+          if (filters.includeTypes.length === 0) return query();
+          const candidates = typedCandidateRows({
+            scope: predicates,
+            includeTypes: filters.includeTypes,
+            descending: direction === "before",
+            limit: limit + 1,
+          });
+          return query([
+            sql`${schema.sessionEvents.id} in (select id from (${candidates}) as typed_candidates)`,
+          ]);
+        }
+        if (filters.includeTypes.length)
+          predicates.push(inArray(schema.sessionEvents.type, filters.includeTypes));
         if (indexedCallId) {
           // Literal type and byte predicates permit both partial indexes in
           // generic plans. Every branch retains scope, RLS and keyset filters.
@@ -248,6 +266,34 @@ async function listSessionEventSlicesInternal(
   const events: SessionEvent[] = [];
   let consumed = 0;
   const readScalars = async (tx: Database) => {
+    // All at once, so the caller has every file of the page put back together.
+    const whole = ordered.filter(({ type }) =>
+      type === "agent.toolCall.output"
+        ? options.view !== "tools" || options.includeOutput
+        : type === "agent.toolCall.created" &&
+          (options.view !== "tools" || options.includeArguments),
+    );
+    if (whole.length > 0) {
+      noteWholeToolCalls(whole.map(({ sequence, type }) => ({ sequence, type })));
+      const event = schema.sessionEvents;
+      const markers = await tx
+        .select({ id: event.id, marker: storedPayloadMarker(event) })
+        .from(event)
+        .where(
+          and(
+            eq(event.workspaceId, workspaceId),
+            eq(event.sessionId, sessionId),
+            inArray(
+              event.id,
+              whole.map(({ id }) => id),
+            ),
+          ),
+        );
+      const markerOf = new Map(markers.map(({ id, marker }) => [id, marker]));
+      requireWholePayloads(
+        whole.map((row) => ({ ...row, payload: { [STORED_PAYLOAD_KEY]: markerOf.get(row.id) } })),
+      );
+    }
     for (const event of ordered) {
       consumed++;
       if (

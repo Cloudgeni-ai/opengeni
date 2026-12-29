@@ -7,7 +7,7 @@ import type { OnboardingUseCase } from "@opengeni/react/app/lib/onboarding-use-c
 
 /**
  * The two answers. They keep the stored use-case values: "For engineering"
- * is `cloud` (then the guided setups), "For everything else" is `everyday` (then
+ * is `cloud` (then the first agent question), "For everything else" is `everyday` (then
  * the simplified interface). `embed` is the small link below them.
  */
 const USE_CASES: Array<{
@@ -19,7 +19,7 @@ const USE_CASES: Array<{
   {
     id: "cloud",
     title: "For engineering",
-    description: "Agents that review code, triage issues and watch your product.",
+    description: "Agents that review code, find improvements and handle incidents.",
     icon: <CodeXmlIcon />,
   },
   {

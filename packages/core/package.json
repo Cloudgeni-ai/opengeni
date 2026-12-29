@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/core",
-  "version": "6.56.1",
+  "version": "6.61.1",
   "description": "Opengeni framework-agnostic core: the domain, access, and billing layers (neutral access, off-HTTP V2 surface). Behavior-preserving extraction from apps/api — keeps Hono's HTTPException for error throwing (typed-errors cleanup deferred).",
   "license": "Apache-2.0",
   "repository": {
@@ -77,13 +77,13 @@
     "@opengeni/tool-gateway": "workspace:*",
     "@opengeni/vaults": "workspace:*",
     "@opengeni/xai-subscription": "workspace:*",
-    "hono": "^4.13.17",
+    "hono": "^4.13.28",
     "zod": "^4.2.1"
   },
   "devDependencies": {
     "better-auth": "^1.7.16",
     "tsup": "^8.5.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": ">=22.19"

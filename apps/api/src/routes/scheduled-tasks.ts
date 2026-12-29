@@ -19,7 +19,7 @@ import {
   listScheduledTaskRuns,
   listScheduledTasks,
 } from "@opengeni/db";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { ScheduledTask } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
 import { withAgentScheduleTimeZone } from "../scheduled-task-time-zone";
@@ -69,33 +69,99 @@ import {
   scheduledTaskAccessSource,
   withScheduledTaskPolicyDrift,
   withScheduledTaskRunAccessFailures,
+  withScheduledTaskAudience,
   withScheduledTaskEvents,
   withScheduledTaskRunEventOccurrences,
-  scheduledTaskViewerSubjectForGrant,
+  privateSubjectForGrant,
 } from "@opengeni/core";
 import type { AccessGrantAuthorization } from "@opengeni/core";
 import { boundedLimit } from "../http/common";
 import { permissionsRequiredByFirstPartyTools } from "@opengeni/contracts";
-import {
-  createOpenGeniSlackBotInteractionClient,
-  verifyScheduledTaskSlackChannel,
-} from "../integrations/slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "../integrations/slack-bot/create-client";
+import { verifyScheduledTaskSlackChannel } from "../integrations/slack-bot/posting";
 import { deleteScheduledTaskWithDurableCleanup } from "../scheduled-task-deletion";
 import { parseRequestBody, readRequestJson } from "../http/request-body";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
 
+function scheduledTaskSlackChannelVerifier(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+): ScheduledTaskSlackChannelVerifier {
+  return async ({ connectionId, channelId }) =>
+    await verifyScheduledTaskSlackChannel(deps, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      subjectId: grant.subjectId,
+      connectionId,
+      channelId,
+    });
+}
+
+/**
+ * Creates a scheduled task from a create request body, as
+ * `POST /scheduled-tasks` does, for a caller already authorized with
+ * `scheduled_tasks:manage` in the request's workspace. `id` fixes the new
+ * task's id (a guided agent setup's one trigger). With `keepOnSyncFailure`
+ * a saved task is never undone: a schedule that can't be registered now is
+ * registered by the scheduler later (see syncCreatedScheduledTask).
+ */
+export async function createScheduledTaskForRequest(
+  c: Context,
+  deps: ApiRouteDeps,
+  authorization: AccessGrantAuthorization,
+  body: unknown,
+  options: { id?: string; keepOnSyncFailure?: boolean } = {},
+): Promise<ScheduledTask> {
+  const { db, workflowClient, objectStorage } = deps;
+  const grant = authorization.grant;
+  const workspaceId = grant.workspaceId;
+  // An agent's schedule without a zone uses the zone of the message that asked for it.
+  const { input: rawPayload } = await withAgentScheduleTimeZone(db, grant, body);
+  const payload = parseRequestBody(CreateScheduledTaskRequest, rawPayload, {
+    status: 400,
+    message: "invalid scheduled task create request",
+  });
+  if (payload.action.kind === "agent_turn") await requireAiProcessingConsent(c, deps);
+  const catalogSettings = (
+    await resolveWorkspaceCatalogSettings(db, deps.settings, {
+      accountId: grant.accountId,
+      workspaceId,
+    })
+  ).settings;
+  await requireLimit(deps, {
+    accountId: grant.accountId,
+    workspaceId,
+    action: "schedule:create",
+    quantity: 1,
+  });
+  const task = await createValidatedScheduledTask({
+    settings: catalogSettings,
+    db,
+    objectStorage,
+    grant,
+    authorization,
+    payload,
+    toolsProvided: scheduledTaskToolsProvided(rawPayload),
+    sessionAuthorization: deps.sessionAuthorization,
+    authorizationSurface: "http",
+    verifySlackChannel: scheduledTaskSlackChannelVerifier(deps, grant),
+    eventSourceFetch: deps.eventSourceFetch,
+    githubPersonalFetch: deps.githubPersonalFetch,
+    ...(options.id ? { id: options.id } : {}),
+  });
+  await syncCreatedScheduledTask({
+    db,
+    workflowClient,
+    task,
+    keepOnFailure: options.keepOnSyncFailure,
+  });
+  return task;
+}
+
 export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, workflowClient, objectStorage } = deps;
-  const slackChannelVerifier =
-    (grant: AccessGrant): ScheduledTaskSlackChannelVerifier =>
-    async ({ connectionId, channelId }) =>
-      await verifyScheduledTaskSlackChannel(deps, {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId,
-        subjectId: grant.subjectId,
-        connectionId,
-        channelId,
-      });
+  const slackChannelVerifier = (grant: AccessGrant): ScheduledTaskSlackChannelVerifier =>
+    scheduledTaskSlackChannelVerifier(deps, grant);
 
   // Channels a person may choose as a task's fixed Slack destination: active,
   // non-shared channels the selected Opengeni bot already belongs to.
@@ -226,6 +292,11 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     }
   }
 
+  // Every automation this API answers with carries its events and who sees it.
+  async function withEventsAndAudience(tasks: ScheduledTask[]): Promise<ScheduledTask[]> {
+    return await withScheduledTaskAudience(db, await withScheduledTaskEvents(db, tasks));
+  }
+
   // Event triggers are part of the automation itself, so reading them is not
   // advisory: a read that cannot load them fails rather than hide them.
   // Run summaries are added unless a list read didn't ask for them.
@@ -233,7 +304,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     tasks: ScheduledTask[],
     options: { runSummaries: boolean } = { runSummaries: true },
   ): Promise<ScheduledTask[]> {
-    const withEvents = await withScheduledTaskEvents(db, tasks);
+    const withEvents = await withEventsAndAudience(tasks);
     const [decorated, summaries] = await Promise.all([
       withBlockers(withEvents),
       options.runSummaries ? runSummaries(withEvents) : undefined,
@@ -270,47 +341,14 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       workspaceId,
       "scheduled_tasks:manage",
     );
-    const grant = authorization.grant;
-    // An agent's schedule without a zone uses the zone of the message that asked for it.
-    const { input: rawPayload } = await withAgentScheduleTimeZone(
-      db,
-      grant,
+    const task = await createScheduledTaskForRequest(
+      c,
+      deps,
+      authorization,
       await readRequestJson(c),
     );
-    const payload = parseRequestBody(CreateScheduledTaskRequest, rawPayload, {
-      status: 400,
-      message: "invalid scheduled task create request",
-    });
-    if (payload.action.kind === "agent_turn") await requireAiProcessingConsent(c, deps);
-    const catalogSettings = (
-      await resolveWorkspaceCatalogSettings(db, deps.settings, {
-        accountId: grant.accountId,
-        workspaceId,
-      })
-    ).settings;
-    await requireLimit(deps, {
-      accountId: grant.accountId,
-      workspaceId,
-      action: "schedule:create",
-      quantity: 1,
-    });
-    const task = await createValidatedScheduledTask({
-      settings: catalogSettings,
-      db,
-      objectStorage,
-      grant,
-      authorization,
-      payload,
-      toolsProvided: scheduledTaskToolsProvided(rawPayload),
-      sessionAuthorization: deps.sessionAuthorization,
-      authorizationSurface: "http",
-      verifySlackChannel: slackChannelVerifier(grant),
-      eventSourceFetch: deps.eventSourceFetch,
-      githubPersonalFetch: deps.githubPersonalFetch,
-    });
-    await syncCreatedScheduledTask({ db, workflowClient, task });
-    const [created] = await withScheduledTaskEvents(db, [task]);
-    return c.json(scheduledTaskForGrant(created ?? task, grant), 201);
+    const [created] = await withEventsAndAudience([task]);
+    return c.json(scheduledTaskForGrant(created ?? task, authorization.grant), 201);
   });
 
   app.get("/v1/workspaces/:workspaceId/scheduled-tasks", async (c) => {
@@ -347,15 +385,26 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       boundedLimit(c.req.query("limit")),
       offset,
       sessionId,
-      viewer.subjectId,
+      viewer.privateSubject,
       agentId !== undefined ? { agentId } : {},
     );
+    // Both decorate the same tasks in the same order and read nothing from each other.
+    const [drifted, decorated] = await Promise.all([
+      withPolicyDrift(authorization, tasks),
+      withEventsAndBlockers(tasks, { runSummaries: include.has("runSummary") }),
+    ]);
     return c.json(
-      (
-        await withEventsAndBlockers(await withPolicyDrift(authorization, tasks), {
-          runSummaries: include.has("runSummary"),
-        })
-      ).map((task) => scheduledTaskForGrant(task, grant)),
+      decorated.map((task, index) => {
+        const { policyDrift, accountPlan } = drifted[index]!;
+        return scheduledTaskForGrant(
+          {
+            ...task,
+            ...(policyDrift !== undefined ? { policyDrift } : {}),
+            ...(accountPlan !== undefined ? { accountPlan } : {}),
+          },
+          grant,
+        );
+      }),
     );
   });
 
@@ -443,10 +492,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       sessionAuthorization: deps.sessionAuthorization,
       authorizationSurface: "http",
     });
-    const [withDrift] = await withScheduledTaskEvents(
-      db,
-      await withPolicyDrift(authorization, [task]),
-    );
+    const [withDrift] = await withEventsAndAudience(await withPolicyDrift(authorization, [task]));
     return c.json(scheduledTaskForGrant(withDrift ?? task, authorization.grant));
   });
 
@@ -504,6 +550,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       payload.agentLearning
         ? { authorization, request: payload.agentLearning, restoreState: previous }
         : undefined,
+      payload,
     );
     await syncUpdatedScheduledTask({ db, workflowClient, previous, task });
     const [updated] = await withEventsAndBlockers([task]);
@@ -665,7 +712,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
         idempotencyKey: agentRunUsageIdempotencyKey,
       });
     }
-    const [triggered] = await withScheduledTaskEvents(db, [task]);
+    const [triggered] = await withEventsAndAudience([task]);
     return c.json(scheduledTaskForGrant(triggered ?? task, grant), 202);
   });
 
@@ -705,7 +752,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       task,
       runs: await withScheduledTaskRunEventOccurrences(db, taskRuns, {
         ownerSubjectId: task.ownerSubjectId,
-        readerSubjectId: await scheduledTaskViewerSubjectForGrant(db, grant),
+        readerSubjectId: await privateSubjectForGrant(db, grant),
       }),
     });
     return c.json(runs.map((run) => scheduledTaskRunForGrant(run, grant)));

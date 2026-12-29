@@ -6,6 +6,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 let shared: SharedTestDatabase;
 let client: DbClient;
@@ -60,6 +61,7 @@ describe("display identity with Better Auth and PostgreSQL (legacy session mode)
       headers: { "content-type": "application/json", origin: "http://opengeni.test" },
       body: JSON.stringify({ name: "Display Identity User", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(signUp.status).toBeLessThan(300);
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const signIn = await app.request("/v1/auth/sign-in/email", {

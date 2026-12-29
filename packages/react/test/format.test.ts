@@ -10,7 +10,6 @@ import {
   creditExhaustionText,
   composerSubmissionErrorMessage,
   composerSubmissionCanRetry,
-  formatClockTime,
   isModelUnavailableSubmissionError,
   formatRelativeTime,
   humanizeFailureReason,
@@ -22,6 +21,7 @@ import {
   truncate,
   tryParseJson,
 } from "../src/lib/format";
+import { formatClockTime } from "../src/lib/clock-time";
 import { OpenGeniApiError } from "@opengeni/sdk";
 import { englishMessages } from "../src/messages/en";
 import { createOpenGeniText } from "../src/messages/runtime";
@@ -184,6 +184,7 @@ describe("failure presentation", () => {
       "pre_claim_failure",
       "interrupted_turn_retired",
       "worker_death_redispatch_exhausted",
+      "attempt_returned_exhausted",
       "sandbox_command_observation_unavailable",
       "sandbox_command_start_outcome_unknown",
       "sandbox_materialization_verification_failed",
@@ -666,6 +667,29 @@ describe("composerSubmissionErrorMessage", () => {
         ),
       ),
     ).toBe("This model can't run at the selected speed. Choose another speed.");
+    // A new chat whose machine is offline names the machine, never its id.
+    const machineOffline = (details: Record<string, unknown>) =>
+      new OpenGeniApiError(
+        422,
+        JSON.stringify({
+          code: "SESSION_CREATE_REJECTED",
+          message: "build-box is offline. Reconnect it or choose another machine.",
+          details: { code: "machine_offline", ...details },
+        }),
+        { outcomeUnknown: false },
+      );
+    expect(
+      newConversationErrorMessage(
+        englishText,
+        machineOffline({
+          sandboxId: "00000000-0000-4000-8000-000000000001",
+          machineName: "build-box",
+        }),
+      ),
+    ).toBe("build-box is offline. Reconnect it, or choose another place to run this chat.");
+    expect(newConversationErrorMessage(englishText, machineOffline({}))).toBe(
+      "The machine this chat runs on is offline. Reconnect it, or choose another place to run this chat.",
+    );
     // A bare marker is not a reason; the status copy stays.
     expect(newConversationErrorMessage(englishText, host(400, "invalid_request"))).toBe(
       "The request could not be accepted. Check your input and try again.",

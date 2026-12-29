@@ -18,15 +18,21 @@ const grant: AccessGrant = {
 };
 
 function liveAttempt() {
-  spyOn(sessionAuthorization, "requireLiveAgentAttemptAuthorization").mockResolvedValue({
-    kind: "agent_attempt",
-    subjectId: grant.subjectId,
-    callerSessionId: sessionId,
-    callerRootSessionId: sessionId,
-    turnId,
-    attemptId,
-    executionGeneration: 1,
-    initiatingHumanSubjectId: null,
+  spyOn(sessionAuthorization, "requireLiveAgentAttempt").mockResolvedValue({
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    privateSubject: null,
+    personLeft: false,
+    actor: {
+      kind: "agent_attempt",
+      subjectId: grant.subjectId,
+      callerSessionId: sessionId,
+      callerRootSessionId: sessionId,
+      turnId,
+      attemptId,
+      executionGeneration: 1,
+      initiatingHumanSubjectId: null,
+    },
   } as never);
 }
 

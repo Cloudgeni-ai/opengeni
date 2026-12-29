@@ -1,0 +1,5 @@
+-- deployment-mode: rolling
+ALTER TABLE session_attempt_codemode_calls
+  VALIDATE CONSTRAINT session_attempt_codemode_calls_lifecycle_check;
+ALTER TABLE session_attempt_codemode_calls
+  VALIDATE CONSTRAINT session_attempt_codemode_calls_result_file_fk;

@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
+import { ensureCommitBlobs } from "../../../scripts/ci/git-blobs";
 import {
   appendArchivedSessionEvents,
   appendSessionEvents,
@@ -190,7 +191,13 @@ describe("archived import PostgreSQL persistence", () => {
     const oldRevision = "bb2f7ea7febacf6fde998625fb1303e35f148c79";
     const root = await mkdtemp(`${repoRoot}/.archived-import-old-runtime-`);
     try {
-      for (const name of ["runtime-posture.ts", "role-relationships.ts", "provision-roles.ts"]) {
+      const names = ["runtime-posture.ts", "role-relationships.ts", "provision-roles.ts"];
+      ensureCommitBlobs(
+        repoRoot,
+        oldRevision,
+        names.map((name) => `packages/db/src/${name}`),
+      );
+      for (const name of names) {
         await writeFile(
           `${root}/${name}`,
           execFileSync("git", ["show", `${oldRevision}:packages/db/src/${name}`], {

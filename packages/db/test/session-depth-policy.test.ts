@@ -7,7 +7,6 @@ import {
   createDb,
   createSession,
   createSessionWithIdempotencyKeyResult,
-  getSessionSpawnDenialByIdempotencyKey,
   initializeSessionStartAtomically,
   withWorkspaceSessionActivityRls,
   type DbClient,
@@ -15,6 +14,7 @@ import {
   type SessionCreateResult,
 } from "../src/index";
 import { migrate } from "../src/migrate";
+import { getSessionSpawnDenialByIdempotencyKey } from "./helpers/session-rows";
 
 let available = true;
 let shared: SharedTestDatabase | null = null;

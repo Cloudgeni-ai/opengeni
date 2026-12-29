@@ -7,7 +7,7 @@ import { Manifest } from "@openai/agents/sandbox";
 import { RunloopSandboxSession } from "@openai/agents-extensions/sandbox/runloop";
 import { ExecutionResult } from "@runloop/api-client";
 import { executeSynchronousCommand } from "../src/sandbox/synchronous-command";
-import type { ChannelASession } from "../src/sandbox/channel-a";
+import type { ChannelASession } from "../src/sandbox/channel-a/types";
 
 function fixture(
   truncated: boolean,

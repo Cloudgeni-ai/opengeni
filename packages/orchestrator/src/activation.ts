@@ -112,6 +112,8 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   whileActive?(): Promise<void>;
   /** Before the engine stops again. */
   beforeStop?(): Promise<void>;
+  /** Database ownership may end before a local activity finishes unwinding. */
+  hasLocalWork?(): boolean;
   /** Mode `drain_disabled`: each owned-work check. */
   ownedWork?(owned: OrchestratorPostgresOwnedWork): void;
 }): Promise<OrchestratorActivation<R>> {
@@ -206,7 +208,8 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
         if (
           !activation.marker &&
           activation.workspaceIds.length === 0 &&
-          orchestratorPostgresOwnedTotal(await orchestratorPostgresOwnedWork(db)) === 0
+          orchestratorPostgresOwnedTotal(await orchestratorPostgresOwnedWork(db)) === 0 &&
+          !input.hasLocalWork?.()
         ) {
           const runtime = active!;
           observability?.warn?.(

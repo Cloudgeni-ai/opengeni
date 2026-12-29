@@ -11,11 +11,11 @@ import {
   SandboxWarmingTimeoutError,
   freshSandboxReadinessReplacementDelayMs,
   isReplaceableFreshSandboxReadinessTimeout,
-  isRetryableDegradedRestore,
-  safeSnapshotError,
   waitForSandboxExecReadiness,
   waitForWarmSnapshot,
-} from "../src/sandbox-resume";
+} from "../src/sandbox-resume/readiness";
+import { isRetryableDegradedRestore } from "../src/sandbox-resume/services";
+import { safeSnapshotError } from "../src/sandbox-resume";
 
 function established(
   backendId: string,

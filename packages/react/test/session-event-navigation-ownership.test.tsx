@@ -3,11 +3,11 @@ import type { SessionEvent } from "@opengeni/sdk";
 import { useEffect } from "react";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderHook } from "./render-hook";
+import { useSessionEvents } from "../src/hooks/use-session-events";
 import {
-  useSessionEvents,
   type UseSessionEventsOptions,
   type UseSessionEventsResult,
-} from "../src/hooks/use-session-events";
+} from "../src/hooks/use-session-events/types";
 
 registerDom();
 

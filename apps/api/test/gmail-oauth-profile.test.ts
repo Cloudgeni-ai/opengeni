@@ -1,11 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
 import { GMAIL_REST_MCP_TOOLS } from "@opengeni/runtime";
-import {
-  gmailOAuthClientConfigured,
-  missingRequiredScopes,
-  stepUpScopesFor,
-} from "../src/integrations/oauth-client";
+import { gmailOAuthClientConfigured } from "../src/integrations/oauth-client/client-registration";
+import { missingRequiredScopes, stepUpScopesFor } from "../src/integrations/oauth-client/scopes";
 import {
   OFFICIAL_GMAIL_MCP_SCOPES,
   OFFICIAL_GMAIL_MCP_URL,

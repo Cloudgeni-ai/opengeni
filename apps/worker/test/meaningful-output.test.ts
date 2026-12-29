@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { moduleSource } from "@opengeni/testing/module-source";
 import { sdkResponseHasMeaningfulOutput } from "../src/activities/agent-turn/meaningful-output";
 
 const done = (output: unknown) => ({
@@ -64,10 +64,7 @@ describe("model-response progress for the shared capacity breaker", () => {
   });
 
   test("only a core-placed turn's fallback completed event carries the flag", () => {
-    const source = readFileSync(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-      "utf8",
-    );
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt");
     const normalized = source.replace(/\s+/g, " ");
     expect(normalized).toContain(
       "...(subscriptionCoreTurnOf(providerTurn) ? { meaningfulOutput: sdkResponseHasMeaningfulOutput(event) } : {})",
@@ -75,12 +72,16 @@ describe("model-response progress for the shared capacity breaker", () => {
     // The completed-event builder is always given the streamed provider
     // response: directly, or as captured for its (possibly overlapped)
     // settlement before the stream advances.
-    expect(normalized.match(/fallbackProviderCompletionEvents\(([^)]*)\)/g)).toEqual([
-      "fallbackProviderCompletionEvents(next.value)",
-      "fallbackProviderCompletionEvents(settledEvent)",
+    expect(normalized.match(/(?<!function )fallbackProviderCompletionEvents\(([^)]*)\)/g)).toEqual([
+      "fallbackProviderCompletionEvents(modelStream, event)",
+      "fallbackProviderCompletionEvents(modelStream, sdkEvent)",
     ]);
-    expect(normalized.match(/const settledEvent = [^;]*;/g)).toEqual([
-      "const settledEvent = next.value;",
+    expect(normalized).toContain(
+      "await settleFallbackProviderCompletion(modelStream, settledEvent, responseResult);",
+    );
+    expect(normalized.match(/const (?:settledEvent|sdkEvent) = [^;]*;/g)).toEqual([
+      "const sdkEvent = next.value;",
+      "const settledEvent = sdkEvent;",
     ]);
   });
 });

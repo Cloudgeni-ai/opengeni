@@ -3,6 +3,7 @@ import { useCallback, useMemo } from "react";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { SessionEvent, SessionStatus } from "@opengeni/sdk";
 import {
+  AnswerNotUsedError,
   groupTimeline,
   projectPendingApprovals,
   uploadScopeForSession,
@@ -169,6 +170,12 @@ type NativeSessionOptions<Client extends ChatClient = OpenGeniClient> = {
    */
   offlineSendQueue?: boolean;
   /**
+   * Ask before a Stop that would end more than the chat's own reply (working
+   * sub-chats or running background commands). Off by default: Stop stops
+   * everything at once. See the composer's `confirmStopBeyondReply`.
+   */
+  confirmStopBeyondReply?: boolean;
+  /**
    * The newest event sequence the person has seen in this chat. Omitted:
    * everything loaded counts as read while the app is in front. Pass the
    * sequence the timeline showed (see `onNewestInView`), or null while the
@@ -249,6 +256,7 @@ export function useOpenGeniNativeSession(
     },
     onSent: files.onSent,
     offlineSendQueue: input.offlineSendQueue === true,
+    confirmStopBeyondReply: input.confirmStopBeyondReply === true,
   });
   useNativeOpenChat(input.workspaceId, input.sessionId);
   const control = useSessionControl(input.sessionId, {
@@ -377,7 +385,8 @@ export function useOpenGeniNativeSession(
       composer.draftConflict ??
       control.error ??
       humanInput.error ??
-      humanInput.mutationError ??
+      // Said on its own, once: refreshing can't clear it.
+      (humanInput.mutationError instanceof AnswerNotUsedError ? null : humanInput.mutationError) ??
       mcpApprovalPolicy.error,
     refresh,
   };

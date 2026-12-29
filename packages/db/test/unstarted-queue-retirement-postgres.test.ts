@@ -89,9 +89,8 @@ async function fixture() {
     sqlState: "42501",
   });
   const getManifest = async (): Promise<InterruptedTurnRetirementManifest> => {
-    const [row] =
-      await shared.admin`select coalesce(c.last_sequence,s.last_sequence) as sequence from sessions s
-      left join session_event_cursors c on c.session_id=s.id where s.id=${s.sessionId}`;
+    const [row] = await shared.admin`select c.last_sequence as sequence from session_event_cursors c
+      where c.session_id=${s.sessionId}`;
     const turns =
       await shared.admin`select id,version from session_turns where session_id=${s.sessionId} and status='queued' order by id`;
     return {

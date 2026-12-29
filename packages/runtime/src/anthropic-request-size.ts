@@ -72,7 +72,7 @@ export class AnthropicSizeRecoveryExhaustedError extends Error {
   readonly code = "anthropic_request_size_recovery_exhausted";
   constructor() {
     super(
-      "Claude request is still too large after its one automatic size-recovery attempt. The original history is retained; reduce the current input or request another explicit compaction.",
+      "Claude request is still too large after making room, and the model has not answered since. The original history is retained; reduce the current input or compact the conversation.",
     );
     this.name = "AnthropicSizeRecoveryExhaustedError";
   }

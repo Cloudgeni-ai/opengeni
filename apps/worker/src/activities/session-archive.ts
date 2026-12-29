@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ApplicationFailure } from "@temporalio/activity";
+import { sessionArchiveMaxIdleDays, type Settings } from "@opengeni/config";
 import { reviveRestoredArchivedSessions, stopArchivedSessionWork } from "@opengeni/core";
 import {
   SESSION_ARCHIVE_EXPORT_TABLES,
@@ -10,6 +11,7 @@ import {
   SESSION_ARCHIVE_FORMAT_VERSION,
   SESSION_ARCHIVE_TRANSCRIPT_FORMAT,
   abandonSessionArchive,
+  abandonSessionArchiveAttempt,
   beginSessionArchive,
   claimSessionArchiveObjectDeletions,
   completeSessionArchive,
@@ -27,6 +29,7 @@ import {
   restoreArchivedSessionContent,
   sessionArchiveObjectKeys,
   type Database,
+  type SessionArchiveIdlePolicy,
   type SessionArchiveManifest,
   type SessionArchiveObject,
   type SessionArchiveRestoreTable,
@@ -41,6 +44,7 @@ import {
   type ObjectStorage,
   type WorkspaceArchiveSpool,
 } from "@opengeni/storage";
+import { createMovedAnswerReader } from "./code-call-answers";
 import { withActivityLivenessHeartbeat, type ActivityLivenessOptions } from "./activity-liveness";
 import type { ControlActivityServices } from "./types";
 
@@ -89,14 +93,28 @@ export const SESSION_ARCHIVE_EXPORT_PAGE_ROWS = 200;
 export const SESSION_ARCHIVE_TRANSCRIPT_TAIL_PAGE_EVENTS = 500;
 export const SESSION_ARCHIVE_PURGE_BATCH_ROWS = 2_000;
 
+const DAY_SECONDS = 24 * 60 * 60;
+
+/** The deployment's standard idle time and the most any workspace gets now. */
+function sessionArchiveIdlePolicy(
+  settings: Pick<Settings, "sessionArchiveIdleDays" | "sessionArchiveMaxIdleDays">,
+): SessionArchiveIdlePolicy {
+  return {
+    idleSeconds: settings.sessionArchiveIdleDays * DAY_SECONDS,
+    maxIdleSeconds: sessionArchiveMaxIdleDays(settings) * DAY_SECONDS,
+  };
+}
+
 /**
  * Write the full-fidelity bundle (header, every exported row as exact JSON,
  * footer), handing each exported row to `onRow` after it is written.
+ * `fillAnswer` puts back a code call's answer that was moved to a file.
  */
 async function writeBundle(
   db: Database,
   scope: SessionArchiveScope,
   path: string,
+  fillAnswer: (row: string) => Promise<string>,
   onRow: (table: string, row: string) => Promise<void>,
 ) {
   const rowCounts: Record<string, number> = {};
@@ -113,7 +131,9 @@ async function writeBundle(
       for await (const rows of readSessionArchiveTablePages(db, scope, spec, {
         pageRows: SESSION_ARCHIVE_EXPORT_PAGE_ROWS,
       })) {
-        for (const row of rows) {
+        for (const stored of rows) {
+          const row =
+            spec.table === "session_attempt_codemode_calls" ? await fillAnswer(stored) : stored;
           await write(`{"table":${JSON.stringify(spec.table)},"row":${row}}`);
           await onRow(spec.table, row);
         }
@@ -145,6 +165,7 @@ async function writeBundleAndTranscript(
   db: Database,
   scope: SessionArchiveScope,
   paths: { bundle: string; transcript: string },
+  fillAnswer: (row: string) => Promise<string>,
 ) {
   let events = 0;
   let bundle: Awaited<ReturnType<typeof writeBundle>> | undefined;
@@ -158,7 +179,7 @@ async function writeBundleAndTranscript(
       }),
     );
     let lastEventRow: string | undefined;
-    bundle = await writeBundle(db, scope, paths.bundle, async (table, row) => {
+    bundle = await writeBundle(db, scope, paths.bundle, fillAnswer, async (table, row) => {
       if (table !== "session_events") return;
       lastEventRow = row;
       const event = sessionArchiveTranscriptEvent(row);
@@ -299,20 +320,26 @@ export function createSessionArchiveActivities(
     db: Database,
     storage: ObjectStorage,
     scope: SessionArchiveScope,
-    idleSeconds: number,
+    idle: SessionArchiveIdlePolicy,
   ): Promise<ArchiveSessionOutcome> {
     const keys = sessionArchiveObjectKeys(scope, randomUUID());
     const begun = await beginSessionArchive(db, scope, {
-      idleSeconds,
+      ...idle,
       objectKeys: [keys.bundle, keys.transcript],
     });
     if (!begun) return "skipped";
     const directory = await mkdtemp(join(tmpdir(), "opengeni-session-archive-"));
+    const movedAnswers = createMovedAnswerReader(db, storage, scope, directory);
     try {
-      const { bundle, transcript } = await writeBundleAndTranscript(db, scope, {
-        bundle: join(directory, "bundle.jsonl.zst"),
-        transcript: join(directory, "transcript.jsonl.zst"),
-      });
+      const { bundle, transcript } = await writeBundleAndTranscript(
+        db,
+        scope,
+        {
+          bundle: join(directory, "bundle.jsonl.zst"),
+          transcript: join(directory, "transcript.jsonl.zst"),
+        },
+        movedAnswers.fill,
+      );
       await upload(storage, keys.bundle, bundle.spool);
       await upload(storage, keys.transcript, transcript.spool);
       const manifest: SessionArchiveManifest = {
@@ -335,9 +362,12 @@ export function createSessionArchiveActivities(
       }
       return "archived";
     } catch (error) {
-      await abandonSessionArchive(db, scope).catch(() => undefined);
+      await abandonSessionArchiveAttempt(db, scope, [keys.bundle, keys.transcript]).catch(
+        () => undefined,
+      );
       throw error;
     } finally {
+      await movedAnswers.dispose();
       await rm(directory, { recursive: true, force: true });
     }
   }
@@ -478,7 +508,7 @@ export function createSessionArchiveActivities(
       observability.warn("session archive is enabled but object storage is not configured");
       return result;
     }
-    const idleSeconds = settings.sessionArchiveIdleDays * 24 * 60 * 60;
+    const idle = sessionArchiveIdlePolicy(settings);
     // Keep taking batches until the budget ends or nothing new qualifies, so a
     // large backlog (for example right after enabling) drains steadily. A
     // session that failed or was skipped is not retried in the same pass.
@@ -487,7 +517,7 @@ export function createSessionArchiveActivities(
       if (now() >= deadline) break;
       const candidates = (
         await listSessionArchiveCandidates(db, {
-          idleSeconds,
+          ...idle,
           limit: candidatesPerPass + attempted.size,
         })
       ).filter((candidate) => !attempted.has(candidate.sessionId));
@@ -496,7 +526,7 @@ export function createSessionArchiveActivities(
         if (now() >= deadline) break;
         attempted.add(scope.sessionId);
         try {
-          const outcome = await archiveOne(db, objectStorage, scope, idleSeconds);
+          const outcome = await archiveOne(db, objectStorage, scope, idle);
           if (outcome === "skipped") {
             result.skipped += 1;
             await stopSettlingArchive(scope);
@@ -603,7 +633,7 @@ export function createSessionArchiveActivities(
     const { db, objectStorage, settings } = await services();
     // The maintenance pass stores it later when this deployment can.
     if (!settings.sessionArchiveEnabled || !objectStorage) return { stored: 0 };
-    const idleSeconds = settings.sessionArchiveIdleDays * 24 * 60 * 60;
+    const idle = sessionArchiveIdlePolicy(settings);
     const tree = await readSessionArchiveTree(db, input);
     const root = tree.find((row) => row.id === input.sessionId);
     if (!root || root.archivedAt === null) return { stored: 0 };
@@ -623,7 +653,7 @@ export function createSessionArchiveActivities(
       const outcome =
         row.contentArchiveState === "archiving"
           ? "skipped"
-          : await archiveOne(db, objectStorage, scope, idleSeconds);
+          : await archiveOne(db, objectStorage, scope, idle);
       if (outcome === "archived") {
         stored += 1;
         await purgeUntilDone(db, scope, now() + timeBudgetMs);

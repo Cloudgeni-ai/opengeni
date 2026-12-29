@@ -35,8 +35,8 @@ returns one text block for the turn's chat model:
 - Opengeni's own facts: the software does not train models; chats, files and
   Knowledge stay until someone deletes them; images kept from tool results
   expire after `COMPUTER_SCREENSHOT_RETENTION_MS` (30 days), the oldest sooner
-  at the workspace's limit; the idle-session archive, except chats marked to
-  stay live ([session storage lifecycle](session-storage-lifecycle.md)); and
+  at the workspace's limit; the idle-session archive after this
+  workspace's idle days, except chats marked to stay live ([session storage lifecycle](session-storage-lifecycle.md)); and
   where the organization's departing-member rule is set. The tool does not read
   that admin-only rule, because everyone in a shared chat can see its output;
 - where the deployment hosts app data (database, files, backups), from the

@@ -981,7 +981,10 @@ describe("reaping a real cluster", () => {
       // The next run cleans up before it ends; nothing is left running after it.
       await run();
       expect(await scoped()).toEqual([]);
-      const stateDir = join(state, (await readdir(state)).find((e) => e.startsWith("opengeni-"))!);
+      const stateDir = join(
+        state,
+        (await readdir(state)).find((e) => e.startsWith("opengeni-"))!,
+      );
       const log = await readFile(join(stateDir, "reaper.log"), "utf8");
       expect(log).toContain(exited);
       expect(log).toContain(killed);

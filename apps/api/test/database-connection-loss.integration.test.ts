@@ -14,7 +14,7 @@ import { waitFor } from "@opengeni/testing/process";
 import postgres from "postgres";
 import { sql } from "drizzle-orm";
 import { createAppComposition } from "../src/app";
-import { startSlackInteractionPump } from "../src/integrations/slack-interactions";
+import { startSlackInteractionPump } from "../src/integrations/slack-interactions/pump";
 import { startMemorySlackPublicationPump } from "../src/memory-slack-delivery";
 import { startTemporalScheduleCleanupPump } from "../src/temporal-schedule-cleanup";
 import { startWorkspaceWebhookDispatchPump } from "../src/workspace-webhook-dispatch";

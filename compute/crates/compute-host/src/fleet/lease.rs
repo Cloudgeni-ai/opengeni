@@ -710,12 +710,19 @@ fn capacity(status: &HostStatus, info: &HostInfo, image: &str, guest: Option<&st
             .capacity
             .as_ref()
             .map_or(0, |_| mib(status.reclaimable_memory)),
+        paused_holding_commands: status.paused_holding_commands,
+        paused_holding_memory_mib: mib(status.paused_holding_memory),
+        paused_holding_save_mib: mib(status.paused_holding_save),
         cpu_millis: status.cpu.as_ref().map_or(0, |cpu| cpu.total),
         cpu_free_millis: status.cpu.as_ref().map_or(0, |cpu| cpu.free),
         vcpus_awake: status.cpu.as_ref().map_or(0, |cpu| cpu.vcpus),
         disk_free_mib: status.disk.as_ref().map_or(0, |disk| mib(disk.free)),
         disk_available_mib: status.disk.as_ref().map(|disk| mib(disk.available)),
         disk_reclaimable_mib: status.disk.as_ref().map_or(0, |disk| mib(disk.reclaimable)),
+        disk_from_checkpoints_mib: status
+            .disk
+            .as_ref()
+            .map_or(0, |disk| mib(disk.from_checkpoints)),
         ready: status
             .templates
             .iter()
@@ -803,6 +810,9 @@ mod tests {
             templates: Vec::new(),
             store_stalled_ms: None,
             unseen_activity: 0,
+            paused_holding_commands: 0,
+            paused_holding_memory: 0,
+            paused_holding_save: 0,
             about: About::default(),
         };
         assert_eq!(
@@ -816,6 +826,7 @@ mod tests {
                 reserve: 1000 << 20,
                 free: 1 << 20,
                 reclaimable: 2000 << 20,
+                from_checkpoints: 300 << 20,
                 inodes_available: 10,
                 inodes_booked: 5,
                 inodes_free: 5,
@@ -824,6 +835,7 @@ mod tests {
             assert_eq!(capacity.disk_available_mib, Some(available_mib));
             assert_eq!(capacity.disk_free_mib, 1);
             assert_eq!(capacity.disk_reclaimable_mib, 2000);
+            assert_eq!(capacity.disk_from_checkpoints_mib, 300);
         }
         // Every reading names the same run of the agent, so the service
         // counts this run once.

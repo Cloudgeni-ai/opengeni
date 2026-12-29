@@ -10,6 +10,7 @@ import {
   type Settings,
 } from "@opengeni/config";
 import { resetSharedAzureEntraAccessTokenSources } from "@opengeni/network/azure-entra";
+import { runTestFileInFreshProcess } from "@opengeni/testing/process";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildOpenAIClientFromSettings, buildProviderClient } from "../src/model-provider-client";
 import { buildOpenGeniAgent } from "../src/index";
@@ -261,69 +262,13 @@ test("endpoint/deployment mode keeps its api-version with identity authenticatio
 });
 
 test("system and user-assigned managed identities use the SDK endpoint, Cognitive Services audience and refresh", async () => {
-  const previousEndpoint = process.env.IDENTITY_ENDPOINT;
-  const previousHeader = process.env.IDENTITY_HEADER;
-  const identityRequests: URL[] = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request) {
-      identityRequests.push(new URL(request.url));
-      expect(request.headers.get("x-identity-header")).toBe("fake-identity-header");
-      return Response.json({
-        access_token: `managed-${identityRequests.length}`,
-        expires_on: String(Math.floor(Date.now() / 1000) + 3600),
-        resource: "https://cognitiveservices.azure.com",
-        token_type: "Bearer",
-      });
-    },
-  });
-  process.env.IDENTITY_ENDPOINT = `${server.url}identity`;
-  process.env.IDENTITY_HEADER = "fake-identity-header";
-  try {
-    const start = Date.now();
-    for (const clientId of [undefined, "00000000-0000-4000-8000-000000000001"]) {
-      setSystemTime(start);
-      identityRequests.length = 0;
-      requests = [];
-      const managedSettings = {
-        ...settings,
-        azureOpenaiAuthMode: "managed_identity" as const,
-        azureClientId: clientId,
-        azureFederatedTokenFile: undefined,
-      };
-      const client = buildProviderClient(configuredProviders(managedSettings)[0]!, managedSettings);
-      const send = () => client.responses.create({ model: "reasoning-deployment", input: "hello" });
-      await send();
-      await send();
-      expect(identityRequests).toHaveLength(1);
-      // Refusal discards both the wrapper cache and the SDK credential's cache.
-      modelStatus = 401;
-      expect(await send().catch((error: unknown) => error)).toMatchObject({ status: 401 });
-      modelStatus = 200;
-      await send();
-      expect(identityRequests).toHaveLength(2);
-      expect(identityRequests[0]!.searchParams.get("client_id")).toBe(
-        managedSettings.azureClientId ?? null,
-      );
-      expect(identityRequests[0]!.searchParams.get("resource")).toBe(
-        "https://cognitiveservices.azure.com",
-      );
-      expect(requests.at(-1)!.headers.get("authorization")).toBe("Bearer managed-2");
-      setSystemTime(Date.now() + 55 * 60_000);
-      await send();
-      expect(identityRequests).toHaveLength(3);
-      expect(requests.at(-1)!.headers.get("authorization")).toBe("Bearer managed-3");
-      expect(requests.every(({ headers }) => !headers.has("api-key"))).toBe(true);
-    }
-  } finally {
-    server.stop(true);
-    if (previousEndpoint === undefined) delete process.env.IDENTITY_ENDPOINT;
-    else process.env.IDENTITY_ENDPOINT = previousEndpoint;
-    if (previousHeader === undefined) delete process.env.IDENTITY_HEADER;
-    else process.env.IDENTITY_HEADER = previousHeader;
-  }
-});
+  // Microsoft's managed identity client keeps process-wide state, so this
+  // runs in a process of its own.
+  const { passed, output } = await runTestFileInFreshProcess(
+    join(import.meta.dir, "azure-built-in-identity-managed-identity.msal.ts"),
+  );
+  if (!passed) throw new Error(output);
+}, 90_000);
 
 test.each(["builtin", "builtin-client-secret", "organization-key", "organization-entra"] as const)(
   "%s keeps high reasoning in the agent and title request",

@@ -154,6 +154,35 @@ function hasExpoNotifications(projectRoot) {
   }
 }
 
+const META_CALL_RECORDING = `${PACKAGE}.CALL_RECORDING`;
+
+/**
+ * Mark (or unmark) the app as recording calls for the chat's agent
+ * (`call.recordCalls`): only then does the module give WebRTC its audio
+ * device with the recording's samples callback at launch.
+ */
+function setCallRecordingInManifest(manifest, enabled) {
+  const root = manifest.manifest;
+  root.application ??= [{ $: { "android:name": ".MainApplication" } }];
+  const application = root.application[0];
+  application["meta-data"] ??= [];
+  if (enabled) {
+    upsert(application["meta-data"], META_CALL_RECORDING, {
+      $: { "android:name": META_CALL_RECORDING, "android:value": "true" },
+    });
+  } else {
+    application["meta-data"] = remove(application["meta-data"], META_CALL_RECORDING);
+  }
+  return manifest;
+}
+
+function withAndroidCallRecording(config, enabled) {
+  return withAndroidManifest(config, (mod) => {
+    setCallRecordingInManifest(mod.modResults, enabled);
+    return mod;
+  });
+}
+
 function withAndroidSystemCall(config, { messagingService = "opengeni" } = {}) {
   return withAndroidManifest(config, (mod) => {
     addSystemCallToManifest(mod.modResults, {
@@ -166,6 +195,9 @@ function withAndroidSystemCall(config, { messagingService = "opengeni" } = {}) {
 
 module.exports = {
   withAndroidSystemCall,
+  withAndroidCallRecording,
+  setCallRecordingInManifest,
+  META_CALL_RECORDING,
   addSystemCallToManifest,
   resolveAndroidMessagingService,
   SERVICE,

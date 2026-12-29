@@ -3,7 +3,7 @@ import type { Settings } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { completeFikenOAuthCallback } from "../src/integrations/fiken";
-import { completeMcpOAuthCallback } from "../src/integrations/oauth-client";
+import { completeMcpOAuthCallback } from "../src/integrations/oauth-client/callback";
 import { completePersonalGitHubOAuthCallback } from "../src/integrations/personal-github";
 import { completeApiIntegrationProviderOAuth } from "../src/integrations/provider-oauth";
 import { completeSocialOAuthCallback } from "../src/integrations/social-oauth";

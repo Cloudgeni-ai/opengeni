@@ -23,7 +23,7 @@ The code contract is `packages/capabilities/src/mcp-bridge.ts`:
   multiple matches fail closed instead of silently replacing one provider
   route.
 
-`packages/runtime/src/index.ts` owns the built-in adapter registry. A provider
+`packages/runtime/src/mcp/connector-bridges.ts` owns the built-in adapter registry. A provider
 matcher and factory live with their adapter, not in generic catalog, OAuth, or
 UI code. Existing OpenAPI and GraphQL Integration Definitions continue through
 their ordinary local MCP adapters and do not claim this reviewed static bridge

@@ -9,7 +9,6 @@
  * app being available in the target workspace (`slack_bot_unavailable`), the
  * unique name per installation, and the agent's Memory collection.
  */
-import { createHash } from "node:crypto";
 
 import { CreateSlackAgentRequest, slackAgentNameKey, type AccessGrant } from "@opengeni/contracts";
 import {
@@ -29,14 +28,7 @@ import type { z } from "zod";
 import { z as zod } from "zod";
 
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
-
-export function slackAgentDeterministicUuid(value: string): string {
-  const bytes = createHash("sha256").update(value).digest().subarray(0, 16);
-  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
+import { deterministicUuid } from "../deterministic-uuid";
 
 type SlackInstallationBinding = Awaited<ReturnType<typeof listSlackInstallationBindings>>[number];
 
@@ -169,7 +161,7 @@ export async function createSlackAgent(
   let agent = created;
   if (!created.knowledgeCollectionId) {
     try {
-      const operationId = slackAgentDeterministicUuid(`slack-agent-memory:${created.id}`);
+      const operationId = deterministicUuid(`slack-agent-memory:${created.id}`);
       const receipt = await withAccessGrantSessionRlsContext(deps, grant, async () =>
         saveKnowledgeEntry(deps.db, await input.memoryContext(), {
           operationId,

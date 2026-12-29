@@ -9,7 +9,7 @@ import {
   ORCHESTRATOR_DISPATCH_CHANNEL,
   ORCHESTRATOR_WAKE_CHANNEL,
 } from "../sql/sessions";
-import type { OrchestratorObservability } from "../metrics";
+import { countOrchestratorEvent, type OrchestratorObservability } from "../metrics";
 import {
   clearStuckScheduleClaims,
   findStuckActiveJobs,
@@ -610,6 +610,7 @@ async function checkSessions(
           graceMs: grace.turn_lease_expired,
         })
       : [];
+    if (lost.length) countOrchestratorEvent(config.observability, "lost_dispatch", lost.length);
     for (const row of lost) {
       sendOrchestratorHint(db, ORCHESTRATOR_DISPATCH_CHANNEL, {
         id: row.id,

@@ -8,6 +8,7 @@ import {
   failoverCandidateModels,
   mapReasoningLevel,
   modelPermitted,
+  modelListRecheckAt,
   type PlacementDecision,
   type PlacementInput,
   type PlacementSwitch,
@@ -445,54 +446,33 @@ export async function evaluateSubscriptionCorePlacementWithFailover(
       : result.value;
 }
 
-/** D-39 sums ledger evidence directly, including providers held or removed. */
-export async function countSubscriptionCoreTurnRefusalsAcrossProviders(
-  db: Database,
-  identity: SubscriptionCoreTurnIdentity,
-): Promise<number | null> {
-  const result = await withSubscriptionCoreAcceptedTurn(db, identity, async (tx) => {
-    const [row] = await rawRows<{ refusals: string | number }>(
-      tx,
-      sql`
-      select coalesce(sum(coalesce((recovery_evidence->>'refusals')::integer, 1)), 0) as refusals
-      from subscription_turn_failures where account_id = ${identity.accountId}::uuid
-        and workspace_id = ${identity.workspaceId}::uuid and session_id = ${identity.sessionId}::uuid
-        and turn_id = ${identity.turnId}::uuid`,
-    );
-    const count = Number(row?.refusals);
-    if (!Number.isSafeInteger(count) || count < 0) throw new Error("Invalid turn refusal count");
-    return count;
-  });
-  return result.status === "completed" ? result.value : null;
-}
-
 /** Scoped to eligible candidate providers, never legacy/held capacity. Personal
- * quarantine visibility remains subject to app-role RLS, as in M4. */
+ * quarantine visibility remains subject to app-role RLS, as in M4. A fresh
+ * model list counts only while it alone keeps an account from the turn
+ * (`modelListRecheckAt`). */
 export async function earliestHealthRetryAtAcrossProviders(
   tx: Database,
   identity: SubscriptionCoreTurnIdentity,
-  world: Pick<SubscriptionCoreFailoverWorld, "providers" | "candidateProviders">,
+  world: Pick<SubscriptionCoreFailoverWorld, "input" | "providers" | "candidateProviders">,
 ): Promise<Date | null> {
   const deadlines: number[] = [];
   for (const providerId of world.candidateProviders) {
     const kind = subscriptionCoreConnectionKind(world.providers.get(providerId)!);
     const [row] = await rawRows<{ retry_at: Date | string | null }>(
       tx,
-      sql`
-      select min(retry_at) as retry_at from (
-        select health_retry_at as retry_at from subscription_connections
-          where account_id = ${identity.accountId}::uuid and provider = ${providerId} and kind = ${kind}
-            and status = 'error' and health_retry_at > clock_timestamp()
-        union all select quota.model_catalog_expires_at from subscription_connection_quota quota
-          join subscription_connections connection on connection.id = quota.connection_id and connection.account_id = quota.account_id
-          where connection.account_id = ${identity.accountId}::uuid and connection.provider = ${providerId}
-            and connection.kind = ${kind} and connection.status = 'active' and connection.allocator_enabled
-            and quota.model_catalog_refresh_generation = connection.refresh_generation
-            and quota.model_catalog_expires_at > clock_timestamp()
-      ) deadlines`,
+      sql`select min(health_retry_at) as retry_at from subscription_connections
+        where account_id = ${identity.accountId}::uuid and provider = ${providerId} and kind = ${kind}
+          and status = 'error' and health_retry_at > clock_timestamp()`,
     );
     if (row?.retry_at) deadlines.push(new Date(row.retry_at).getTime());
   }
+  const listRecheckAt = modelListRecheckAt({
+    ...world.input,
+    connections: world.input.connections.filter((connection) =>
+      world.candidateProviders.includes(connection.provider),
+    ),
+  });
+  if (listRecheckAt !== null) deadlines.push(listRecheckAt);
   return deadlines.length ? new Date(Math.min(...deadlines)) : null;
 }
 

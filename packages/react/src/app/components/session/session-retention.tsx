@@ -7,11 +7,10 @@
  * to it.
  *
  * - ReadOnlySessionNotice: the calm notice above an archived chat's timeline.
- * - KeepActiveSetting: the per-chat exemption, a switch in the Agent tab.
+ * - NeverArchiveSetting: the per-chat exemption, a switch in the Agent tab.
  */
 import { ArchiveIcon, ArchiveRestoreIcon, SquarePenIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { toast } from "../../lib/toast";
 
 import { Button } from "../../../ui/button";
 import { Notice } from "../../../ui/notice";
@@ -20,6 +19,7 @@ import { SettingRow } from "../../../ui/setting-row";
 import { Switch } from "../../../ui/switch";
 import { useAppContext } from "../../app-context";
 import { apiErrorFacts } from "../../../ui/api-error";
+import { NEVER_ARCHIVE_LABEL, saveNeverArchive } from "../../lib/archive-session";
 import { hasWorkspacePermission } from "../../lib/permissions";
 import type { Session } from "../../types";
 
@@ -34,8 +34,7 @@ export function sessionReadOnlyArchive(
   return session.archived ? { state: "archiving", archivedAt: null } : null;
 }
 
-function idlePeriod(idleDays: number | undefined): string {
-  if (!idleDays) return "a long time";
+function idlePeriod(idleDays: number): string {
   return `${idleDays} ${idleDays === 1 ? "day" : "days"}`;
 }
 
@@ -125,12 +124,13 @@ export function ReadOnlySessionNotice(props: {
 }
 
 /**
- * "Keep this chat active": exempts one chat from the idle-session archive, for
+ * "Never archive automatically": exempts one chat from the idle-session archive, for
  * example a long-running agent that is only woken by schedules or messages.
  * Saves at once. Shown only on deployments that archive idle chats.
  */
-export function KeepActiveSetting(props: {
+export function NeverArchiveSetting(props: {
   session: Session;
+  /** How long this workspace's chats may be idle before they are archived. */
   idleDays: number;
   /** Re-reads the session after a save so every view shows the new value. */
   onSaved?: (() => Promise<void>) | undefined;
@@ -156,22 +156,13 @@ export function KeepActiveSetting(props: {
     setPending(next);
     setError(null);
     try {
-      const updated = await context.client.updateSessionRetention(session.workspaceId, session.id, {
-        keepLive: next,
-      });
-      setSaved(updated.retention?.keepLive === true);
-      context.setSession((current) =>
-        current?.id === updated.id && current.workspaceId === updated.workspaceId
-          ? { ...current, retention: updated.retention }
-          : current,
-      );
+      setSaved(await saveNeverArchive(context, session, next));
       void props.onSaved?.().catch(() => undefined);
-      toast.success(next ? "This chat will stay active." : "This chat can become read-only.");
     } catch (caught) {
       const facts = apiErrorFacts(caught);
       setError(
         facts.code === "SESSION_ARCHIVED_READ_ONLY" || facts.status === 409
-          ? "This chat is already read-only, so it can't be kept active."
+          ? "This chat is already archived."
           : "Couldn't save. Try again.",
       );
     } finally {
@@ -181,11 +172,11 @@ export function KeepActiveSetting(props: {
 
   return (
     <SettingRow
-      data-keep-active-setting
+      data-never-archive-setting
       // Sits directly under its section heading: drop the row's own top padding.
       className="-mt-3"
-      label="Keep this chat active"
-      description={`Chats with no activity for ${idlePeriod(props.idleDays)} are archived to long-term storage. Turn this on for a long-running agent you come back to.`}
+      label={NEVER_ARCHIVE_LABEL}
+      description={`Chats with no activity for ${idlePeriod(props.idleDays)} are archived to long-term storage. Turn this on for a chat you come back to. You can still archive it yourself.`}
       error={error}
       control={
         <Switch

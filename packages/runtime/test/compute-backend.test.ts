@@ -45,7 +45,10 @@ import {
   computeEnvironmentTemplateName,
   resolveComputeProviderBinding,
 } from "../src/sandbox";
-import { COMPUTE_ORPHAN_SWEEP_LIMIT } from "../src/sandbox/compute/orphans";
+import {
+  COMPUTE_ORPHAN_SWEEP_BATCH,
+  COMPUTE_ORPHAN_SWEEP_LIMIT,
+} from "../src/sandbox/compute/orphans";
 import {
   COMPUTE_BINDING_FAILURE_CACHE_MS,
   computeProvider,
@@ -70,7 +73,7 @@ import {
 import { selfhostedFaultContext } from "../src/sandbox/selfhosted/fault-rendering";
 import { applyDiff } from "@openai/agents";
 import { Manifest } from "@openai/agents/sandbox";
-import { setSelfhostedApplyDiff } from "../src/sandbox/selfhosted/session";
+import { setSelfhostedApplyDiff } from "../src/sandbox/selfhosted/session/apply-diff";
 import { fileContentDigest } from "../src/sandbox/selfhosted/file-transfer";
 import { FakeOpRunner, InMemoryOpStreamTransport } from "../src/sandbox/selfhosted/op-testing";
 
@@ -126,7 +129,8 @@ class FakeControlService {
   private readonly stalls = new Set<() => void>();
   private readonly server: ReturnType<typeof Bun.serve>;
   /** Called when the control service wakes a sandbox. */
-  onWake: (box: FakeSandbox) => void = () => {};
+  onWake: (box: FakeSandbox) => unknown = () => {};
+  onState?: (box: FakeSandbox) => Response;
   onCreate: (box: FakeSandbox) => void = () => {};
   /** Called when the control service restarts a sandbox. */
   onRestart: (box: FakeSandbox) => void = () => {};
@@ -268,8 +272,11 @@ class FakeControlService {
           if (this.failWakes) {
             return Response.json({ code: "unavailable", message: "no room" }, { status: 503 });
           }
-          this.onWake(box);
+          await this.onWake(box);
           return Response.json({ waited_us: this.wakeWaitedUs, generation: 1, host: "h1" });
+        }
+        if (request.method === "GET" && parts[3] === "state" && this.onState) {
+          return this.onState(box);
         }
         if (request.method === "GET") return Response.json(this.view(box));
         if (request.method === "DELETE") {
@@ -1268,16 +1275,24 @@ describe("compute sandbox client", () => {
       signal: budget.signal,
     });
     const started = Date.now();
+    const answered: string[] = [];
     const sweeping = sweepComputeOrphans({
-      control: controlClient,
+      control: {
+        list: async (filter) => await controlClient.list(filter),
+        delete: async (sandboxId) => {
+          await controlClient.delete(sandboxId);
+          answered.push(sandboxId);
+        },
+      },
       gateway: GATEWAY,
       named: async () => false,
       revokeEnrollment: async () => {},
       concurrency: 2,
       signal: budget.signal,
     });
-    // The healthy siblings are deleted while the stuck delete hangs.
-    for (let i = 0; i < 100 && control.boxes.size > 1; i += 1) await Bun.sleep(10);
+    // The healthy siblings are deleted while the stuck delete hangs. Wait for
+    // the answers: a box is gone before the sweep has heard that it is.
+    for (let i = 0; i < 400 && answered.length < 3; i += 1) await Bun.sleep(10);
     expect([...control.boxes.keys()]).toEqual(["sbx-stuck"]);
     budget.abort();
     const result = await sweeping;
@@ -1374,6 +1389,129 @@ describe("compute sandbox client", () => {
     expect(reached).toEqual(["sbx-a", "sbx-b", "sbx-c", "sbx-a"]);
     await sweep();
     expect(reached.slice(4)).toEqual(["sbx-b", "sbx-c", "sbx-a"]);
+  });
+
+  test("one batch read per workspace passes over the sandboxes in use; the rest get the exact checks", async () => {
+    const { control } = setup();
+    const kept = Array.from(
+      { length: COMPUTE_ORPHAN_SWEEP_BATCH + 5 },
+      (_, i) => `sbx-${String(i).padStart(3, "0")}`,
+    );
+    for (const id of kept) control.addOrphan(id);
+    control.addOrphan("sbx-orphan");
+    control.addOrphan("sbx-archived");
+    // Not vouched for, yet live again by the time it is checked.
+    control.addOrphan("sbx-revived");
+    const progress = createComputeOrphanSweepProgress();
+    progress.failures.set("sbx-000", { count: 1, retryAtMs: 0 });
+    const reads: number[] = [];
+    const checked: string[] = [];
+    const result = await sweepComputeOrphans({
+      control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
+      gateway: GATEWAY,
+      inUse: async (workspaceId, boxes) => {
+        expect(boxes.every((box) => box.workspaceId === workspaceId)).toBe(true);
+        reads.push(boxes.length);
+        return boxes.map((box) => box.sandboxId).filter((id) => kept.includes(id));
+      },
+      named: async (box) => {
+        checked.push(box.sandboxId);
+        return box.sandboxId !== "sbx-orphan";
+      },
+      endIfUnused: async (box) => box.sandboxId === "sbx-archived",
+      revokeEnrollment: async () => {},
+      progress,
+    });
+    expect(reads.sort((a, b) => a - b)).toEqual([8, COMPUTE_ORPHAN_SWEEP_BATCH]);
+    expect(checked.sort()).toEqual(["sbx-archived", "sbx-orphan", "sbx-revived"]);
+    expect(result.deleted.map((d) => d.sandboxId)).toEqual(["sbx-orphan"]);
+    expect(result.ended.map((d) => d.sandboxId)).toEqual(["sbx-archived"]);
+    expect(result.failed).toBe(0);
+    expect(progress.failures.size).toBe(0);
+  });
+
+  test("a failed batch read is no evidence: each of its sandboxes gets the exact checks", async () => {
+    const { control } = setup();
+    for (const id of ["sbx-a", "sbx-b", "sbx-orphan"]) control.addOrphan(id);
+    let reads = 0;
+    const checked: string[] = [];
+    const sweep = (named: (id: string) => boolean) =>
+      sweepComputeOrphans({
+        control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
+        gateway: GATEWAY,
+        inUse: async () => {
+          reads += 1;
+          throw new Error("database unavailable");
+        },
+        named: async (box) => {
+          checked.push(box.sandboxId);
+          return named(box.sandboxId);
+        },
+        revokeEnrollment: async () => {},
+      });
+    // The exact check failing too leaves every sandbox alone.
+    const down = await sweep(() => {
+      throw new Error("database unavailable");
+    });
+    expect(down).toMatchObject({ deleted: [], ended: [], failed: 3 });
+    expect(control.boxes.size).toBe(3);
+    const up = await sweep((id) => id !== "sbx-orphan");
+    expect(up.deleted.map((d) => d.sandboxId)).toEqual(["sbx-orphan"]);
+    expect(up.failed).toBe(0);
+    // Read once a pass, never once per sandbox.
+    expect(reads).toBe(2);
+    expect(checked).toHaveLength(6);
+  });
+
+  test("a stopped sweep abandons a batch read that waits and leaves its sandboxes to the next pass", async () => {
+    const { control } = setup();
+    for (const id of ["sbx-a", "sbx-b", "sbx-c"]) control.addOrphan(id);
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 50);
+    const checked: string[] = [];
+    const result = await sweepComputeOrphans({
+      control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
+      gateway: GATEWAY,
+      inUse: () => new Promise<string[]>(() => {}),
+      named: async (box) => {
+        checked.push(box.sandboxId);
+        return false;
+      },
+      revokeEnrollment: async () => {},
+      signal: stop.signal,
+    });
+    expect(result).toEqual({ examined: 3, deleted: [], ended: [], failed: 0 });
+    expect(checked).toEqual([]);
+    expect(control.boxes.size).toBe(3);
+  });
+
+  test("a sweep stopped as its batch read answers starts no check", async () => {
+    // The stop may land in any step between the answer and the check it leads to.
+    for (let steps = 0; steps <= 8; steps += 1) {
+      const { control } = setup();
+      for (const id of ["sbx-a", "sbx-b", "sbx-c"]) control.addOrphan(id);
+      const stop = new AbortController();
+      let startedAfterStop = 0;
+      await sweepComputeOrphans({
+        control: new ComputeControlClient({ baseUrl: control.url, apiKey: "control-key" }),
+        gateway: GATEWAY,
+        inUse: () => {
+          const answer = Promise.resolve<string[]>([]);
+          void answer.then(async () => {
+            for (let step = 0; step < steps; step += 1) await null;
+            stop.abort();
+          });
+          return answer;
+        },
+        named: async () => {
+          if (stop.signal.aborted) startedAfterStop += 1;
+          return true;
+        },
+        revokeEnrollment: async () => {},
+        signal: stop.signal,
+      });
+      expect(startedAfterStop).toBe(0);
+    }
   });
 
   test("a stopped sweep abandons a database check that waits", async () => {
@@ -1713,6 +1851,98 @@ describe("compute sandbox client", () => {
     );
   });
 
+  test("parallel starts wait for one remote disk fetch past agent readiness, then run once", async () => {
+    const { control, plane, client } = setup({ readyTimeoutMs: 200, execTimeoutMs: 0 });
+    const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+    const agent = session.state.enrollmentId;
+    plane.sessions.delete(agent);
+    const release = Promise.withResolvers<void>();
+    control.onWake = async () => {
+      await release.promise;
+      plane.open(agent);
+    };
+    let checks = 0;
+    control.onState = () => {
+      checks++;
+      if (checks === 1) void session.cancelExecCommand("call_cancelled:0");
+      if (checks === 2) release.resolve();
+      return Response.json({ host: "h1", level: "remote", step: "fetch", generation: 1 });
+    };
+    try {
+      const cancelled = runWithToolCallCorrelation("call_cancelled", () =>
+        session.exec({ cmd: "echo cancelled" }),
+      ).catch((error: unknown) => error);
+      const results = await Promise.all([
+        session.exec({ cmd: "echo first" }),
+        session.exec({ cmd: "echo second" }),
+      ]);
+      expect(results.map((result) => result.exitCode)).toEqual([0, 0]);
+      expect(await cancelled).toMatchObject({ detail: { cancelled: "true" } });
+      expect(plane.execs.map(({ cmd }) => cmd).sort()).toEqual(["echo first", "echo second"]);
+      expect(control.wakes).toBe(1);
+      expect(checks).toBe(2);
+      expect(control.restarts).toBe(0);
+    } finally {
+      release.resolve();
+    }
+  });
+
+  test("a remote box waiting for room or an unavailable status does not extend admission", async () => {
+    const { control, plane, client } = setup();
+    const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+    plane.sessions.delete(session.state.enrollmentId);
+    control.failWakes = true;
+    for (const response of [
+      Response.json({ host: "h1", level: "remote", step: null }),
+      Response.json({ code: "unavailable", message: "no status" }, { status: 503 }),
+    ]) {
+      let checks = 0;
+      control.onState = () => {
+        checks++;
+        return response;
+      };
+      await expect(session.gate.admit()).rejects.toMatchObject({ kind: "unavailable" });
+      expect(checks).toBe(1);
+    }
+    expect(plane.execs).toEqual([]);
+  });
+
+  test("a fetch can outlast all wake replies but never renews its own ceiling", async () => {
+    let clock = 0;
+    const checks: number[] = [];
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async () => {
+          throw new ComputeControlError({
+            kind: "unavailable",
+            status: 503,
+            message: "not reached",
+          });
+        },
+        fetchingDisk: async () => {
+          checks.push(clock);
+          return true;
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () => null,
+      probe: async () => false,
+      readyTimeoutMs: 120_000,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+        if (clock > 540_000) throw new Error("fetch wait exceeded");
+      },
+    });
+    await expect(gate.admit()).rejects.toMatchObject({
+      agentOffline: true,
+      detail: { compute_wake_timeout_seconds: "540" },
+    });
+    expect(checks).toEqual([0, 120_000, 240_000, 360_000, 480_000]);
+    expect(clock).toBe(540_000);
+  });
+
   test("commands run over the agent's op-stream", async () => {
     const { client } = setup();
     const session = await client.create(undefined, { opengeniCreateIdentity: identity });
@@ -1887,6 +2117,36 @@ describe("compute sandbox client", () => {
     expect(bound.state).toBe(session.state);
     expect(bound.gate).toBe(session.gate);
     expect(bound.backendId).toBe("compute");
+  });
+
+  test("a workspace transfer job yields into the turn's internal custody, never a visible command", async () => {
+    const { client, plane } = setup();
+    const created = await client.create(undefined, { opengeniCreateIdentity: identity });
+    const internal: Array<{ opId: string; purpose: string }> = [];
+    const session = created.bindTurn({
+      adoptBackgroundCommand: async () => {
+        throw new Error("never a visible command");
+      },
+      retainInternalJob: async (input) => {
+        internal.push({ opId: input.opId, purpose: input.purpose });
+        return { commandId: "internal-transfer" };
+      },
+    });
+    // The box's agent answers, then holds the transfer job running.
+    expect((await session.exec({ cmd: "echo ready" })).exitCode).toBe(0);
+    const agentId = session.state.enrollmentId;
+    const runner = (
+      plane as unknown as { runner(agentId: string, instance: string): FakeOpRunner }
+    ).runner(agentId, plane.sessions.get(agentId)!);
+    runner.script("call_compute_transfer:0", { frames: [], live: true, holdUntilCancel: true });
+    const startedAt = Date.now();
+    const result = await runWithToolCallCorrelation("call_compute_transfer", () =>
+      session.execRetainedJob({ cmd: "bash run.sh", yieldTimeMs: 50 }),
+    );
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(result).toMatchObject({ exitCode: null, backgroundCommandId: "internal-transfer" });
+    expect(internal).toEqual([{ opId: "call_compute_transfer:0", purpose: "workspace_transfer" }]);
+    expect(runner.runs.get("call_compute_transfer:0")?.exit.cancelled).toBe(false);
   });
 
   test("large writes are machine-addressed transactions under one exact epoch", async () => {
@@ -2108,6 +2368,61 @@ describe("compute control service client", () => {
     // Already gone is success.
     await client.deleteTemplate("tpl-1");
     expect(await client.getTemplate("env-a")).toBeNull();
+  });
+
+  test("no_capacity is asked once more only when answered quickly, stays retryable; other 503s are still re-asked", async () => {
+    let code = "no_capacity";
+    let requests = 0;
+    let clock = 0;
+    let answerTakesMs = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => {
+        requests += 1;
+        clock += answerTakesMs;
+        return Response.json({ code, message: "every host is full" }, { status: 503 });
+      },
+    });
+    try {
+      const client = new ComputeControlClient({
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        apiKey: "control-key",
+        maxAttempts: 4,
+        sleep: async () => {},
+        now: () => clock,
+      });
+      const created = await client
+        .create({
+          request_id: "req-full",
+          vcpus: 1,
+          memory_mib: 512,
+          metadata: {},
+          init: {
+            env_vars: {},
+            agent: {
+              workspace_id: WORKSPACE,
+              agent_id: "a",
+              workspace_root: "/workspace",
+              desktop: false,
+            },
+          },
+        })
+        .catch((e: unknown) => e);
+      expect((created as ComputeControlError).kind).toBe("no_capacity");
+      expect((created as ComputeControlError).retryable).toBe(true);
+      // A quick answer (no elastic wait) is asked once more, never four times.
+      expect(requests).toBe(2);
+      // One the service waited on is not asked again.
+      answerTakesMs = 90_000;
+      const woken = await client.wake("sbx-full").catch((e: unknown) => e);
+      expect((woken as ComputeControlError).kind).toBe("no_capacity");
+      expect(requests).toBe(3);
+      code = "unavailable";
+      await expect(client.wake("sbx-full")).rejects.toBeInstanceOf(ComputeControlError);
+      expect(requests).toBe(7);
+    } finally {
+      server.stop(true);
+    }
   });
 
   test("a capture is asked once even when the client retries other requests", async () => {
@@ -3173,6 +3488,65 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(Date.now() - startedAt).toBeLessThan(2_000);
     expect(calls).toEqual([{ timeoutMs: 70_000, maxAttempts: 1 }]);
   }, 10_000);
+
+  test("a fleet with no room for the wake ends the recovery at once with that answer", async () => {
+    let wakes = 0;
+    let connections = 0;
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async () => {
+          wakes += 1;
+          throw new ComputeControlError({
+            kind: "no_capacity",
+            status: 503,
+            message: "no host can take it now",
+          });
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () => {
+        connections += 1;
+        return null;
+      },
+      probe: async () => true,
+      readyTimeoutMs: 60_000,
+    });
+    const refused = await gate.recover().catch((error: unknown) => error);
+    // The turn parks as waiting for room on this kind; "unavailable" would
+    // read as an agent that does not answer.
+    expect((refused as ComputeControlError).kind).toBe("no_capacity");
+    expect(wakes).toBe(1);
+    expect(connections).toBe(0);
+  });
+
+  test("a full fleet refusing to wake a box created large says so, so its turn waits in the large line", async () => {
+    const refusal = () =>
+      new ComputeControlError({ kind: "no_capacity", status: 503, message: "no host has room" });
+    const wakeOf = (sandboxSize?: "standard" | "large") =>
+      new ComputeWakeGate({
+        control: {
+          wake: async () => {
+            throw refusal();
+          },
+        },
+        sandboxId: "box",
+        enrollmentId: "agent",
+        ...(sandboxSize ? { sandboxSize } : {}),
+        resolveConnection: async () => null,
+        probe: async () => true,
+        readyTimeoutMs: 100,
+      }).wake();
+    const large = await wakeOf("large").catch((error: unknown) => error);
+    expect(large).toBeInstanceOf(ComputeControlError);
+    expect((large as ComputeControlError).refusedSize).toBe("large");
+    // A standard box (and a large session's box that fell back to standard)
+    // was refused by the standard fleet.
+    for (const size of ["standard", undefined] as const) {
+      const standard = await wakeOf(size).catch((error: unknown) => error);
+      expect((standard as ComputeControlError).refusedSize).toBeUndefined();
+    }
+  });
 
   test("an operation waits for a recovery under way however long it takes, and never gets the connection it retires", async () => {
     let current = "hung";

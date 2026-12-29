@@ -540,6 +540,7 @@ name = "compute-engine"
 version = "0.0.0"
 dependencies = [
  "crc32c",
+ "libc",
  "rustix",
  "serde_json",
  "tempfile",
@@ -688,6 +689,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "chrono",
  "clap",
  "form_urlencoded",
  "futures",

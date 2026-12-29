@@ -26,7 +26,6 @@ import {
 } from "../src/site-publishing/agent-model";
 import {
   effectiveSiteLimits,
-  freeSiteLimits,
   normalizedSiteLimitProfileKind,
   siteViewerLimits,
   standardSiteLimits,
@@ -193,7 +192,6 @@ describe("limits", () => {
 
   test("the standard profile is the default; free is its legacy name", () => {
     expect(standardSiteLimits(settings)).toEqual({ ...DEFAULT_SITE_LIMITS });
-    expect(freeSiteLimits(settings)).toEqual({ ...DEFAULT_SITE_LIMITS });
     expect(effectiveSiteLimits(settings, null, null)).toEqual({ ...DEFAULT_SITE_LIMITS });
     expect(effectiveSiteLimits(settings, { kind: "free", overrides: null }, null)).toEqual({
       ...DEFAULT_SITE_LIMITS,
@@ -487,6 +485,31 @@ describe("readiness", () => {
     ]);
     expect(invited[0]!.message).toContain("invited people");
     expect(siteReadinessWarnings({ ...base, access: "members" })).toEqual([]);
+  });
+
+  test("a members-only collection or database gets one line instead of guest fixes", () => {
+    const membersOnly = siteReadinessWarnings({
+      ...base,
+      collections: base.collections.map((collection) =>
+        collection.name === "prices" ? { ...collection, audience: "members" as const } : collection,
+      ),
+      databaseAudience: "members",
+    });
+    const codes = membersOnly.map((warning) => warning.code);
+    expect(codes).toContain("site_data_members_only");
+    expect(membersOnly.filter((warning) => warning.code === "site_data_members_only").length).toBe(
+      2,
+    );
+    // No fix opens members-only data to guests.
+    expect(
+      membersOnly.some(
+        (warning) =>
+          warning.fix?.kind === "site_data_guest_access" && warning.fix.collection === "prices",
+      ),
+    ).toBe(false);
+    expect(
+      siteReadinessWarnings({ ...base, access: "members", databaseAudience: "members" }),
+    ).toEqual([]);
   });
 
   test("a public app on a login-only deployment says visitors sign in first", () => {

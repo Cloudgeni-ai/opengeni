@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { rawRows, withSessionActivityRlsContext, type Database } from "./database";
 import { withLosslessContentWriteVersion } from "./lossless-json";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import {
   sessionAttemptPendingWritersSql,
   sessionPendingWriterAttemptIdsSql,
@@ -135,7 +135,6 @@ export async function repairEmptyQueuedSessionProjection(
         .update(schema.sessions)
         .set({
           status: "idle",
-          lastSequence: session.lastSequence + 1,
           updatedAt: now,
         })
         .where(

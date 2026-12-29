@@ -19,6 +19,7 @@ import {
   type AgentChat,
   type AgentChatsFilter,
   type AgentVisibility,
+  type SetupReadiness,
   type UpdateAgentRequest,
 } from "@opengeni/contracts";
 
@@ -1088,8 +1089,8 @@ export function AgentPage({
   readinessItems?: readonly AgentReadinessItem[] | undefined;
   /** Unused since the page is one column; kept so existing hosts compile. */
   worksWellWith?: string | null | undefined;
-  /** Opens its setup page (Enable) to finish what is missing. */
-  onFinishSetup?: ((agent: Agent) => void) | undefined;
+  /** Finishes what is missing; `readiness` is the server's check when it was read. */
+  onFinishSetup?: ((agent: Agent, readiness: SetupReadiness | undefined) => void) | undefined;
 }) {
   const { githubRepos } = useAppContext();
   const navigate = useNavigate();
@@ -1156,7 +1157,7 @@ export function AgentPage({
         {items ? (
           <AgentReadinessSection
             items={items}
-            onFinish={onFinishSetup ? () => onFinishSetup(agent) : undefined}
+            onFinish={onFinishSetup ? () => onFinishSetup(agent, checked) : undefined}
           />
         ) : null}
         <AgentWhenItWorks

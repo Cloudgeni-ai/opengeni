@@ -99,6 +99,12 @@ describe("post-release eligibility", () => {
     expect(isPostReleaseEligible(file, index(true))).toBe(false);
     expect(isPostReleaseEligible(file, backfill())).toBe(false);
   });
+  test("a concurrent index drop may run before or after the rollout", () => {
+    const drop =
+      "-- deployment-mode: rolling\n-- opengeni:concurrent-index lock-timeout=5s\nDROP INDEX CONCURRENTLY IF EXISTS retired_idx;\n";
+    expect(isPreReleaseEligible(file, drop)).toBe(true);
+    expect(isPostReleaseEligible(file, drop)).toBe(true);
+  });
   test("explicit markers opt unique indexes and backfills in, and indexes out", () => {
     for (const source of [
       index(false, "post-release"),

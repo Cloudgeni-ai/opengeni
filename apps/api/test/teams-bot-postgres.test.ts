@@ -27,7 +27,8 @@ import {
 import { updateManagedHumanSessionVisibility, type ApiRouteDeps } from "@opengeni/core";
 import { teamsRouteId } from "../src/integrations/teams-protocol";
 import { createApp } from "../src/app";
-import { drainTeamsBotOnce, teamsChatPersonalWorkspace } from "../src/integrations/teams-bot";
+import { drainTeamsBotOnce } from "../src/integrations/teams-bot/pump";
+import { teamsChatPersonalWorkspace } from "../src/integrations/teams-bot/route-authority";
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 beforeAll(async () => {
@@ -202,6 +203,39 @@ test("a linked person's 1:1 chat lands in their own Personal workspace; channels
   // With Personal workspaces off, new 1:1 chats stay in the installation's workspace.
   await shared.admin`insert into organization_privacy_preferences(account_id,personal_workspaces_enabled) values(${f.i.account_id},false) on conflict(account_id) do update set personal_workspaces_enabled=false`;
   expect(await teamsChatPersonalWorkspace(f.deps, f.i, f.subject)).toBeNull();
+});
+
+test("a conversation that fails doesn't hold up the organizations after it", async () => {
+  // Installations are served in tenant order: break the first one.
+  const [broken, healthy] = [await fixture(), await fixture()].sort((a, b) =>
+    a.i.tenant_id < b.i.tenant_id ? -1 : 1,
+  ) as [Awaited<ReturnType<typeof fixture>>, Awaited<ReturnType<typeof fixture>>];
+  for (const f of [broken, healthy])
+    await shared.admin`insert into workspace_inference_controls(workspace_id,account_id) values(${f.grant.workspaceId},${f.i.account_id}) on conflict do nothing`;
+  await enqueueTeamsMessage(client.db, broken.i, { ...broken.input, payload: { text: 7 } });
+  await enqueueTeamsMessage(client.db, healthy.i, healthy.input);
+  const tenants = [broken.i.tenant_id, healthy.i.tenant_id];
+  healthy.deps.settings.teamsBotAllowedTenantIds = tenants;
+  healthy.deps.settings.teamsBotAllowedChannelIds = tenants.map((id) => `${id}:19:channel`);
+  const failures: unknown[] = [];
+  const deps = {
+    ...healthy.deps,
+    observability: {
+      error: (message: string, fields: unknown) => failures.push([message, fields]),
+    },
+  } as unknown as ApiRouteDeps;
+  await drainTeamsBotOnce(deps, async (_m, text) => {
+    healthy.messages.push(text);
+    return "sent";
+  });
+  expect(healthy.messages).toHaveLength(1);
+  expect(failures).toEqual([
+    ["Teams conversation processing failed", { origin: "api", errorClass: "Error" }],
+  ]);
+  // The failed conversation is given back for a later pass.
+  const [route] =
+    await shared.admin`select lease_token from teams_bot_routes where route_id=${broken.input.routeId}`;
+  expect(route!.lease_token).toBeNull();
 });
 
 test("a Personal 1:1 route whose chat hasn't started yet gets the admission notice when Personal workspaces are turned off", async () => {

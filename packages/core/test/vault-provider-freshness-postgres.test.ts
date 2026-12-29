@@ -205,11 +205,10 @@ async function world(options: { operations?: VaultProviderOperations } = {}) {
       if (controls.gate) await controls.gate;
       const vaults = await fake.listVaults(ctx);
       if (controls.freshness) ctx.onFreshness?.(controls.freshness);
-      return vaults.map(
-        (vault): ProviderVault =>
-          controls.readOnlyVaults.has(vault.externalVaultId)
-            ? { ...vault, writeAccess: "read_only" }
-            : vault,
+      return vaults.map((vault): ProviderVault =>
+        controls.readOnlyVaults.has(vault.externalVaultId)
+          ? { ...vault, writeAccess: "read_only" }
+          : vault,
       );
     },
     async readFields(ctx, externalVaultId, externalItemId, externalFieldIds) {
@@ -852,7 +851,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       );
       expect(removal.details).toMatchObject({ operation: "removeField" });
       const archive = await refusal(
-        w.service.archiveForAgent(w.principal, { reference: "Company/Company card" }),
+        w.service.deleteForAgent(w.principal, { reference: "Company/Company card" }),
       );
       expect(archive.details).toMatchObject({ operation: "archiveItem" });
 
@@ -910,6 +909,64 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       });
       expect(saved.item.vaultId).toBe(w.company.id);
       expect(w.calls("writeItem")).toBe(1);
+    });
+
+    test("every write that was or may have been applied advances the epoch other processes check", async () => {
+      if (!client) return;
+      const w = await world();
+      const save = (password: string) =>
+        w.service.saveForAgent(
+          w.principal,
+          SecretSaveInput.parse({
+            item: "Company card",
+            vault: "Company",
+            fields: [{ name: "value", value: password }],
+          }),
+        );
+      const state = async () => {
+        const vault = await w.reload(w.company);
+        return { epoch: BigInt(vault.providerCacheEpoch!), status: vault.syncStatus, vault };
+      };
+
+      let before = await state();
+      await save("confirmed");
+      expect((await state()).epoch).toBeGreaterThan(before.epoch);
+
+      // No answer: it may have been applied.
+      before = await state();
+      w.controls.writeThrows = new TypeError("socket closed after sending the request");
+      expect((await refusal(save("unanswered"))).code).toBe("provider_outcome_unknown");
+      expect((await state()).epoch).toBeGreaterThan(before.epoch);
+
+      // The provider's own refusal applied nothing.
+      before = await state();
+      w.controls.writeThrows = new VaultProviderError("provider_permission_denied", "no");
+      await refusal(save("refused"));
+      expect((await state()).epoch).toBe(before.epoch);
+      w.controls.writeThrows = null;
+
+      // The vault waits out a rate limit, so nothing refreshes it after the write.
+      const until = new Date(Date.now() + 60_000).toISOString();
+      await setVaultSyncStatus(w.db, w.context, {
+        vaultId: w.company.id,
+        status: "rate_limited",
+        errorCode: "provider_rate_limited",
+        errorMessage: "wait",
+        rateLimitedUntil: until,
+      });
+      before = await state();
+      const lists = w.calls("listVaults");
+      await save("while limited").catch(() => undefined);
+      const after = await state();
+      expect(w.calls("listVaults")).toBe(lists);
+      expect(after.epoch).toBeGreaterThan(before.epoch);
+      expect(after.vault).toMatchObject({
+        syncStatus: "rate_limited",
+        syncErrorCode: "provider_rate_limited",
+        syncErrorMessage: "wait",
+        lastSyncedAt: before.vault.lastSyncedAt,
+      });
+      expect(Date.parse(after.vault.rateLimitedUntil!)).toBe(Date.parse(until));
     });
 
     test("an unconfirmed write is never retried, and a confirmed one not yet listed is reported as saved", async () => {
@@ -1093,10 +1150,14 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       expect(
         finished
           .map((report) => report.outcomes[0]!.result)
-          .sort((a, b) => a!.status.localeCompare(b!.status)),
-      ).toEqual([{ status: "superseded" }, { status: "unchanged", contentVersion: "1" }]);
-      // One provider call per principal, not one per caller.
-      expect(w.calls("listVaults")).toBe(lists + 2);
+          .sort((a, b) => Number(a!.overtaken ?? false) - Number(b!.overtaken ?? false)),
+      ).toEqual([
+        { status: "unchanged", contentVersion: "1" },
+        { status: "unchanged", contentVersion: "1", overtaken: true },
+      ]);
+      // One provider call per principal, not one per caller, and one more for
+      // the refresh that the other principal's overtook.
+      expect(w.calls("listVaults")).toBe(lists + 3);
       w.controls.gate = null;
     });
 

@@ -56,6 +56,7 @@ mock.module("../src/timeline/theme", () => ({
   useTextLayoutKey: () => "regular",
 }));
 mock.module("../src/timeline/icon", () => ({ Icon: () => null }));
+mock.module("../src/realtime/call-video-tile", () => ({ NativeCallVideoTile: () => null }));
 mock.module("../src/timeline/thinking-orb", () => ({ ThinkingOrb: () => null }));
 mock.module("@opengeni/react/session", () => ({
   useSessionEvents: () => ({ events: [], initialLoading: false }),

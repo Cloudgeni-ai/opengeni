@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Collapsible } from "radix-ui";
 import { CopyButton } from "../components/copy-button";
@@ -18,6 +19,7 @@ import { useForcedDefaultOpen } from "./disclosure-context";
 import { useTimelineStopping } from "./stopping";
 import { useTimelineSearchReveal } from "../components/timeline-search";
 import { useEntranceAnimation } from "./entrance";
+import { useFoldMotion } from "./fold-motion";
 import { useFoldMemory, type FoldRestingState } from "./fold-memory";
 import {
   BUILT_IN_TURN_SUMMARY_FACET_IDS,
@@ -88,7 +90,10 @@ export type TurnSummaryProps = {
   outcome?: TurnOutcome | undefined;
   /** A cancelled turn the person stopped reads "stopped" rather than "interrupted". */
   stopped?: boolean | undefined;
-  /** A short failure reason shown inline on a failed chip (never hidden). */
+  /**
+   * The failure reason, shown on a failed chip's line and never hidden: when
+   * the line is too narrow for all of it, it stands in full below as well.
+   */
   failureText?: string | undefined;
   /** The recorded diagnostic text `failureText` replaced; the chip's hover title. */
   failureDetail?: string | undefined;
@@ -355,6 +360,11 @@ export function TurnSummary({
       setNestSuppressLatch(false);
     }
   };
+  // Only a finished turn: a running one keeps the plain disclosure, and the
+  // settle choreography its own slow collapse.
+  const finished = status ? status.kind === "worked" : outcome !== undefined;
+  const foldContentRef = useRef<HTMLDivElement>(null);
+  const foldStyle = useFoldMotion(foldContentRef, open, finished && !settling && !settlePhase);
   const enter = useEntranceAnimation();
   // Capture once: after a settle choreography the chip is already on screen.
   // Re-applying `animate-og-enter` when `settling` clears was the post-collapse
@@ -400,6 +410,9 @@ export function TurnSummary({
   // The chip names the failure (the projection already replaced diagnostic
   // text with its outcome); recorded technical text stays a hover title.
   const failure = outcome === "failed" ? failureText?.trim() || null : null;
+  const lineRef = useRef<HTMLSpanElement>(null);
+  const wholeFailureRef = useRef<HTMLParagraphElement>(null);
+  useWholeTextBelowCutLine(lineRef, wholeFailureRef, failure, expandable);
   // A failure shown elsewhere (the host's failed banner, or the step that
   // failed) keeps only this quiet status on the turn's row.
   const failedQuietly = outcome === "failed" && !failure && !bare;
@@ -516,6 +529,7 @@ export function TurnSummary({
         </span>
       )}
       <span
+        ref={lineRef}
         className={cn(
           "min-w-0 truncate",
           status?.kind === "worked" ? "shrink" : "flex-1",
@@ -605,6 +619,20 @@ export function TurnSummary({
               {headerContent}
             </div>
           )}
+          {failure ? (
+            // Holds the whole reason while the line above cuts it, and with it
+            // what to do next. Assistive technology reads all of it there.
+            <p
+              ref={wholeFailureRef}
+              aria-hidden
+              data-og-failure-text=""
+              title={failureDetail}
+              className={cn(
+                "m-0 min-w-0 whitespace-pre-line pb-2 text-og-sm leading-5 text-og-status-failed [overflow-wrap:anywhere] empty:hidden",
+                bare ? "pl-7" : "pl-6",
+              )}
+            />
+          ) : null}
           {status?.guidance ? (
             // Guidance the reader needs stays visible in both fold states.
             <div data-og-exchange-guidance="" className="min-w-0 pb-1 pl-6">
@@ -628,6 +656,8 @@ export function TurnSummary({
           {expandable ? (
             <Collapsible.Content
               {...(nestSuppressLatch ? { forceMount: true as const } : {})}
+              ref={foldContentRef}
+              style={foldStyle}
               data-og-fold-content=""
               className={cn(
                 "overflow-hidden",
@@ -658,6 +688,67 @@ export function TurnSummary({
       </div>
     </TurnSettleChromeContext.Provider>
   );
+}
+
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+/** Rounding between a line's box and its text; a real cut is wider. */
+const CUT_ROUNDING_PX = 0.1;
+
+/**
+ * Whether a one-line element cuts its text off. `scrollWidth` and
+ * `clientWidth` are whole pixels, and a line that is short by less than one
+ * already loses letters to its ellipsis, so the text itself is measured
+ * (where it can be: jsdom, which products test with, has no such measure).
+ */
+function cutsText(line: HTMLElement): boolean {
+  const text = document.createRange();
+  text.selectNodeContents(line);
+  const words = text.getBoundingClientRect?.().width ?? 0;
+  return (
+    words - line.getBoundingClientRect().width > CUT_ROUNDING_PX ||
+    line.scrollWidth > line.clientWidth + 1
+  );
+}
+
+/**
+ * Keeps the whole `text` in the element below while the line cuts it, and that
+ * element empty while it fits. Written straight to the element, not through
+ * state: the timeline measures its height and moves to the newest message in
+ * the same commit, and text added in a second one would leave the reader short
+ * of the end, taken for someone who scrolled away.
+ *
+ * `pressable` is part of which element the line is: a row that gains or loses
+ * something to open is drawn anew, and the new line is the one to watch.
+ */
+function useWholeTextBelowCutLine(
+  lineRef: RefObject<HTMLElement | null>,
+  belowRef: RefObject<HTMLElement | null>,
+  text: string | null,
+  pressable: boolean,
+): void {
+  const settle = useRef(() => {});
+  settle.current = () => {
+    const below = belowRef.current;
+    if (!lineRef.current || !below || text === null) return;
+    const whole = cutsText(lineRef.current) ? text : "";
+    if (below.textContent !== whole) below.textContent = whole;
+  };
+  // Every render: the words may have changed in a line that keeps its width.
+  useIsomorphicLayoutEffect(() => settle.current());
+  const enabled = text !== null;
+  useIsomorphicLayoutEffect(() => {
+    const line = lineRef.current;
+    if (!enabled || !line) return;
+    const measure = () => settle.current();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(line);
+    document.fonts?.addEventListener?.("loadingdone", measure);
+    return () => {
+      observer?.disconnect();
+      document.fonts?.removeEventListener?.("loadingdone", measure);
+    };
+  }, [enabled, pressable, lineRef]);
 }
 
 /**

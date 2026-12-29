@@ -3,6 +3,9 @@ import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   initializeWorkerOutcomeMetrics,
+  recordWorkerDeathRecoveryMetrics,
+} from "../src/observability-metrics/worker-outcomes";
+import {
   recordCreditBalanceGauges,
   recordCreditLedgerTotalsCheck,
   recordSessionTurnCreditTotalsCheck,
@@ -10,9 +13,8 @@ import {
   recordVerifiedSignupTrialDeploymentFlagGauge,
   recordManagedAuthNewSignupsSwitchGauge,
   recordVerifiedSignupTrialSwitchGauge,
-  recordWorkerDeathRecoveryMetrics,
-  TurnLifecycleMetrics,
-} from "../src/observability-metrics";
+} from "../src/observability-metrics/accounts";
+import { TurnLifecycleMetrics } from "../src/observability-metrics/turn-lifecycle";
 
 describe("turn lifecycle metrics", () => {
   test("start and finish update inflight gauges and terminal totals", async () => {

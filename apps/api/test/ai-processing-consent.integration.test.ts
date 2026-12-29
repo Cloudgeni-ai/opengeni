@@ -393,6 +393,7 @@ test("iOS text and voice admissions fail closed while other clients still work w
     [`${base}/sessions/${session.id}/steer`, { text: "Hello" }],
     [`${base}/sessions/${session.id}/realtime`, {}],
     [`${base}/sessions/${session.id}/realtime/webrtc`, {}],
+    [`${base}/sessions/${session.id}/realtime/webrtc/connections`, {}],
     [`${base}/sessions/${session.id}/realtime/websocket`, {}],
     [`${base}/recordings/${crypto.randomUUID()}/live-session`, {}],
     [`${base}/chat/completions`, { messages: [{ role: "user", content: "Hello" }] }],

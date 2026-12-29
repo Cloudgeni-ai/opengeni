@@ -9,8 +9,12 @@ afterAll(() => GlobalRegistrator.unregister());
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { OwnWhereItWorksCard, OwnWhereItWorksSection, ownReachHasNothingToChoose } =
-  await import("./own-where-it-works");
+const {
+  machineTurnOffDescription,
+  OwnWhereItWorksCard,
+  OwnWhereItWorksSection,
+  ownReachHasNothingToChoose,
+} = await import("./own-where-it-works");
 
 const personal: OwnResourceReachWorkspace = {
   workspaceId: "personal",
@@ -186,4 +190,98 @@ test("loads with placeholders, and a failed load can be tried again", async () =
   );
   expect(view.switches()).toHaveLength(2);
   await view.unmount();
+});
+
+const machineTarget = {
+  workspaceId: "team",
+  resourceKind: "connected_machine" as const,
+  resourceId: "machine",
+};
+const machineOn: OwnResourceReachWorkspace = { ...team, on: true };
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const dialogButton = (label: string) =>
+  [...(dialog()?.querySelectorAll("button") ?? [])].find((each) => each.textContent === label);
+
+test("turning a machine off first says how many chats lose it, and Cancel keeps it on", async () => {
+  // The page's rows may be old: what counts is read when the switch is used.
+  const client = reachClient([{ ...machineOn, chatsUsingIt: { count: 3, working: 1 } }]);
+  const view = await render(
+    <OwnWhereItWorksCard
+      client={client}
+      {...machineTarget}
+      initialWorkspaces={[{ ...machineOn, chatsUsingIt: { count: 0, working: 0 } }]}
+      name="Laptop"
+    />,
+  );
+  await act(async () => view.switches()[0]?.click());
+  expect(client.setOwnResourceReach).not.toHaveBeenCalled();
+  expect(dialog()?.textContent).toContain("Turn off Laptop in Team?");
+  expect(dialog()?.textContent).toContain("3 chats there lose it.");
+  expect(dialog()?.textContent).toContain("1 of them is working on it right now");
+  await act(async () => dialogButton("Cancel")?.click());
+  expect(client.setOwnResourceReach).not.toHaveBeenCalled();
+  expect(view.switches()[0]?.getAttribute("aria-checked")).toBe("true");
+
+  await act(async () => view.switches()[0]?.click());
+  await act(async () => dialogButton("Turn off")?.click());
+  expect(client.setOwnResourceReach).toHaveBeenCalledTimes(1);
+  expect(client.setOwnResourceReach).toHaveBeenCalledWith("team", {
+    resourceKind: "connected_machine",
+    resourceId: "machine",
+    on: false,
+  });
+  expect(dialog()).toBeNull();
+  expect(view.switches()[0]?.getAttribute("aria-checked")).toBe("false");
+  await view.unmount();
+});
+
+test("a machine no chat uses turns off at once, and turning on never asks", async () => {
+  const client = reachClient([{ ...machineOn, chatsUsingIt: { count: 0, working: 0 } }]);
+  const view = await render(
+    <OwnWhereItWorksCard client={client} {...machineTarget} name="Laptop" />,
+  );
+  await act(async () => view.switches()[0]?.click());
+  expect(dialog()).toBeNull();
+  expect(client.setOwnResourceReach).toHaveBeenCalledTimes(1);
+  await act(async () => view.switches()[0]?.click());
+  expect(dialog()).toBeNull();
+  expect(client.setOwnResourceReach).toHaveBeenLastCalledWith("team", {
+    resourceKind: "connected_machine",
+    resourceId: "machine",
+    on: true,
+  });
+  await view.unmount();
+});
+
+test("when the chats can't be counted, turning off stays possible and says so", async () => {
+  const client = reachClient([machineOn]);
+  const view = await render(
+    <OwnWhereItWorksCard client={client} {...machineTarget} name="Laptop" />,
+  );
+  client.getOwnResourceReach.mockImplementationOnce(async () => {
+    throw new Error("offline");
+  });
+  await act(async () => view.switches()[0]?.click());
+  expect(dialog()?.textContent).toContain("We couldn't check which chats use it there.");
+  await act(async () => dialogButton("Turn off")?.click());
+  expect(client.setOwnResourceReach).toHaveBeenCalledTimes(1);
+  await view.unmount();
+});
+
+test("turning a login off never asks", async () => {
+  const client = reachClient([personal, { ...team, on: true }]);
+  const view = await render(<OwnWhereItWorksSection client={client} {...target} name="Mail" />);
+  await act(async () => view.switches()[1]?.click());
+  expect(dialog()).toBeNull();
+  expect(client.setOwnResourceReach).toHaveBeenCalledTimes(1);
+  await view.unmount();
+});
+
+test.each([
+  [{ count: 1, working: 0 }, "1 chat there loses it. It isn't working on it right now."],
+  [{ count: 1, working: 1 }, "1 chat there loses it. It is working on it right now"],
+  [{ count: 2, working: 0 }, "2 chats there lose it. None of them is working on it right now."],
+  [{ count: 4, working: 2 }, "4 chats there lose it. 2 of them are working on it right now"],
+])("says what stops: %j", (chats, text) => {
+  expect(machineTurnOffDescription(chats)).toStartWith(text);
 });

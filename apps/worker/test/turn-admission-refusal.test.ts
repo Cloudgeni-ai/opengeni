@@ -140,7 +140,7 @@ describe("fixed turn admission refusals", () => {
         ),
       );
       expect(error).toBeInstanceOf(TurnAdmissionRefusedError);
-      expect((error as Error).message).toBe("monthly token limit reached (100)");
+      expect((error as Error).message).toBe("Monthly token limit reached (100)");
       expect((error as TurnAdmissionRefusedError).stopsAsBudgetLimit).toBe(false);
     } finally {
       usage.mockRestore();
@@ -174,12 +174,10 @@ describe("fixed turn admission refusals", () => {
           chargesOpenGeniCredits: true,
           countsTowardTokenCap: true,
           initiatingHumanSubjectId: null,
-          serializedRunState: () => "state",
         }),
       );
       expect(error).toBeInstanceOf(BudgetExhaustedError);
       expect((error as BudgetExhaustedError).message).toBe("insufficient workspace credits");
-      expect((error as BudgetExhaustedError).serializedRunState).toBe("state");
       expect((error as BudgetExhaustedError).allowance).toBeNull();
     } finally {
       balance.mockRestore();
@@ -191,10 +189,14 @@ describe("fixed turn admission refusals", () => {
       SUBSCRIPTION_API_UNAVAILABLE_MESSAGE,
       API_CREDITS_REQUIRED_MESSAGE,
       "insufficient workspace credits",
-      "monthly token limit reached (100)",
+      "Monthly token limit reached (100)",
     ]) {
       expect(
-        workflowFailureMessage(asRunAgentTurnFailure(new TurnAdmissionRefusedError(message))),
+        workflowFailureMessage(
+          asRunAgentTurnFailure(
+            new TurnAdmissionRefusedError(message, { code: "insufficient_credits" }),
+          ),
+        ),
       ).toBe(message);
     }
     // Any other plain error stays behind the generic Temporal message.

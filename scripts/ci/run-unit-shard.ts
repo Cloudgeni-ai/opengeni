@@ -451,9 +451,9 @@ const PLANNED_PARALLEL_SLOTS = 4;
 /**
  * Packs files by measured time, heaviest first, into the shard whose estimated
  * time grows least. A shard's estimate is its parallel phase plus its serial
- * phases, which run one file at a time. The parallel phase runs files in path
- * order, so its longest file may start last: it is estimated as that file plus
- * the rest spread over the slots.
+ * phases, which run one file at a time. The parallel phase starts its longest
+ * file first (`longestFirst`), so it takes that file's time or the whole
+ * spread over the slots, whichever is more.
  */
 function measuredUnitTestShards(
   processes: UnitTestProcessPlan,
@@ -467,7 +467,9 @@ function measuredUnitTestShards(
     serial: 0,
   }));
   const estimate = (parallelTotal: number, longest: number, serial: number) =>
-    longest + (parallelTotal - longest) / PLANNED_PARALLEL_SLOTS + serial;
+    Math.max(longest, parallelTotal / PLANNED_PARALLEL_SLOTS) + serial;
+  const work = (shard: { parallelTotal: number; serial: number }) =>
+    shard.parallelTotal + shard.serial;
   const items = Object.entries(processes)
     .flatMap(([category, tasks]) =>
       (tasks as UnitTestProcess[]).flatMap((task) =>
@@ -490,7 +492,9 @@ function measuredUnitTestShards(
             shard.serial,
           )
         : estimate(shard.parallelTotal, shard.parallelLongest, shard.serial + item.weight);
-      if (next < bestEstimate) {
+      // Behind a shard's longest file more work is free up to a point; between
+      // equal estimates, take the shard with the least work.
+      if (next < bestEstimate || (next === bestEstimate && work(shard) < work(shards[best]!))) {
         best = index;
         bestEstimate = next;
       }
@@ -505,6 +509,21 @@ function measuredUnitTestShards(
     }
   }
   return shards.map((shard) => shard.files.sort());
+}
+
+/**
+ * The parallel phase's start order: longest first, so a slow file never starts
+ * when its siblings have already finished. Without measured times the given
+ * order stays.
+ */
+export function longestFirst(
+  processes: readonly UnitTestProcess[],
+  weights: ReadonlyMap<string, number> | null,
+): UnitTestProcess[] {
+  if (!weights) return [...processes];
+  const time = (task: UnitTestProcess) =>
+    task.files.reduce((total, path) => total + (weights.get(path) ?? 1), 0);
+  return [...processes].sort((left, right) => time(right) - time(left));
 }
 
 export function deterministicUnitTestShards(
@@ -580,8 +599,8 @@ export function resolveUnitTestSelection(
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const { selected, index, count, keepGoing } = resolveUnitTestSelection(process.cwd(), args);
+  const planning = unitShardWeights(process.cwd());
   if (args.includes("--plan")) {
-    const planning = unitShardWeights(process.cwd());
     process.stdout.write(`[unit-shard] planning: ${planning.mode} (${planning.reason})\n`);
   }
   const batch = selected.filter((path) => !fileUsesProcessGlobalTestState(process.cwd(), path));
@@ -601,7 +620,7 @@ async function main(): Promise<void> {
     [
       {
         name: "parallel",
-        processes: processes.parallel,
+        processes: longestFirst(processes.parallel, planning.weights),
         concurrency: budget.concurrency,
         execute: (task) => run(task, budget, budget.concurrency, 1),
       },

@@ -77,7 +77,7 @@ silently adding tools; a child's selection cannot exceed its parent's.
 ## Authoritative boundary and denials
 
 All production session creation paths converge on `createSession` or
-`createSessionWithIdempotencyKeyResult` in `packages/db/src/index.ts`: HTTP,
+`createSessionWithIdempotencyKeyResult` in `packages/db/src/sessions/creation.ts`: HTTP,
 first-party MCP `session_create`, and scheduled worker creation. The transaction
 locks the workspace admission row, reads the persisted deployment policy, locks
 the trusted parent when present, resolves the policy, and either inserts the
@@ -124,9 +124,9 @@ descendants are admitted only when their attempted depth is within their
 selected immutable policy, or when an authorized explicit override raises
 that policy.
 
-Canonical implementation: `packages/contracts/src/index.ts`,
-`packages/db/src/schema.ts`, `packages/db/src/index.ts`,
-`packages/core/src/domain/sessions.ts`,
-`packages/core/src/domain/scheduled-tasks.ts`,
-`apps/api/src/routes/sessions.ts`, `apps/api/src/mcp/server.ts`, and
-`apps/worker/src/activities/scheduled-tasks.ts`.
+Canonical implementation: `packages/contracts/src/sessions/spawn-depth.ts`,
+`packages/db/src/schema/workspaces.ts`, `packages/db/src/sessions/spawn-depth.ts`,
+`packages/core/src/domain/sessions/`,
+`packages/core/src/domain/scheduled-tasks/`,
+`apps/api/src/routes/sessions/`, `apps/api/src/mcp/`, and
+`apps/worker/src/activities/scheduled-tasks/`.

@@ -29,8 +29,11 @@ import {
 } from "../src/working-runtime-journal";
 import { RECENT_USE_UPDATE_HOLD_MS } from "../src/update-admission";
 import { BROWSER_WAIT_HOLD_MAX_MS } from "@opengeni/contracts";
-import { engineContinuesProfile, offscreenBrowserNotice } from "../src/supervisor";
+import { engineContinuesProfile } from "../src/supervisor/restore-authority";
+import { offscreenBrowserNotice } from "../src/supervisor";
 import type { SqliteInteractionOperationJournal } from "../src/operation-journal";
+import { writeAttachedTabLedger } from "../src/attached-tab-ledger";
+import { openSqliteFile } from "../src/sqlite-file";
 import {
   adoptionPaths,
   readActiveAdoption,
@@ -470,6 +473,105 @@ describe("BrowserSupervisor", () => {
     );
   });
 
+  test("opening a tab relaunches a browser that had already ended", async () => {
+    let ended = false;
+    let factories = 0;
+    const opened: number[] = [];
+    await withSupervisor(
+      async ({ supervisor }) => {
+        const session = reference(16);
+        await supervisor.createSession({
+          ...session,
+          headed: false,
+          transport: { kind: "managed", engine: "chromium" },
+        });
+        ended = true;
+        const observation = await supervisor.openTarget(session, "https://next.test/");
+        expect(observation.target.url).toBe("https://next.test/");
+        expect(opened).toEqual([2]);
+        expect(factories).toBe(2);
+      },
+      {
+        onFactory: () => {
+          factories += 1;
+        },
+        driverHooks: {
+          available: (instance) => instance > 1 || !ended,
+          connectionState: () => undefined,
+          openTarget: (instance) => void opened.push(instance),
+        },
+      },
+    );
+  });
+
+  test("opening a tab tries a relaunch that fails only once", async () => {
+    let ended = false;
+    let factories = 0;
+    await withSupervisor(
+      async ({ supervisor }) => {
+        const session = reference(18);
+        await supervisor.createSession({
+          ...session,
+          headed: false,
+          transport: { kind: "managed", engine: "chromium" },
+        });
+        ended = true;
+        await expect(supervisor.openTarget(session)).rejects.toThrow("fixture cannot start");
+        expect(factories).toBe(2);
+        // The next call can try again.
+        expect((await supervisor.openTarget(session)).target.url).toBe("about:blank");
+        expect(factories).toBe(3);
+      },
+      {
+        onFactory: () => {
+          factories += 1;
+        },
+        driverHooks: {
+          available: (instance) => instance > 1 || !ended,
+          connectionState: () => undefined,
+          start: (instance) => {
+            if (instance === 2) throw new Error("fixture cannot start");
+          },
+        },
+      },
+    );
+  });
+
+  test("a browser that ends while it opens a tab is relaunched but never asked again", async () => {
+    let ended = false;
+    let factories = 0;
+    const opened: number[] = [];
+    await withSupervisor(
+      async ({ supervisor }) => {
+        const session = reference(17);
+        await supervisor.createSession({
+          ...session,
+          headed: false,
+          transport: { kind: "managed", engine: "chromium" },
+        });
+        await expect(supervisor.openTarget(session, "https://next.test/")).rejects.toThrow(
+          "fixture connection closed",
+        );
+        expect(opened).toEqual([1]);
+        expect(factories).toBe(2);
+      },
+      {
+        onFactory: () => {
+          factories += 1;
+        },
+        driverHooks: {
+          available: (instance) => instance > 1 || !ended,
+          connectionState: () => undefined,
+          openTarget: (instance) => {
+            opened.push(instance);
+            ended = true;
+            throw new Error("fixture connection closed");
+          },
+        },
+      },
+    );
+  });
+
   test.each(["chromium", "lightpanda"] as const)(
     "repairs a lost managed %s browser without replaying an ambiguous action",
     async (engine) => {
@@ -735,14 +837,14 @@ describe("BrowserSupervisor", () => {
         ]);
         expect(first.browserSessionId).toBe(second.browserSessionId);
         expect(factoryCalls).toBe(1);
-        expect(
+        await expect(
           supervisor.createSession({
             ...session,
             controllerGeneration: "controller-stale",
             headed: false,
           }),
         ).rejects.toMatchObject({ code: "controller_stale" });
-        expect(supervisor.createSession({ ...session, headed: true })).rejects.toMatchObject({
+        await expect(supervisor.createSession({ ...session, headed: true })).rejects.toMatchObject({
           code: "operation_conflict",
         });
       },
@@ -2011,6 +2113,7 @@ async function withSupervisor(
       hung?: (instance: number) => boolean;
       connectionState?: (instance: number) => "connected" | "lost" | "unresponsive" | undefined;
       hangDispatch?: (instance: number) => boolean;
+      openTarget?: (instance: number) => void;
       requiresExplicitProfileRestore?: boolean;
       noteRelaunchedTabs?: (instance: number, relaunched: BrowserRelaunchedTabs) => void;
     };
@@ -2073,6 +2176,7 @@ function fakeDriver(
     connectionState?: (instance: number) => "connected" | "lost" | "unresponsive" | undefined;
     /** Dispatch waits until the driver is closed. */
     hangDispatch?: (instance: number) => boolean;
+    openTarget?: (instance: number) => void;
     requiresExplicitProfileRestore?: boolean;
     noteRelaunchedTabs?: (instance: number, relaunched: BrowserRelaunchedTabs) => void;
     /** The page a tab shows when started without a URL. */
@@ -2154,6 +2258,7 @@ function fakeDriver(
     },
     async openTarget(url) {
       requireOpen();
+      hooks.openTarget?.(instance);
       target.url = url ?? "about:blank";
       return observation();
     },
@@ -4086,6 +4191,313 @@ describe("same-working-directory controller restart", () => {
     });
   });
 
+  test("a browser that ended together with its controller explains its blank tab at the next launch", async () => {
+    // The crash fixture's controller exited without stopping anything, as when
+    // the sandbox it ran in is discarded; its browser is gone too.
+    await withWorkingCrashFixture(async ({ options, rootDirectory }) => {
+      const oldTab = `target-${options.browserSessionId}-1`;
+      const { state, open } = await relaunchFixture(rootDirectory, () => 1_000_000);
+      state.processState = "exited";
+      // The relaunched browser's own tab IDs differ from the lost one's.
+      state.drivers = 1;
+      const supervisor = await open();
+      try {
+        await supervisor.createSession({ ...options, recoverExistingWorkingDirectory: true });
+        const [replacement] = await supervisor.listTargets(options);
+        expect(replacement!.id).not.toBe(oldTab);
+        // A blank tab never matches a reopened one, so it is explained as replaced.
+        expect(state.noted).toEqual([
+          {
+            instance: 2,
+            relaunched: {
+              reason: "browser_lost",
+              tabs: [{ targetId: oldTab, replacementId: null }],
+              restoredTargetIds: [replacement!.id],
+            },
+          },
+        ]);
+      } finally {
+        await supervisor.close();
+      }
+    });
+  });
+
+  test("a browser that ended together with its controller reopens its pages under their IDs", async () => {
+    await withWorkingCrashFixture(async ({ options, rootDirectory }) => {
+      const { state, open } = await relaunchFixture(rootDirectory, () => 1_000_000);
+      const first = await open();
+      const second = await open();
+      try {
+        await first.createSession({ ...options, recoverExistingWorkingDirectory: true });
+        const [oldTab] = await first.listTargets(options);
+        expect(oldTab!.url).toBe(RELAUNCH_FIXTURE_URL);
+        const sessionDirectory = join(rootDirectory, "sessions", options.browserSessionId);
+        expect(
+          JSON.parse(await readFile(join(sessionDirectory, "live-browser-tabs.json"), "utf8")),
+        ).toEqual({
+          version: 1,
+          tabs: [
+            { targetId: oldTab!.id, urlHash: tabUrlHash(RELAUNCH_FIXTURE_URL), selected: true },
+          ],
+        });
+        // The sandbox is discarded: browser and controller end at once and
+        // nothing records a stop. The first controller is never used again.
+        state.processState = "exited";
+        await second.createSession({ ...options, recoverExistingWorkingDirectory: true });
+        const [replacement] = await second.listTargets(options);
+        expect(state.noted).toEqual([
+          {
+            instance: 2,
+            relaunched: {
+              reason: "browser_lost",
+              tabs: [{ targetId: oldTab!.id, replacementId: replacement!.id }],
+              restoredTargetIds: [replacement!.id],
+            },
+          },
+        ]);
+        // The new browser's record replaces the old one.
+        expect(
+          JSON.parse(await readFile(join(sessionDirectory, "live-browser-tabs.json"), "utf8")),
+        ).toMatchObject({ version: 1, tabs: [{ selected: true }] });
+      } finally {
+        await second.close();
+      }
+    });
+  });
+
+  describe("removing a finished session's files", () => {
+    async function withStored(
+      hooks: Pick<
+        Parameters<typeof BrowserSupervisor.open>[0],
+        "stopEndedProcess" | "assertProfileUnused"
+      >,
+      fn: (stored: {
+        supervisor: BrowserSupervisor;
+        id: string;
+        directory: string;
+        kept: () => Promise<boolean>;
+      }) => Promise<void>,
+    ) {
+      await withWorkingCrashFixture(async ({ options, rootDirectory }) => {
+        const supervisor = await BrowserSupervisor.open({
+          rootDirectory,
+          inspectOwnedProcess: async () => "live",
+          createDriver: async (context) => fakeDriver(context),
+          ...hooks,
+        });
+        await supervisor.releaseDetachedBrowsers();
+        await supervisor.releaseAttachedLeftovers();
+        const directory = join(rootDirectory, "sessions", options.browserSessionId);
+        const kept = async () =>
+          await stat(join(directory, "profile")).then(
+            () => true,
+            () => false,
+          );
+        try {
+          expect(await kept()).toBe(true);
+          await fn({ supervisor, id: options.browserSessionId, directory, kept });
+        } finally {
+          await supervisor.close();
+        }
+      });
+    }
+
+    test("stops the browser it recorded before its files go", async () => {
+      const events: unknown[] = [];
+      let profileKept: () => Promise<boolean> = async () => false;
+      await withStored(
+        {
+          stopEndedProcess: async (profileDirectory, recorded) => {
+            events.push({ profileDirectory, pid: recorded?.pid, kept: await profileKept() });
+          },
+          assertProfileUnused: async () => {
+            events.push({ checked: true, kept: await profileKept() });
+          },
+        },
+        async ({ supervisor, id, directory, kept }) => {
+          profileKept = kept;
+          expect(await supervisor.removeStoredSession(id, () => true)).toBe(true);
+          expect(events).toEqual([
+            { profileDirectory: join(directory, "profile"), pid: 2001, kept: true },
+            { checked: true, kept: true },
+          ]);
+          expect(await kept()).toBe(false);
+        },
+      );
+    });
+
+    test.each(["the browser cannot be stopped", "a process still uses the profile"])(
+      "keeps the files while %s",
+      async (reason) => {
+        const refuse = async () => {
+          throw new Error(reason);
+        };
+        const stopFails = reason === "the browser cannot be stopped";
+        await withStored(
+          {
+            stopEndedProcess: stopFails ? refuse : async () => undefined,
+            assertProfileUnused: stopFails ? async () => undefined : refuse,
+          },
+          async ({ supervisor, id, kept }) => {
+            // Without an inventory the profile counts as possibly in use.
+            for (const usesProfile of [() => true, null]) {
+              await expect(supervisor.removeStoredSession(id, usesProfile)).rejects.toThrow(reason);
+              expect(await kept()).toBe(true);
+            }
+          },
+        );
+      },
+    );
+
+    test.each([
+      ["stops the newest process it recorded", null, 2002],
+      ["never stops a process recorded for another profile", "/synthetic/other/profile", null],
+    ] as const)("%s", async (_name, otherProfile, expectedPid) => {
+      const stopped: (number | null)[] = [];
+      await withStored(
+        {
+          stopEndedProcess: async (_profileDirectory, recorded) => {
+            stopped.push(recorded?.pid ?? null);
+          },
+          assertProfileUnused: async () => undefined,
+        },
+        async ({ supervisor, id, directory, kept }) => {
+          const database = openSqliteFile(join(directory, "working-runtime.sqlite"), {
+            strict: true,
+          });
+          try {
+            const row = database
+              .query<{ receipt_json: string }, []>(
+                `SELECT receipt_json FROM interaction_operation_journal
+                  WHERE receipt_json LIKE '%"pid":2001%' ORDER BY sequence DESC LIMIT 1`,
+              )
+              .get()!;
+            const receipt = JSON.parse(row.receipt_json) as BrowserWorkingRuntimeReceipt;
+            // A later browser, then a retirement that names no process.
+            for (const process of [
+              {
+                ...receipt.process!,
+                pid: 2002,
+                ...(otherProfile ? { profileDirectory: otherProfile } : {}),
+              },
+              null,
+            ]) {
+              const operationId = randomUUID();
+              const json = JSON.stringify({ ...receipt, operationId, process });
+              database
+                .query(
+                  `INSERT INTO interaction_operation_journal
+                    (resource_kind, resource_id, controller_generation, operation_id,
+                     command_digest, state, receipt_json, receipt_bytes, updated_at)
+                   VALUES ('browser_session', ?, ?, ?, ?, ?, ?, ?, ?)`,
+                )
+                .run(
+                  id,
+                  receipt.controllerGeneration,
+                  operationId,
+                  "a".repeat(64),
+                  receipt.state,
+                  json,
+                  Buffer.byteLength(json),
+                  new Date().toISOString(),
+                );
+            }
+          } finally {
+            database.close();
+          }
+          expect(await supervisor.removeStoredSession(id, () => true)).toBe(true);
+          expect(stopped).toEqual([expectedPid]);
+          expect(await kept()).toBe(false);
+        },
+      );
+    });
+
+    test("leaves a session alone that is held, starting, ending or being adopted", async () => {
+      await withStored({}, async ({ supervisor, id, kept }) => {
+        const internals = supervisor as unknown as Record<
+          "sessions" | "creating" | "ending" | "adopting" | "releasingDetached",
+          { delete(key: string): boolean } & (Map<string, unknown> | Set<string>)
+        >;
+        const claim = (name: keyof typeof internals) => {
+          const claims = internals[name];
+          if (claims instanceof Map) claims.set(id, Promise.resolve());
+          else claims.add(id);
+        };
+        for (const name of [
+          "sessions",
+          "creating",
+          "ending",
+          "adopting",
+          "releasingDetached",
+        ] as const) {
+          claim(name);
+          try {
+            expect([name, await supervisor.removeStoredSession(id, () => false)]).toEqual([
+              name,
+              false,
+            ]);
+            expect(await supervisor.storedSessions()).toEqual([]);
+            expect(await kept()).toBe(true);
+          } finally {
+            internals[name].delete(id);
+          }
+        }
+
+        // Taken while the removal waited for the adoption lock.
+        const locked = supervisor as unknown as {
+          withOwnedWorkingDirectory(
+            purpose: string,
+            input: unknown,
+            body: () => Promise<void>,
+          ): Promise<void>;
+        };
+        const original = locked.withOwnedWorkingDirectory.bind(supervisor);
+        for (const name of ["sessions", "creating"] as const) {
+          const spy = spyOn(locked, "withOwnedWorkingDirectory").mockImplementation(
+            async (purpose, input, body) =>
+              await original(purpose, input, async () => {
+                claim(name);
+                await body();
+              }),
+          );
+          try {
+            expect([name, await supervisor.removeStoredSession(id, () => false)]).toEqual([
+              name,
+              false,
+            ]);
+            expect(await kept()).toBe(true);
+          } finally {
+            spy.mockRestore();
+            internals[name].delete(id);
+          }
+        }
+        expect(await supervisor.removeStoredSession(id, () => false)).toBe(true);
+        expect(await kept()).toBe(false);
+      });
+    });
+
+    test("keeps the record of tabs still open in the person's own browser", async () => {
+      await withStored({}, async ({ supervisor, id, directory, kept }) => {
+        // Another live process on this machine still owns those tabs.
+        writeAttachedTabLedger(directory, {
+          version: 1,
+          browserSessionId: id,
+          deviceId: "22222222-2222-4222-8222-222222222222",
+          connectionGeneration: "33333333-3333-4333-8333-333333333333",
+          settled: false,
+          ownerPid: process.ppid,
+          createdTabs: ["1"],
+          attachedTabs: ["1"],
+          selectedTab: "1",
+          closedBlankTabs: [],
+          updatedAt: Date.now(),
+        });
+        expect(await supervisor.removeStoredSession(id, () => false)).toBe(false);
+        expect(await kept()).toBe(true);
+      });
+    });
+  });
+
   test("a browser handed off at shutdown whose session never returns is stopped by the successor once idle", async () => {
     await withWorkingCrashFixture(async ({ options, rootDirectory }) => {
       let closes = 0,
@@ -5115,7 +5527,7 @@ describe("adopting a verified copy of a preserved working directory", () => {
         expect(launched).toHaveLength(1);
         expect(await readAdoptionRecord(paths, operationId)).toMatchObject({ phase: "adopted" });
         const profile = await stat(join(live, "profile"));
-        expect({ device: profile.dev, inode: profile.ino }).toEqual(staging.profile);
+        expect(staging.profile).toEqual({ device: profile.dev, inode: profile.ino });
         expect(launched[0]!.profileDirectory).toBe(join(live, "profile"));
         expect(launched[0]!.restoredProfile).toBe(false);
         expect(
@@ -5181,7 +5593,7 @@ describe("adopting a verified copy of a preserved working directory", () => {
           // The original stays live; the staged copy is kept, never made live.
           expect((await stat(live)).ino).toBe(restored.ino);
           const staged = await stat(join(rootDirectory, "sessions", record.stagingName));
-          expect({ device: staged.dev, inode: staged.ino }).toEqual(record.staging!.session);
+          expect(record.staging!.session).toEqual({ device: staged.dev, inode: staged.ino });
         } finally {
           await supervisor.close();
         }

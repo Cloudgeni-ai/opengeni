@@ -7,7 +7,7 @@ import {
   type SessionLinkWithStatus,
 } from "@opengeni/contracts";
 import { personalGitHubReader, type ApiRouteDeps } from "@opengeni/core";
-import { listGitHubInstallationAccessForWorkspace } from "@opengeni/db";
+import { listGitHubInstallationAccessForWorkspace, type PrivateSubjectId } from "@opengeni/db";
 import { viewerLinkProvider, type ViewerLinkRead } from "./session-link-viewer-status";
 import {
   createGitHubAppInstallationTokenWithExpiry,
@@ -304,8 +304,8 @@ export async function sessionLinkGitHubWakeTarget(
   deps: Pick<ApiRouteDeps, "db" | "settings" | "githubPersonalFetch">,
   workspaceId: string,
   link: Pick<SessionLink, "url" | "ref" | "kind">,
-  /** Who the chat acts for, looked up only when the App can't read the repository. */
-  person?: () => Promise<{ accountId: string; subjectId: string } | null>,
+  /** Whose own connection the chat may use, looked up only when the App can't read the repository. */
+  person?: () => Promise<{ accountId: string; subjectId: PrivateSubjectId } | null>,
 ): Promise<{
   fullName: string;
   state: SessionLinkLiveStatus["state"] | null;

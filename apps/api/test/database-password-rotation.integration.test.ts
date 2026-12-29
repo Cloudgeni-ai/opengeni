@@ -108,10 +108,7 @@ function policy() {
   });
 }
 
-const randomPassword = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+const randomPassword = () => crypto.getRandomValues(new Uint8Array(24)).toHex();
 
 /**
  * A Secret volume as kubelet lays it out: each key is a symlink through

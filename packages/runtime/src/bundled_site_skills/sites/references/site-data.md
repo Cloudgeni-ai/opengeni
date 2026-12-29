@@ -169,7 +169,12 @@ so it is cheaper, faster and gives the same result every run. Steps:
    (dot path to the list, e.g. `data.items`; omit when the result is the list),
    `key` (e.g. `id`) and `fields` (omit to keep whole records).
 2. Define the collection: `shared_read` for a shared sync, `per_viewer` with
-   `privateRecords: true` for a personal one.
+   `privateRecords: true` for a personal one. A shared sync of a connected
+   tool fills only a target for workspace members: its first run makes a
+   target whose audience was never set members-only, and it refuses one set
+   to app. To settle it up front, call `app_data_set_audience` with
+   `target: "collection:<name>"` (or `"sql"` for a table) and
+   `audience: "members"`.
 3. `app_sync_save` with `siteId`, `name`, `collection`, `tool`
    (`{serverId, toolName}`), `arguments`, `key` and `schedule` (interval of at
    least 300 seconds, a calendar time, or `{"type":"manual"}` with `events`).
@@ -188,9 +193,13 @@ first own account is used). `events` may use workspace event sources or your own
 on a personal sync, a trigger on your own Gmail or GitHub source also fires for
 each opted-in person's own one, for them only.
 
-`mode: "shared"` (default) runs on the saving person's connection and fills
-data everyone shares; only workspace members who may use that connector see
-it, never guests or invited people. `mode: "personal"` fills only each opted-in person's own
+`mode: "shared"` (default) runs on the saving person's connection (the
+sync's owner) and fills one copy for its members-only target; of those
+members, only the ones who may use that connector themselves see it, never
+guests or invited people. A shared sync of the app's own server code runs as
+the app (`server:<appId>`) on the workspace's shared accounts; when the code
+has tools or vault secrets its target must be members-only too, and the same
+connector check applies when people read it. `mode: "personal"` fills only each opted-in person's own
 records from their own account. In the page, `await
 site.data.syncs.optIn(id)` asks Opengeni to confirm with the person (tool,
 account, collection) and resolves `{ optedIn }`; `optOut(id)` leaves. The page

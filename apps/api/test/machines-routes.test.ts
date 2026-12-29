@@ -719,6 +719,56 @@ describe("M10 GET /machines — dashboard list + states + metrics", () => {
     });
   }, 60_000);
 
+  // The route is registered before the session middleware, so it authorizes
+  // every caller itself: a person whom the host denies control of the chat is
+  // refused before the move.
+  test("a person's swap passes session authorization before the move", async () => {
+    if (!available) return;
+    const { accountId, workspaceId, session, enrollment, sandbox, bus } = await seed({
+      sandboxBackend: "none",
+    });
+    await admin`update enrollments set workspace_root = '/home/user/project'
+      where id = ${enrollment.id}`;
+    const asked: Array<{ operation: string; actor: unknown; target: unknown }> = [];
+    let allowed = false;
+    const app = appFor(bus, {
+      sessionAuthorization: {
+        authorizeSession: async ({ operation, actor, target }) => {
+          asked.push({ operation, actor, target });
+          return allowed ? { allowed: true } : { allowed: false, reason: "forbidden" };
+        },
+      },
+    });
+    const auth = `Bearer ${await bearer(accountId, workspaceId, ["sessions:control"])}`;
+    const swap = async () => {
+      const response = await app.request(
+        `/v1/workspaces/${workspaceId}/sessions/${session.id}/active-sandbox`,
+        {
+          method: "POST",
+          headers: { authorization: auth, "content-type": "application/json" },
+          body: JSON.stringify({ target: sandbox.id }),
+        },
+      );
+      return { status: response.status, body: (await response.json()) as unknown };
+    };
+    expect((await swap()).status).toBe(404);
+    expect(asked).toMatchObject([
+      {
+        operation: "session.control",
+        actor: { kind: "subject", subjectId: "user-m10" },
+        target: { sessionId: session.id },
+      },
+    ]);
+    const [unmoved] = await admin<Array<{ activeSandboxId: string | null }>>`
+      select active_sandbox_id as "activeSandboxId" from sessions where id = ${session.id}`;
+    expect(unmoved!.activeSandboxId).not.toBe(sandbox.id);
+    allowed = true;
+    expect(await swap()).toMatchObject({
+      status: 200,
+      body: { swapped: true, activeSandboxId: sandbox.id },
+    });
+  }, 60_000);
+
   test("a backend:none session exposes its machine fleet without a synthetic home", async () => {
     if (!available) return;
     const { accountId, workspaceId, session, sandbox, bus } = await seed({
@@ -2650,6 +2700,112 @@ describe("Connected Machine signed self-update orchestration", () => {
       (count) => count === 2,
       "the retried automatic update",
     );
+  }, 90_000);
+
+  test("progress of the update an older agent still carries replaces its busy refusal", async () => {
+    if (!available) return;
+    const { workspaceId, enrollment } = await seed();
+    const subject = `agent.${workspaceId}.${enrollment.id}.connection.${CONNECTION_INSTANCE_ID}`;
+    await handleHelloPayload(
+      db,
+      undefined,
+      Hello.encode(
+        Hello.fromPartial({
+          agentId: enrollment.id,
+          workspaceId,
+          agentVersion: "0.1.15",
+          binarySha256: "ab".repeat(32),
+          updateChannel: "stable",
+        }),
+      ).finish(),
+      `${subject}.hello`,
+    );
+    // The agent still waits with an operation the server gave up as lost (the
+    // machine slept past the lost cutoff) and refuses the new one as busy.
+    const bus = busWithAgent({
+      workspaceId,
+      agentId: enrollment.id,
+      online: true,
+      updateRefusal: { failureCode: "update_already_in_progress", retryable: true },
+    });
+    const updates = createAutomaticAgentUpdater({
+      db,
+      bus,
+      settings: {
+        ...settings,
+        agentAutoUpdate: true,
+        agentStableVersion: "0.1.16",
+        publicBaseUrl: "https://dev.opengeni.example",
+      },
+    })!;
+    const ingest = (event: AgentEvent, connection = CONNECTION_INSTANCE_ID) =>
+      handleAgentEventPayload(
+        db,
+        undefined,
+        AgentEvent.encode(event).finish(),
+        `agent.${workspaceId}.${enrollment.id}.connection.${connection}.events`,
+        bus,
+        updates,
+      );
+    const status = async () => (await getEnrollment(db, workspaceId, enrollment.id))?.agentUpdate;
+    await ingest(
+      AgentEvent.fromPartial({
+        agentId: enrollment.id,
+        event: { $case: "heartbeat", heartbeat: {} },
+      }),
+    );
+    const refused = await waitForValue(
+      status,
+      (update) => update?.status === "failed",
+      "the refused automatic update",
+    );
+    expect(refused?.errorCode).toBe("update_busy_updating");
+    const held = crypto.randomUUID();
+    const progress = (stage: AgentUpdateStage, operationId = held) =>
+      AgentEvent.fromPartial({
+        agentId: enrollment.id,
+        event: {
+          $case: "agentUpdateProgress",
+          agentUpdateProgress: {
+            operationId,
+            targetVersion: "0.1.16",
+            stage,
+            errorCode:
+              stage === AgentUpdateStage.AGENT_UPDATE_STAGE_WAITING_FOR_IDLE
+                ? "update_busy_work"
+                : "",
+            retryable: true,
+            blockers: [{ kind: "native_heavy_running", resourceId: "", count: 2 }],
+          },
+        },
+      });
+
+    // Another process's report and a terminal report never take it over.
+    await ingest(
+      progress(AgentUpdateStage.AGENT_UPDATE_STAGE_WAITING_FOR_IDLE),
+      crypto.randomUUID(),
+    );
+    await ingest(progress(AgentUpdateStage.AGENT_UPDATE_STAGE_FAILED));
+    expect(await status()).toMatchObject({ operationId: refused!.operationId, status: "failed" });
+
+    // The held operation's next report makes it the machine's update again.
+    await ingest(progress(AgentUpdateStage.AGENT_UPDATE_STAGE_WAITING_FOR_IDLE));
+    expect(await status()).toMatchObject({
+      operationId: held,
+      status: "waiting_for_idle",
+      targetVersion: "0.1.16",
+      errorCode: "update_busy_work",
+      blockers: [{ kind: "native_heavy_running", count: 2 }],
+      completedAt: null,
+    });
+    // Its later progress flows as usual.
+    await ingest(progress(AgentUpdateStage.AGENT_UPDATE_STAGE_DOWNLOADING));
+    expect((await status())?.status).toBe("downloading");
+    // A report from the operation it replaced does not take it back.
+    await ingest(
+      progress(AgentUpdateStage.AGENT_UPDATE_STAGE_WAITING_FOR_IDLE, refused!.operationId),
+    );
+    expect(await status()).toMatchObject({ operationId: held, status: "downloading" });
   }, 90_000);
 
   test("an older agent with open managed browsers is not updated automatically until they close", async () => {

@@ -34,7 +34,6 @@ import * as schema from "@opengeni/db/schema";
 import {
   CompactionNeededError,
   createProductionAgentRuntime,
-  prepareRunInput,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
 import { createActivityTestHarness } from "../src/activities";
@@ -329,65 +328,71 @@ test.each(["workspace", "member", "recovery"] as const)(
       });
     });
     if (scope !== "recovery") await requestSessionCompaction(app.db, ctx.workspaceId, session.id);
-    let summaries = 0;
-    let paidDispatches = 0;
-    let streamEntries = 0;
-    const runtime = {
+    // The paid calls are the model calls themselves. The chat route summarizes
+    // on the agent's prepared request through its own model (the checkpoint
+    // prepares that request with the ordinary model step withheld); the turn's
+    // model answers the ordinary continuation, and the title has its own call.
+    // After the checkpoint spends the last allowance, only the summary may
+    // have reached a model. Recovery: the provider refuses the turn's first
+    // request as too long (no answer, no usage), so the turn compacts in place
+    // on that request's prefix.
+    const turnModel = new ScriptedModel([
+      ...(scope === "recovery"
+        ? [
+            {
+              error: new CompactionNeededError({
+                signalTokens: 250_000,
+                thresholdTokens: 225_000,
+                signalSource: "provider",
+              }),
+            },
+          ]
+        : []),
+      { outputText: "paid inference dispatched after exhaustion" },
+    ]);
+    const summaryModel = new ScriptedModel([
+      {
+        id: `offline-summary-${session.id}`,
+        // With the summary's output tokens, the checkpoint costs exactly the
+        // 100 credits left.
+        inputTokens: 100 - "Completed durable summary.".length,
+        outputText: "Completed durable summary.",
+        providerData: { finish_reason: "stop" },
+      },
+    ]);
+    let titleCalls = 0;
+    const production = createProductionAgentRuntime({ model: turnModel });
+    const runtime: OpenGeniRuntime = {
+      ...production,
       configure: () => {},
       resolveTurnModel: () => ({
-        client: {
-          chat: {
-            completions: {
-              create: async () => {
-                summaries++;
-                return {
-                  id: `offline-summary-${session.id}`,
-                  usage: { prompt_tokens: 100, completion_tokens: 0, total_tokens: 100 },
-                  choices: [
-                    { message: { content: "Completed durable summary." }, finish_reason: "stop" },
-                  ],
-                };
-              },
-            },
-          },
+        client: {} as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"],
+        model: summaryModel,
+        provider: {
+          id: "test-chat",
+          label: "Test chat",
+          kind: "api-key",
+          api: "chat",
+          builtin: false,
         },
-        provider: { id: "test-chat", kind: "api-key", api: "chat", builtin: false },
         configured: {
           id: "scripted-model",
+          label: "Scripted model",
+          providerId: "test-chat",
+          providerLabel: "Test chat",
+          api: "chat",
           contextWindowTokens: 250_000,
           effectiveContextWindowTokens: 250_000,
-          autoCompactLimitTokens: 225_000,
+          autoCompactTokenLimit: 225_000,
+          reasoningEffort: false,
           hostedWebSearch: false,
         },
       }),
-      prepareTools: async () => ({
-        mcpServers: [],
-        resolvedMcpConnectionIds: new Map(),
-        codexConnectorNamespaces: new Set(),
-        close: async () => {},
-      }),
-      buildAgent: () => ({ instructions: "" }),
-      prepareInput: (
-        agent: Parameters<typeof prepareRunInput>[0],
-        input: Parameters<typeof prepareRunInput>[1],
-      ) => prepareRunInput(agent, input),
       generateSessionTitle: async () => {
-        paidDispatches++;
+        titleCalls++;
         throw new Error("paid title dispatched after exhaustion");
       },
-      runStream: async () => {
-        streamEntries++;
-        if (scope === "recovery" && streamEntries === 1) {
-          throw new CompactionNeededError({
-            signalTokens: 250_000,
-            thresholdTokens: 225_000,
-            signalSource: "provider",
-          });
-        }
-        paidDispatches++;
-        throw new Error("paid inference dispatched after exhaustion");
-      },
-    } as unknown as OpenGeniRuntime;
+    };
     const bus = new MemoryEventBus();
     const settings = testSettings({
       databaseUrl: shared.appUrl,
@@ -418,9 +423,12 @@ test.each(["workspace", "member", "recovery"] as const)(
     });
     expect(diagnosticEvents.filter((event) => event.type === "turn.failed")).toEqual([]);
     expect(result.status).toBe("idle");
-    expect(summaries).toBe(1);
-    expect(paidDispatches).toBe(0);
-    expect(streamEntries).toBe(scope === "recovery" ? 1 : 0);
+    // The summary was the only paid call: the withheld continuation and the
+    // title never reached a model after the allowance ran out (recovery's one
+    // turn-model call is the refused request before the checkpoint).
+    expect(summaryModel.calls).toBe(1);
+    expect(turnModel.calls).toBe(scope === "recovery" ? 1 : 0);
+    expect(titleCalls).toBe(0);
     const usage = await getWorkspaceUsage(app.db, ctx);
     expect(usage.workspace.used).toBe(100);
     expect(usage.members.find((m) => m.subjectId === ctx.subjectId)?.used).toBe(100);

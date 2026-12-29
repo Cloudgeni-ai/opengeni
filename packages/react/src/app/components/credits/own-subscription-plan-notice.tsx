@@ -10,10 +10,10 @@ import { useShowPurchasePrompts } from "../../lib/purchase-presentation";
  * The person's own subscriptions (Codex, Claude, SuperGrok) need a paid plan.
  * The catalog names that plan (`ownSubscriptionPlan`, `requiredPlan`) from
  * the plan catalog, so every sentence here reads its name and price from
- * there: "Using your own subscription needs Pro ($20/month)."
+ * there: "Using your own subscription needs Pro ($100/month)."
  */
 
-/** "$20/month" from the plan catalog; null when the plan is custom-priced. */
+/** "$100/month" from the plan catalog; null when the plan is custom-priced. */
 export function planMonthlyPrice(plan: Pick<OwnSubscriptionPlan, "monthlyPriceMicros">) {
   if (plan.monthlyPriceMicros === null) return null;
   const whole = plan.monthlyPriceMicros % 1_000_000 === 0;
@@ -27,13 +27,13 @@ export function planMonthlyPrice(plan: Pick<OwnSubscriptionPlan, "monthlyPriceMi
   return `${amount}/month`;
 }
 
-/** "Pro ($20/month)", or just "Pro" when custom-priced. */
+/** "Pro ($100/month)", or just "Pro" when custom-priced. */
 export function planNameWithPrice(plan: OwnSubscriptionPlan): string {
   const price = planMonthlyPrice(plan);
   return price ? `${plan.label} (${price})` : plan.label;
 }
 
-/** The one sentence every surface uses: "Using your own subscription needs Pro ($20/month)." */
+/** The one sentence every surface uses: "Using your own subscription needs Pro ($100/month)." */
 export function ownSubscriptionPlanSentence(plan: OwnSubscriptionPlan): string {
   return `Using your own subscription needs ${planNameWithPrice(plan)}.`;
 }

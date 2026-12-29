@@ -13,6 +13,32 @@ Published migration files remain byte-for-byte immutable: the
 fails any change to an existing file under `packages/db/drizzle/` other than
 adding a new one. Fix a shipped migration with a new forward migration.
 
+### Superseded migrations
+
+A forward migration comes too late when the defect is in what the shipped file
+itself does on a database that has not applied it yet, such as a long lock. For
+that case `SUPERSEDED_MIGRATIONS` in `packages/db/src/migrate.ts` maps the
+shipped file to a later shipped replacement. When the superseded file is
+pending and its replacement ships in the same directory, the runner (and
+`planMigrations`) uses the replacement's body in its place, at its position,
+and records it under the superseded name; the replacement then runs again at
+its own position. A directory without the replacement, such as an older
+release's package, still runs the original.
+
+The replacement must therefore:
+
+- reproduce the superseded file's schema, so files between the two find what
+  they expect, and be idempotent, so its second run changes nothing;
+- leave a database that applied the original and one that ran the replacement
+  in its place in the same end state, with the data work done by later files
+  that are safe on both (normally a batched backfill and a separate check);
+- be tested on both paths, including an interrupted backfill.
+
+Use it only for a shipped file whose own body is the problem; everything else
+is a forward migration. `2088_app_data_audience_and_server_grants.sql`
+(replaced by `2092_app_data_audience_schema.sql`, backfilled by 2100 and checked
+by 2101) is the first entry.
+
 ## Why rolling is the default
 
 Rolling migrations can run while the previous release's API, control workers
@@ -58,7 +84,7 @@ the rollout. TODO: relax the inert prefix only after forward-compatible
 readiness is already running in production, not when first deploying that fix.
 
 Only rolling migrations accepted by the concurrent-index or batched-backfill
-parser can be eligible. Non-unique concurrent indexes are eligible automatically.
+parser can be eligible. Non-unique concurrent indexes, and concurrent drops, are eligible automatically.
 A unique concurrent index or batched backfill needs `-- opengeni:post-release`;
 add it **only when the new code tolerates the index being absent or the backfill
 being incomplete**. Never mark ordinary DDL, tables, columns, grants, functions,
@@ -78,6 +104,37 @@ CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS widgets_external_id ON widgets (e
 
 The same marker placement works with `-- opengeni:batched-backfill ...`.
 Do not edit shipped migrations to add markers; their hashes remain immutable.
+
+**Extension requirements.** A rolling migration that needs a newer extension
+than a self-hosted database may have declares it in the leading comment block:
+on line 2 of an ordinary file, or below the execution directive of a
+concurrent-index or batched-backfill file.
+
+```sql
+-- deployment-mode: rolling
+-- opengeni:requires-extension vector>=0.8.0
+```
+
+Before it splits the pending files into phases, the runner leaves out a file
+whose extension is installed at an older version (`pg_extension.extversion`,
+compared as dotted numbers), and with it every later file guarded on the same
+extension, even one a migration earlier in the same run would satisfy by
+upgrading the extension: a later guarded file may build on the waiting one.
+`--plan` applies the same rule, so the phases it lists are the phases the
+runner applies. A file whose extension is not installed yet is checked again
+when the runner reaches it, since an earlier pending file (the baseline) may
+install it; if the extension is still missing or older then, that file and
+every later file guarded on the extension wait the same way. A waiting file
+stays out of `schema_migrations`, the runner prints a notice on stderr, and the
+first run after the upgrade applies it, in its phase. The phase receipt and
+`--plan` list waiting files in `waitingForExtension`, present only when there
+are any, and leave them out of `remaining`, `pending` and `phases`. Only
+rolling migrations may carry a requirement, because the file can run in any
+later release, after files with higher ordinals: it may depend only on objects
+that earlier files create, and a later file that depends on it carries the same
+requirement.
+`check:migration-deployment-mode` rejects a malformed, repeated or non-rolling
+requirement.
 
 From `packages/db`, the ops contract is:
 
@@ -141,6 +198,21 @@ receipt; already committed migration receipts are used on retry.
    why the previous release is unaffected (for example a fill trigger covers
    its writes).
 
+When skipping releases would break the one still running, also name the last
+migration it must have applied, in the leading comment block:
+
+```sql
+-- requires-earlier-release: 2207_history_readers_use_ordered_item.sql
+```
+
+If that migration is still pending when the run starts, the release in use is
+older than it. The runner then refuses before it applies anything, and
+`--plan` reports `requiresDrain: true`. It goes ahead when the database has no
+chats, when nothing else has been connected to the database for ten seconds, or
+when `OPENGENI_MIGRATION_SERVICES_STOPPED=true` (`servicesStopped` for a
+programmatic run) says that every service is stopped. The named migration must
+not be pre-release eligible, or a phased upgrade would count it as run.
+
 A step that only adds is safe in the same release as the code that uses it. A
 contract step must ship in a release **after** the release whose code stopped
 using the old shape: the release that drops a column can only follow a release
@@ -170,6 +242,28 @@ and parseable, but does not bound these waits. Ordinary migration DDL uses the
 runner's short lock waits (below). A failed or interrupted concurrent build is never
 treated as applied: the next attempt drops an invalid index concurrently and
 rebuilds it before the migration receipt is written. No reader is cancelled.
+To drop an index of a hot table, put `DROP INDEX CONCURRENTLY IF EXISTS` for that
+one index, without a schema, under the same directive. An ordinary `DROP INDEX`
+takes `ACCESS EXCLUSIVE` on the table, so traffic queues behind it while it waits
+for open transactions.
+
+**Concurrent-index settings.** Two more settings apply to the concurrent
+statement only, and the runner restores both, with `lock_timeout`, before the
+next file:
+
+- `search_path`: an index statement may name pgvector's types and operator
+  classes (`halfvec`, `halfvec_cosine_ops`), and a file cannot know which schema
+  holds the extension. When that schema is not already on the path, which
+  happens only after `ALTER EXTENSION vector SET SCHEMA`, the runner appends it,
+  quoted, as the last entry, so it never shadows a name the path resolves.
+  Ordinary files keep the runner's path unchanged.
+- `maintenance_work_mem`: an optional `maintenance-work-mem=<n>kB|MB|GB` after
+  the lock timeout (`-- opengeni:concurrent-index lock-timeout=5s
+  maintenance-work-mem=2GB`) sets it for that build. Without it, the build uses
+  the migration connection's value, which an operator can raise for one release
+  through the connection's startup options. An HNSW build is fast only while
+  its graph fits in this memory, and pgvector's parallel build allocates it as
+  shared memory.
 
 **Ordinary migrations retry short lock waits.** An ordinary file runs as one
 transaction with its ledger row. Each lock waits at most 300 ms; a file that
@@ -197,10 +291,12 @@ the table and then writes it. After row changes (UPDATE, DELETE, upsert,
 transaction that wrote another row. PostgreSQL aborts whichever transaction
 closes the cycle: the application's write or the migration. Order the strongest
 statement before the foreign key, trigger or row change, or split them into
-separate files. Shipped 1890 has this shape on
-`sessions`; its bytes are frozen, so `LOCK_FIRST_MIGRATIONS` in
-`packages/db/src/migration-lock-plans.ts` makes the runner take `ACCESS
-EXCLUSIVE` on `sessions` first. Never add an unshipped file there.
+separate files. `DROP TRIGGER` or `DROP POLICY … IF EXISTS` takes no lock on
+the table when the object is missing, so putting it before a new trigger does
+not take the strongest lock first. Shipped 1890 has this shape on `sessions`
+and 1941 on `session_turns`; their bytes are frozen, so `LOCK_FIRST_MIGRATIONS`
+in `packages/db/src/migration-lock-plans.ts` makes the runner take `ACCESS
+EXCLUSIVE` on the table first. Never add an unshipped file there.
 
 **Rename a column or table.** Prefer not to: names are cheap, outages are not.
 If you must, add the new column (or table), keep both in sync with a trigger or
@@ -346,7 +442,7 @@ per-workspace count. Both the pinned previous release (a7626732) and
 production already contain 1982.
 
 1972 withheld the Spend charge fold. The pinned release contains the day
-rollups (1977) and the additional Spend levels (2002). Migration 2056 first
+rollups (1977) and the additional Spend levels (2002). Migration 2316 first
 updates the owner-only charge backfill helper and the worker's handling of
 skipped scopes, then grants only the
 maintenance function to the configured application roles (default
@@ -389,11 +485,49 @@ With only that grant withheld, FORCE readiness stays healthy on the pinned
 strict posture. Scoped hosts must check effective access directly: scoped
 provisioning skips the application role. To resume, explicitly restore
 EXECUTE on that signature only to the same roles through reviewed SQL,
-including for scoped hosts. The ledger will not replay 2056. Verify posture
+including for scoped hosts. The ledger will not replay 2316. Verify posture
 and queue progress. Do not run pre-1972 binaries against the granted routine.
 
+1991 created the workspace content collector and its inventory withheld and
+2064 grants them; the same release stores tool catalog entries as references,
+which the previous release already resolves. It ships once the pinned
+previous release contains 1991; production already does.
+Activity registered its three private routines in #9017 before creating them:
+an older provisioner would otherwise grant them on rollback. Migration 2086
+creates and grants them together, only after both production and the pin
+contain #9017. The previous binary reads the original facts. New readers
+also use those facts for uncovered, dirty and partial hours. To roll back,
+return to the compatible binary and leave the tables and invalidation
+triggers in place. If the previous provisioner withholds all three grants
+again, mixed replicas use original readers and pause folding. Re-run the
+new provisioner on upgrade. Verify the three grants together and check
+activity_scopes.retry_after and activity_dirty_hours before judging latency.
+The worker seeds existing workspaces by primary key after DDL commits. A
+failed replacement rolls back before the worker records a per-workspace
+cooldown; all affected intervals still use source data.
+The Knowledge search window prune routine,
+`opengeni_private.prune_knowledge_search_windows_v1(integer)`, is registered and
+deferred the same way before anything creates it, and the control worker's sweep
+ships with it, dormant: it checks the grant on every tick, because a migration
+grants it, and a rolled-back provisioner revokes it, under a running worker. A
+later migration creates the window table and the routine and grants it, once
+production and the pin contain the registration; another release after that
+writes windows.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
+2036 created the six workspace archive retirement definers withheld and 2081
+grants them; 2081 merges only once the pinned previous release and
+production contain 2036 (2050, which replaces the observing definer in place,
+keeps it withheld and shipped before).
+2174 created the list of agents' unused browsers withheld, with the same
+caller check: until a later migration grants it, the browser clean-up removes
+nothing, also where it is turned on. That migration must first mark every
+browser created before it as a person's, because processes of the release before
+2174 did not record a person's use while 2174 rolled out.
+2246 created the list of organizations automatic top-up has work for withheld,
+with the same caller check: until a later migration grants it, every
+organization is checked in turn, 50 a minute, as before. Where the runtime role
+owns the function, the list is used at once.
 Pin only the binary production really runs
 (its healthz `deploymentRevision`), never one that merely reached staging.
 
@@ -437,7 +571,7 @@ compatibility never permits relaxing an old object's RLS or widening its grants.
 **Writer-protocol changes** (for example a trigger that rejects writes without
 a new advisory fence, as in 0345). First ship binaries that follow the old and
 the new protocol together, taking locks in application order (see the lock-order
-rule in `AGENTS.md`). Install the enforcing trigger in a later release, marked
+rule in `docs/rules/migrations.md`). Install the enforcing trigger in a later release, marked
 `-- contract-step:` with the release that first followed the new protocol. A
 trigger that rejects old writers in the same release as the code that satisfies
 it is a maintenance migration.
@@ -449,6 +583,14 @@ until commit, so use that window only for small tables. For large or hot tables,
 add a GUC-gated owner policy arm in the expand migration, run the backfill with
 `-- opengeni:batched-backfill` and give it a closed, per-file transaction-local setting in the batched-backfill
 path of `packages/db/src/migrate.ts`, then validate in a separate migration.
+
+**Routines in an installation's own schema.** The application's tables are in
+`public` only by default; an installation can keep them in a schema of its own.
+Never write `public` in a routine's `search_path` or body. Build the routine in a
+`DO` block from `current_schema()`, with `format()` and `%I`, and leave everything
+else pinned: `SET search_path = pg_catalog, %I, pg_temp`. The check in
+`packages/db/test/schema-isolation.test.ts` migrates into a schema of its own and
+fails for a routine that looks in `public` instead.
 
 ## When maintenance is justified
 
@@ -483,7 +625,10 @@ steps (drain, roles, image pinning) in `docs/deployment.md` or a note under
 
 `RETIRING_FEATURE_TABLES` in `packages/db/src/runtime-posture.ts` is the explicit
 release-N inventory for the removed Variable Sets, subscription pools, first
-automation API, PR Review and resumable-transcription features. (The agents
+automation API, PR Review and resumable-transcription features, for
+migration 2011's GitHub webhook delivery state (`github_webhook_delivery_states`,
+replaced by 2023), and for the first Knowledge store (`scopedKnowledge`, unread
+since 2152). (The agents
 legacy drop removed `bot_templates` and `slack_agents`, and with them their
 `agentsLegacy` entry.) Readiness permits
 those tables to be absent but retains their exact ownership, grants and RLS
@@ -575,8 +720,10 @@ it fails when:
 
 - line 1 is not exactly `-- deployment-mode: rolling` or
   `-- deployment-mode: maintenance`;
-- an execution `-- opengeni:` directive sits anywhere but line 2, or a concurrent-index
+- an execution `-- opengeni:` directive sits anywhere but line 2 (release
+  markers and `requires-extension` may follow it), or a concurrent-index
   migration is declared maintenance;
+- a `requires-extension` is malformed, repeated or in a non-rolling migration;
 - `post-release` marks anything other than a valid rolling concurrent-index or
   batched-backfill migration, or both release markers appear together;
 - `pre-release` appears without a valid concurrent-index or batched-backfill

@@ -1,5 +1,5 @@
 import { withLegacySessionActivityRlsContext } from "./fixtures/legacy-session-activity";
-import { assertRuntimeDatabasePosture } from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { eq, sql } from "drizzle-orm";
@@ -382,7 +382,10 @@ describe("transaction-ID session activity and rolling gate compatibility", () =>
     ).rejects.toThrow("rollback");
     expect((await state(a.id)).xid).toBe(before.xid);
     await withSessionActivityRlsContext(client.db, scope, async (tx) => {
-      await tx.update(schema.sessions).set({ lastSequence: 0 }).where(eq(schema.sessions.id, a.id));
+      await tx
+        .update(schema.sessions)
+        .set({ status: sql`${schema.sessions.status}` })
+        .where(eq(schema.sessions.id, a.id));
       await expect(
         withSessionActivitySavepoint(tx, async (nested) => {
           await touch(nested, a.id);

@@ -59,6 +59,7 @@ const flush = (ms = 10) =>
 async function harness(
   read: ChatClient<OpenGeniBrowserClient>["searchSessionMessages"],
   strict = false,
+  initial: { activeClient?: ChatClient<OpenGeniBrowserClient> } = {},
 ) {
   const client = { searchSessionMessages: read } as ChatClient<OpenGeniBrowserClient>;
   const root = createRoot(document.createElement("div"));
@@ -113,7 +114,7 @@ async function harness(
       ),
     );
   }
-  await render();
+  await render(initial);
   return {
     render,
     commits,
@@ -506,7 +507,9 @@ test("client replacement resets navigation even when the old client returns late
         });
   };
   const client = { searchSessionMessages: read } as ChatClient<OpenGeniBrowserClient>;
-  const view = await harness(read);
+  // Mounted with this client from the start: another object first would now and
+  // then get its own request in before the swap.
+  const view = await harness(read, false, { activeClient: client });
   const replacementCursors: Array<string | undefined> = [];
   const replacement = {
     searchSessionMessages: async (_workspace, request) => {
@@ -515,7 +518,6 @@ test("client replacement resets navigation even when the old client returns late
     },
   } as ChatClient<OpenGeniBrowserClient>;
   try {
-    await view.render({ activeClient: client });
     await flush();
     await act(async () => view.state().next());
     await flush();

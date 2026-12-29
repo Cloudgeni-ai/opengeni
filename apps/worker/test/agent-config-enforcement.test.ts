@@ -19,6 +19,7 @@ import {
   bundledSkillSelectionFromMetadata,
   AGENT_CAPABILITY_IDS,
   FIRST_PARTY_MCP_TOOL_CAPABILITIES,
+  DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   FIRST_PARTY_MCP_TOOL_NAMES,
   FIRST_PARTY_IN_PROCESS_TOOL_NAMES,
   AGENT_FUNCTION_TOOL_CAPABILITIES,
@@ -34,6 +35,7 @@ import {
   type ResolvedAgentConfig,
   type AgentMediaAttachment,
   metadataWithTurnExecutionPolicyV1,
+  recordingMediaRetention,
   SESSION_UNATTENDED_METADATA_KEY,
   verifyDelegatedAccessToken,
 } from "@opengeni/contracts";
@@ -59,14 +61,16 @@ import {
   prepareCompaction,
   type CompactionPrepDeps,
 } from "../src/activities/agent-turn/compaction-prep";
+import { prepareTurnToolPolicy } from "../src/activities/agent-turn/tool-environment/policy";
 import {
-  prepareTurnToolPolicy,
   prepareTurnToolRuntime,
   type PrepareTurnToolRuntimeDeps,
-} from "../src/activities/agent-turn/tool-environment";
+} from "../src/activities/agent-turn/tool-environment/runtime";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import { workspacePromptCacheKey } from "../src/activities/agent-turn/prompt-cache-key";
 import { lazyToolRuntimeForAgent } from "../../../packages/runtime/src/lazy-tool-transport";
+import { startTurnStartReads } from "../src/activities/agent-turn/turn-start-reads";
+import { plainAgentBuildReads } from "./fixtures/early-answers";
 
 const SCOPE = {
   accountId: "11111111-1111-4111-8111-111111111111",
@@ -163,6 +167,10 @@ type FixtureOptions = {
   unattended?: boolean;
   /** Above zero: a child session, which a parent agent can answer. */
   nestedAgentDepth?: number;
+  /** The workspace has decision cards on. */
+  decisionCardsOn?: boolean;
+  /** The chat's own first-party permissions (default: the deployment's defaults). */
+  permissions?: BuildTurnAgentDeps["session"]["firstPartyMcpPermissions"];
   /** The deployment Files server's allow-list (default: only the fixture tool). */
   filesAllowedTools?: string[];
   /**
@@ -325,7 +333,6 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       agentInstructionChecks.push(input.prompt);
       return null;
     }),
-    spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
     ...(typeof db.sessionHasToolRouterHistory === "function"
       ? [spyOn(db, "sessionHasToolRouterHistory").mockResolvedValue(false)]
       : []),
@@ -417,6 +424,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     workspaceId: SCOPE.workspaceId,
     activeSandboxId: null,
     rootSessionId: SCOPE.sessionId,
+    parentSessionId: options.nestedAgentDepth ? "88888888-8888-4888-8888-888888888888" : null,
     title: "Configured test session",
     titleSource: "human",
     metadata:
@@ -456,7 +464,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       : { bundledSkillIds: options.bundledSkillIds ?? [] }),
     skills: options.inlineSkills ?? [],
     firstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
-    firstPartyMcpPermissions: null,
+    firstPartyMcpPermissions: options.permissions ?? null,
     model: options.modelId ?? "scripted-model",
     sandboxBackend: "none",
     mcpServers: [{ id: "customer-product" }],
@@ -553,8 +561,24 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       rigVersion: null,
       workspaceRefs: context.workspaceRefs,
     });
+    const turnStartReads = {
+      ...startTurnStartReads({
+        db: {} as BuildTurnAgentDeps["db"],
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        session,
+        turnId: turn.id,
+        executionGeneration: 1,
+        attemptId: input.attemptId,
+        modelKey: "fixture-model",
+        privateSubject: null,
+      }),
+      ...plainAgentBuildReads(),
+    };
     const toolRuntime = await prepareTurnToolRuntime({
       ...context,
+      turnStartReads,
+      workspaceSettings: options.decisionCardsOn ? { decisionCardsEnabled: true } : {},
       input,
       catalogSourceSettings: settings,
       db: {} as BuildTurnAgentDeps["db"],
@@ -574,6 +598,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       trigger,
       runSettings: settings,
       resolvedModel: null,
+      recordingMediaRetention: recordingMediaRetention({}),
       lazyToolTransport: "generic_dispatch",
       ...policy,
       sandboxArtifactRuntime: { available: false, environment: {} },
@@ -634,6 +659,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     const compactionPromptCacheKey = compactionPrep.ok.promptCacheKey;
     const built = await buildTurnAgent({
       ...context,
+      turnStartReads,
       ...toolRuntime,
       ...(compactionPromptCacheKey ? { promptCacheKey: compactionPromptCacheKey } : {}),
       ...(options.resolvedBuiltin ? { resolvedModel } : {}),
@@ -823,6 +849,45 @@ test.each(["accepted", "initial", "spoof", "none"] as const)(
       expect(Object.hasOwn(payload, "credentialRestriction")).toBe(!!restriction);
       expect(payload.principalKind).toBe("agent_attempt");
     }
+  },
+);
+
+// Turning decision cards on tells only a chat that can post one where to ask.
+test.each([
+  { label: "a chat a person started", options: { agent: agentConfig("all") }, told: true },
+  { label: "a chat an agent started", options: { agent: agentConfig("all"), nestedAgentDepth: 1 } },
+  {
+    label: "a chat whose permissions leave the tool out",
+    options: {
+      agent: agentConfig("all"),
+      permissions: DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((p) => p !== "sessions:control"),
+    },
+  },
+  {
+    label: "an unattended chat, which has the tool",
+    options: { agent: agentConfig("all"), unattended: true },
+    told: true,
+  },
+  {
+    label: "an embedded product's chat",
+    options: { agent: agentConfig("none"), eagerProduct: true, builtins: false, hasSkills: false },
+  },
+  { label: "a chat without an agent configuration", options: {} },
+] satisfies { label: string; options: FixtureOptions; told?: boolean }[])(
+  "$label: what decision cards change in the system prompt",
+  async ({ options, told }) => {
+    const systemPrompt = async (decisionCardsOn: boolean) =>
+      (await captureWorkerRequest({ ...options, decisionCardsOn })).request.systemInstructions!;
+    const off = await systemPrompt(false);
+    const on = await systemPrompt(true);
+    expect(off.length).toBeGreaterThan(0);
+    expect(off).not.toContain("decision_card");
+    if (!told) return expect(on).toBe(off);
+    const sentences = (text: string) => text.split(/(?<=\.)\s+/u);
+    expect(sentences(on).filter((sentence) => !sentences(off).includes(sentence))).toEqual([
+      "Ask the user only when the step is destructive, acts outside the workspace, needs authority the user has not given, or has no conventional default and the choice would materially change the result.",
+      "Unless you are just talking something through with them, ask with decision_card, never at the end of a reply, even while they are in the chat, then carry on or end your turn.",
+    ]);
   },
 );
 
@@ -1208,6 +1273,7 @@ describe("agent configuration reaches the production model request", () => {
         [],
         {
           settings: captured.settings,
+          workspaceSettings: { decisionCardsEnabled: true },
           humanInputEnabled: true,
           hasWorkspaceSkills: true,
           objectStorageAvailable: true,
@@ -1522,6 +1588,7 @@ describe("effective-tools projection agrees with actual model preparation", () =
       captured.turnTools,
       {
         settings: captured.settings,
+        workspaceSettings: { decisionCardsEnabled: true },
         humanInputEnabled: true,
         hasWorkspaceSkills: true,
         objectStorageAvailable: true,
@@ -1795,7 +1862,9 @@ describe("Skill attachment is distinct from Skill catalog availability", () => {
             },
           }),
         ).rejects.toBe(failure);
-        expect(phases).toEqual(["tool-preparation"]);
+        // The early read failed, so preparation read again and reports its own
+        // failure; the agent build never reads it.
+        expect(new Set(phases)).toEqual(new Set(["tool-preparation"]));
       }
     },
   );

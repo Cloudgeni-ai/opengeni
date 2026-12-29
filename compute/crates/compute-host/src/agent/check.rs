@@ -62,8 +62,14 @@
 //! whether commands still run stays awake, as one running a command does
 //! (see `HostAgent::asked`), until its guest takes one again or is found
 //! stopped. A sandbox saved with a stopped guest before this (or for
-//! memory pressure, which does not wait) is found stopped after its next
+//! memory pressure, which does not ask) is found stopped after its next
 //! wake, and boots from its disk on the one after.
+//!
+//! These checks say nothing of the commands a guest runs: a connection is
+//! taken by its kernel, and they come too seldom. What memory pressure must
+//! know of commands is asked ahead of time by [`super::commands`], on the
+//! same port, of quiet sandboxes only and more often. An unanswered ask
+//! there ends nothing; it only stops counting the sandbox as in use.
 
 use compute_core::Level;
 use compute_engine::Engine;

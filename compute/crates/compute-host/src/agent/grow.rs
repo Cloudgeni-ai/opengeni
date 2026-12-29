@@ -199,7 +199,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             match self.core.disk_room_for(self.now(), id.0, disk) {
                 CreateRoom::Fits => {}
                 CreateRoom::AwaitsReading(..) => {
-                    self.want_disk(id.0, disk);
+                    self.want_disk(id.0, disk, false);
                     return Ok(None);
                 }
                 CreateRoom::Short(resource, needed, free) => {

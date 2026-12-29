@@ -620,6 +620,15 @@ describe("Postgres orchestrator stuck-work checker", () => {
           }),
         ).toBeNull();
         expect(recorder.repairs("turn_lease_expired", "mark_lost")).toBe(1);
+        const reportedLost = () =>
+          recorder.counters
+            .filter(
+              (entry) =>
+                entry.name === "opengeni_orchestrator_events_total" &&
+                entry.labels.event === "lost_dispatch",
+            )
+            .reduce((sum, entry) => sum + entry.amount, 0);
+        expect(reportedLost()).toBe(1);
         expect(recorder.logged("turn_lease_expired", stuck.id)[0]?.message).toContain("owner=w");
 
         // Race: the sweeper, two checks and the late worker's completion.
@@ -646,6 +655,7 @@ describe("Postgres orchestrator stuck-work checker", () => {
           recorder.repairs("turn_lease_expired", "mark_lost") -
           1;
         expect(settlements).toBe(1);
+        expect(reportedLost()).toBe(recorder.repairs("turn_lease_expired", "mark_lost"));
       } finally {
         await checker.close();
       }
@@ -774,13 +784,14 @@ describe("Postgres orchestrator stuck-work checker", () => {
       };
       // A live turn worker whose poll effectively never runs: only a NOTIFY
       // makes it pick up.
+      const notifications = database.notifications();
       const runner = new PostgresTurnRunner({
         turn: ORCHESTRATOR_TURN_ACTIVITY,
         db,
         taskQueue: turnQueue,
         activities,
         admission: fixedTurnAdmission(4),
-        notifications: database.notifications(),
+        notifications,
         pollMs: 3_600_000,
         renewEveryMs: 500,
         leaseMs: 5_000,
@@ -803,6 +814,9 @@ describe("Postgres orchestrator stuck-work checker", () => {
       });
       try {
         runner.start();
+        // The runner reads its queue when its LISTEN connection comes up, so
+        // the turn below is queued only after that.
+        await waitFor(() => notifications.connected());
         await sleep(300);
         const silent = withoutHints(db);
         const stuck = await sessionWithDispatch(db, { taskQueue, owner: "c", dispatchDb: silent });
@@ -918,6 +932,7 @@ describe("Postgres orchestrator stuck-work checker", () => {
       const taskQueue = `pg-stuck-${crypto.randomUUID()}`;
       const turnQueue = `${taskQueue}-turns`;
       const executed: string[] = [];
+      const notifications = database.notifications();
       // A live runner that renews only rarely (it would read the flag at its
       // next renewal), so only the cancel NOTIFY stops the turn promptly.
       const runner = new PostgresTurnRunner({
@@ -936,7 +951,7 @@ describe("Postgres orchestrator stuck-work checker", () => {
           },
         },
         admission: fixedTurnAdmission(4),
-        notifications: database.notifications(),
+        notifications,
         pollMs: 100,
         renewEveryMs: 1_000_000,
         leaseMs: 3_600_000,
@@ -947,6 +962,9 @@ describe("Postgres orchestrator stuck-work checker", () => {
       });
       try {
         runner.start();
+        // The runner also reads the flag when its LISTEN connection comes up,
+        // which on a slow machine could be after the first turn's cancellation.
+        await waitFor(() => notifications.connected());
         const seed = async () => {
           const seeded = await sessionWithDispatch(db, { taskQueue, owner: "c" });
           await waitFor(() => executed.includes(seeded.id));

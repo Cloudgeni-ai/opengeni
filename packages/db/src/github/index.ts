@@ -1,0 +1,18 @@
+export {
+  type GitHubInstallation,
+  type GitHubInstallationAccess,
+  GitHubInstallationAuthorityCommitError,
+  hasAuditableGitHubInstallationAuthority,
+  hasGitHubInstallationOwnerAuthority,
+  bindAuthorizedGitHubInstallationRepositories,
+  listGitHubInstallationIdsForWorkspace,
+  listGitHubInstallationAccessForWorkspace,
+  areGitHubRepositoriesAllowedForWorkspace,
+  listAllowedGitHubRepositoryIdsForWorkspace,
+  deleteGitHubInstallationBinding,
+  listGitHubInstallationBindingWorkspaces,
+  GITHUB_REMOVED_REPOSITORY_HOLD_MS,
+  type GitHubInstallationRepositoryObservation,
+  type GitHubInstallationRepositoryObservationResult,
+  applyGitHubInstallationRepositoryObservation,
+} from "./installations";

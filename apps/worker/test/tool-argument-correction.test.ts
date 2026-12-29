@@ -17,6 +17,7 @@ import {
 import { assistantMessage, functionCall } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../src/activities/agent-turn/agent-build";
+import { plainAgentBuildReads } from "./fixtures/early-answers";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 
 // A hosted analytics MCP advertises `context` and `llm_model` as required on
@@ -188,7 +189,6 @@ async function buildWorkerAgent(
       governance: input.governance,
       layout: input.layout,
     })),
-    spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
   ];
   try {
     const deps: Partial<BuildTurnAgentDeps> = {
@@ -203,6 +203,7 @@ async function buildWorkerAgent(
         trigger: { kind: "next" },
       },
       db: {} as BuildTurnAgentDeps["db"],
+      turnStartReads: plainAgentBuildReads(),
       runtime: {
         buildAgent: (buildSettings: Settings, resources, options) =>
           buildOpenGeniAgent(buildSettings, resources, { ...options, model }),

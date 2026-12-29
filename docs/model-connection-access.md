@@ -23,7 +23,7 @@ update guard prevents a workspace caller from changing inherited policies.
 Updates require an independent compare-and-set version and record the actor and
 time without changing the token or API-key revision. Key replacement and
 subscription reconnection retain the connection's policy. Organization subscription
-policy writes enter through `updateModelConnectionAccess` in `packages/db/src/index.ts`,
+policy writes enter through `updateModelConnectionAccess` in `packages/db/src/subscriptions/model-restrictions.ts`,
 which preserves each provider's pool lock order and commits capacity-waiter wakes
 with the policy update. Restoring shared or Personal-workspace access therefore
 rechecks queued turns promptly; failed compare-and-set writes and rollbacks emit

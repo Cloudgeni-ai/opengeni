@@ -85,11 +85,10 @@ test("session updates that cannot change accepted MCP bindings skip the binding 
     calls: 0,
     error: null,
   });
-  expect(
-    await probeBindingFence(
-      "update sessions set last_sequence = last_sequence, updated_at = now() where id = $1",
-    ),
-  ).toEqual({ calls: 0, error: null });
+  expect(await probeBindingFence("update sessions set updated_at = now() where id = $1")).toEqual({
+    calls: 0,
+    error: null,
+  });
 });
 
 test("binding and visibility changes still run the fence", async () => {

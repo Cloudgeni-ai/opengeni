@@ -28,7 +28,13 @@ output "host_names" {
 }
 
 output "host_public_ips" {
-  value = azurerm_public_ip.host[*].ip_address
+  description = "Each separate host's public address. Empty with host_subnet_id."
+  value       = azurerm_public_ip.host[*].ip_address
+}
+
+output "host_private_ips" {
+  description = "Each separate host's address in its subnet. With host_subnet_id it is the address compute-control dials (port 7443) and the one the host's and its sandboxes' connections to Opengeni come from."
+  value       = azurerm_network_interface.host[*].private_ip_address
 }
 
 output "shell_commands" {

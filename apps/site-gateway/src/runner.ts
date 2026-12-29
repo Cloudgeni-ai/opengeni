@@ -37,6 +37,7 @@ import {
   RUNNER_RETRY_CODE,
   appServerCodeDigest,
   appServerRelayPath,
+  hasAppServerCode,
   isAppServerRunRequest,
   runAppServerCode,
   type AppServerHostProps,
@@ -151,7 +152,12 @@ export async function handleRunnerRequest(
     body = null;
   }
   const { siteId, run } = (body ?? {}) as Partial<Record<keyof AppServerRunnerRequest, unknown>>;
-  if (typeof siteId !== "string" || !UUID.test(siteId) || !isAppServerRunRequest(run, siteId))
+  if (
+    typeof siteId !== "string" ||
+    !UUID.test(siteId) ||
+    !isAppServerRunRequest(run, siteId) ||
+    !hasAppServerCode(run)
+  )
     return json(400, { error: { code: "invalid_request" } });
   // Answer at once, then send a space each second until the result, so the
   // gateway can tell a runner that is running code from one that died.

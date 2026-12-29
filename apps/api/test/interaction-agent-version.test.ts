@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import {
   agentUpdateRequiredForSecretsError,
   agentVersionRejectsSecretValues,
   MINIMUM_AGENT_VERSION_FOR_SECRET_VALUES,
 } from "../src/interaction-agent-version";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 describe("agents that predate secret values", () => {
   test("only a known version older than the first supporting release is refused", () => {
@@ -40,11 +40,8 @@ describe("agents that predate secret values", () => {
 
   test("every device dispatch that carries secret values checks the controller first", () => {
     const sources = {
-      computer: readFileSync(
-        new URL("../src/routes/computer-sessions.ts", import.meta.url),
-        "utf8",
-      ),
-      browser: readFileSync(new URL("../src/routes/browser-sessions.ts", import.meta.url), "utf8"),
+      computer: moduleSource("apps/api/src/routes/computer-sessions"),
+      browser: moduleSource("apps/api/src/routes/browser-sessions"),
     };
     const expected = { computer: 2, browser: 1 };
     for (const [name, source] of Object.entries(sources)) {

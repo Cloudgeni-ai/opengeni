@@ -4,7 +4,7 @@ import * as network from "@opengeni/network";
 import { testSettings } from "@opengeni/testing/settings";
 import type { ConnectionMetadata } from "@opengeni/contracts";
 import { decideOAuthAccountConnection } from "../src/integrations/oauth-account-identity";
-import { stableAccountIdentity } from "../src/integrations/oauth-client";
+import { stableAccountIdentity } from "../src/integrations/oauth-client/account-identity";
 import {
   OFFICIAL_DRIVE_MCP_URL,
   OFFICIAL_GMAIL_MCP_URL,

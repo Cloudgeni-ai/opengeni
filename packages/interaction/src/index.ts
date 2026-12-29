@@ -295,6 +295,17 @@ export const COMPUTER_UNCONFIRMED_INPUT_TRACE: { readonly unconfirmedInput: true
   unconfirmedInput: true,
 });
 
+/** What a computer driver records on a dispatch trace when the action wrote
+ * a value or typed text that its app is not known to have taken (see
+ * ComputerActionReceipt's `valueCommit`). Recorded by identity. */
+export const COMPUTER_VALUE_COMMIT_TRACE: {
+  readonly not_committed: { readonly valueCommit: "not_committed" };
+  readonly unproven: { readonly valueCommit: "unproven" };
+} = Object.freeze({
+  not_committed: Object.freeze({ valueCommit: "not_committed" as const }),
+  unproven: Object.freeze({ valueCommit: "unproven" as const }),
+});
+
 export type ComputerInteractionDriver = {
   target(targetId: string): Promise<ComputerTargetValue | null>;
   observe(targetId: string): Promise<ComputerObservationValue>;
@@ -302,7 +313,9 @@ export type ComputerInteractionDriver = {
   /** Drivers record on `trace` each action that acted on an element of another
    * role than its locator named (a ComputerActionRoleStandIn), and
    * {@link COMPUTER_UNCONFIRMED_INPUT_TRACE} when the action's raw input was
-   * delivered without confirmation that the app acted on it. */
+   * delivered without confirmation that the app acted on it, and an entry of
+   * {@link COMPUTER_VALUE_COMMIT_TRACE} when a value it wrote is not known to
+   * have been taken. */
   dispatch(
     command: ComputerActionCommandValue,
     trace?: InteractionDispatchTrace,
@@ -513,13 +526,26 @@ export class ComputerInteractionController {
         // The computer driver records an action that acted on an element of
         // another role than the one named (see ComputerActionRoleStandIn), and
         // raw input it could not confirm.
-        maxDispatchTraceItems: INTERACTION_MAX_ACTIONS_PER_BATCH + 1,
+        maxDispatchTraceItems: INTERACTION_MAX_ACTIONS_PER_BATCH + 2,
         attachDispatchTrace(receipt, items) {
-          const standIns = items.filter((item) => item !== COMPUTER_UNCONFIRMED_INPUT_TRACE);
+          const commits = items.filter(
+            (item) =>
+              item === COMPUTER_VALUE_COMMIT_TRACE.not_committed ||
+              item === COMPUTER_VALUE_COMMIT_TRACE.unproven,
+          );
+          const standIns = items.filter(
+            (item) => item !== COMPUTER_UNCONFIRMED_INPUT_TRACE && !commits.includes(item),
+          );
+          const valueCommit = commits.includes(COMPUTER_VALUE_COMMIT_TRACE.not_committed)
+            ? "not_committed"
+            : commits.length
+              ? "unproven"
+              : undefined;
           return ComputerActionReceipt.parse({
             ...receipt,
             ...(standIns.length ? { roleStandIns: standIns } : {}),
-            ...(standIns.length < items.length ? { unconfirmedInput: true } : {}),
+            ...(items.includes(COMPUTER_UNCONFIRMED_INPUT_TRACE) ? { unconfirmedInput: true } : {}),
+            ...(valueCommit ? { valueCommit } : {}),
           });
         },
         recoverReceipt(receipt, settledAt) {

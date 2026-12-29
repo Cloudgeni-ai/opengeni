@@ -1,12 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdir, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { ObjectStorage } from "../src/index";
 import {
   downloadWorkspaceArchiveSpool,
   uploadWorkspaceArchiveSpool,
+  verifyStoredWorkspaceArchiveObject,
   WorkspaceArchiveStorageError,
 } from "../src/workspace-archive-spool";
 
@@ -14,6 +15,20 @@ const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("h
 const payload = new Uint8Array(2 * 1024 * 1024 + 17).fill(37);
 const expected = { bytes: payload.length, sha256: hash(payload) };
 const key = "archives/deterministic-key.tar";
+
+// Spools are looked for in the temporary directory, which other test processes
+// on the machine share and spool archives to as well: this file has its own.
+const sharedTmpdir = process.env.TMPDIR;
+let ownTmpdir: string;
+beforeAll(async () => {
+  ownTmpdir = await mkdtemp(join(tmpdir(), "opengeni-archive-spool-test-"));
+  process.env.TMPDIR = ownTmpdir;
+});
+afterAll(async () => {
+  if (sharedTmpdir === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = sharedTmpdir;
+  await rm(ownTmpdir, { recursive: true, force: true });
+});
 
 function fixture(bytes = payload) {
   const ranges: Parameters<NonNullable<ObjectStorage["getObjectRange"]>>[0][] = [];
@@ -467,5 +482,69 @@ describe("workspace archive spool storage", () => {
         retryable: false,
       });
     }
+  });
+});
+
+describe("proving a stored workspace archive", () => {
+  const v1 = hash(Buffer.from("v1"));
+  test("an upload returns the version its readback proved and reports its bytes", async () => {
+    const { storage, ranges } = fixture();
+    const moved = { write: 0, readback: 0 };
+    const verified = await uploadWorkspaceArchiveSpool(storage, key, source(), {
+      onTransfer: ({ kind, bytes }) => {
+        moved[kind] += bytes;
+      },
+    });
+    expect(verified).toEqual({ versionTokenSha256: v1 });
+    expect(moved).toEqual({ write: payload.length, readback: payload.length });
+    expect(ranges).toHaveLength(3);
+  });
+  test("the proved version is one HEAD: no byte is read", async () => {
+    const { storage, ranges } = fixture();
+    const read: number[] = [];
+    expect(
+      await verifyStoredWorkspaceArchiveObject(storage, key, expected, {
+        versionTokenSha256: v1,
+        onTransfer: ({ bytes }) => read.push(bytes),
+      }),
+    ).toEqual({ versionTokenSha256: v1, readBytes: 0 });
+    expect(ranges).toHaveLength(0);
+    expect(read).toEqual([]);
+  });
+  test("no recorded version, or a different one, reads and hashes every byte once", async () => {
+    for (const versionTokenSha256 of [undefined, hash(Buffer.from("v0"))]) {
+      const { storage, ranges } = fixture();
+      let read = 0;
+      expect(
+        await verifyStoredWorkspaceArchiveObject(storage, key, expected, {
+          ...(versionTokenSha256 ? { versionTokenSha256 } : {}),
+          onTransfer: ({ bytes }) => {
+            read += bytes;
+          },
+        }),
+      ).toEqual({ versionTokenSha256: v1, readBytes: payload.length });
+      expect(ranges).toHaveLength(3);
+      expect(read).toBe(payload.length);
+    }
+  });
+  test("a missing, resized or corrupt object is never proved", async () => {
+    const missing = fixture();
+    (missing.storage as { headObject: () => Promise<null> }).headObject = async () => null;
+    await expect(
+      verifyStoredWorkspaceArchiveObject(missing.storage, key, expected, {
+        versionTokenSha256: v1,
+      }),
+    ).rejects.toMatchObject({ code: "archive_object_missing" });
+    const corrupt = payload.slice();
+    corrupt[5] = 1;
+    await expect(
+      verifyStoredWorkspaceArchiveObject(fixture(corrupt).storage, key, expected),
+    ).rejects.toMatchObject({ code: "archive_hash_mismatch" });
+    // Same version, wrong size: not proved by HEAD, and the full read fails.
+    await expect(
+      verifyStoredWorkspaceArchiveObject(fixture(payload.subarray(1)).storage, key, expected, {
+        versionTokenSha256: v1,
+      }),
+    ).rejects.toMatchObject({ code: "archive_hash_mismatch" });
   });
 });

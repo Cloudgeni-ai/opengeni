@@ -41,15 +41,6 @@ export const AGENT_AUTHORED_INSTRUCTION_POLICY_CONTENT_MAX_CHARS =
 /** Retrieved on demand rather than always composed. */
 export const AGENT_AUTHORED_PREFERENCE_CONTENT_MAX_CHARS = 1_200;
 
-/** `identity` and `mission`: a couple of sentences, not a positioning document. */
-export const AGENT_AUTHORED_COMPANY_PROFILE_SCALAR_MAX_CHARS = 400;
-
-/** Legacy company-profile list entry bound; retained for stored-revision compatibility. */
-export const AGENT_AUTHORED_COMPANY_PROFILE_ENTRY_MAX_CHARS = 200;
-
-/** Whole canonical compatibility profile; current agent tools submit only identity and mission. */
-export const AGENT_AUTHORED_COMPANY_PROFILE_CONTENT_MAX_UTF8_BYTES = 4_096;
-
 export const AGENT_AUTHORED_INSTRUCTION_POLICY_CONTENT_TOO_LONG_MESSAGE =
   "A workspace rule is composed verbatim into the prompt of every session it applies to (every session " +
   "for a global charter or policy, every session bound to the role for a role policy), for as long as it " +
@@ -63,41 +54,10 @@ export const AGENT_AUTHORED_PREFERENCE_CONTENT_TOO_LONG_MESSAGE =
   "trigger and outcome plainly, include only the necessary procedure, checks, and exceptions, and remove " +
   "background, repeated guidance, and decorative examples.";
 
-export const AGENT_AUTHORED_COMPANY_PROFILE_TOO_LONG_MESSAGE =
-  "Organization identity and mission are mandatory prompt context in every root session across the " +
-  `organization. Keep each under ${AGENT_AUTHORED_COMPANY_PROFILE_SCALAR_MAX_CHARS} characters: one concise ` +
-  "descriptive statement, no products, customers, goals, constraints, procedure, or marketing copy. Those " +
-  "details belong in organization Documents and are retrieved as evidence when relevant.";
-
-/**
- * Lane-agnostic guidance for the one `remember` content field, whose schema
- * bound has to admit the widest lane. Without it an over-long rule would be
- * refused with a generic "expected length <= 4000" that points at the wrong
- * number entirely.
- */
-export const AGENT_AUTHORED_REMEMBER_CONTENT_TOO_LONG_MESSAGE =
-  "Remembered content is bounded by where it lands: a mandatory workspace rule at most " +
-  `${AGENT_AUTHORED_INSTRUCTION_POLICY_CONTENT_MAX_CHARS} characters because it is composed into every ` +
-  `session prompt it applies to, a preference at most ${AGENT_AUTHORED_PREFERENCE_CONTENT_MAX_CHARS}, a ` +
-  "Knowledge fact at most 4000. Write one imperative statement in 1-3 sentences, split unrelated entries, and " +
-  "keep procedure in a Document or Skill that the entry references.";
-
-/**
- * The shape rule the model reads on every tool that authors a durable *rule or
- * preference*. Deliberately not reused for the company profile, which is a
- * descriptive profile rather than an instruction and needs its own wording.
- */
-export const AGENT_AUTHORED_INSTRUCTION_POLICY_STYLE =
+/** @deprecated Use the destination-specific instruction or Skill style. */
+export const AGENT_AUTHORED_DURABLE_TEXT_STYLE =
   "Write the shortest complete imperative rule in 1-3 sentences, with no numbered procedure, examples, " +
   "rationale, or restated defaults. Split unrelated rules, and move conditional procedure into a Skill.";
-
-export const AGENT_AUTHORED_SKILL_STYLE =
-  "Write one focused Skill with a clear trigger and outcome. Include only the prerequisites, necessary steps, " +
-  "verification, and important failure handling an agent needs to execute it; omit background, repetition, " +
-  "generic advice, and decorative examples. Split unrelated workflows into separate Skills.";
-
-/** @deprecated Use the destination-specific instruction or Skill style. */
-export const AGENT_AUTHORED_DURABLE_TEXT_STYLE = AGENT_AUTHORED_INSTRUCTION_POLICY_STYLE;
 
 /**
  * Actionable over-budget message including the text the caller actually sent,

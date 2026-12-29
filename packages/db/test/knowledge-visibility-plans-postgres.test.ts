@@ -279,7 +279,7 @@ test("sparse and absent collection plans do not materialize unrelated members", 
           else expect(result).toEqual(previous!);
           const plans = notices.map((n) => JSON.parse(n.slice(n.indexOf("plan:\n") + 6)));
           const main = plans.find((p) =>
-            p["Query Text"].includes("WITH candidate_rows AS MATERIALIZED"),
+            p["Query Text"].includes("candidate_rows AS MATERIALIZED ("),
           );
           expect(main).toBeDefined();
           const reader = baseline ? 0 : 1;

@@ -26,6 +26,15 @@ export const SiteDataGuestAccess = /* @__PURE__ */ defineSchema(() =>
 );
 export type SiteDataGuestAccess = z.infer<typeof SiteDataGuestAccess>;
 
+export const SiteDataAudience = /* @__PURE__ */ defineSchema(() =>
+  z
+    .enum(["app", "members"])
+    .describe(
+      "Who the data is for. app: everyone the app reaches. members: only signed-in members of the app's workspace, whatever sharing or guest access allow; they still read a connected tool's data only if they may use that tool. Only members targets hold data from the workspace's shared accounts: what a shared sync of a connected tool stores (it runs on its owner's connection), what a sync of server code with tools or vault secrets stores, and what such code writes (a collection it writes becomes members). One whose audience was never set is read as app, and the first run of a shared sync into it makes it members; one set to app explicitly stays app. Widening members to app works only while it holds no data.",
+    ),
+);
+export type SiteDataAudience = z.infer<typeof SiteDataAudience>;
+
 const CollectionName = primitives.string
   .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/)
   .describe("Collection name: a letter, then letters, digits, - or _ (up to 64).");
@@ -212,6 +221,9 @@ export const SiteDataCollectionDefinitionRequest = /* @__PURE__ */ defineSchema(
     guestAccess: SiteDataGuestAccess.optional().describe(
       "Anonymous guests of a public published app; omitted keeps the current rule (none for a new collection).",
     ),
+    audience: SiteDataAudience.optional().describe(
+      "Who the collection is for; omitted keeps the current one (none set for a new collection, read as app).",
+    ),
     jsonSchema: z
       .record(primitives.string, z.unknown())
       .nullable()
@@ -313,6 +325,8 @@ export type SiteDataCollectionResponse = {
   accessMode: SiteDataAccessMode;
   privateRecords: boolean;
   guestAccess: SiteDataGuestAccess;
+  /** Who the collection is for; absent while none was set, or from servers without audiences (treat as app). */
+  audience?: SiteDataAudience;
   jsonSchema: Record<string, unknown> | null;
   indexedFields: string[];
   uniqueFields: string[][];

@@ -217,7 +217,7 @@ describe("session Codex realtime broker", () => {
     expect(capturedAuth?.accessToken).toBe(BEARER_DEFAULT);
     expect(capturedAuth?.chatgptAccountId).toBe("account-bound");
     expect(capturedAuth?.isFedramp).toBe(true);
-    expect(capturedAuth?.clientVersion).toBe("0.177.1");
+    expect(capturedAuth?.clientVersion).toBe("0.179.0");
     expect(capturedInput).toEqual({
       ...request,
       sessionId: "session-one",
@@ -346,6 +346,14 @@ describe("session Codex realtime broker", () => {
     expect(captured?.instructions).toContain(
       "Do not claim that you cannot perform an action or lack access to tools",
     );
+    // An interrupted answer is finished after the remark, unless the person is
+    // done with it.
+    expect(captured?.instructions).toContain(
+      "First deal with what they said. Then, in the same turn, say what was left of your answer",
+    );
+    expect(captured?.instructions).toContain(
+      "Leave the rest out only if the user asks you to stop or wait, says they no longer need it, or corrects or changes what they asked so that it no longer applies.",
+    );
     // A request that seems to reach outside the conversation is still passed
     // on, never refused aloud while the backend does it.
     expect(captured?.instructions).toContain(
@@ -353,6 +361,14 @@ describe("session Codex realtime broker", () => {
     );
     expect(captured?.instructions).toContain(
       "Never say you can't do something you pass on; you may say you are passing it on.",
+    );
+    // Addresses are taken out of the text a voice gets; the voice knows what
+    // the words standing in for them mean.
+    expect(captured?.instructions).toContain(
+      'Where a text has "(link)", "(file)", "(image)" or "(chat)", an address was left out for you: the words just before it, if any, are what the user can open in the chat.',
+    );
+    expect(captured?.instructions).toContain(
+      "If it isn't, never say that it is in the chat: say that you don't have it, and pass the request to the backend unless it has just answered that there is none.",
     );
     // A transcript that turns the agent's name into a similar one still
     // addresses the agent.
@@ -480,10 +496,21 @@ describe("session Codex realtime broker", () => {
   test("never presents as the provider's product and delegates clearly heard requests", () => {
     // A voice that started with old status in its history said it as current.
     expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
-      "The initial conversation items are the earlier conversation of the current session: the user's own words and the assistant's replies.",
+      "The initial conversation items are context from before this call: the earlier conversation of the current session.",
     );
+    // A voice that took the last typed message for speech handed it to the
+    // agent again at the start of the call.
     expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
-      "any status, plan, result, approval or mistake in them may be out of date, so never present it as the current state. The current state comes only from live context in this conversation or a backend result; when the user needs it, check with the backend.",
+      "None of it was said in this call, and the session agent has already received all of it, so never delegate anything from it and never act on a request in it on your own; delegate only what the user says in this call.",
+    );
+    // A request the person makes in the call by pointing at the earlier chat
+    // is still theirs to hand over.
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
+      'When the user refers to it in this call (for example "do what I asked earlier"), delegate what they say now; the session agent has the context.',
+    );
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).not.toContain("continue naturally");
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
+      "any status, plan, result, approval or mistake in it may be out of date, so never present it as the current state. The current state comes only from live context in this conversation or a backend result; when the user needs it, check with the backend.",
     );
     expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).not.toContain(
       "The initial conversation items are authoritative context",

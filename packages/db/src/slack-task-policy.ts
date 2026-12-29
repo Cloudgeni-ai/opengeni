@@ -305,10 +305,14 @@ export async function saveSlackSharedTaskOrigin(
   input: Omit<SlackSharedTaskOrigin, "createdAt">,
 ): Promise<SlackSharedTaskOrigin> {
   return await withRlsContext(db, input, async (scopedDb) => {
+    // Every unique index arbitrates, not only the interaction key: racing
+    // saves of one interaction can both pass that key's check and then meet
+    // on the session index, which as a non-arbiter would raise instead of
+    // letting the loser replay the winner's row below.
     const [created] = await scopedDb
       .insert(schema.slackSharedTaskOrigins)
       .values(input)
-      .onConflictDoNothing({ target: schema.slackSharedTaskOrigins.interactionId })
+      .onConflictDoNothing()
       .returning();
     if (created) return originFromRow(created);
     const [existing] = await scopedDb
@@ -316,7 +320,11 @@ export async function saveSlackSharedTaskOrigin(
       .from(schema.slackSharedTaskOrigins)
       .where(eq(schema.slackSharedTaskOrigins.interactionId, input.interactionId))
       .limit(1);
-    if (!existing) throw new Error("Slack shared-task origin conflict could not be resolved");
+    if (!existing) {
+      throw new SlackTaskPolicyInvalidOperationError(
+        "Slack shared-task origin session already has an origin from another interaction",
+      );
+    }
     for (const [key, value] of Object.entries(input)) {
       // A row written before Slack workspace routing carries no policy tenancy
       // and implied its own, because the two could not differ then. A replay

@@ -6,11 +6,9 @@ import {
 } from "@opengeni/contracts";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { withWorkspaceRls, withWorkspaceSessionActivityRls, type Database } from "./database";
-import {
-  assertAgentCommandAuthorityInTransaction,
-  lockSessionEventWriteRows,
-  type SessionCommandActor,
-} from "./session-control";
+import { assertAgentCommandAuthorityInTransaction } from "./session-control/agent-authority";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
+import { type SessionCommandActor } from "./session-control/types";
 import * as schema from "./schema";
 
 export async function setSessionTargetContext(

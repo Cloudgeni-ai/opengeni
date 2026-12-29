@@ -19,7 +19,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import postgres from "postgres";
 import { createApp } from "../src/app";
-import { chooseMcpAuthorizeScopes } from "../src/integrations/oauth-client";
+import { chooseMcpAuthorizeScopes } from "../src/integrations/oauth-client/scopes";
 import {
   assertAuthorizationServerNotReserved,
   builtInOAuthProfileFor,

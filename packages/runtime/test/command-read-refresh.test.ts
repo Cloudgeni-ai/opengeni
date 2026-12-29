@@ -21,6 +21,33 @@ const receipt = (terminal = false, chunks: unknown[] = []): AttemptToolResult =>
 const snapshot = (result: AttemptToolResult) =>
   JSON.parse((result.content[0] as { text: string }).text);
 
+/** An API that holds a read as the real one does: until the command settles,
+ * `ended` says so, the wait is over, or the caller hangs up. Answers without
+ * waiting would hide how often it is asked. */
+function holdingApi(
+  terminal: () => boolean,
+  options: { read?: () => AttemptToolResult; ended?: () => boolean } = {},
+) {
+  const waits: unknown[] = [];
+  let cancelled = 0;
+  return {
+    waits,
+    cancelled: () => cancelled,
+    call: async (args: Record<string, unknown>, signal?: AbortSignal) => {
+      waits.push(args.waitSeconds);
+      const deadline = Date.now() + Number(args.waitSeconds) * 1000;
+      while (!terminal() && !options.ended?.() && Date.now() < deadline) {
+        if (signal?.aborted) {
+          cancelled++;
+          throw signal.reason;
+        }
+        await Bun.sleep(5);
+      }
+      return options.read?.() ?? receipt(terminal());
+    },
+  };
+}
+
 const observationUnavailable = (readRetryAllowed: boolean) =>
   new ProviderCommandObservationUnavailableError(
     { kind: "modal-router-v1" } as never,
@@ -151,24 +178,23 @@ test("a provider read that missed its window returns the durable receipt, never 
 });
 
 test("command_wait keeps its requested wait through a failed refresh", async () => {
-  const calls: string[] = [];
   let refreshes = 0;
   let terminal = false;
+  const api = holdingApi(() => terminal, {
+    read: () => receipt(terminal, terminal ? ["tail"] : []),
+  });
   const result = await executeCommandReadWithRefresh({
     toolName: "command_wait",
     args: { commandId, waitSeconds: 5 },
-    call: async (readArgs) => {
-      calls.push(`api:${readArgs.waitSeconds}`);
-      return receipt(terminal, terminal ? ["tail"] : []);
-    },
+    call: api.call,
     refresh: async () => {
-      calls.push("refresh");
       if (++refreshes === 1) throw observationUnavailable(true);
       terminal = true;
       return true;
     },
   });
-  expect(calls).toEqual(["api:0", "refresh", "api:1", "refresh", "api:1"]);
+  expect(refreshes).toBe(2);
+  expect(api.waits).toEqual([0, 5]);
   expect(snapshot(result)).toMatchObject({ terminal: true, chunks: ["tail"] });
   expect(snapshot(result).freshness).toBeUndefined();
 });
@@ -178,10 +204,7 @@ test("command_wait reports refresh_unavailable only when no refresh succeeds bef
   const result = await executeCommandReadWithRefresh({
     toolName: "command_wait",
     args: { commandId, waitSeconds: 2 },
-    call: async (readArgs) => {
-      if (readArgs.waitSeconds === 1) await Bun.sleep(400);
-      return receipt(false);
-    },
+    call: holdingApi(() => false).call,
     refresh: async () => {
       refreshes++;
       throw observationUnavailable(true);
@@ -196,24 +219,18 @@ test("command_wait reports refresh_unavailable only when no refresh succeeds bef
 });
 
 test("the last read under a second before the deadline ends the wait without a burst", async () => {
-  const waits: unknown[] = [];
+  const { waits, call } = holdingApi(() => false);
   let refreshes = 0;
   const result = await executeCommandReadWithRefresh({
     toolName: "command_read",
     args: { commandId, waitSeconds: 2 },
-    call: async (readArgs) => {
-      waits.push(readArgs.waitSeconds);
-      // A one-second API wait that never sees the finish.
-      if (readArgs.waitSeconds === 1) await Bun.sleep(1_000);
-      return receipt(false);
-    },
+    call,
     refresh: async () => {
       refreshes++;
       return true;
     },
   });
-  // The first one-second read leaves about a second, the next leaves none:
-  // no run of zero-second reads follows.
+  // The held read leaves no time: no run of zero-second reads follows.
   expect(waits.filter((wait) => wait === 0)).toHaveLength(1);
   expect(waits.length).toBeLessThanOrEqual(3);
   expect(refreshes).toBeLessThanOrEqual(2);
@@ -441,23 +458,186 @@ test("owner refresh persists before the API terminal read; never refreshes befor
   });
 });
 
-test("command_wait refreshes throughout the bounded API wait", async () => {
+test("command_wait refreshes throughout the bounded API wait, which is one request", async () => {
   let refreshes = 0;
-  const waits: unknown[] = [];
+  const api = holdingApi(() => refreshes === 4);
   await executeCommandReadWithRefresh({
     toolName: "command_wait",
-    args: { commandId, waitSeconds: 5 },
-    call: async (args) => {
-      waits.push(args.waitSeconds);
-      return receipt(refreshes === 3);
-    },
+    args: { commandId, waitSeconds: 45 },
+    call: api.call,
     refresh: async () => {
       refreshes++;
       return true;
     },
   });
-  expect(refreshes).toBe(3);
-  expect(waits).toEqual([0, 1, 1, 1]);
+  expect(refreshes).toBe(4);
+  // Every request to the API is authenticated and set up in full: one to read
+  // the command, one to hold the wait, however long it takes.
+  expect(api.waits).toEqual([0, 45]);
+});
+
+test("a refresh that fails closed during the held read ends both", async () => {
+  const api = holdingApi(() => false);
+  const failure = observationUnavailable(false);
+  let refreshes = 0;
+  await expect(
+    executeCommandReadWithRefresh({
+      toolName: "command_wait",
+      args: { commandId, waitSeconds: 20 },
+      call: api.call,
+      refresh: async () => {
+        if (++refreshes === 2) throw failure;
+        return true;
+      },
+    }),
+  ).rejects.toBe(failure);
+  await Bun.sleep(20);
+  expect(api.cancelled()).toBe(1);
+  expect(api.waits).toEqual([0, 20]);
+});
+
+test("no refresh follows the end of the read", async () => {
+  let refreshes = 0;
+  const api = holdingApi(() => refreshes === 2);
+  await executeCommandReadWithRefresh({
+    toolName: "command_wait",
+    args: { commandId, waitSeconds: 20 },
+    call: api.call,
+    refresh: async () => {
+      refreshes++;
+      return true;
+    },
+  });
+  await Bun.sleep(1_200);
+  expect(refreshes).toBe(2);
+});
+
+test("a machine that answers every refresh is never reported as unavailable", async () => {
+  // Refreshes that line up with the end of the wait in many ways, and commands
+  // whose refreshes together take longer than one may go unanswered.
+  const cases = [
+    ...[250, 300, 350, 400, 450, 500, 700, 900].map((refreshMs) => ({ commands: 1, refreshMs })),
+    ...[600, 800].map((refreshMs) => ({ commands: 8, refreshMs })),
+  ];
+  const reported = await Promise.all(
+    cases.map(async ({ commands, refreshMs }) => {
+      const commandIds = Array.from({ length: commands }, () => crypto.randomUUID());
+      const api = holdingApi(() => false, {
+        read: () => ({
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                commands: commandIds.map((id) => ({ commandId: id, terminal: false, chunks: [] })),
+              }),
+            },
+          ],
+        }),
+      });
+      const result = await executeCommandReadWithRefresh({
+        toolName: "command_wait",
+        args: { commandIds, waitSeconds: 10 },
+        call: api.call,
+        refresh: async () => {
+          await Bun.sleep(refreshMs);
+          return true;
+        },
+      });
+      expect(snapshot(result).timedOut).toBe(true);
+      const stale = snapshot(result).commands.filter(
+        (command: { freshness?: unknown }) => command.freshness,
+      );
+      return { commands, refreshMs, stale: stale.length };
+    }),
+  );
+  expect(reported).toEqual(cases.map((entry) => ({ ...entry, stale: 0 })));
+}, 20_000);
+
+test("a machine that goes silent during the wait is reported, with the commands behind it", async () => {
+  const commandIds = [crypto.randomUUID(), crypto.randomUUID()];
+  const run = async (silentFrom: number) => {
+    const started = Date.now();
+    const api = holdingApi(() => false, {
+      read: () => ({
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              commands: commandIds.map((id) => ({ commandId: id, terminal: false, chunks: [] })),
+            }),
+          },
+        ],
+      }),
+    });
+    const result = await executeCommandReadWithRefresh({
+      toolName: "command_wait",
+      args: { commandIds, waitSeconds: 3 },
+      call: api.call,
+      minRefreshBudgetMs: 1_000,
+      refresh: async () => {
+        if (Date.now() - started >= silentFrom) await new Promise(() => undefined);
+        return true;
+      },
+    });
+    return snapshot(result).commands.map((command: { freshness?: unknown }) =>
+      Boolean(command.freshness),
+    );
+  };
+  // Silent for longer than a refresh may go unanswered, and just before the end.
+  expect(await Promise.all([run(500), run(2_400)])).toEqual([
+    [true, true],
+    [false, false],
+  ]);
+}, 10_000);
+
+test("a held read the API ends early, as when it shuts down, is held again for the rest", async () => {
+  let refreshes = 0;
+  let drained = false;
+  const api = holdingApi(() => refreshes === 4, {
+    ended: () => refreshes === 2 && !drained && (drained = true),
+  });
+  const result = await executeCommandReadWithRefresh({
+    toolName: "command_wait",
+    args: { commandId, waitSeconds: 20 },
+    call: api.call,
+    refresh: async () => {
+      refreshes++;
+      return true;
+    },
+  });
+  expect(api.waits).toEqual([0, 20, 19]);
+  expect(snapshot(result)).toMatchObject({ terminal: true, timedOut: false });
+});
+
+test("a held read whose connection drops is read again; any other failure is final", async () => {
+  const dropped = Object.assign(new Error("socket closed"), { code: "ECONNRESET" });
+  for (const connectionLost of [true, false]) {
+    let refreshes = 0;
+    const api = holdingApi(() => refreshes >= 2);
+    const waits: unknown[] = [];
+    const operation = executeCommandReadWithRefresh({
+      toolName: "command_wait",
+      args: { commandId, waitSeconds: 20 },
+      connectionLost: (error) => connectionLost && error === dropped,
+      call: async (args, signal) => {
+        waits.push(args.waitSeconds);
+        if (waits.length === 2) throw dropped;
+        return await api.call(args, signal);
+      },
+      refresh: async () => {
+        refreshes++;
+        return true;
+      },
+    });
+    if (!connectionLost) {
+      await expect(operation).rejects.toBe(dropped);
+      expect(waits).toEqual([0, 20]);
+      continue;
+    }
+    expect(snapshot(await operation)).toMatchObject({ terminal: true, timedOut: false });
+    // The read that replaces it is authorized again before any output.
+    expect(waits).toEqual([0, 20, 0, 19]);
+  }
 });
 
 test("API rejection and malformed receipts cannot trigger provider reads", async () => {
@@ -482,59 +662,68 @@ test("API rejection and malformed receipts cannot trigger provider reads", async
 });
 
 test("non-owning runtime preserves API-only waiting", async () => {
-  const waits: unknown[] = [];
+  const api = holdingApi(() => false);
+  let refreshes = 0;
   await executeCommandReadWithRefresh({
     toolName: "command_wait",
-    args: { commandId, waitSeconds: 8 },
-    call: async (args) => {
-      waits.push(args.waitSeconds);
-      return receipt();
+    args: { commandId, waitSeconds: 3 },
+    call: api.call,
+    refresh: async () => {
+      refreshes++;
+      return false;
     },
-    refresh: async () => false,
   });
-  expect(waits).toEqual([0, 8]);
+  expect(api.waits).toEqual([0, 3]);
+  expect(refreshes).toBe(1);
 });
 
 test("command_read waits by default; new output alone does not end an owned wait", async () => {
-  const waits: unknown[] = [];
   let refreshes = 0;
+  const api = holdingApi(() => refreshes >= 3, {
+    read: () => receipt(refreshes >= 3, [{ stream: "stdout", chunk: `output ${refreshes}` }]),
+  });
   const result = await executeCommandReadWithRefresh({
     toolName: "command_read",
     args: { commandId },
-    call: async (args) => {
-      waits.push(args.waitSeconds);
-      return receipt(refreshes >= 3, [{ stream: "stdout", chunk: `output ${refreshes}` }]);
-    },
+    call: api.call,
     refresh: async () => {
       refreshes++;
       return true;
     },
   });
   expect(refreshes).toBe(3);
-  expect(waits).toEqual([0, 1, 1, 1]);
+  expect(api.waits).toEqual([0, 30]);
   expect(snapshot(result)).toMatchObject({ terminal: true, timedOut: false });
 });
 
 test("an API yield ends an owned wait at once", async () => {
-  const waits: unknown[] = [];
-  const result = await executeCommandReadWithRefresh({
-    toolName: "command_wait",
-    args: { commandId, waitSeconds: 20 },
-    call: async (args) => {
-      waits.push(args.waitSeconds);
-      const value = JSON.parse((receipt(false).content[0] as { text: string }).text);
+  let refreshes = 0;
+  const api = holdingApi(() => false, {
+    ended: () => refreshes === 2,
+    read: () => {
+      const value = snapshot(receipt(false));
       return {
         content: [
           {
             type: "text",
-            text: JSON.stringify(args.waitSeconds === 1 ? { ...value, yielded: true } : value),
+            text: JSON.stringify(refreshes === 2 ? { ...value, yielded: true } : value),
           },
         ],
       };
     },
-    refresh: async () => true,
   });
-  expect(waits).toEqual([0, 1]);
+  const started = Date.now();
+  const result = await executeCommandReadWithRefresh({
+    toolName: "command_wait",
+    args: { commandId, waitSeconds: 20 },
+    call: api.call,
+    refresh: async () => {
+      refreshes++;
+      return true;
+    },
+  });
+  expect(Date.now() - started).toBeLessThan(2_000);
+  expect(api.waits).toEqual([0, 20]);
   expect(snapshot(result)).toMatchObject({ yielded: true, timedOut: false });
 });
 

@@ -4,12 +4,12 @@ import { testSettings } from "@opengeni/testing/settings";
 import { inspectPersistentAgentInstructions } from "../src/index";
 import { formatSkillCatalog } from "../src/skill-catalog";
 import { projectHistoryForProvider } from "../src/provider-history-adapter";
+import { buildCompactionReplacementHistory } from "../src/compaction/replacement";
+import { buildRemoteV2ReplacementHistory } from "../src/compaction/remote-v2";
 import {
-  buildCompactionReplacementHistory,
-  buildRemoteV2ReplacementHistory,
   compactionReplacementFingerprint,
   latestCompactionReplacementFingerprint,
-} from "../src/context-compaction";
+} from "../src/compaction/fingerprint";
 import { reasoningConfigurationItem, readReasoningConfiguration } from "@opengeni/codex";
 
 test("worker instructions remain byte-identical when catalog descriptors change", () => {
@@ -112,35 +112,4 @@ test("actual Responses SDK keeps earlier wire input unchanged when an updated ca
   expect(bodies[1].input.slice(0, bodies[0].input.length)).toEqual(bodies[0].input);
   expect(bodies[1].input.at(-2).role).toBe("developer");
   expect(JSON.stringify(bodies[1].input.at(-2))).toContain("updated");
-});
-
-test("catalog survives an actual interrupted SDK RunState round-trip", async () => {
-  const { Agent, Runner, RunState, tool } = await import("@openai/agents");
-  const { ScriptedModel, functionCall } = await import("@opengeni/testing/scripted-model");
-  const { z } = await import("zod");
-  const agent = new Agent({
-    name: "catalog restore",
-    model: new ScriptedModel([{ output: [functionCall("confirm", {}, "confirm-call")] }]),
-    tools: [
-      tool({
-        name: "confirm",
-        description: "test",
-        parameters: z.object({}),
-        needsApproval: true,
-        execute: async () => "OK",
-      }),
-    ],
-  });
-  const wire = projectHistoryForProvider(
-    [
-      skillCatalogContextItem("frozen catalog"),
-      { type: "message", role: "user", content: "proceed" },
-    ],
-    "responses",
-  );
-  const result = await new Runner({ tracingDisabled: true }).run(agent, wire as any);
-  expect(result.interruptions).toHaveLength(1);
-  const resumed = await RunState.fromString(agent, result.state.toString());
-  expect(resumed.history[0]).toEqual(wire[0]);
-  expect(readSkillCatalogContext(resumed.history[0] as any)).toBe("frozen catalog");
 });

@@ -20,10 +20,8 @@ import type {
   SubscriptionCoreRefreshDeps,
   SubscriptionCoreTurnIdentity,
 } from "./subscription-core/turns";
-import {
-  SUBSCRIPTION_CORE_CLAUDE,
-  type SubscriptionCoreClaudeCredential,
-} from "./subscription-core-claude-adapter";
+import { SUBSCRIPTION_CORE_CLAUDE } from "./subscription-core-claude-adapter";
+import { type SubscriptionCoreClaudeCredential } from "./subscription-core-claude-quota";
 
 /**
  * A Claude turn's core lease TTL: the five minutes the legacy Claude lease

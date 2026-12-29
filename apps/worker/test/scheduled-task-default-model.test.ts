@@ -1,6 +1,11 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import * as codex from "@opengeni/codex";
-import { DEFAULT_OPENROUTER_MODEL_ID, getSettings, type Settings } from "@opengeni/config";
+import {
+  DEFAULT_OPENROUTER_MODEL_ID,
+  OPENGENI_OPENROUTER_MODELS,
+  getSettings,
+  type Settings,
+} from "@opengeni/config";
 import { TurnExecutionPolicyV1 } from "@opengeni/contracts";
 import { resolveScheduledTaskPreflightModel } from "@opengeni/core";
 import {
@@ -17,7 +22,7 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
 let available = true;
@@ -54,6 +59,7 @@ function settings(overrides: Partial<Settings> = {}): Settings {
     databaseUrl: shared!.appUrl,
     sandboxBackend: "none",
     openrouterApiKey: "openrouter-test-key",
+    resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
     openaiModel: DEFAULT_OPENROUTER_MODEL_ID,
     openaiAllowedModels: "gpt-6-astra,gpt-6-sol,gpt-6-luna",
     billingMode: "stripe",
@@ -97,6 +103,7 @@ async function workspace() {
 async function dailyReport(
   grant: Awaited<ReturnType<typeof workspace>>,
   model?: string,
+  reasoningEffort?: Settings["openaiReasoningEffort"],
 ): Promise<string> {
   const task = await createScheduledTask(client.db, {
     accountId: grant.accountId,
@@ -111,6 +118,7 @@ async function dailyReport(
     agentConfig: {
       prompt: "Write the daily report",
       ...(model ? { model } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       resources: [],
       tools: [],
       metadata: {},
@@ -205,6 +213,25 @@ describe("scheduled occurrences without a model use the resolved default", () =>
     });
   }, 120_000);
 
+  test("a saved effort the model does not offer runs at the nearest one below", async () => {
+    if (!available) return;
+    const grant = await workspace();
+    await addCredits(grant);
+    const report = await dailyReport(grant, "gpt-6-sol", "max");
+    expect(
+      await occurrence(grant, report, {
+        settings: {
+          openaiAllowedReasoningEfforts: "low,medium,high",
+          openaiReasoningEffort: "medium",
+        },
+      }),
+    ).toMatchObject({
+      model: "gpt-6-sol",
+      reasoningEffort: "high",
+      policy: { reasoningEffort: "high", reasoningSource: "explicit" },
+    });
+  }, 120_000);
+
   test("a retried occurrence keeps its accepted model after credits arrive", async () => {
     if (!available) return;
     const grant = await workspace();
@@ -269,4 +296,81 @@ describe("scheduled occurrences without a model use the resolved default", () =>
       select reasoning_effort from sessions where id = ${run.sessionId}`;
     expect(session?.reasoning_effort).toBe("medium");
   }, 120_000);
+
+  test("an install without any usable model provider refuses the occurrence", async () => {
+    if (!available) return;
+    const grant = await workspace();
+    const report = await dailyReport(grant);
+    const dispatch = (overrides: Partial<Settings>) =>
+      activities({
+        openaiModel: "gpt-6.3-astra",
+        openaiAllowedModels: "gpt-6.3-astra",
+        resolvedOpenRouterModelsJson: undefined,
+        billingMode: "disabled",
+        ...overrides,
+      }).dispatchScheduledTaskRun({
+        workspaceId: grant.workspaceId,
+        taskId: report,
+        triggerType: "scheduled",
+        producerKey: `scheduled-default-${crypto.randomUUID()}`,
+      });
+
+    // Only an OpenRouter key, which offers no models.
+    const refused = await dispatch({ openaiApiKey: undefined });
+    expect(refused.action).not.toBe("start");
+    const [run] = await listScheduledTaskRuns(client.db, grant.workspaceId, report, 1);
+    // Skipped, not failed: a later run needs no change to the task.
+    expect(run).toMatchObject({
+      status: "skipped",
+      error: "scheduled_model_unavailable",
+      sessionId: null,
+      admissionRefusal: { reason: "scheduled_model_unavailable", retryable: true },
+    });
+
+    // The same task runs once the provider has its key.
+    expect((await dispatch({ openaiApiKey: "test-key" })).action).toBe("start");
+  }, 120_000);
+
+  test.each([DEFAULT_OPENROUTER_MODEL_ID, "gpt-6.3-astra"])(
+    "a removed deployment default skips a task without a model (allowed: %s)",
+    async (openaiAllowedModels) => {
+      if (!available) return;
+      const grant = await workspace();
+      const report = await dailyReport(grant);
+      const pinned = await dailyReport(grant, DEFAULT_OPENROUTER_MODEL_ID);
+      const dispatch = (taskId: string, openaiApiKey: string | undefined) =>
+        activities({
+          openaiModel: DEFAULT_OPENROUTER_MODEL_ID,
+          openaiAllowedModels,
+          resolvedOpenRouterModelsJson: undefined,
+          billingMode: "disabled",
+          openaiApiKey,
+        }).dispatchScheduledTaskRun({
+          workspaceId: grant.workspaceId,
+          taskId,
+          triggerType: "scheduled",
+          producerKey: `scheduled-default-${crypto.randomUUID()}`,
+        });
+      const refusal = async (taskId: string) => {
+        expect((await dispatch(taskId, undefined)).action).not.toBe("start");
+        const [run] = await listScheduledTaskRuns(client.db, grant.workspaceId, taskId, 1);
+        return run;
+      };
+
+      expect(await refusal(report)).toMatchObject({
+        status: "skipped",
+        error: "scheduled_model_unavailable",
+        sessionId: null,
+        admissionRefusal: { reason: "scheduled_model_unavailable", retryable: true },
+      });
+      // A task that names the removed model itself needs a change.
+      expect(await refusal(pinned)).toMatchObject({
+        status: "failed",
+        admissionRefusal: { reason: "scheduled_model_unavailable", retryable: false },
+      });
+      if (openaiAllowedModels === DEFAULT_OPENROUTER_MODEL_ID) return;
+      expect((await dispatch(report, "test-key")).action).toBe("start");
+    },
+    120_000,
+  );
 });

@@ -37,7 +37,8 @@ mock.module("@opengeni/db", () => ({
   ),
 }));
 
-const { assertGoalReactivationAllowed, isHumanDirectedTurn } = await import("../src/mcp/server");
+const { assertGoalReactivationAllowed, isHumanDirectedTurn } =
+  await import("../src/mcp/goal-tools");
 const { isToolRefusal } = await import("../src/mcp/tool-refusal");
 
 const deps = { db: fakeDb } as any;

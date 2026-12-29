@@ -273,7 +273,7 @@ Current: gpt-5.6-sol
 | Catalog | `packages/config/src/index.ts` |
 | Client projection | `apps/api/src/model-catalog.ts` (`projectClientModel`) |
 | Request fence | `packages/runtime/src/model-provider-request-policy.ts` |
-| Admission | `packages/core/src/domain/sessions.ts` |
+| Admission | `packages/core/src/domain/sessions/` |
 | Worker claim | `apps/worker/src/activities/agent-turn/claim.ts` |
 | Picker | `packages/react/src/model-policy.ts` |
 | Contract | `packages/contracts/src/index.ts` (`ClientModel.source`) |

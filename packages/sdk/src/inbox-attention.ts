@@ -5,6 +5,7 @@ export {
   inboxBadgeCount,
   inboxEntryNeedsYou,
   inboxHasUpdates,
+  inboxUrgentNote,
   inboxResponseAttention,
   type InboxAttention,
 } from "@opengeni/contracts/inbox-attention";

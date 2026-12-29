@@ -1,4 +1,5 @@
 import type { ClientModel } from "@opengeni/sdk";
+import { createTextChoiceFetch, OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import type { ModelLevel } from "../../src/model-levels";
 
 /** A runnable catalog model with low/medium/high effort and optional Ultrafast. */
@@ -59,3 +60,22 @@ export const LEVELS: ModelLevel[] = [
   { id: "standard", label: "Standard", model: "codex/everyday", effort: "high" },
   { id: "thorough", label: "Thorough", model: "codex/deep", effort: "high", ultrafast: true },
 ];
+
+/** What both controls see after a public catalog has crossed the relay. */
+export async function publicLevels(rushAvailable = true) {
+  const baseUrl = "https://example.test/chat";
+  const levels = LEVELS.map((level) => ({ ...level, model: level.id, effort: "low" as const }));
+  const client = new OpenGeniBrowserClient({
+    baseUrl,
+    fetch: createTextChoiceFetch({
+      baseUrl,
+      speedChoices: [{ levelId: "thorough", choiceId: "rush", speed: "ultrafast" }],
+      fetch: async () => Response.json({
+        choices: [...levels, { id: "rush", label: "Rush" }].map(({id,label})=>({ id, label, available:id !== "rush" || rushAvailable })),
+        defaultChoiceId: "standard",
+      }),
+    }),
+  });
+  const { models } = await client.getWorkspaceModelCatalog("11111111-1111-4111-8111-111111111111");
+  return { levels, models };
+}

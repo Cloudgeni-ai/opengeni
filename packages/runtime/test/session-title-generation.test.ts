@@ -4,6 +4,7 @@ import { testSettings } from "@opengeni/testing/settings";
 
 import {
   generateSessionTitle,
+  GENESIS_TITLE_DIRECTIVE,
   SESSION_TITLE_GENERATION_INSTRUCTIONS,
   SESSION_TITLE_GENERATION_MAX_OUTPUT_TOKENS,
   SESSION_TITLE_NOT_YET,
@@ -129,6 +130,16 @@ describe("session title generation", () => {
     expect(requests[0]!.body.reasoning_effort).toBeUndefined();
   });
 
+  test("a chat answer that says it failed gives no title and keeps its usage", async () => {
+    const { result, requests } = await generateThroughResolvedChatModel(() =>
+      chatCompletion("Kubernetes Pod", "error"),
+    );
+
+    expect(result.title).toBeNull();
+    expect(result.usage?.usage).toMatchObject({ inputTokens: 40, outputTokens: 12 });
+    expect(requests).toHaveLength(1);
+  });
+
   test("a title cut off by the output cap keeps only whole words", async () => {
     const { result } = await generateThroughResolvedChatModel(() =>
       chatCompletion("Kubernetes Pod Crash Debugg", "length"),
@@ -142,8 +153,17 @@ describe("session title generation", () => {
       "Write the title in the language the person writes in.",
     );
     expect(SESSION_TITLE_GENERATION_INSTRUCTIONS).toContain(
-      `(only a greeting, thanks or small talk), return exactly ${SESSION_TITLE_NOT_YET}.`,
+      `(only a greeting in any dialect or slang, thanks or small talk), return exactly ${SESSION_TITLE_NOT_YET}.`,
     );
+    expect(SESSION_TITLE_GENERATION_INSTRUCTIONS).toContain(
+      "Never describe the messages themselves",
+    );
+  });
+
+  test("a chat titled through the tool follows the same rules", () => {
+    expect(GENESIS_TITLE_DIRECTIVE).toContain("in the language the user writes in");
+    expect(GENESIS_TITLE_DIRECTIVE).toContain("only a greeting, thanks or small talk");
+    expect(GENESIS_TITLE_DIRECTIVE).toContain("never a description of the message itself");
   });
 
   test("the host's title instructions follow the unchanged fixed rules", async () => {

@@ -236,11 +236,6 @@ export type ArtifactKernelCapabilities = {
   readonly transport: "bounded-uint8array";
 };
 
-export type ArtifactKernelPackageModule = {
-  readonly artifactKernelPackageIdentity: unknown;
-  readonly loadArtifactKernelBinding: () => unknown | Promise<unknown>;
-};
-
 export type ArtifactRuntimeModuleImporter = (specifier: string) => unknown | Promise<unknown>;
 
 export type ArtifactRuntimeErrorCode =

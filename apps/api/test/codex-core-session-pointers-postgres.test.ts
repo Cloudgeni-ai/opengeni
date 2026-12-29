@@ -218,13 +218,9 @@ beforeAll(async () => {
       'chatgpt-pointers'
     ) returning id::text as id`;
   connectionId = connection!.id;
-  const keyHash = Array.from(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ORGANIZATION_KEY)),
-    ),
-  )
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  const keyHash = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ORGANIZATION_KEY)),
+  ).toHex();
   await createApiKey(client.db, {
     accountId,
     workspaceId: null,

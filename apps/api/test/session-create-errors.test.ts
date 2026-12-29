@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { ModelPolicyRefusedError, signDelegatedAccessToken } from "@opengeni/contracts";
+import {
+  ModelPolicyRefusedError,
+  SessionTargetMachineOfflineError,
+  signDelegatedAccessToken,
+} from "@opengeni/contracts";
 import { UnsupportedLatencyModeError } from "@opengeni/config";
 import { modelUnavailableHttpException } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
@@ -12,7 +16,8 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { registerSessionRoutes, sessionCreateErrorResponse } from "../src/routes/sessions";
+import { registerSessionRoutes } from "../src/routes/sessions";
+import { sessionCreateErrorResponse } from "../src/routes/sessions/http-responses";
 
 const delegationSecret = "session-create-errors-test-secret";
 const workspaceId = "00000000-0000-4000-8000-000000000082";
@@ -80,6 +85,24 @@ describe("session create error envelope", () => {
       message: "model is not available: codex/gpt-6-sol",
       details: { code: "model_unavailable", modelId: "codex/gpt-6-sol" },
     });
+  });
+  test("an offline machine is named without its id, so the composer can say which to reconnect", async () => {
+    const sandboxId = "00000000-0000-4000-8000-000000000084";
+    const cause = new SessionTargetMachineOfflineError(sandboxId, "build-box");
+    const app = new Hono();
+    app.post("/rejected", (c) =>
+      sessionCreateErrorResponse(c, new HTTPException(422, { message: cause.message, cause })),
+    );
+    const response = await app.request("http://x/rejected", { method: "POST" });
+    expect(response.status).toBe(422);
+    const body = (await response.json()) as { message: string };
+    expect(body).toEqual({
+      code: "SESSION_CREATE_REJECTED",
+      message: "build-box is offline. Reconnect it or choose another machine.",
+      details: { code: "machine_offline", sandboxId, machineName: "build-box" },
+    });
+    // Older clients show the message as is: it never carries the raw id.
+    expect(body.message).not.toContain(sandboxId);
   });
   test("a model policy refusal says which rule, so the composer can word it", async () => {
     const message = `model "codex/gpt-6-sol" uses credits, which are turned off in this workspace`;

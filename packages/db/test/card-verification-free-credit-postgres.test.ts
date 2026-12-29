@@ -80,6 +80,7 @@ function card(accountId: string, subjectId: string, fingerprint: string) {
     fingerprint,
     brand: "visa",
     last4: "4242",
+    numberEntered: true,
   });
 }
 
@@ -181,6 +182,7 @@ test("only Free issuance claims a card, and a late older card never replaces a n
     fingerprint: `fp_${crypto.randomUUID()}`,
     brand: "visa",
     last4: "1111",
+    numberEntered: true,
   });
   const kept = await recordCardVerification(client.db, {
     accountId: first.accountId,
@@ -193,6 +195,7 @@ test("only Free issuance claims a card, and a late older card never replaces a n
     fingerprint,
     brand: "visa",
     last4: "4242",
+    numberEntered: true,
   });
   expect(kept.last4).toBe("1111");
   expect((await readCardVerification(client.db, first.accountId))?.last4).toBe("1111");

@@ -75,7 +75,8 @@ const NOTHING_TO_ATTACH_MESSAGE =
  * Machine closure on
  * one already-inserted logical turn. The caller owns the surrounding accepted-
  * work transaction; this helper must never be called as a standalone grant
- * mutation.
+ * mutation. Null only for a renewal when nothing but a machine that is turned
+ * off here was selected: the turn then has nothing attached.
  */
 export async function acceptTurnPersonalResourceAttachmentInTransaction(
   db: Database,
@@ -87,8 +88,16 @@ export async function acceptTurnPersonalResourceAttachmentInTransaction(
     subjectId: string;
     intent: PersonalResourceAttachmentIntent & { expectedAuthorityEpoch: number };
   },
-): Promise<AcceptedTurnPersonalResourceAttachment> {
+): Promise<AcceptedTurnPersonalResourceAttachment | null> {
   await setSubjectRlsContext(db, input.subjectId);
+  // A message carries its chat's consent without anyone choosing anything, so
+  // it only renews unless it says otherwise. Read by the database function,
+  // which decides under the same lock as turning the machine off.
+  const renewal = input.intent.mode === "session" && !input.intent.explicitAllow;
+  await db.execute(
+    sql`select set_config('opengeni.personal_resource_renewal',
+      ${renewal ? "true" : "false"}, true)`,
+  );
   // The caller already holds this session's row lock, so this plain read is
   // the epoch the database function will compare. Answering a stale epoch
   // here gives the client a retryable conflict instead of the function's
@@ -150,6 +159,7 @@ export async function acceptTurnPersonalResourceAttachmentInTransaction(
     }
     throw error;
   }
+  if (!row && renewal) return null;
   if (!row) throw new Error("atomic personal-resource attachment was not returned");
   return {
     summary: PersonalResourceAttachmentSummary.parse({

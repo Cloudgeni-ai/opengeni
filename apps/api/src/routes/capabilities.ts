@@ -48,8 +48,8 @@ import {
   discoverablePluginsFor,
   installedPluginKeys,
 } from "../integrations/marketplace-plugin-catalog";
-import { inspectMcpAuthentication } from "../integrations/oauth-client";
-import { parseRequestJson } from "../http/request-body";
+import { inspectMcpAuthentication } from "../integrations/oauth-client/discovery";
+import { parseRequestJson, parseRequestQuery } from "../http/request-body";
 import { withOrganizationIntegrationPolicyFence } from "@opengeni/db/organization-integration-policy";
 
 export function registerCapabilityRoutes(app: Hono, deps: ApiRouteDeps): void {
@@ -60,12 +60,10 @@ export function registerCapabilityRoutes(app: Hono, deps: ApiRouteDeps): void {
     const query = (c.req.query("query") ?? "").trim().toLowerCase();
     const provider = c.req.query("provider");
     const id = c.req.query("id");
-    const offset = z.coerce
-      .number()
-      .int()
-      .min(0)
-      .max(10000)
-      .parse(c.req.query("offset") ?? 0);
+    const { offset } = parseRequestQuery(
+      z.object({ offset: z.coerce.number().int().min(0).max(10000).default(0) }),
+      { offset: c.req.query("offset") },
+    );
     // Without public Skill sources, a plugin that imports Skills is left out
     // unless already installed here: its install would be refused.
     const plugins = await discoverablePluginsFor(settings, () =>

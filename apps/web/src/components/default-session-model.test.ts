@@ -4,7 +4,7 @@ import type { WorkspaceModelCatalogModel } from "@opengeni/sdk";
 
 import { projectPickerRows } from "@opengeni/react/app/lib/model-policy";
 
-import { defaultModelPickerRows, defaultModelSummary } from "./default-session-model";
+import { defaultModelPickerRows } from "./default-session-model";
 
 function catalogModel(
   overrides: Partial<WorkspaceModelCatalogModel> & Pick<WorkspaceModelCatalogModel, "id" | "label">,
@@ -62,17 +62,5 @@ describe("default model row", () => {
   test("does not invent rows for ids the catalog does not know", () => {
     const rows = projectPickerRows(t, [codex]);
     expect(defaultModelPickerRows(rows, [codex], "unknown-model")).toBe(rows);
-    expect(defaultModelSummary([codex], "unknown-model")).toBeNull();
-  });
-
-  test("names the payer and flags a default that cannot run", () => {
-    expect(defaultModelSummary([creditsDefault], "gpt-6-astra")).toEqual({
-      text: "GPT-6 Astra · Opengeni credits",
-      unavailable: "Can't run right now: Credentials required",
-    });
-    expect(defaultModelSummary([codex], "codex/gpt-6-astra")).toEqual({
-      text: "GPT-6 Astra · Codex subscription · external billing",
-      unavailable: null,
-    });
   });
 });

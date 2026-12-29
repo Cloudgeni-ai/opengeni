@@ -39,6 +39,7 @@ export function invalidPathIdentifierHttpError(
   error: unknown,
   pathname: string,
 ): ApiHttpError | null {
+  if (error instanceof URIError) return undecodablePathHttpError(pathname);
   const rejected = rejectedUuidText(error);
   if (rejected === null || rejected.length === 0) return null;
   const segments = pathname.split("/").map((segment) => {
@@ -55,6 +56,45 @@ export function invalidPathIdentifierHttpError(
     retryable: false,
     details: { code: "invalid_path_identifier" },
   });
+}
+
+/**
+ * The same failure for an id taken verbatim from the query string (for example
+ * `?connectionId=abc`): the parameter is wrong, so a 400 that names it.
+ */
+export function invalidQueryIdentifierHttpError(
+  error: unknown,
+  query: URLSearchParams,
+): ApiHttpError | null {
+  const rejected = rejectedUuidText(error);
+  if (rejected === null || rejected.length === 0) return null;
+  const name = [...query].find(([, value]) => value === rejected)?.[0];
+  if (name === undefined) return null;
+  return new ApiHttpError(400, {
+    code: "validation_failed",
+    message: `"${rejected.slice(0, 64)}" is not a valid ${name.slice(0, 64)}.`,
+    retryable: false,
+    details: { code: "invalid_query_identifier" },
+  });
+}
+
+/**
+ * A path whose percent-encoding is malformed (`%E0%A4%A`) names no resource.
+ * Several routes decode a parameter the router already decoded, so a path that
+ * is only malformed the second time (`%25`) fails the same way.
+ */
+function undecodablePathHttpError(pathname: string): ApiHttpError | null {
+  try {
+    decodeURIComponent(decodeURIComponent(pathname));
+    return null;
+  } catch {
+    return new ApiHttpError(404, {
+      code: "not_found",
+      message: "Not found: the address contains a malformed percent-encoding.",
+      retryable: false,
+      details: { code: "invalid_path_identifier" },
+    });
+  }
 }
 
 /** The text PostgreSQL refused to cast to uuid, found through a bounded cause chain. */

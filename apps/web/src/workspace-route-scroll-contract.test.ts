@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { moduleSource } from "../../../packages/testing/src/module-source";
 
 type ScrollContract =
   | { kind: "page"; source: string; scrollSource?: string }
@@ -36,7 +38,8 @@ const workspaceRouteContracts = {
   workspaceReadOnlyChatsRoute: { kind: "page", source: "routes/read-only-chats.tsx" },
   workspaceLegacyReadOnlyChatsRoute: { kind: "redirect" },
   workspaceInboxRoute: { kind: "page", source: "routes/inbox.tsx" },
-  workspaceGetStartedRoute: { kind: "page", source: "routes/get-started.tsx" },
+  // Get started was retired; old links redirect to the matching setup or Agents.
+  workspaceGetStartedRoute: { kind: "redirect" },
   workspaceEnableRoute: { kind: "page", source: "routes/enable.tsx" },
   workspaceInsightsRoute: { kind: "page", source: "routes/insights.tsx" },
   workspaceCapabilitiesRoute: {
@@ -51,6 +54,7 @@ const workspaceRouteContracts = {
   workspaceAutomationTemplatesRoute: { kind: "page", source: "routes/automations.tsx" },
   workspaceAgentsRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentNewRoute: { kind: "page", source: "routes/agents.tsx" },
+  workspaceAgentSetupRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentDetailRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentEditRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentIntroRoute: { kind: "page", source: "routes/agents.tsx" },
@@ -122,12 +126,12 @@ const workspaceRouteContracts = {
 } satisfies Record<string, ScrollContract>;
 
 async function source(path: string): Promise<string> {
-  return Bun.file(`${import.meta.dir}/${path}`).text();
+  return moduleSource(join("apps/web/src", path));
 }
 
 describe("workspace route scroll ownership", () => {
   test("classifies every route mounted inside the fixed app canvas", async () => {
-    const app = await source("App.tsx");
+    const app = await source("app-routes");
     const workspaceChildren = app.match(/workspaceRoute\.addChildren\(\[([\s\S]*?)\n  \]\),/);
     const workspaceChildrenSource = workspaceChildren?.[1];
     expect(workspaceChildrenSource).toBeDefined();

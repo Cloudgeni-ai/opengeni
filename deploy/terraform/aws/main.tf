@@ -280,9 +280,14 @@ resource "aws_iam_role" "runtime" {
 data "aws_iam_policy_document" "runtime" {
   statement {
     sid = "OpenGeniObjectStorage"
+    # Uploads in parts: PutObject starts, sends and completes them; listing a
+    # part upload's parts checks it before completing; abort discards an
+    # unfinished one.
     actions = [
+      "s3:AbortMultipartUpload",
       "s3:DeleteObject",
       "s3:GetObject",
+      "s3:ListMultipartUploadParts",
       "s3:PutObject",
     ]
     resources = [for arn in local.runtime_bucket_arns : "${arn}/*"]
@@ -415,6 +420,58 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "files" {
   }
 }
 
+# Large files upload in parts. The API aborts a planned upload when it expires;
+# this rule also clears parts an interrupted upload left behind, after longer
+# than any signed upload URL lives (seven days).
+resource "aws_s3_bucket_lifecycle_configuration" "files" {
+  count  = var.object_storage.mode == "managed" ? 1 : 0
+  bucket = aws_s3_bucket.files[0].id
+
+  rule {
+    id     = "abort-incomplete-multipart-uploads"
+    status = "Enabled"
+
+    filter {}
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 8
+    }
+  }
+
+  # Opt-in. S3 counts from when a version stopped being the current one, and
+  # removal is permanent. Current objects are never matched.
+  dynamic "rule" {
+    for_each = var.object_storage.old_version_retention_days == null ? [] : [var.object_storage.old_version_retention_days]
+
+    content {
+      id     = "expire-old-versions"
+      status = "Enabled"
+
+      filter {}
+
+      noncurrent_version_expiration {
+        noncurrent_days = rule.value
+      }
+
+      # Remove a delete marker once no old version is left behind it.
+      expiration {
+        expired_object_delete_marker = true
+      }
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.files]
+}
+
+# This input never created a rule. Honouring it now would start deleting old
+# versions in installations that set it, so it only points at the new one.
+check "noncurrent_expiration_days_has_no_effect" {
+  assert {
+    condition     = var.object_storage.noncurrent_expiration_days == null
+    error_message = "object_storage.noncurrent_expiration_days has no effect and never had one: old file versions are kept. Set object_storage.old_version_retention_days to remove them, or drop this input."
+  }
+}
+
 resource "aws_s3_bucket_cors_configuration" "files" {
   count  = var.object_storage.mode == "managed" && length(var.object_storage.cors_allowed_origins) > 0 ? 1 : 0
   bucket = aws_s3_bucket.files[0].id
@@ -508,4 +565,11 @@ resource "aws_db_instance" "postgres" {
   deletion_protection       = var.postgres.deletion_protection
   storage_encrypted         = true
   tags                      = local.tags
+
+  lifecycle {
+    postcondition {
+      condition     = var.object_storage.old_version_retention_days == null || try(var.object_storage.old_version_retention_days >= self.backup_retention_period, true)
+      error_message = "object_storage.old_version_retention_days is shorter than this database's backup retention. A database restored to its oldest point would name files that are already gone."
+    }
+  }
 }

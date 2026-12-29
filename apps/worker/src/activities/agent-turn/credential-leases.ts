@@ -17,7 +17,7 @@ import {
   type SubscriptionLeaseDeps,
 } from "./subscription-lease";
 export type { LeaseRenewReason, LeaseLossReason } from "./subscription-lease";
-import { safeErrorDiagnostic } from "./errors";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
 
 export class CodexCredentialLeaseLostError extends Error {
   readonly code = "codex_credential_lease_lost";
@@ -314,6 +314,13 @@ export type TurnCredentialLeases = {
   renewServing: (reason: LeaseRenewReason) => Promise<void>;
   servingLost: () => boolean;
 };
+
+/** Ends the renewal of every provider's lease. One still held then only expires. */
+export function stopTurnLeaseRenewals(leases: TurnCredentialLeases): void {
+  for (const lease of Object.values(leases)) {
+    if (typeof lease !== "function") lease.stopHeartbeat();
+  }
+}
 
 export function createTurnCredentialLeases(deps: TurnCredentialLeaseDeps): TurnCredentialLeases {
   const codex = new CodexTurnLease(deps);

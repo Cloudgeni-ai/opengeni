@@ -244,7 +244,7 @@ export class RecordingAudioError extends Error {
 
 const FFMPEG_TIMEOUT_MS = 30 * 60 * 1_000;
 
-type FfmpegStreams = {
+export type FfmpegStreams = {
   /** Reads ffmpeg's output as it is written; throwing stops ffmpeg with that error. */
   stdout?: (stdout: ReadableStream<Uint8Array>) => Promise<void>;
   /**
@@ -254,7 +254,7 @@ type FfmpegStreams = {
   stdin?: (stdin: FileSink) => Promise<void>;
 };
 
-function runFfmpeg(
+export function runFfmpeg(
   ffmpegPath: string,
   args: string[],
   signal?: AbortSignal,

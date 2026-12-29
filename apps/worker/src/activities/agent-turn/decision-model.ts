@@ -1,1 +1,5 @@
-export { configuredDecisionModel, type WorkerDecisionSettings } from "@opengeni/runtime/model-call";
+export {
+  configuredDecisionModel,
+  servedDecisionModelId,
+  type WorkerDecisionSettings,
+} from "@opengeni/runtime/model-call";

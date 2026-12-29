@@ -166,7 +166,7 @@ export function SessionAvatarPicker({
   image: SessionAvatarValue | null;
   errors?: { emoji?: string | null | undefined; letters?: string | null | undefined } | undefined;
   label?: string | undefined;
-  /** False when an avatar is required: no "No avatar" action. */
+  /** False when an avatar is required: no "No avatar" (or other label) action. */
   allowNone?: boolean | undefined;
 }) {
   const set = (patch: Partial<SessionAvatarDraft>) => onChange({ ...draft, ...patch });
@@ -200,7 +200,7 @@ export function SessionAvatarPicker({
             onClick={() => set({ kind: "none" })}
           >
             <XIcon className="size-3" />
-            No avatar
+            {`No ${label.toLowerCase()}`}
           </Button>
         ) : null
       }

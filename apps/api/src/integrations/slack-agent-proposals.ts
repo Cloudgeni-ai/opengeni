@@ -38,10 +38,12 @@ import { hasPermission, type ApiRouteDeps } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 
 import { requireUsableSessionAvatar } from "../routes/session-avatar";
-import { createSlackAgent, slackAgentDeterministicUuid } from "./slack-agent-create";
+import { deterministicUuid } from "../deterministic-uuid";
+import { createSlackAgent } from "./slack-agent-create";
 import { loadSlackAgentsForConnection, slackAgentCallText } from "./slack-agents";
 import { escapeSlackMrkdwn } from "./slack-app-home";
-import { createOpenGeniSlackBotInteractionClient, type SlackMessageBlock } from "./slack-bot";
+import { createOpenGeniSlackBotInteractionClient } from "./slack-bot/create-client";
+import { type SlackMessageBlock } from "./slack-bot/messages";
 import { sessionAvatarImageUrl } from "./session-avatar-image";
 
 export const SLACK_AGENT_PROPOSAL_CREATE_ACTION_ID = "opengeni.agent_proposal.create";
@@ -343,7 +345,7 @@ export async function proposeSlackAgentFromChat(
     proposedBySlackUserId: interaction.lastInboundSlackUserId ?? interaction.initiatingSlackUserId,
     slackChannelId: interaction.slackChannelId,
     slackThreadTs: interaction.slackThreadTs,
-    messageOperationId: slackAgentDeterministicUuid(`slack-agent-proposal:${proposalId}`),
+    messageOperationId: deterministicUuid(`slack-agent-proposal:${proposalId}`),
     name: request.data.name,
     nameKey,
     description: request.data.description,
@@ -443,9 +445,7 @@ export async function handleSlackAgentProposalAction(
       bySlackUserId: settled.decidedBySlackUserId,
     });
     await client.updateMessage({
-      operationId: slackAgentDeterministicUuid(
-        `slack-agent-proposal-card:${proposal.id}:${outcome}`,
-      ),
+      operationId: deterministicUuid(`slack-agent-proposal-card:${proposal.id}:${outcome}`),
       channelId: entry.slackChannelId,
       timestamp: entry.slackMessageTs,
       text: card.text,
@@ -454,7 +454,7 @@ export async function handleSlackAgentProposalAction(
   };
   const tellPrivately = async (reason: string, text: string): Promise<void> => {
     await client.postMessage({
-      operationId: slackAgentDeterministicUuid(
+      operationId: deterministicUuid(
         `slack-agent-proposal-reply:${proposal.id}:${entry.id}:${reason}`,
       ),
       userId: entry.slackUserId,

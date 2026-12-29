@@ -71,6 +71,18 @@ it does not carry these NATS control requests. Codemode's NATS dispatch is only
 a wake-up for its PostgreSQL operation journal; clients re-notify the same
 operation, and the worker claims that row before execution.
 
+An open socket does not prove that its other end is there: sleep, a network
+change or a lost NAT mapping leaves it looking healthy. The agent therefore asks
+the server behind each control connection for an answer and redials after about
+a minute of silence, or about 15 seconds when the machine just slept. Any byte
+received counts as an answer. A large reply that may still be leaving earns more
+time, up to four minutes of silence. A dial has 60
+seconds to finish on an enrolled machine. Terminal, browser and desktop streams
+ping the relay the same way, but only treat silence as a loss once that relay
+has answered a ping, so an older relay is never dropped for not answering. While
+a terminal viewer is slow the relay stops reading the agent, so it also pings the
+agent every 15 seconds to show that it is still there.
+
 For control reply recovery, a read-only ping obtains a batch of 64 single-use
 tokens and negotiates the NATS response header `Opengeni-Control-Replay: 2`.
 The caller caches them by authenticated bus and exact process subject, including
@@ -152,7 +164,8 @@ can reach tools and therefore require model-facing review.
 
 Retrying stops early when the agent process a request was sent to is replaced.
 While an attempt waits for its reply (every second, from Opengeni's own records,
-never by contacting the agent) and after each failed attempt, the requester
+never by contacting the agent; the requests of one process that wait on the same
+machine share the read) and after each failed attempt, the requester
 checks the enrollment's live connection instance (an unknown answer counts as
 unchanged), so a request a host holds for an agent that no longer holds the
 connection ends too. Once a new connection has replaced the request's (the
@@ -411,6 +424,10 @@ normally. The memory is a private (0700) per-user directory
 refusal's status, code and message under a hash of the API base and bearer.
 Markers expire after 24 hours, the longest a bearer can live.
 
+When a tool ignored arguments it does not have, the client prints
+`[codemode] <tool>: Ignored, not arguments of this tool: <names>.` on standard
+error. The JSON on standard output is the same with or without them.
+
 Native `codemode call` accepts inline JSON (default `{}`), `-` to read one UTF-8
 JSON object from stdin through EOF, or `@path` to read it from a local file.
 Use stdin or a file for large arguments so the operating system's argv limit
@@ -646,6 +663,8 @@ Chrome itself keeps running, as it does on macOS. The extension therefore never
 closes a profile's only tab without first opening a new tab page in its place
 (a new unfocused window when that tab is in a popup or app window), and when
 Chrome has no window open it creates a requested tab in a new unfocused window.
+A managed browser's only tab is likewise replaced by a blank tab before it
+closes, because Chrome with a window would quit with it.
 A tab close whose connection ends before the extension answers is reported as
 `outcome_unknown` (HTTP 409), because the tab may already be closed; a tab
 Chrome reports as gone is `target_not_found`, and the agent then forgets only
@@ -830,6 +849,19 @@ exact shared Connected Machine. New top-level chats with no explicit placement
 inherit that default. Child and existing chats retain their existing placement;
 a removed or unavailable configured machine fails visibly and never selects a
 different computer. Personal machines cannot be workspace defaults.
+
+The web and phone composers show that default (a person's own default machine
+first, then the workspace default) as the starting "Runs on" choice, and treat
+machines alike through `isMachineComputeSelectable`: a machine without a usable
+screen (headless, or a locked Mac) still runs chats, so only offline,
+reconnecting and enrolling machines are disabled. Choosing Managed sandbox is
+explicit: the create names the deployment's managed `sandboxBackend`, so no
+default machine applies. When the chosen or default machine is offline, the
+composer holds Send and names the machine; the server refuses such a create
+with `details.code: "machine_offline"` (with `machineName` and `sandboxId`)
+and a message that names the machine. A machine whose connection lapsed is
+offline, not missing: only a machine whose enrollment is gone is reported as
+not found.
 
 A schedule can save `agentConfig.executionTarget: "workspace_default"` instead
 of an explicit backend or machine. The worker resolves the current workspace
@@ -1378,6 +1410,10 @@ session-command ledger hooks as attached exec (`agent-background-commands.ts`
 in core, shared by the API and worker). A still-running command returns
 `state: "running"`, a `commandId`, and output so far only after the ledger accepts
 custody; use `command_read` or `command_wait` rather than repeating the command.
+The API process holds at most 4 MiB at each end of a stream and as much again
+while it reads, however much a command prints (`run-on-output.ts` in core). A
+result over the 8 MiB its caller can receive keeps the start and end of each
+stream, cut as `exec_command` cuts them, and a file that large is refused.
 The observation wait is not a process deadline. HTTP loss is not cancellation.
 Failed adoption stops the unowned operation through the existing native cleanup
 path; ambiguous machine loss records an exact-connection stop request for the
@@ -1448,6 +1484,16 @@ oversized-reply wall does not apply on this path; output is instead bounded by
 the runner's retention quotas, and exceeding them fails typed with exact
 counters, never silently truncated.
 
+The server does not hold a command's whole output to show a shortened one. For
+a call with `max_output_tokens` it keeps only the start and end it shows, and
+counts bytes, lines and tokens as frames arrive, so its memory does not grow
+with what the command prints and the shown text is the same. When a command
+moves to the background, the first 2 Mi characters printed so far are stored
+with its adoption. Everything after that stays in the runner's retention until
+the command's next read or its collector stores it, in bounded batches. The
+command counts as ended, with its custody receipt, only once all of it is
+stored.
+
 Foreground output can be released within a long turn once the exact tool's
 call/result receipt and structural output event are durable. The receipt preserves
 recovery while a parallel SDK call batch is still incomplete. Only completed
@@ -1482,7 +1528,9 @@ When the storing process dies before it releases or stores the output, that
 runner's own inventory recovers it; the reaper sends such a runner nothing and
 only rechecks the obligation in the database. A runner without the capability
 keeps the attach, final ACK and later observation from the reaper; Connected
-Machines do not sleep, so that exchange is answered on the first pass. Compute
+Machines do not sleep, so that exchange is answered on the first pass. The
+reaper sends each of these requests once and never waits for a runner to
+reconnect: one that does not answer is asked again on a later pass. Compute
 sandboxes have no such path (see [compute-backend.md](compute-backend.md)). Completion input to
 the model remains independent. Legacy rows require full replay before a receipt
 can be recorded; output lost before capture is explicitly marked unavailable
@@ -1529,6 +1577,12 @@ including heartbeat frames and undecoded UTF-8 prefixes. A quiet command can
 therefore drain successive retained batches without restarting from frame zero
 merely because a batch contains no printable stdout or stderr. Failed output
 persistence or a stalled frame frontier still prevents settlement.
+The runner retains every frame of a running command, its heartbeats included,
+so a read from frame zero costs more the longer the command has run. The
+control worker therefore keeps each running command's verified frontier in
+memory between passes (`OpReadCheckpoints`), by exact runner process and
+operation, and only after that read's output was stored. A pass without one
+(a new process, a failed read, a dropped checkpoint) reads from frame zero.
 Stalled or repeated frame frontiers defer recovery; they never license a success result.
 Adoption takes the canonical workspace-control and exact turn-attempt fence, so
 it has a total order with Steer, Pause, terminal Cancel, and session deletion.
@@ -1706,8 +1760,15 @@ could be lost, and a failed or still-waiting update could read as
 `waiting_for_idle` with no blockers for good. The next heartbeat, or
 **Update now**, replaces a lost update with a
 request for the release promoted now. An agent still carrying the old one
-refuses it as `update_busy_updating` and is asked again after the busy backoff;
-its successor's Hello settles the machine either way.
+replaces it with the new request when it came through the same enrollment (a
+machine that slept past the cutoff, for example), and starts waiting for idle
+again with the new operation. A request through another enrollment of the same
+process is refused as `update_busy_updating` and asked again after the busy
+backoff. Agents before 0.1.178 refuse the replacement from the same enrollment
+too and keep waiting with the old operation; its next progress report then
+makes that operation the machine's update again, so the dashboard shows what it
+is really waiting for rather than the refusal. Its successor's Hello settles the
+machine either way.
 
 The running agent captures its executable install path before admitting managed
 updates. Unix apply, rollback/retry, and successor exec use that stable path: a
@@ -1783,6 +1844,14 @@ on menu changes the machine, not the folder. Historical attachments are not
 restaged automatically; retrieve them explicitly through Files or attach them
 to a new message when needed.
 
+A file is copied to a macOS or Linux machine by a verified download command
+written for a POSIX shell. Windows has no such command, so none is sent there:
+every attached file is reported to the model as not copied, with its file ID,
+the reason and how to download it. Generated images, generated videos and stored
+tool results are copied by the same step
+(`packages/runtime/src/sandbox-setup/file-downloads.ts`), so they are not copied
+to Windows either.
+
 While a machine still reports `/` (an older agent without a usable home), staging an attachment, stored tool result copy or generated
 image into it usually still fails. When the turn's effective backend is a
 Connected Machine and its working directory is `/`, any failed staging command
@@ -1794,7 +1863,7 @@ plus root), never a match on the possibly localized command output, so the
 wording stays conditional. The original command output and exit code are kept,
 and managed sandboxes keep their raw reason. Opengeni never redirects those
 files to another host folder, so the cwd-relative `.opengeni/...` paths keep
-their meaning (`packages/runtime/src/index.ts`,
+their meaning (`packages/runtime/src/sandbox-setup/file-downloads.ts`,
 `explainConnectedMachineRootDownloadFailure`).
 
 `opengeni-agent run` is the explicit foreground alternative.
@@ -1847,12 +1916,42 @@ control through its own request below; neither needs a reconnect. Updated
 credentials load into the existing process. Renewal of the same credential family
 updates login/relay tokens without replacing its live NATS connections; changes
 to authority or other connection settings still reconcile through link replacement.
+The relay ends a machine's stream connection when its relay token expires, so an open
+stream presents the renewed token on the same connection and carries on. Output the relay
+has not read yet can hold that token up, so the relay reads it first, for at most five
+minutes after the expiry.
+
+A viewer's stream token lasts two minutes. The web client asks for a new one halfway
+(`POST .../viewers/:viewerId/renew-streams`), which runs the same access check as opening
+the stream, and presents it on the open connection: nothing reconnects, and no output or
+input is lost. Someone who lost access gets no new token, and the relay ends their
+connection when the last one expires. While the API cannot be reached the client keeps
+asking; if the token expires first, the stream returns by itself once the API answers.
+This applies to clients that send `renewsStreamTokens` when they attach. The relay does
+not end the connections of other clients at expiry. The terminal and the desktop renew separately,
+so one that is refused does not end the other.
+
+A desktop nobody watches is not captured for long. When its last viewer has been gone for
+`OPENGENI_RELAY_PAIR_TIMEOUT_SECS` (two minutes by default, as long as a viewer's token),
+the relay tells the machine to close the stream, and the capture stops within a few
+seconds. A viewer that returns before that finds the same stream; later it needs a new
+attach. In the React package, Reconnect asks the host for one through `onWarm`. This
+works with every machine agent version, but needs a relay that has it, so update the
+relay before the machines. A terminal keeps running without a viewer.
+
 The signed `/v1/enrollments/renew` and `/v1/enrollments/remove` machine protocol
 is outside the browser API contract-revision fence, like device polling and token
 exchange. Its install-key, enrollment-generation and revocation checks still apply
 in production.
 
-A NATS authentication refusal suspends dialing for that exact saved connection;
+One agent process holds a machine's connection. If it ends without saying goodbye (a
+crash or a forced close), the server keeps the connection for it until 20 seconds after
+its last heartbeat, and refuses a new process just as it refuses a rejected login. After
+a refusal the agent therefore tries the same credentials once more, 22 to 24 seconds
+later, or at once with renewed ones. A second live agent is refused both times, and the
+first keeps the connection.
+
+A second NATS authentication refusal suspends dialing for that exact saved connection;
 it is not treated as an ordinary network outage. The existing renewal loop checks
 it even when its bearer is not near expiration. A successful renewal clears the
 suspension and the live file reconciler resumes that link. An explicit
@@ -1891,7 +1990,24 @@ beside the installed application, and checks the sealed resources, bundle ID,
 signing-team continuity and executable version before an atomic directory
 exchange. A failed post-exchange verification or managed-receipt write exchanges
 the entire old app back. The successor receipt contains the installed executable
-digest, not the ZIP digest. Interrupted transactions retain their recovery copy.
+digest, not the ZIP digest.
+
+Every copy an update writes lives in a `.opengeni-app-update-*` directory
+beside the app, and each is a complete app of several hundred MB. The updater
+removes its copy once the transaction settles: after success, after a failed
+exchange (which leaves the installed app untouched), after a confirmed
+rollback, and when the candidate fails verification. Only a transaction whose
+rollback also failed keeps its copy, which then holds the previous app. Under
+the app's update lock (`.<App>.update.lock`), the agent removes the copies
+earlier attempts left, on every start (in the background) and before every new
+attempt, together with `.<App>.app.bak.<pid>` backups an interrupted install
+script left. When the installed app verifies as the release the agent runs,
+every copy is removed. Otherwise the newest copy holding a complete verified
+app is kept to recover from and the rest are removed, and when neither the
+installed app nor any copy verifies nothing is removed. A backup whose install
+script is still running is left alone. Results and failures are logged; when a
+staging copy cannot be removed, an update attempt fails with
+`signed_app_cleanup_failed` before staging another one.
 Standalone Mac executables retain the binary update path.
 The updater resolves macOS executable symlinks before selecting the artifact,
 so invoking an app through `~/.local/bin/opengeni-agent` still updates the whole
@@ -2277,8 +2393,21 @@ page shows **Where it works** under **Who can use it?**: every workspace the
 owner belongs to in the organization, with a switch for each. Turning it on
 in a workspace is the owner's standing `always` `connected_machine.use` grant
 there, for private and shared chats; turning it off revokes it, including in
-the Personal workspace. Other people's messages never run on it. The list and
-switches use the same own-resources reach routes as personal logins (see
+the Personal workspace. Off also ends what single chats there were allowed
+(migration 2168): a "this chat" permission, an unused or running "once", and a
+turn its owner had moved onto the machine. Work under way loses the machine at
+its next step, and the agent is told that it is turned off here. The switch
+first says how many chats use the machine and how many are working on it.
+Turning it on again gives no chat its own permission back, while allowing one
+chat after "off" is a new permission and works. Until then the owner's next
+message in such a chat waits, with **Allow for this chat**. Messages already
+waiting there run, in order, once the chat is allowed or the machine is turned
+on again. A permission for a private chat still counts after its owner shares
+the chat, also for the sub-chats its agent starts (migration 2202); making a
+shared chat private ends it. If the machine is removed, the chat no longer has
+one, and a message that waited for it starts without it.
+Other people's messages never run on it. The list and switches use the same
+own-resources reach routes as personal logins (see
 `docs/remote-mcp-credentials.md`).
 
 ### Zero-click token (fleet / headless)
@@ -2642,6 +2771,45 @@ cleanup; repeating its CLI session name does not retain its process. Explicit
 Connected Machine interaction creation must match the source session's current
 placement. Move the session first; a creation mismatch is a 422, while an existing
 resource on a retired placement retains the terminal stale-resource fence.
+
+#### Unused browsers
+
+A managed browser on a machine keeps its tabs and sign-ins until someone ends
+it. A deployment can have the ones agents left behind removed:
+
+| Setting | Helm value | Default |
+| --- | --- | --- |
+| `OPENGENI_BROWSER_CLEANUP_ENABLED` | `browserCleanup.enabled` | `false` |
+| `OPENGENI_BROWSER_CLEANUP_IDLE_DAYS` | `browserCleanup.idleDays` | `30` |
+
+When it is on, the control worker's browser maintenance (every 15 minutes)
+ends a browser that nobody has used for that many days, if all of this holds:
+
+- an agent opened it, and nobody but agents ever used, watched, stopped or
+  answered for it, also not through the desktop its window is on. Using a
+  machine's desktop counts for every browser there that can have a window; when
+  an agent does it, they all stay until its chat is archived. An app or API key
+  counts as a person, because its purpose is unknown. Someone who sits at the
+  machine itself, or uses its desktop from another workspace, is not seen;
+- it does not work from a saved identity, no sign-in run was made in it, and no
+  agent used a saved password or passkey in it. An agent that signed in any
+  other way is not seen;
+- every chat that opened or used it is archived or gone, private chats included.
+  A chat of another workspace that uses it only counts as use;
+- no schedule names the browser, or reuses or names one of those chats, by ID.
+
+`browser_sessions.person_last_used_at` records the first two. Browsers from
+before migration 2174 count as a person's and are never removed.
+
+Every rule is checked again while the browser's row is locked, so a use that
+comes first keeps it. Ending it only changes the record: the machine removes the
+files of its ended browsers itself, an offline one when it is back. An agent
+that asks for a removed browser is told when it was last used and removed, and
+to open a new one.
+
+Migration 2174 withholds the list's runtime grant for one release (see
+[Migrations](migrations-expand-contract.md)). Until a later release grants it,
+the clean-up removes nothing and the worker says so in its log.
 
 Managed Chrome on Linux drains browser stderr through a private launch
 wrapper. The last 64 KiB are retained in the session's owner-only

@@ -6,7 +6,7 @@ import { PrefixedMcpServer } from "@opengeni/runtime";
 import { RoutingMutationOutcomeUnknownError } from "@opengeni/runtime/sandbox";
 import type { MCPServer } from "@openai/agents";
 import * as parentWake from "../src/activities/parent-wake";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import {
   FIRST_PARTY_MCP_SETUP_RETRY_MS,
   FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE,

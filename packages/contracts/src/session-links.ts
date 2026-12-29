@@ -147,16 +147,6 @@ export const SessionWaitingOn = /* @__PURE__ */ defineSchema(() =>
 );
 export type SessionWaitingOn = z.infer<typeof SessionWaitingOn>;
 
-/** `session.waiting_on.changed`: null clears it. */
-export const SessionWaitingOnChangedPayload = /* @__PURE__ */ defineSchema(() =>
-  z.object({ waitingOn: SessionWaitingOn.nullable() }),
-);
-
-/** `session.links.changed`: the chat's whole link list after the change. */
-export const SessionLinksChangedPayload = /* @__PURE__ */ defineSchema(() =>
-  z.object({ links: SessionLinkList }),
-);
-
 export type ClassifiedSessionLink = {
   url: string;
   kind: SessionLinkKind;

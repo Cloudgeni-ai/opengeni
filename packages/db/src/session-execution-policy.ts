@@ -58,7 +58,7 @@ export function latestStartedSessionTurnQuery(
  */
 function startedSessionTurnQuery(
   db: Database,
-  workspaceId: string,
+  workspaceId: string | SQL,
   sessionId: string | SQL,
   respectSettingsBoundary: boolean,
 ) {
@@ -210,13 +210,27 @@ const turnPolicyColumns = {
 /** The chosen turn, read by id. The id is one scalar subquery so the lookup
  * keeps a primary-key bound; the session is compared with IS NOT DISTINCT FROM
  * (see startedSessionTurnQuery). */
-function turnById(workspaceId: string, sessionId: string | SQL, turnId: SQL) {
+function turnById(workspaceId: string | SQL, sessionId: string | SQL, turnId: SQL) {
   return and(
-    eq(schema.sessionTurns.workspaceId, workspaceId),
+    sql`${schema.sessionTurns.workspaceId} = ${workspaceId}`,
     sql`${schema.sessionTurns.id} = ${turnId}`,
     sql`${schema.sessionTurns.sessionId} is not distinct from ${sessionId}`,
   );
 }
+
+/** The listed session's own keys, for every probe of its events and turns.
+ *
+ * The workspace is read from the row, not passed as the caller's parameter.
+ * Both are the same value, but a custom plan looks a parameter's value up in
+ * the table statistics. For a workspace that became active after the last
+ * ANALYZE it finds nothing there and expects one row from any index that starts
+ * with the workspace. It then may read one turn's events by scanning every
+ * event of the workspace, once per turn. The value of a column of the outer row
+ * is unknown while planning, so the plan rests on average sizes instead. */
+const listedSession = {
+  id: sql`${schema.sessions.id}`,
+  workspaceId: sql`${schema.sessions.workspaceId}`,
+};
 
 type PolicyRow = Pick<
   typeof schema.sessions.$inferSelect,
@@ -233,9 +247,11 @@ export async function withEffectiveSessionPolicy<T extends PolicyRow>(
   rows: readonly T[],
 ): Promise<T[]> {
   if (rows.length === 0) return [];
-  const policies = await effectiveSessionPolicyQuery(db, workspaceId, [
-    ...new Set(rows.map((row) => row.id)),
-  ]);
+  const policies = await readEffectiveSessionPolicies(
+    db,
+    workspaceId,
+    rows.map((row) => row.id),
+  );
   const byId = new Map(policies.map((policy) => [policy.id, policy]));
   return rows.map((row) => {
     const policy = byId.get(row.id);
@@ -250,14 +266,124 @@ export async function withEffectiveSessionPolicy<T extends PolicyRow>(
   });
 }
 
-/** The statement behind {@link withEffectiveSessionPolicy}: one bounded
- * lateral lookup per listed session. Call inside the caller's RLS boundary. */
+export type EffectiveSessionPolicy = {
+  id: string;
+  model: string;
+  reasoningEffort: string;
+  latencyMode: string;
+};
+
+/** The effective policy of each session. Call inside the caller's RLS boundary.
+ *
+ * Planning costs {@link effectiveSessionPolicyQuery} many times its execution,
+ * mostly for branches that only a long run of automated turns after a settings
+ * write reaches. So the newest starts are read alone first, and only a session
+ * they cannot settle takes the full statement. Each answer comes whole from one
+ * statement's snapshot, whichever of the two gave it.
+ */
+export async function readEffectiveSessionPolicies(
+  db: Database,
+  workspaceId: string,
+  sessionIds: readonly string[],
+): Promise<EffectiveSessionPolicy[]> {
+  const ids = [...new Set(sessionIds)];
+  if (ids.length === 0) return [];
+  const recent = await recentSessionPolicyQuery(db, workspaceId, ids);
+  const settled = recent
+    .filter((row) => !row.undecided)
+    .map(({ undecided: _undecided, ...policy }) => policy);
+  const undecided = recent.filter((row) => row.undecided).map((row) => row.id);
+  return undecided.length === 0
+    ? settled
+    : [...settled, ...(await effectiveSessionPolicyQuery(db, workspaceId, undecided))];
+}
+
+/** The first walk of {@link startedSessionTurnQuery} on its own: the same
+ * boundary, the same starts and the same eligibility. `undecided` is true when
+ * none of the probed starts was eligible and more follow the boundary.
+ *
+ * The turn is read in a lateral subquery behind OFFSET 0, which the planner
+ * cannot flatten, so each start probes one turn by id under any plan. */
+export function recentSessionPolicyQuery(
+  db: Database,
+  workspaceId: string,
+  sessionIds: readonly string[],
+) {
+  const { id: sessionId, workspaceId: listedWorkspaceId } = listedSession;
+  const boundary = db
+    .select({
+      sequence: sql<number>`coalesce(max(${schema.sessionEvents.sequence}), -1)`.as("sequence"),
+    })
+    .from(schema.sessionEvents)
+    .where(
+      and(
+        eq(schema.sessionEvents.workspaceId, listedWorkspaceId),
+        eq(schema.sessionEvents.sessionId, sessionId),
+        // Written out, not a parameter: a generic plan doesn't know that a
+        // parameter names a rare type, and may read the workspace's whole range
+        // of another index to find the write.
+        sql`${schema.sessionEvents.type} = 'session.model_settings.updated'`,
+      ),
+    )
+    .as("settings_boundary");
+  // Named by its table: a bare "sequence" would resolve to the started event's.
+  const boundarySequence = sql`settings_boundary.sequence`;
+  const startsAfterWrite = sql`from ${schema.sessionEvents} started
+    where started.workspace_id = ${listedWorkspaceId}
+      and started.session_id = ${sessionId}
+      and started.type = 'turn.started'
+      and started.sequence > ${boundarySequence}`;
+  const probes = sql.raw(String(RECENT_START_PROBES));
+  const latest = sql`lateral (
+    select candidate.model, candidate.reasoning_effort, candidate.latency_mode
+    from (
+      select started.turn_id, started.sequence ${startsAfterWrite}
+      order by started.sequence desc
+      limit ${probes}
+    ) recent
+    cross join lateral (
+      select turn.id, turn.source, turn.model, turn.reasoning_effort, turn.latency_mode
+      from ${schema.sessionTurns} turn
+      where turn.workspace_id = ${listedWorkspaceId}
+        and turn.id = recent.turn_id
+        and turn.session_id is not distinct from ${sessionId}
+      offset 0
+    ) candidate
+    where coalesce(case when candidate.source in ('user', 'api') then (
+      select min(accepted.sequence) from ${schema.sessionEvents} accepted
+      where accepted.workspace_id = ${listedWorkspaceId}
+        and accepted.session_id = ${sessionId}
+        and accepted.turn_id = candidate.id
+        and accepted.type = 'turn.queued'
+    ) end, 0) > ${boundarySequence}
+    order by recent.sequence desc
+    limit 1
+  ) "latest_started_policy"`;
+  return db
+    .select({
+      id: schema.sessions.id,
+      model: sql<string>`coalesce("latest_started_policy".model, ${schema.sessions.model})`,
+      reasoningEffort: sql<string>`coalesce("latest_started_policy".reasoning_effort, ${schema.sessions.reasoningEffort})`,
+      latencyMode: sql<string>`coalesce("latest_started_policy".latency_mode, ${schema.sessions.latencyMode})`,
+      undecided: sql<boolean>`"latest_started_policy".model is null
+        and exists (select 1 ${startsAfterWrite} offset ${probes})`,
+    })
+    .from(schema.sessions)
+    .crossJoinLateral(boundary)
+    .leftJoin(latest, sql`true`)
+    .where(
+      and(eq(schema.sessions.workspaceId, workspaceId), anyOf(schema.sessions.id, [...sessionIds])),
+    );
+}
+
+/** The complete statement behind {@link readEffectiveSessionPolicies}: one
+ * bounded lateral lookup per listed session. */
 export function effectiveSessionPolicyQuery(
   db: Database,
   workspaceId: string,
   sessionIds: readonly string[],
 ) {
-  const latest = startedSessionTurnQuery(db, workspaceId, sql`${schema.sessions.id}`, true).as(
+  const latest = startedSessionTurnQuery(db, listedSession.workspaceId, listedSession.id, true).as(
     "latest_started_policy",
   );
   return db

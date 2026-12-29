@@ -10,6 +10,7 @@ import {
   API_IMAGE_COMMAND_ENTRIES,
   API_PROCESS_COMMAND_EXTERNALS,
   API_PROCESS_SCRIPT_COMMANDS,
+  API_UNLOADED_FILES,
   BAKED_AGENT_DIRECTORY,
   WORKER_RUNTIME_EXTERNALS,
   WORKER_UNLOADED_DEPENDENCIES,
@@ -30,6 +31,31 @@ test("the API image keeps the model catalog upsert command the ops workflow runs
   expect(API_RUNTIME_COMMAND_ENTRIES.map(([, path]) => path)).toContain(
     "scripts/upsert-model-catalog.ts",
   );
+});
+
+test("the API image ships the archive retirement dry run and summary", async () => {
+  const manifest = JSON.parse(await Bun.file(resolve(repositoryRoot, "package.json")).text()) as {
+    scripts: Record<string, string>;
+  };
+  for (const [script, path] of [
+    [
+      "operator:sandbox-archive-retirement-dry-run",
+      "scripts/operator/sandbox-archive-retirement-dry-run.ts",
+    ],
+    [
+      "operator:sandbox-archive-retirement-summary",
+      "scripts/operator/sandbox-archive-retirement-summary.ts",
+    ],
+    [
+      "operator:workspace-capture-storage-sweep",
+      "scripts/operator/workspace-capture-storage-sweep.ts",
+    ],
+    ["operator:restore-technical-events", "scripts/operator/restore-technical-events.ts"],
+  ] as const) {
+    expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain(script);
+    expect(manifest.scripts[script]).toContain(`bun ${path}`);
+    expect(API_RUNTIME_COMMAND_ENTRIES).toContainEqual([script, path]);
+  }
 });
 
 test("the Better Auth re-encryption command builds like the API process", async () => {
@@ -214,6 +240,23 @@ test("the worker closure leaves out only the workflow compiler and LiteParse's f
   expect(unloaded("package.json")).toBe(false);
   // The per-platform package, whose build the loader resolves first, is kept whole.
   expect(Object.keys(WORKER_UNLOADED_FILES)).toEqual(["@llamaindex/liteparse"]);
+});
+
+test("the API closure leaves out only ExcelJS's browser bundles", async () => {
+  expect(Object.keys(API_UNLOADED_FILES)).toEqual(["exceljs"]);
+  const unloaded = API_UNLOADED_FILES.exceljs!;
+  expect(unloaded("dist/exceljs.js")).toBe(true);
+  expect(unloaded("dist/exceljs.bare.min.js")).toBe(true);
+  expect(unloaded("dist/es5/index.js")).toBe(false);
+  expect(unloaded("lib/exceljs.nodejs.js")).toBe(false);
+  // The server entry must never point into what is left out.
+  const manifest = JSON.parse(
+    await readFile(
+      join(repositoryRoot, "packages/artifact-tool/node_modules/exceljs/package.json"),
+      "utf8",
+    ),
+  );
+  expect(manifest.main).toBe("./excel.js");
 });
 
 test("both images ship the 1Password SDK as a package, so its WASM core travels with it", () => {

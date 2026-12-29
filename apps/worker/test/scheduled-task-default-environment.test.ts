@@ -19,7 +19,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
 // A scheduled task resolves an omitted Sandbox Environment once, at creation,
@@ -292,18 +292,17 @@ describe("scheduled task default Sandbox Environment", () => {
       idempotencyKey: crypto.randomUUID(),
       repositories: [repositories[0]!],
     });
-    const later = await activities({ githubPersonalOauthEnabled: true })
-      .dispatchScheduledTaskRun({
-        workspaceId: workspace.workspaceId,
-        taskId: task.id,
-        triggerType: "scheduled",
-        producerKey: `repository-removed-${crypto.randomUUID()}`,
-      })
-      .catch((error: unknown) => {
-        expect(String(error)).toContain("outside the selected authority");
-        return { action: "refused" as const };
-      });
-    expect(later.action).not.toBe("signal");
+    const later = await activities({ githubPersonalOauthEnabled: true }).dispatchScheduledTaskRun({
+      workspaceId: workspace.workspaceId,
+      taskId: task.id,
+      triggerType: "scheduled",
+      producerKey: `repository-removed-${crypto.randomUUID()}`,
+    });
+    expect(later).toMatchObject({
+      action: "blocked",
+      reason: "connection_account_unavailable",
+      diagnostic: { accounts: [{ connectionId: null, reason: "selection_unavailable" }] },
+    });
     const runs = await listScheduledTaskRuns(client.db, workspace.workspaceId, task.id);
     expect(runs.filter((item) => item.status === "dispatched").map((item) => item.id)).toEqual([
       run!.id,

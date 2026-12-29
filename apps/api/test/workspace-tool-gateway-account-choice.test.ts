@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { McpAccountParameterChoiceError } from "@opengeni/runtime";
 
 import { ApiHttpError } from "../src/http/api-error";
-import { throwWorkspaceToolGatewayHttpError } from "../src/workspace-tool-gateway";
+import { throwWorkspaceToolGatewayHttpError } from "../src/workspace-tool-gateway/errors";
 
 describe("workspace tool gateway account value choice", () => {
   test("maps to a not-executed 422 that names the choices", () => {

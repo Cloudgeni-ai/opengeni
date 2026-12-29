@@ -538,16 +538,17 @@ describe("calendar profiles and bounded trend", () => {
     function shaped(values: number[]) {
       const data = input();
       account(data, "a", "weekly", 99, 24);
+      // The hours just ahead follow the pool's recent pace; the usual week shapes the rest.
       values.forEach((used, index) =>
-        reading(data, "a", "weekly", NOW - WEEK + index * HOUR, used, NOW - WEEK + DAY),
+        reading(data, "a", "weekly", NOW - WEEK + (12 + index) * HOUR, used, NOW - WEEK + DAY),
       );
       pace(data, "a", [99, 99, 99], "weekly");
       return result(data, "weekly").forecast;
     }
     const early = shaped([0, 5, 5, 5]);
     const late = shaped([0, 0, 0, 5]);
-    expect(early.runsOutAt).toBeCloseTo(NOW + 0.2 * HOUR, 0);
-    expect(late.runsOutAt).toBeCloseTo(NOW + 2.2 * HOUR, 0);
+    expect(early.runsOutAt).toBeCloseTo(NOW + 12.2 * HOUR, 0);
+    expect(late.runsOutAt).toBeCloseTo(NOW + 14.2 * HOUR, 0);
   });
 
   test("trend is bounded and incomplete paired coverage does not establish a trend", () => {
@@ -586,13 +587,56 @@ describe("calendar profiles and bounded trend", () => {
     expect(result(data, "weekly").forecast.basis).toContain("same-hours weekly trend 1.00x");
   });
 
-  test("a percentage spike is damped rather than extrapolated as persistent demand", () => {
+  /** Calm days, then `points` percentage points in each of the last hours. */
+  function burst(points: number[], left = 60, ids = ["a"]) {
+    const data = input();
+    const calm = 96 - points.length;
+    const before = 100 - left - points.reduce((sum, value) => sum + value, 0);
+    for (const id of ids) {
+      account(data, id, "weekly", 100 - left, 72);
+      for (let hour = 0; hour <= calm; hour++) {
+        reading(data, id, "weekly", NOW - (96 - hour) * HOUR, (before * hour) / calm);
+      }
+      points.reduce((used, value, index) => {
+        reading(data, id, "weekly", NOW - (points.length - 1 - index) * HOUR, used + value);
+        return used + value;
+      }, before);
+    }
+    data.historyStart = NOW - 14 * DAY;
+    return result(data, "weekly").forecast;
+  }
+
+  test("a burst that lasts moves the weekly forecast to when it really runs out", () => {
+    // Six points an hour from forty left is under seven hours, however calm it was before.
+    const forecast = burst([6, 6, 6, 6, 6], 40);
+    expect(forecast.kind).toBe("runs_out");
+    expect(forecast.runsOutAt!).toBeGreaterThan(NOW + 6 * HOUR);
+    expect(forecast.runsOutAt!).toBeLessThan(NOW + 8 * HOUR);
+    // It says less while it is short, and a pool's accounts are followed together.
+    expect(burst([6, 6], 40).runsOutAt!).toBeGreaterThan(forecast.runsOutAt!);
+    expect(burst([6, 6, 6, 6, 6], 40, ["a", "b"]).runsOutAt! / HOUR).toBeCloseTo(
+      forecast.runsOutAt! / HOUR,
+    );
+  });
+
+  test("one busy hour does not rewrite the week", () => {
+    const calm = burst([0]);
+    const busy = burst([6]);
+    expect(calm.kind).toBe("unused");
+    expect(busy.kind).toBe("unused");
+    // It counts for about three more hours like it, spread over the next twelve.
+    expect(calm.lowestPercent! - busy.lowestPercent!).toBeLessThan(18);
+  });
+
+  test("once a burst is over the weekly forecast settles again", () => {
+    expect(burst([6, 6, 6, 6, 0, 0, 0, 0, 0, 0, 0, 0]).kind).toBe("unused");
+  });
+
+  test("a newly observed account is paced over the time it was observed", () => {
     const data = input();
     account(data, "a", "weekly", 60, 24);
-    pace(data, "a", [0, 1, 2, 3, 4, 5, 60], "weekly");
-    const forecast = result(data, "weekly").forecast;
-    expect(forecast.kind).toBe("unused");
-    expect(forecast.unusedPercent).toBeGreaterThan(0);
+    pace(data, "a", [40, 50, 60], "weekly");
+    expect(result(data, "weekly").forecast.runsOutAt).toBeCloseTo(NOW + 4 * HOUR, 0);
   });
 });
 

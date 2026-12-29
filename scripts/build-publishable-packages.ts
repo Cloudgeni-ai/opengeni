@@ -1234,10 +1234,14 @@ async function runBuildSupervisor(
   const candidatePath = candidateLockPath(lockPath, token);
   const startupDeadline = Date.now() + LOCK_WAIT_TIMEOUT_MS;
   while (true) {
-    if (!existsSync(lockPath)) {
-      if (!existsSync(candidatePath)) {
-        return 1;
-      }
+    // Check the candidate before the shared lock path. The candidate only ever
+    // moves one way (renamed into the lock, or removed by the requester when it
+    // gives up), so while it exists the requester may still publish it, even if
+    // another generation owns the lock right now and releases it a moment
+    // later. Giving up on seeing that other owner left the requester holding a
+    // published lock with no supervisor, and testing the lock path first could
+    // straddle the rename and see neither path.
+    if (existsSync(candidatePath)) {
       if (!processIsAlive(requesterPid)) {
         removeCandidateLock(lockPath, token);
         return 1;
@@ -1249,6 +1253,8 @@ async function runBuildSupervisor(
       sleepSync(25);
       continue;
     }
+    // The candidate is gone: it is either this generation's lock now, or the
+    // requester abandoned it. The lock owner token decides which.
     const owner = readLockOwner(lockPath);
     if (owner?.token !== token) {
       return 1;

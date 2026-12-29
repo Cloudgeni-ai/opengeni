@@ -12,6 +12,21 @@ choice independently of existing governance. See
 [durable context write routing](company-brain-write-routing.md#behavior-is-not-a-knowledge-fact)
 for scope, mixed requests, and truthful save confirmations.
 
+## Drafting Knowledge from selected sources
+
+Open **Knowledge → ⋯ → Preview Knowledge curator** to inspect the ready-made
+agent before adding it. Once a curator is available, **Open Knowledge curator**
+in the same menu takes you to that agent. Connect missing sources in
+**Capabilities → Connections**. In its chat, name the pages or files and the audience.
+For example, ask it to draft onboarding notes for your team from two specific
+Confluence pages. The template asks for a sourced draft and confirmation before
+saving. It also offers an optional weekly report about possible duplicates and
+outdated workspace entries. Adding the agent does not start a schedule.
+
+These are editable agent instructions. The actual controls on reads and saves
+are the source permissions, chat access and Agent learning policy. Use
+**Review first** when proposed changes must remain inactive until reviewed.
+
 ## Sources, records and storage
 
 Agents encounter information through chat attachments, user messages, connected
@@ -72,6 +87,59 @@ content-free cause: `knowledge_index_embedding_failed` with the provider HTTP
 status, `knowledge_index_persistence_failed` with the SQLSTATE when a
 PostgreSQL error caused it, `knowledge_index_usage_limit_reached`, or
 `knowledge_index_failed` for any other worker-side failure.
+
+The vector index is built by one deployment-wide pass at a time
+(`apps/worker/src/activities/knowledge-indexing.ts`). A pass works in rounds.
+Each round claims a few jobs and gives each one batch: one embedding request,
+stored with its usage and any debit in one transaction, behind the same gates as
+before (funding and credits, usage allowance, the monthly indexed-chunk limit,
+EU residency, the publication guard). A job with more chunks goes back to the
+queue due now, so the next round's claim decides again whose turn it is. The
+pass keeps starting rounds until a claim finds nothing due or its time budget is
+spent. Each embedding request waits until the configured chunk rate allows
+that request's own chunks, so a one-chunk note is not held back for a full
+round, and its chunks are taken from that allowance when the request is sent.
+A job waits only after its gates have passed, so a job that will not be sent
+(unfunded, in review, limited) never delays the jobs after it; the wait is
+outside its transaction, which is rolled back first so nothing the gates wrote
+(such as the generation's frozen billing mode) is kept, and every gate runs
+again in the transaction that sends the request.
+A chunk is an excerpt of up to 1,200 UTF-16 code units with the entry title
+added (`OPENGENI_DOCUMENT_CHUNK_SIZE` does not change it); its token count
+depends on the text. The allowance is counted from the wall
+clock inside the pass's own lifetime, so the rate holds across passes and
+control workers without stored state, as long as one pass runs at a time (the
+exact bound is in [deployment](deployment.md#knowledge-indexing-throughput)).
+An indexing request is sent once: the provider client does not retry it, the
+job's backoff does. It ends early
+when a round embedded nothing, when an embedding request failed, when the rate
+allows no further full request within its budget, or when the worker shuts down; no
+lease is held between rounds; a request's wait holds its round's leases but no
+transaction. A pass ends itself inside its
+activity's timeout: at a fixed hard stop, or as soon as the activity is
+cancelled, it starts no further request, aborts the one in flight and releases
+the jobs its round had not finished (due at once, no backoff, no failed
+attempt), so it is over before the next pass can start.
+
+The claim (`knowledge_index_claim`, migration 2049) is fair between
+organizations. Its first place is always the job that has been due longest in
+the whole deployment, which bounds every job's wait. The other places go to the
+oldest unfinished job of each organization with due work, organizations taken in
+identifier order from a random starting point, then to their second-oldest, and
+any place still free is filled oldest-first. A job that another transaction
+holds locked is skipped and costs no place, so an empty claim means no due job
+could be locked. A large import therefore gets one
+place plus an equal turn, and a note saved in another organization is indexed in
+the next round or two instead of behind the whole import. Leases, generations,
+attempts, backoff and the billing columns are unchanged. Batch shape and the
+rate are deployment settings (`OPENGENI_KNOWLEDGE_INDEX_*`). The rate is a
+long-run cap of 256 chunks a minute by default, not a promise of unchanged
+embedding usage: a backlog of short notes is indexed much faster than under the
+old fixed schedule. Size provider headroom from the burst bound (the cap plus
+one round in any 60 seconds), leaving room for search; operators can raise the
+cap up to their provider's embedding quota, and `0` means unlimited. See
+[deployment](deployment.md#knowledge-indexing-throughput) for the settings and
+the metrics.
 
 Review-first source content and findings belong to the same run's review batch.
 The source tool may read that run's pending content so the agent can finish its
@@ -135,6 +203,37 @@ without requiring OCR; their empty source text carries `retention: "reference"`.
 Reference files still require nonempty extracted text. Opening a file source
 shows its original preview first with extracted text collapsed below it.
 
+An API without the document parser, as in the hosted images, has a worker read
+PDF, Office and image files. Text files are read by the API itself. The request
+(`POST /v1/workspaces/:workspaceId/knowledge/files/:fileId/prepare`, or the tool)
+waits about 35 seconds and then saves the text with the caller's current access
+and learning settings. If the read isn't finished, nothing is saved and the
+answer says so: ask again in a moment, and that request saves it. Every request
+checks access to the file first.
+
+Answers that may pass later are HTTP 503 `upstream_unavailable` with
+`retryable: true` and the reason in `details.code`; the tool returns the same
+code as an error:
+
+| Code | Meaning |
+| --- | --- |
+| `knowledge_file_reading` | The file is still being read. |
+| `knowledge_file_busy` | Other files are being read first. |
+| `knowledge_file_interrupted` | Reading stopped unexpectedly. |
+
+The SDK reports these errors and does not repeat the request by itself. Trying
+again means a new call: a script that reuses a Codemode call ID gets the answer
+stored for that call. A file that can't be read, or wasn't read in the time
+allowed (`knowledge_file_timeout`, under an hour), is refused with HTTP 422 and
+the reason. A refusal is kept for a while so the same file isn't read over and
+over; after `knowledge_file_timeout`, asking again starts a new read.
+
+The worker keeps the text beside the original in the same object storage, under
+the parser's version, until it is saved. It is never listed or downloadable, and
+is deleted with the file or workspace, and in any case by a deletion scheduled
+before the read starts. An API whose host offers no worker for this answers
+`knowledge_file_not_read_here`.
+
 ### Preparing a save
 
 `knowledge_prepare_save` and
@@ -182,18 +281,35 @@ receives a compact copy, projected in the worker at the per-caller seam
 (`projectAttemptToolResultForCaller` with
 `packages/runtime/src/knowledge-model-projection.ts`), never in the API tool.
 Search returns discovery cards: entry `id`, title, kind, scope, revision outcome,
-and at most 200 Unicode code points of the best content excerpt (or preview when
-there is no excerpt). Nondefault archive/change state is preserved. Search mode,
-fallback reason and a non-null pagination cursor remain visible. Use
-`knowledge_get` to read full text, revision IDs for citations, and the current
-version before updating. A snippet is a relevance hint, not the complete finding.
+and a snippet of the best content excerpt (or the preview when there is no
+excerpt). The excerpt is one whole index chunk (up to 1,200 characters). The
+first cards of a response show it whole, up to 1,200 Unicode code points each,
+until the response has spent 2,400 code points on such snippets; every later
+card shows its first 200 code points. A shortened snippet ends at a word
+boundary (text without a space within 40 code points of the limit is cut at the
+limit) and the card says `truncated: true`; a card without it shows the whole
+excerpt or preview the search returned, which is still only part of a longer
+entry. A snippet is always the exact start of its excerpt, so its offset stays
+true. Nondefault archive/change state is preserved. Search mode, fallback reason
+and a non-null pagination cursor remain visible. Use `knowledge_get` to read
+full text, revision IDs for citations, and the current version before updating.
 Pending results remain explicitly `outcome: "pending"`.
+
+The sizes come from `scripts/knowledge-retrieval-eval/card-budget.ts`, which
+reprojects saved search responses under candidate budgets. On the 50-question
+synthetic eval (deterministic embeddings, first five results), cards that show
+at least half of the expected passage went from 27% to 92% of the questions
+whose entry was returned in keyword mode, and from 35% to 68% in hybrid mode;
+the median model copy grew from about 1,130 to 1,580 tokens (keyword) and from
+540 to 930 (hybrid). Longer snippets past the first two results, or longer
+`more` snippets, added no coverage there. This was not yet checked on the BEIR
+datasets or with a real embedding model.
 
 A card also says where in the entry its passage is. When the snippet comes from
 a matching passage that does not start the entry, the card carries `at`, the
 passage's character offset, which `knowledge_get` accepts as `offset`. Up to two
 further matching passages follow in `more` as `{ at, snippet }` (at most 120
-code points each); a passage that overlaps one already shown is left out,
+code points each, cut and marked `truncated` the same way); a passage that overlaps one already shown is left out,
 because neighbouring index chunks share text. A snippet taken from the start of
 the entry or from the preview has no `at`.
 
@@ -325,6 +441,51 @@ tool-prefix cache miss on their next prepared attempt. New result projections
 apply only at execution; previously stored model inputs and tool outputs are
 never rewritten. No adoption marker, catalog version or compaction rewrite is
 introduced.
+
+### Approximate vector index
+
+Vector search ranks every authorized chunk exactly. An approximate (HNSW) index
+is being added in rolling steps, and none of them changes a result until the
+retrieval path ships:
+
+- Migration 2308 adds `knowledge_ann_v1(model, dimensions, embedding)`, an
+  `IMMUTABLE` SQL function that maps a `text-embedding-3-large` or
+  `text-embedding-3-small` vector of at least 1,024 dimensions to its first
+  1,024, normalized, as `halfvec(1024)`. Every other row maps to `NULL`, which
+  HNSW does not index, so it stays on exact search. The index is an expression
+  index over this function, so no column is stored.
+- Its body is a parsed SQL `RETURN` body, so PostgreSQL binds every pgvector
+  object when the function is created. PostgreSQL 17+ index builds (search path
+  `pg_catalog`) and inserts from any session resolve them, and they keep
+  working after pgvector moves to another schema
+  (`ALTER EXTENSION vector SET SCHEMA`). A `SET search_path` clause would stop
+  the planner from inlining it into every index insert.
+- It is owned by the migration owner and no other role has `EXECUTE`: only
+  owner-run `SECURITY DEFINER` code writes or searches `knowledge_entry_vectors`.
+- It needs pgvector 0.8.0 (`-- opengeni:requires-extension vector>=0.8.0`, see
+  [migrations](migrations-expand-contract.md)). On an older pgvector the
+  migration waits unapplied and runs after the upgrade; search stays exact.
+- Migration 2312 builds `knowledge_entry_vectors_ann`, an HNSW index
+  (`halfvec_cosine_ops`, `m` 16, `ef_construction` 64) on
+  `knowledge_ann_v1(model, dimensions, embedding)::halfvec(1024)`. It builds
+  concurrently after the release (post phase), carries the same pgvector 0.8.0
+  requirement, and costs every later chunk insert a graph insert (about 1 ms per
+  chunk measured at 20,000 to 50,000 chunks; more as the graph grows). Nothing
+  reads it until the retrieval path ships, and that path uses it only when
+  `pg_index.indisvalid` is true.
+- A different model list or dimension means a new `_v2` function and index,
+  built beside this one; never change this function in place.
+
+### Search windows (in preparation)
+
+Multi-page retrieval search will keep the entries its first page chose in an
+owner-only private table for 24 hours, so later pages admit nothing else. This
+release only prepares the cleanup: runtime posture knows the owner-only
+`opengeni_private.prune_knowledge_search_windows_v1(integer)` and withholds its
+grant, and the control worker's `knowledge-search-window-sweep` cadence (every
+10 minutes, again at once while a call deletes a full batch of up to 10,000)
+checks that grant on every tick. Until a later migration creates the table and
+grants the routine, the sweep reports itself unavailable and deletes nothing.
 
 ### Measuring search
 
@@ -644,12 +805,14 @@ can raise is classified by its exact message in one registry,
 - A fence is a stale, interrupted or re-scoped attempt or host context. The
   change was not judged and is retried under current authority; no one sees a
   notice.
-- A refusal is a genuine decision: Agent learning Off, or not permitted. The
-  agent is asked to tell the person, and the timeline shows "Not saved"
-  through the content-free `_meta` fact the model never sees.
+- A refusal is a genuine decision, carried by a content-free `_meta` fact the
+  model never sees. When Agent learning is Off, the agent is asked to tell the
+  person and the timeline shows "Not saved" with the way to the setting. When
+  the change isn't permitted, the agent learns why and tells the person if they
+  asked for it; the timeline shows nothing, also for older events.
 
-A message missing from the registry is shown as not permitted, so no refusal is
-lost silently. `packages/db/test/learning-refusal-audit-postgres.test.ts` walks
+A message missing from the registry reads as not permitted, so the agent always
+learns of a refusal. `packages/db/test/learning-refusal-audit-postgres.test.ts` walks
 every routine and trigger reachable from the write routines in the migrated
 schema and fails on an unclassified 42501 message, so a new one is classified
 in the same change that adds it.
@@ -711,17 +874,47 @@ Memory opt-outs map to Knowledge Off. Historical per-record learning source
 exceptions remain in the frozen old policy history: they are not new task/chat
 policies. The old evidence-to-behavior proposal writers are retired. Configure any
 future workflow exception on its chat or scheduled task in Agent learning.
-Already accepted legacy confirmations still use their original immutable proof.
+The tool that finished the old confirmations (`remember_confirm`) is retired too:
+a tool selection may still name it, and gets nothing for it.
 
 Pending native instruction proposals remain attached to their original inactive
-revisions. Already answered exact instruction confirmations can recover once
-through their original lifecycle. Old pending workspace preference proposals
+revisions. Old pending workspace preference proposals
 become inactive Skill folder revisions linked to the unchanged original revision;
 the converted folder needs normal Skill review, not the old text-only confirmation.
 
 Workspace State and guidance OKF export use bounded canonical published metadata,
 not old Memory counts. They are not full-content Knowledge exports. Original file
 downloads and entry/history reads retain their ordinary permission checks.
+
+### Documents imported by the old Google Drive source sync
+
+Files that the removed source sync imported from Google Drive stayed unreadable,
+and Knowledge entries made from them followed the source's access, because only
+the sync knew who could open the originals. Migration 2152 removes that rule
+together with the reads of the old tables. An installation that still has such
+files or entries stops at 2152 with their number, and nothing changes.
+
+To continue, decide who may read them. Archive the entries and delete the
+documents that not everyone in their workspace may see. Then let the rest follow
+the ordinary access rules, as the owner of the database's tables:
+
+```sql
+BEGIN;
+ALTER TABLE knowledge_entries NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_document_versions NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_document_versions
+  DISABLE TRIGGER knowledge_document_versions_immutable;
+UPDATE knowledge_entries SET legacy_document_version_id = NULL
+WHERE legacy_document_version_id IS NOT NULL;
+UPDATE knowledge_document_versions SET file_id = NULL WHERE file_id IS NOT NULL;
+ALTER TABLE knowledge_document_versions
+  ENABLE TRIGGER knowledge_document_versions_immutable;
+ALTER TABLE knowledge_document_versions FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_entries FORCE ROW LEVEL SECURITY;
+COMMIT;
+```
+
+Run the migrations again afterwards.
 
 ## Code ownership
 
@@ -746,7 +939,9 @@ background settlement and cleanup remain possible after a source session is
 removed. These internal receipts grant no user or agent additional file access;
 private video status and original downloads still require the verified owner.
 
-Hybrid search treats plain multiword queries as alternatives for lexical recall while embedding the original query. This keeps relevant records discoverable when embeddings or vector indexing are unavailable. Explicit keyword queries and quoted/operator syntax keep their existing semantics. Agents should start with a concise entity name, search authorized scopes by default, and retry a key name or browse before claiming knowledge is absent.
+Hybrid search treats plain multiword queries as alternatives for lexical recall while embedding the original query. This keeps relevant records discoverable when embeddings or vector indexing are unavailable.
+
+Keyword search (rolling migration **2079**) matches an entry that holds any meaningful word of the query, not every word. A keyword request with a query sends `"keywordRanking": 2` to ask for it; a request without the field (a binary from before 2079) keeps the earlier every-word matching and scores. The ranking is part of the cursor's query hash, so a cursor issued under the earlier ranking asks for a refresh instead of continuing at a score from another scale and skipping results. Entries holding more of the query's words, and rarer ones, rank first. At most 32 words locate and rank, the longest first (then in lexeme order): a long pasted query costs at most 32 index scans, and its cursor, which carries two values per word, stays well under the 2,048 characters a list request accepts. Scores fall in two bands that never overlap: an entry with a keyword row matching the query as written (every word, or a quoted phrase) scores in [0.5, 1), any other in [0, 0.5). Negations keep their meaning in their own place in the query: `-"staging environment"` excludes the phrase, not each of its words, and `release -release` finds nothing. Candidates come from the GIN index on `knowledge_entry_search`, and every access and view check runs on their entries before anything is counted. A word is common when at least 1,000 entries the reader may read hold it, counted after every access, review-view and evidence check: an entry the reader cannot read, another tenant's row, or table statistics such as `pg_stats` never change which words are common or which entries match. The count is bounded: a word held by fewer than 1,000 entries of any kind is not common, and for one held by more, the same candidate and access checks run on the first 1,000 entries holding it, then 4,000 and so on, stopping once 1,000 pass. Common words still rank, but they do not select candidates unless every word of the query is common, in which case an entry must hold all of them. Word weights use the same counts. The first page of a search fixes them: each row returns the counts and common words its score came from, the cursor carries them (`keywordFrozen`), and later pages score with those instead of counting again. So an entry nobody changed keeps its score on every page, and the cursor never repeats or skips it, however other entries are added, archived or hidden between pages; a cursor whose counts do not fit the query asks for a refresh. Passages are read only for the entries on the requested page, chosen with the page's own score, order key and id, and the best excerpt is the passage holding the most, and rarest, query words. The keyword index has no fast-update pending list (`fastupdate = off`): every index search would read that list in full, so writes go straight into the index instead. Measurements: [`benchmarks/knowledge-search-scale.md`](benchmarks/knowledge-search-scale.md#keyword-search-after-migration-2079). Agents should start with a concise entity name, search authorized scopes by default, and retry a key name or browse before claiming knowledge is absent.
 
 ### User confirmations as evidence
 

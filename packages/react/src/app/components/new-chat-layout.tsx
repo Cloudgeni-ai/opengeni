@@ -15,6 +15,12 @@ export function NewChatLayout(props: {
   /** Actions under the heading that stay on a phone too (Add credits, a host's starters). */
   extras?: ReactNode | undefined;
   /**
+   * Keep the heading and its extras unseen, in place, while what goes under
+   * the heading is still loading, so the heading doesn't jump when it shows.
+   * The composer and chats stay usable.
+   */
+  holdHeading?: boolean | undefined;
+  /**
    * Recent chats above the composer (on a phone, in place of the heading).
    * Null hides it.
    */
@@ -47,7 +53,9 @@ export function NewChatLayout(props: {
             className={cn(
               "flex flex-1 flex-col items-center justify-center gap-2 py-10 text-center",
               phoneHidesHeading && !props.extras && "max-sm:hidden",
+              props.holdHeading && "invisible",
             )}
+            data-heading-held={props.holdHeading ? "" : undefined}
           >
             <div
               className={cn(

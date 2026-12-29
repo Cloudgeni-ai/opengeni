@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import {
   signDelegatedAccessToken,
   SessionBackgroundCommandListResponse,
+  SessionProjectChatsResponse,
   type McpMutationReceiptType,
   type SessionAuthorizationPort,
 } from "@opengeni/contracts";
@@ -11,6 +12,7 @@ import {
   acquireLease,
   claimSessionWorkForAttempt,
   commitWarmingToWarm,
+  createChannel,
   createDb,
   createSession,
   createSessionMcpServers,
@@ -24,6 +26,7 @@ import {
   getSessionHumanInputRequest,
   mutateSessionControlInTransaction,
   submitHumanPromptInTransaction,
+  setSessionChannel,
   updateSessionTitle,
   withWorkspaceSubjectSessionActivityRls,
   withWorkspaceSessionActivityRls,
@@ -244,6 +247,79 @@ test("workspace commands use the live host list scope and reject malformed curso
   expect(
     (await app.request(`${path}&cursor=external`, { headers: { authorization } })).status,
   ).toBe(400);
+});
+
+test("project chats answer as each project's own list does, for every caller", async () => {
+  if (!available || !shared) return;
+  const value = await fixture();
+  const { accountId, workspaceId, subjectId } = value.grant;
+  const [project, empty] = await Promise.all(
+    ["Filed", "Empty"].map((name) => createChannel(client.db, { accountId, workspaceId, name })),
+  );
+  for (const sessionId of [value.root.id, value.hidden.id])
+    expect(
+      await setSessionChannel(client.db, { workspaceId, sessionId, channelId: project!.id }),
+    ).toBe(true);
+  let scope: "all" | string[] = "all";
+  const app = fullAppWith({
+    authorizeSession: async () => ({ allowed: false, reason: "not_found" }),
+    resolveListScope: async () =>
+      scope === "all" ? { kind: "all" } : { kind: "scoped", rootSessionIds: [], sessionIds: scope },
+  });
+  const token = async (permissions: ("sessions:read" | "workspace:read")[]) =>
+    `Bearer ${await signDelegatedAccessToken(SECRET, {
+      accountId,
+      workspaceId,
+      subjectId,
+      permissions,
+      principalKind: "human_session",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    })}`;
+  const authorization = await token(["sessions:read"]);
+  const list = `/v1/workspaces/${workspaceId}/sessions`;
+  const unknown = crypto.randomUUID();
+  const asked = [empty!.id, project!.id, unknown];
+  for (const [allowed, expected] of [
+    ["all", [value.hidden.id, value.root.id]],
+    [[value.root.id], [value.root.id]],
+    [[], []],
+  ] as const) {
+    scope = allowed === "all" ? "all" : [...allowed];
+    const read = await app.request(
+      `${list}?view=project_chats&channelIds=${asked.join(",")}&limit=4`,
+      { headers: { authorization } },
+    );
+    expect(read.status).toBe(200);
+    const body = await read.json();
+    expect(SessionProjectChatsResponse.safeParse(body).success).toBe(true);
+    expect(body.available).toBe(true);
+    expect(body.projects.map((entry: { channelId: string }) => entry.channelId)).toEqual(asked);
+    expect(body.projects[1].sessions.map((session: { id: string }) => session.id).sort()).toEqual(
+      [...expected].sort(),
+    );
+    for (const entry of body.projects) {
+      const own = await app.request(
+        `${list}?view=page&projection=summary&parentSessionId=null&scheduledRuns=group&includePinned=false&limit=4&channelId=${entry.channelId}`,
+        { headers: { authorization } },
+      );
+      expect(own.status).toBe(200);
+      const page = await own.json();
+      expect(entry.sessions).toEqual(page.sessions);
+      expect(entry.nextCursor).toBe(page.nextCursor);
+    }
+  }
+  for (const query of ["", "&channelIds=project", `&channelIds=${project!.id}&limit=6`])
+    expect(
+      (await app.request(`${list}?view=project_chats${query}`, { headers: { authorization } }))
+        .status,
+    ).toBe(400);
+  expect(
+    (
+      await app.request(`${list}?view=project_chats&channelIds=${project!.id}`, {
+        headers: { authorization: await token(["workspace:read"]) },
+      })
+    ).status,
+  ).toBe(403);
 });
 
 async function callMcpTool<T>(
@@ -480,6 +556,21 @@ describe("embedding host session authorization routes", () => {
     expect(await foreignCursorResponse.text()).toBe(
       "goal revision cursor is not visible in this session",
     );
+  });
+
+  test("rejecting a goal proposal in a session without a goal is 404", async () => {
+    if (!available || !shared) return;
+    const value = await fixture();
+    const response = await appWith().request(
+      `/v1/workspaces/${value.grant.workspaceId}/sessions/${value.child.id}/goal/revisions/${crypto.randomUUID()}/reject`,
+      {
+        method: "POST",
+        headers: { authorization: value.authorization, "content-type": "application/json" },
+        body: JSON.stringify({ expectedObjectiveRevision: 1, rationale: "Not wanted" }),
+      },
+    );
+    expect(response.status).toBe(404);
+    expect(await response.text()).toContain("goal rewrite proposal not found");
   });
 
   test("GET goal ignores a malformed legacy continuation instead of returning 500", async () => {

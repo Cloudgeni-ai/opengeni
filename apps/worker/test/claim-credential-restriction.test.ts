@@ -16,6 +16,7 @@ import {
   type PrepareRunCredentialsDeps,
 } from "../src/activities/agent-turn/run-credentials";
 import * as capabilities from "../src/activities/capabilities";
+import * as servingClaim from "../src/activities/agent-turn/subscription-serving-claim";
 
 const settings = testSettings({ sandboxBackend: "none" });
 const scope = {
@@ -65,7 +66,7 @@ describe("worker accepted-turn credential restriction installation", () => {
       sessionMetadata: { credentialRestriction: "developer_setup" },
       expected: undefined,
     },
-  ] as const)("preserves $name at the actual claim installer boundary", async (fixture) => {
+  ] as const)("preserves $name at the actual claim boundary", async (fixture) => {
     const options = fixture as {
       initiatorContext?: Record<string, unknown>;
       sessionMetadata?: Record<string, unknown>;
@@ -75,6 +76,7 @@ describe("worker accepted-turn credential restriction installation", () => {
     const context = createTurnContext({ settings, cancellationRequestedAt: null });
     const stopAfterCapture = new Error("fixture stopped after accepted-policy capture");
     let candidate: TurnExecutionPolicyV1 | null = null;
+    let installed = false;
     const spies = [
       spyOn(core, "resolveCatalogSettings").mockResolvedValue({ settings } as Awaited<
         ReturnType<typeof core.resolveCatalogSettings>
@@ -109,10 +111,17 @@ describe("worker accepted-turn credential restriction installation", () => {
             ...scope,
             executionGeneration: 1,
           });
+          installed = true;
           candidate = TurnExecutionPolicyV1.parse(input.policyForAbsent);
           throw stopAfterCapture;
         },
       ),
+      // A policy the turn already carries is not installed again; the next
+      // reader of the accepted policy shows it unchanged.
+      spyOn(servingClaim, "claimServingAttempt").mockImplementation(async (input) => {
+        candidate = TurnExecutionPolicyV1.parse(input.acceptedPolicy);
+        throw stopAfterCapture;
+      }),
     ];
     try {
       await expect(
@@ -132,6 +141,7 @@ describe("worker accepted-turn credential restriction installation", () => {
         } as ClaimTurnDeps),
       ).rejects.toBe(stopAfterCapture);
       expect(candidate).not.toBeNull();
+      expect(installed).toBe(!fixture.name.startsWith("already-frozen"));
       const frozen = candidate as unknown as TurnExecutionPolicyV1;
       expect(frozen.credentialRestriction).toBe(options.expected);
       expect(Object.hasOwn(frozen, "credentialRestriction")).toBe(!!options.expected);

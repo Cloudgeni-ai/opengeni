@@ -128,3 +128,44 @@ test("a failed read offers Try again", async () => {
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   expect(receiptLinks(container)).toHaveLength(1);
 });
+
+test("Try again answers at once, keeps focus and says when it fails again", async () => {
+  const failed = () =>
+    new OpenGeniApiError(502, JSON.stringify({ error: "Stripe is unavailable" }));
+  let settle: (() => void) | undefined;
+  let firstPageWorks = false;
+  const listBillingReceipts = mock(async (query: ListBillingReceiptsQuery) => {
+    if (!query.cursor && firstPageWorks)
+      return { receipts: [receipt("ch_auto")], nextCursor: "ch_auto" };
+    if (settle) await new Promise<void>((resolve) => (settle = resolve));
+    throw failed();
+  });
+  const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  const container = await mount(
+    <BillingReceiptsSection client={{ listBillingReceipts }} accountId={accountId} />,
+  );
+  const button = (label: string) =>
+    [...container.querySelectorAll("button")].find((item) => item.textContent === label)!;
+  const retryFails = async () => {
+    const retry = button("Try again");
+    retry.focus();
+    settle = () => {};
+    await act(async () => retry.click());
+    expect(retry.textContent).toBe("Trying again…");
+    await act(async () => settle!());
+    await flush();
+    expect(retry.isConnected).toBe(true);
+    expect(document.activeElement).toBe(retry);
+    expect(container.textContent).toMatch(/Still couldn't load (more )?receipts\./);
+  };
+  await retryFails();
+  // The next page fails and recovers the same way.
+  firstPageWorks = true;
+  settle = undefined;
+  await act(async () => button("Try again").click());
+  await flush();
+  await act(async () => button("Show more").click());
+  await flush();
+  expect(container.textContent).toContain("Couldn't load more receipts.");
+  await retryFails();
+});

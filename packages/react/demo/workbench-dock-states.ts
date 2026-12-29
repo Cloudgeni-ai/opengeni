@@ -960,8 +960,6 @@ export const DOCK_STATES: Record<string, DockState> = {
   },
 };
 
-export type DockStateKey = keyof typeof DOCK_STATES;
-
 /**
  * A mock client whose workspace-surface responses are chosen by a DockState. All
  * the session/event/timeline plumbing is inherited from MockOpenGeniClient; only

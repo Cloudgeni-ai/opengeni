@@ -8,7 +8,16 @@
 //! both planes (the control-plane `resolveRelayTokenSecret` falls back to the
 //! stream-token secret), so the relay accepts one OR both.
 
+use std::time::Duration;
+
 use clap::Parser;
+
+/// Enough for the output that sockets and proxies hold (about 10 MB) at 34 KB/s, on
+/// top of how long before its expiry a token is replaced.
+const EXPIRED_BACKLOG_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// Half of the memory the chart gives a relay pod. The rest is for what is being sent.
+const REPLAY_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 /// The relay edge configuration.
 #[derive(Debug, Clone, Parser)]
@@ -48,15 +57,32 @@ pub struct RelayConfig {
     #[arg(long, env = "OPENGENI_RELAY_TOKEN_SECRET", default_value = "")]
     pub relay_token_secret: String,
 
-    /// The per-channel-direction replay ring capacity (frames retained for resume).
+    /// The replay ring capacity of each direction of a terminal (frames retained for
+    /// resume). Other streams carry whole pictures and keep only the newest.
     #[arg(long, env = "OPENGENI_RELAY_RING_FRAMES", default_value_t = 1024)]
     pub ring_frames: usize,
 
-    /// The in-flight splice buffer bound per direction (frames). The backpressure
-    /// point: a slow peer fills this, then the producer's send blocks (never an
-    /// unbounded relay buffer).
+    /// The per-channel-direction replay ring byte bound (frame data retained for
+    /// resume). The oldest frames leave first; the newest is always kept.
+    #[arg(long, env = "OPENGENI_RELAY_RING_BYTES", default_value_t = 16 * 1024 * 1024)]
+    pub ring_bytes: usize,
+
+    /// The most messages waiting to be written to one connection. At this bound or
+    /// the byte bound, pictures drop the oldest waiting frame, and terminal bytes
+    /// and input make their sender wait.
     #[arg(long, env = "OPENGENI_RELAY_SPLICE_BUFFER", default_value_t = 256)]
     pub splice_buffer: usize,
+
+    /// The most frame data (bytes) waiting to be written to one connection. A single
+    /// larger frame is still sent when nothing else is waiting.
+    #[arg(long, env = "OPENGENI_RELAY_SPLICE_BUFFER_BYTES", default_value_t = 4 * 1024 * 1024)]
+    pub splice_buffer_bytes: usize,
+
+    /// How long a full connection may take nothing (seconds) while terminal bytes or
+    /// input wait for it. It is then disconnected so the sender can continue; it
+    /// resumes from the replay ring when it reconnects.
+    #[arg(long, env = "OPENGENI_RELAY_STALL_TIMEOUT_SECS", default_value_t = 10)]
+    pub stall_timeout_secs: u64,
 
     /// Per-token leaky-bucket burst capacity (bytes).
     #[arg(long, env = "OPENGENI_RELAY_RATE_BURST_BYTES", default_value_t = 16 * 1024 * 1024)]
@@ -67,9 +93,24 @@ pub struct RelayConfig {
     pub rate_bytes_per_sec: u64,
 
     /// How long a half-open channel (one side connected, awaiting its peer) is held
-    /// before it is reaped (seconds). Bounds the relay's transient state.
+    /// before it is reaped (seconds). Bounds the relay's transient state. A desktop
+    /// nobody has watched for this long is closed on its machine too. The default is
+    /// a viewer token's lifetime, so a viewer that lost its connection finds the
+    /// stream again for as long as its token could open it.
     #[arg(long, env = "OPENGENI_RELAY_PAIR_TIMEOUT_SECS", default_value_t = 120)]
     pub pair_timeout_secs: u64,
+
+    /// The longest a machine's connection may outlive its token while the relay still
+    /// reads what the machine sent earlier, where its renewal may be waiting. Not an
+    /// operator setting; tests shorten it.
+    #[arg(skip = EXPIRED_BACKLOG_LIMIT)]
+    pub expired_backlog_limit: Duration,
+
+    /// How much frame data all replay rings may hold together before terminals that
+    /// nobody has watched for the pair timeout give up older output. Not an operator
+    /// setting; tests shrink it.
+    #[arg(skip = REPLAY_BUDGET_BYTES)]
+    pub replay_budget_bytes: usize,
 }
 
 impl RelayConfig {
@@ -112,10 +153,15 @@ impl RelayConfig {
             stream_token_secret: secret.to_string(),
             relay_token_secret: secret.to_string(),
             ring_frames: 64,
+            ring_bytes: 1024 * 1024,
             splice_buffer: 16,
+            splice_buffer_bytes: 1024 * 1024,
+            stall_timeout_secs: 1,
             rate_burst_bytes: 1024 * 1024,
             rate_bytes_per_sec: 1024 * 1024,
             pair_timeout_secs: 5,
+            expired_backlog_limit: EXPIRED_BACKLOG_LIMIT,
+            replay_budget_bytes: REPLAY_BUDGET_BYTES,
         }
     }
 }

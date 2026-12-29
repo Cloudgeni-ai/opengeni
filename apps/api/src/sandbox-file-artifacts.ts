@@ -5,6 +5,7 @@ import {
   SANDBOX_FILE_ARTIFACT_INLINE_MAX_BYTES,
   SANDBOX_FILE_ARTIFACT_MAX_BYTES,
   SandboxFileArtifactReceipt,
+  SandboxFileArtifactUploadProgress,
   retainedArtifactReferenceFromFile,
   type AccessGrant,
   type Session,
@@ -29,7 +30,10 @@ import {
   completeFileUpload,
   getFile,
   getGeneratedVideoArtifact,
+  getFileUpload,
   prepareGeneratedWorkspaceFile,
+  recordFileUploadObjectPlan,
+  recordFileUploadObjectUploaded,
   getSessionAuthorityProjection,
   getCodemodeCallExecutionSandboxId,
   readActiveSandbox,
@@ -38,12 +42,25 @@ import {
   withSessionRlsActorContext,
   type LeaseSnapshot,
 } from "@opengeni/db";
-import { retryWhileMissing, type ObjectHead, type ObjectStorage } from "@opengeni/storage";
+import {
+  abortObjectUpload,
+  completeObjectUpload,
+  createObjectUpload,
+  objectUploadRecord,
+  objectStorageMaxObjectBytes,
+  retryWhileMissing,
+  signedUploadTarget,
+  signedUploadTtlSeconds,
+  type ObjectHead,
+  type ObjectStorage,
+  type ObjectUploadRecord,
+} from "@opengeni/storage";
 import { HTTPException } from "hono/http-exception";
 import {
   isConnectedMachineAbsolutePath,
   relativeConnectedMachinePath,
   resolveConnectedMachinePath,
+  WorkspaceTransferGoneError,
   type SandboxFilePathScope,
   type SandboxChannelAService,
 } from "@opengeni/runtime/sandbox";
@@ -59,6 +76,13 @@ const FILE_READ_SENTINEL_BYTES = 1;
 const UPLOAD_INTENT_TTL_MS = 60 * 60_000;
 /** Covers the longest box upload (three hours at the 1 MB/s floor) plus margin. */
 const SANDBOX_EXPORT_URL_TTL_SECONDS = 4 * 60 * 60;
+/** How long a publish request that asked not to wait (respondAsync=true)
+ * follows a large file's upload before it answers 202 with its progress. */
+export const SANDBOX_FILE_PUBLISH_WAIT_MS = 45_000;
+/** How long the publish tool follows a large file's upload before it returns
+ * its progress: well inside a first-party tool call's four-minute limit,
+ * leaving time to read and hash the file and to finish the upload. */
+export const SANDBOX_FILE_PUBLISH_TOOL_WAIT_MS = 150_000;
 const SANDBOX_ARTIFACT_ABSOLUTE_PATH_MAX_CHARS = 4_096;
 const SANDBOX_ARTIFACT_SAFE_FILENAME_MAX_CHARS = 200;
 
@@ -129,8 +153,14 @@ export async function publishSandboxFileArtifact(
     /** The machine the calling code runs on (see {@link codemodeCallExecutionMachine}). */
     executionMachine?: RunOnMachine | null | undefined;
     signal?: AbortSignal | undefined;
+    /**
+     * Return the upload's progress if a large file is still uploading after
+     * this long, instead of waiting for it. Publishing the same path again
+     * follows the same upload. Omitted: wait however long it takes.
+     */
+    waitMs?: number | undefined;
   },
-): Promise<SandboxFileArtifactReceipt> {
+): Promise<SandboxFileArtifactReceipt | SandboxFileArtifactUploadProgress> {
   const actor = input.authorization
     ? await fileOwnerContextForAccess(deps, input.authorization, "files:upload")
     : input.grant.principalKind === "agent_attempt"
@@ -169,8 +199,14 @@ export async function publishSandboxFileArtifact(
     });
     return withSessionRlsActorContext(
       // Scoped as the file's owner so an existing copy is found whatever
-      // audience the owner has since given it.
-      { ...actor, privateFileOwnerSubjectId: audience.ownerSubjectId },
+      // audience the owner has since given it. It looks up only the copy this
+      // publication names by its own content, so that also holds for an owner
+      // who lost access to the workspace.
+      {
+        ...actor,
+        privateFileOwnerSubjectId: audience.ownerSubjectId,
+        privateFilesUnreadable: false,
+      },
       () =>
         publishSandboxFileArtifactInScope(deps, {
           ...input,
@@ -247,8 +283,12 @@ async function publishSandboxFileArtifactInScope(
     person: string | null;
     privateOwnerSubjectId: string | null;
     signal?: AbortSignal | undefined;
+    waitMs?: number | undefined;
   },
-): Promise<SandboxFileArtifactReceipt> {
+): Promise<SandboxFileArtifactReceipt | SandboxFileArtifactUploadProgress> {
+  // A caller that asked not to wait gets progress this long after it called,
+  // reading and hashing the file included.
+  const waitDeadline = input.waitMs === undefined ? null : Date.now() + input.waitMs;
   if (!deps.settings.sandboxOwnershipEnabled) {
     throw new HTTPException(404, {
       message: "sandbox ownership is not enabled for this deployment",
@@ -268,7 +308,12 @@ async function publishSandboxFileArtifactInScope(
     SANDBOX_FILE_ARTIFACT_INLINE_MAX_BYTES,
     storage.maxSinglePutSizeBytes,
   );
-  const maxArtifactBytes = Math.min(SANDBOX_FILE_ARTIFACT_MAX_BYTES, storage.maxSinglePutSizeBytes);
+  // A large file is uploaded from where it lives in parts, so only the
+  // backend's own per-object maximum applies.
+  const maxArtifactBytes = Math.min(
+    SANDBOX_FILE_ARTIFACT_MAX_BYTES,
+    objectStorageMaxObjectBytes(storage),
+  );
   if (maxReadBytes < 1) {
     throw new HTTPException(503, { message: "object storage cannot accept artifact files" });
   }
@@ -300,21 +345,81 @@ async function publishSandboxFileArtifactInScope(
       : readOnly
         ? withChannelARead(channelServices, channelContext, fn)
         : withChannelA(channelServices, channelContext, fn);
+  // Remove a transfer's finished jobs once its file is durable. Best effort:
+  // a job left behind is removed by the next publish of the path, or once
+  // its file changes, and only costs a few bytes in the box.
+  const finishSandboxExport = (transferKey: string) =>
+    onSandbox(false, ({ service }) => service.finishWorkspaceFileExport(transferKey)).catch(
+      () => undefined,
+    );
+  const remainingWaitMs = () =>
+    waitDeadline !== null ? { waitMs: Math.max(0, waitDeadline - Date.now()) } : {};
   // Small files come through the API in one read. A larger file is hashed
   // where it lives and uploaded from there straight to object storage, so its
   // bytes never cross the control plane.
-  const { path, sandboxPath, content } = await onSandbox(true, async ({ service }) => {
+  const located = await onSandbox(true, async ({ service }) => {
     const small = await readSandboxArtifactFile(service, input.path, readLimit, pathScope);
     if (!small.read.truncated && small.read.sizeBytes <= maxReadBytes) {
       return { ...small, content: sandboxArtifactBytes(small.read) };
     }
-    const digest = await service.digestWorkspaceFile(small.path, { pathScope });
-    return {
-      path: small.path,
-      sandboxPath: small.sandboxPath,
-      content: { kind: "box" as const, sizeBytes: digest.sizeBytes, sha256: digest.sha256 },
-    };
+    return { ...small, content: null };
   });
+  const { path, sandboxPath } = located;
+  const filename = posix.basename(path);
+  let content:
+    | ReturnType<typeof sandboxArtifactBytes>
+    | {
+        kind: "box";
+        sizeBytes: number;
+        sha256: string;
+        fingerprint: string;
+        transferKey: string;
+      };
+  if (located.content) {
+    content = located.content;
+  } else {
+    const transferKey = sandboxExportTransferKey({
+      workspaceId: input.grant.workspaceId,
+      sessionId: input.session.id,
+      machineId: executionMachine?.sandbox.id ?? null,
+      pathScope,
+      path,
+    });
+    const step = await onSandbox(false, async ({ service }) => {
+      // An upload of this file that runs (or finished and is not yet
+      // durable) is followed without reading the file again: it records
+      // what it uploads.
+      const running = await service.peekWorkspaceFileExport(transferKey, { path, pathScope });
+      if (running) {
+        const { sizeBytes, sha256, fingerprint } = running;
+        return { state: "completed" as const, digest: { path, sizeBytes, sha256, fingerprint } };
+      }
+      // The digest is a job in the box too: a call that finds it reading
+      // joins it, and one that outlasts its wait returns the read's progress.
+      return await service.beginWorkspaceFileDigest(
+        { transferKey, path },
+        { pathScope, ...remainingWaitMs() },
+      );
+    });
+    if (step.state === "running") {
+      return SandboxFileArtifactUploadProgress.parse({
+        type: "sandbox_file_upload",
+        state: "reading",
+        sandboxPath,
+        filename,
+        sizeBytes: Math.max(step.sizeBytes ?? 0, step.transferredBytes),
+        transferredBytes: step.transferredBytes,
+        retryAfterMs: SANDBOX_EXPORT_PROGRESS_RETRY_MS,
+      });
+    }
+    content = {
+      kind: "box",
+      sizeBytes: step.digest.sizeBytes,
+      sha256: step.digest.sha256,
+      fingerprint: step.digest.fingerprint,
+      transferKey,
+    };
+  }
   if (content.sizeBytes > maxArtifactBytes) {
     throw new HTTPException(413, {
       message: `sandbox file exceeds the ${maxArtifactBytes}-byte artifact publication limit`,
@@ -326,21 +431,29 @@ async function publishSandboxFileArtifactInScope(
   const sizeBytes = content.sizeBytes;
   const sha256 = content.sha256;
 
-  const filename = posix.basename(path);
   if (filename.length > 1_024) {
     throw new HTTPException(422, { message: "sandbox artifact filename is too long" });
   }
   const safeFilename = sandboxArtifactSafeFilename(filename);
   const contentType = sandboxFileContentType(filename);
-  const identity = sandboxArtifactIdentity({
-    workspaceId: input.grant.workspaceId,
-    sessionId: input.session.id,
-    path,
-    sha256,
-  });
+  // An earlier publication of these contents whose upload never finished stays
+  // failed for good once its cleanup runs, so publishing them again takes the
+  // next identity. Every request derives the same one.
+  let publishAttempt = 0;
+  let identity: ReturnType<typeof sandboxArtifactIdentity>;
+  let file: Awaited<ReturnType<typeof getFile>>;
+  for (; ; publishAttempt += 1) {
+    identity = sandboxArtifactIdentity({
+      workspaceId: input.grant.workspaceId,
+      sessionId: input.session.id,
+      path,
+      sha256,
+      attempt: publishAttempt,
+    });
+    file = await getFile(deps.db, input.grant.workspaceId, identity.fileId);
+    if (!file || file.status === "pending_upload" || file.status === "ready") break;
+  }
   const objectKey = `workspaces/${input.grant.workspaceId}/files/${identity.fileId}/sandbox/${safeFilename}`;
-  const existing = await getFile(deps.db, input.grant.workspaceId, identity.fileId);
-  let file = existing;
   let newlyPrepared = false;
 
   if (!file) {
@@ -365,7 +478,9 @@ async function publishSandboxFileArtifactInScope(
       privateOwnerSubjectId: input.privateOwnerSubjectId,
       expiresAt: new Date(
         Date.now() +
-          (content.kind === "box" ? SANDBOX_EXPORT_URL_TTL_SECONDS * 1_000 : UPLOAD_INTENT_TTL_MS),
+          (content.kind === "box"
+            ? signedUploadTtlSeconds(sizeBytes, SANDBOX_EXPORT_URL_TTL_SECONDS) * 1_000
+            : UPLOAD_INTENT_TTL_MS),
       ),
     });
     file = prepared.file;
@@ -382,35 +497,128 @@ async function publishSandboxFileArtifactInScope(
     objectKey,
   });
   if (file.status !== "ready" && content.kind === "box") {
-    // Always upload again: an object left by an earlier attempt whose file
-    // changed mid-upload carries this digest's metadata but not its bytes.
+    // The box uploads the file itself, as a job that outlives this request:
+    // publishing the same file again follows it instead of starting another.
+    // Its finished job stays in the box until the upload is durable here, so
+    // every request that joins it meanwhile reads the same result.
+    const box = content;
     const target = file;
-    await onSandbox(false, async ({ service, lease }) => {
-      // A Connected Machine reaches storage on its public endpoint; a leased
-      // managed sandbox uses the sandbox-facing one.
-      const put = await storage.createPutUrl({
+    // The box may still hold the finished job of an earlier attempt, which
+    // uploaded to that attempt's object, so a later one runs its own job.
+    const exportKey = sandboxExportAttemptKey(box.transferKey, publishAttempt);
+    const uploadRow = () => getFileUpload(deps.db, input.grant.workspaceId, identity.uploadId);
+    let ready: typeof file | null = null;
+    let uploadedPlan: ObjectUploadRecord | null | undefined;
+    const recorded = await uploadRow();
+    if (recorded?.objectUploadedAt) {
+      // An earlier request saw the whole upload land but did not finish
+      // making it durable: finish that, without uploading again.
+      uploadedPlan = recorded.objectUpload ?? null;
+    } else {
+      let uploaded: Awaited<ReturnType<SandboxChannelAService["beginWorkspaceFileExport"]>>;
+      try {
+        uploaded = await onSandbox(false, async ({ service, lease }) =>
+          service.beginWorkspaceFileExport(
+            {
+              transferKey: exportKey,
+              path,
+              sizeBytes,
+              sha256,
+              fingerprint: box.fingerprint,
+              // Only a new upload asks for a target. Always upload again: an
+              // object left by an earlier attempt whose file changed mid-upload
+              // carries this digest's metadata but not its bytes.
+              upload: async () => {
+                const earlier = await uploadRow();
+                // Another request finished this upload and removed its job
+                // between our checks: its parts are complete, so keep them.
+                if (earlier?.objectUploadedAt) throw new SandboxObjectAlreadyUploaded();
+                // Parts an earlier attempt left may hold other bytes; discard
+                // them so the fresh upload starts clean. Leftovers only cost
+                // storage until the bucket's own cleanup, so a failure here
+                // does not stop the upload.
+                await abortObjectUpload(
+                  storage,
+                  target.objectKey,
+                  earlier?.objectUpload ?? null,
+                ).catch(() => undefined);
+                // A Connected Machine reaches storage on its public endpoint;
+                // a leased managed sandbox uses the sandbox-facing one.
+                const upload = await createObjectUpload(storage, {
+                  key: target.objectKey,
+                  contentType: target.contentType,
+                  sha256,
+                  sizeBytes,
+                  expiresInSeconds: signedUploadTtlSeconds(
+                    sizeBytes,
+                    SANDBOX_EXPORT_URL_TTL_SECONDS,
+                  ),
+                  audience: lease ? "sandbox" : "public",
+                  allowMultipart: true,
+                });
+                await recordFileUploadObjectPlan(deps.db, {
+                  workspaceId: input.grant.workspaceId,
+                  uploadId: identity.uploadId,
+                  objectUpload: objectUploadRecord(upload),
+                });
+                return signedUploadTarget(upload);
+              },
+            },
+            { pathScope, ...remainingWaitMs() },
+          ),
+        );
+      } catch (error) {
+        if (!(error instanceof SandboxObjectAlreadyUploaded)) {
+          if (!(error instanceof WorkspaceTransferGoneError)) throw error;
+        }
+        // The job is gone. Before reporting that nothing was saved, check
+        // whether another request made this upload durable (or saw all of
+        // it land) and removed the job.
+        const now = await getFile(deps.db, input.grant.workspaceId, identity.fileId);
+        const row = await uploadRow();
+        if (now?.status === "ready") ready = now;
+        else if (row?.objectUploadedAt) uploadedPlan = row.objectUpload ?? null;
+        else throw error;
+        uploaded = { state: "completed", digest: { path, sizeBytes, sha256 } };
+      }
+      if (uploaded.state === "running") {
+        return SandboxFileArtifactUploadProgress.parse({
+          type: "sandbox_file_upload",
+          state: "uploading",
+          sandboxPath,
+          filename,
+          sizeBytes,
+          transferredBytes: uploaded.transferredBytes,
+          retryAfterMs: SANDBOX_EXPORT_PROGRESS_RETRY_MS,
+        });
+      }
+      if (!ready && uploadedPlan === undefined) {
+        // The plan the upload was started with, whichever request started
+        // it. Recorded as uploaded first, so a request arriving while this
+        // one finishes never discards the complete parts.
+        uploadedPlan = (await uploadRow())?.objectUpload ?? null;
+        await recordFileUploadObjectUploaded(deps.db, {
+          workspaceId: input.grant.workspaceId,
+          uploadId: identity.uploadId,
+          objectUpload: uploadedPlan,
+        });
+      }
+    }
+    if (ready) {
+      file = ready;
+    } else {
+      await completeObjectUpload(storage, {
         key: target.objectKey,
         contentType: target.contentType,
         sha256,
-        expiresInSeconds: SANDBOX_EXPORT_URL_TTL_SECONDS,
-        audience: lease ? "sandbox" : "public",
+        sizeBytes,
+        upload: uploadedPlan ?? null,
       });
-      await service.exportWorkspaceFile(
-        {
-          path,
-          sizeBytes,
-          sha256,
-          upload: {
-            url: put.url,
-            requiredHeaders: put.requiredHeaders,
-            expiresAt: put.expiresAt.toISOString(),
-          },
-        },
-        { pathScope },
-      );
-    });
-    await assertVisibleSandboxArtifact(storage, file);
-    file = await completeFileUpload(deps.db, input.grant.workspaceId, identity.uploadId);
+      await assertVisibleSandboxArtifact(storage, target);
+      file = await completeFileUpload(deps.db, input.grant.workspaceId, identity.uploadId);
+    }
+    await finishSandboxExport(box.transferKey);
+    if (exportKey !== box.transferKey) await finishSandboxExport(exportKey);
   } else if (file.status !== "ready" && content.kind === "bytes") {
     const existingObject = await storage.headObject(file.objectKey);
     if (existingObject) {
@@ -432,6 +640,9 @@ async function publishSandboxFileArtifactInScope(
     file = await completeFileUpload(deps.db, input.grant.workspaceId, identity.uploadId);
   } else {
     await assertVisibleSandboxArtifact(storage, file);
+    // A file already published needs no upload; drop the digest (and any
+    // finished upload job) this request kept in the box.
+    if (content.kind === "box") await finishSandboxExport(content.transferKey);
   }
 
   await recordWorkspaceUsage(deps, {
@@ -599,8 +810,10 @@ export function sandboxArtifactIdentity(input: {
   sessionId: string;
   path: string;
   sha256: string;
+  /** How many earlier publications of these contents failed for good. */
+  attempt?: number;
 }): { fileId: string; uploadId: string } {
-  const digest = createHash("sha256")
+  const hash = createHash("sha256")
     // Newly classified media must not collide with old binary-typed publications.
     // Preserve the v1 identity for every previously supported format.
     .update(
@@ -614,12 +827,65 @@ export function sandboxArtifactIdentity(input: {
     .update("\0")
     .update(input.path)
     .update("\0")
-    .update(input.sha256)
-    .digest("hex");
+    .update(input.sha256);
+  if (input.attempt) hash.update(`\0attempt:${input.attempt}`);
+  const digest = hash.digest("hex");
   return {
     fileId: uuidFromDigest(digest, 0),
     uploadId: uuidFromDigest(digest, 16),
   };
+}
+
+/** How soon a caller that did not wait should look at an upload again. */
+const SANDBOX_EXPORT_PROGRESS_RETRY_MS = 2_000;
+
+/** Raised inside a new upload's target request when another request has
+ * already seen the whole upload land, so its complete parts are kept and
+ * made durable instead of discarded for a fresh upload. */
+class SandboxObjectAlreadyUploaded extends Error {
+  constructor() {
+    super("the sandbox file's upload already finished");
+    this.name = "SandboxObjectAlreadyUploaded";
+  }
+}
+
+/**
+ * The upload job for one file where it lives: a file's path in a session's
+ * sandbox (or on the run_on machine the calling code used). Contents are not
+ * part of it, so a repeated publication finds a running upload before hashing
+ * the file; the job records which contents it uploads.
+ */
+function sandboxExportTransferKey(input: {
+  workspaceId: string;
+  sessionId: string;
+  machineId: string | null;
+  pathScope: string;
+  path: string;
+}): string {
+  const digest = createHash("sha256")
+    .update("opengeni-sandbox-file-export-v1\0")
+    .update(input.workspaceId)
+    .update("\0")
+    .update(input.sessionId)
+    .update("\0")
+    .update(input.machineId ?? "")
+    .update("\0")
+    .update(input.pathScope)
+    .update("\0")
+    .update(input.path)
+    .digest("hex");
+  return uuidFromDigest(digest, 0);
+}
+
+/** The upload job of a later publication attempt; the first keeps the file's own key. */
+function sandboxExportAttemptKey(transferKey: string, attempt: number): string {
+  if (attempt === 0) return transferKey;
+  const digest = createHash("sha256")
+    .update("opengeni-sandbox-file-export-attempt-v1\0")
+    .update(transferKey)
+    .update(`\0${attempt}`)
+    .digest("hex");
+  return uuidFromDigest(digest, 0);
 }
 
 function uuidFromDigest(digest: string, startByte: number): string {

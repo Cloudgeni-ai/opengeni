@@ -1,12 +1,18 @@
 import {
+  APP_ACTION_ROUTE_TARGET,
   appActionCallPathIds,
   type AppActionTarget,
   type AppActionTargets,
 } from "@opengeni/contracts/app-actions";
 import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
-import type { ToolReviewContext } from "@opengeni/contracts";
+import {
+  personalInstructionChangeText,
+  type PersonalInstructionChange,
+  type ToolReviewContext,
+} from "@opengeni/contracts";
 import { scheduleSummary, targetDay, targetMoment } from "@opengeni/contracts/target-wording";
 import { CONSOLE_TEST_CHAT_SUBJECT_PREFIX } from "@opengeni/contracts/organization-agents";
+import { sessionTitleIsPending } from "@opengeni/contracts/session-titles";
 import { and, eq, isNull, or, sql, type AnyColumn } from "drizzle-orm";
 import {
   rawRows,
@@ -18,7 +24,10 @@ import {
   type Database,
 } from "./database";
 import { connectionSubjectVisibility } from "./connection-metadata";
-import { getManagedUserProfilesByIds, getRig } from "./index";
+import { withSessionRlsActorContext } from "./database/actor-context";
+import { fileReadableById } from "./file-read-authority";
+import { getRig } from "./rigs/rigs";
+import { getManagedUserProfilesByIds } from "./workspaces/people";
 import { listOrganizationMcpConnections } from "./mcp-oauth";
 import { getSessionCreator } from "./console-roles";
 import { findOrgAgentTestWorkspace, getOrgAgent } from "./organization-agents";
@@ -28,7 +37,14 @@ import {
   listSelfOrganizationMemberships,
 } from "./organization-membership-lifecycle";
 import { accountPermissionsForOrganizationRole } from "./organization-role-permissions";
+import {
+  getPersonalInstructionChange,
+  PersonalInstructionNotFoundError,
+} from "./personal-instructions";
 import { membershipOutsidePersonalWorkspace } from "./personal-workspace-membership";
+import { readPrivateSubject } from "./private-subject";
+import { readAntigravityAccounts } from "./subscription-core-antigravity";
+import { getOwnTeamsLink, getWorkspaceTeamsInstallation } from "./teams-conversations";
 import { getVault, getVaultItem, VaultError, type VaultDbContext } from "./vaults";
 import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
 import * as schema from "./schema";
@@ -90,11 +106,17 @@ export async function resolveAppActionTargets(
   // workspace authority, as the API reads it: nothing is named for them.
   if ((await organizationMembership()).inactive) return {};
   const found = await Promise.all(
-    Object.entries(call.ids).map(async ([parameter, id]) => {
+    [
+      ...Object.entries(call.ids),
+      ...(ROUTE_LOOKUPS[routeWords(segments)] ? [[APP_ACTION_ROUTE_TARGET, ""] as const] : []),
+    ].map(async ([parameter, id]) => {
       // The chat's own workspace reads as "this workspace"; nothing to look up.
       if (parameter === "workspaceId" && id === scope.workspaceId) return null;
       if (scope.only !== undefined && parameter !== scope.only) return null;
-      const lookup = lookupFor(segments, parameter);
+      const lookup =
+        parameter === APP_ACTION_ROUTE_TARGET
+          ? ROUTE_LOOKUPS[routeWords(segments)]
+          : lookupFor(segments, parameter);
       if (!lookup) return null;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -241,7 +263,7 @@ function canonicalUuid(id: string): void {
 }
 export { scheduleSummary, targetDay, targetMoment };
 
-type Fact = { label: string; value: string };
+type Fact = NonNullable<AppActionTarget["facts"]>[number];
 function facts(...entries: Array<[string, string | null | undefined]>): Fact[] {
   return entries.flatMap(([label, value]) =>
     typeof value === "string" && value.trim() ? [{ label, value: value.trim() }] : [],
@@ -451,7 +473,11 @@ const sessionLookup = workspaceRow(
   async (db, workspaceId, id, where) =>
     (
       await db
-        .select({ title: schema.sessions.title, createdAt: schema.sessions.createdAt })
+        .select({
+          title: schema.sessions.title,
+          titleSource: schema.sessions.titleSource,
+          createdAt: schema.sessions.createdAt,
+        })
         .from(schema.sessions)
         .where(
           and(
@@ -475,6 +501,13 @@ const sessionLookup = workspaceRow(
   (row) => ({
     kind: "chat",
     name: row.title?.trim() || "Untitled chat",
+    // "New conversation" is what every chat is called until it has a title.
+    ...(sessionTitleIsPending({
+      title: row.title,
+      titleSource: row.titleSource === "user" ? "user" : null,
+    })
+      ? { unnamed: true as const }
+      : {}),
     facts: facts(["Started", targetMoment(row.createdAt)]),
   }),
 );
@@ -651,6 +684,7 @@ const scheduledTaskLookup = workspaceRow(
           visibility: schema.scheduledTasks.visibility,
           runMode: schema.scheduledTasks.runMode,
           overlapPolicy: schema.scheduledTasks.overlapPolicy,
+          steersAnyTurn: schema.scheduledTasks.steersAnyTurn,
           // Its prompt and model; not read when only presence is asked.
           agentConfig: where.values
             ? schema.scheduledTasks.agentConfig
@@ -670,11 +704,14 @@ const scheduledTaskLookup = workspaceRow(
   (row) => ({
     kind: "scheduled task",
     name: row.name,
-    facts: facts(
-      ["Runs", scheduleSummary(row.schedule)],
-      ["Status", row.status === "paused" ? "Paused" : undefined],
-      ["Created", targetMoment(row.createdAt)],
-    ),
+    facts: [
+      // Shown whole: cut as a name is, five weekdays would lose their time zone.
+      ...facts(["Runs", scheduleSummary(row.schedule)]).map((fact) => ({ ...fact, text: true })),
+      ...facts(
+        ["Status", row.status === "paused" ? "Paused" : undefined],
+        ["Created", targetMoment(row.createdAt)],
+      ),
+    ],
     // As its update request names them, so an approval shows what changes.
     current: {
       values: {
@@ -683,6 +720,7 @@ const scheduledTaskLookup = workspaceRow(
         visibility: row.visibility === "private" ? "private" : "workspace",
         runMode: row.runMode,
         overlapPolicy: row.overlapPolicy,
+        steersAnyTurn: row.steersAnyTurn && row.overlapPolicy === "steer",
         status: row.status,
         ...scheduledTaskAgentValues(row.agentConfig),
       },
@@ -1234,6 +1272,49 @@ const documentLookup = workspaceRow(
         },
 );
 
+/** A file as the file routes read it: shared with the workspace, or the person's own Only me one. */
+const fileLookup: Lookup = async (where) =>
+  // Row security shows an Only me file only to the owner the transaction names.
+  await withSessionRlsActorContext(
+    { subjectId: where.subjectId, privateFileOwnerSubjectId: where.subjectId },
+    async () => await fileRow(where),
+  );
+const fileRow = workspaceRow(
+  "file",
+  "files:read",
+  async (db, workspaceId, id, where) =>
+    (
+      await db
+        .select({
+          filename: schema.files.filename,
+          privateTo: schema.files.privateOwnerSubjectIds,
+          createdAt: schema.files.createdAt,
+        })
+        .from(schema.files)
+        .where(
+          and(
+            eq(schema.files.id, id),
+            eq(schema.files.workspaceId, workspaceId),
+            fileReadableById(),
+            or(
+              isNull(schema.files.privateOwnerSubjectIds),
+              // Not `ownerSubjectId`: files from before owners were recorded don't have one.
+              sql`${where.subjectId} = any(${schema.files.privateOwnerSubjectIds})`,
+            ),
+          ),
+        )
+        .limit(1)
+    )[0],
+  (row) => ({
+    kind: "file",
+    name: row.filename,
+    facts: facts(
+      ["Who can see it", row.privateTo === null ? "Everyone in this workspace" : "Only you"],
+      ["Added", targetMoment(row.createdAt)],
+    ),
+  }),
+);
+
 const eventSourceLookup = workspaceRow(
   "event source",
   "scheduled_tasks:run",
@@ -1436,6 +1517,131 @@ const subscriptionAccountLookup: Lookup = async (where) => {
   };
 };
 
+/**
+ * The person's own Google Antigravity account. Its routes work from any
+ * workspace where they manage connections, on accounts kept in their own
+ * Personal workspace, so it is read there, by the routes' own list.
+ */
+const antigravityAccountLookup: Lookup = async (where) => {
+  await workspaceAccess(where, where.ids.workspaceId, "connections:write");
+  canonicalUuid(where.id);
+  const { personalWorkspaceId } = await where.organizationMembership();
+  if (!personalWorkspaceId) unresolved();
+  const accounts = await readAntigravityAccounts(where.db, {
+    accountId: where.accountId,
+    workspaceId: personalWorkspaceId,
+    subjectId: where.subjectId,
+  });
+  const row = accounts.find((account) => account.id === where.id);
+  if (!row) return missing("Google Antigravity account");
+  const email = row.account_email?.trim();
+  return {
+    kind: "Google Antigravity account",
+    name: row.label?.trim() || email || "Google Antigravity account",
+    ...(email ? { account: email } : {}),
+    facts: facts(
+      ["Plan", row.plan_type],
+      ["Status", row.status === "active" ? undefined : row.status],
+    ),
+  };
+};
+
+/** One change to the person's own instructions: what undoing or dismissing it does to the text. */
+const personalInstructionChangeLookup: Lookup = async (where) => {
+  const workspaceId = await workspaceAccess(where, where.ids.workspaceId, "sessions:create");
+  canonicalUuid(where.id);
+  const person = await readPrivateSubject(where.db, {
+    accountId: where.accountId,
+    workspaceId,
+    subjectId: where.subjectId,
+  });
+  if (!person) return missing("change");
+  let change: Awaited<ReturnType<typeof getPersonalInstructionChange>>;
+  try {
+    change = await getPersonalInstructionChange(where.db, {
+      workspaceId,
+      subjectId: person,
+      revisionId: where.id,
+    });
+  } catch (error) {
+    if (error instanceof PersonalInstructionNotFoundError) return missing("change");
+    throw error;
+  }
+  const undo = where.segments.at(-1) === "undo";
+  const target = { kind: "change", name: "your personal instructions" };
+  const noEffect = undo ? cannotUndo(change) : cannotDismiss(change);
+  if (noEffect) return { ...target, noEffect };
+  const text = personalInstructionChangeText(change.previousContent, change.revision.content);
+  return {
+    ...target,
+    facts: facts(
+      [undo ? "Removes" : "Would have added", text.added],
+      [undo ? "Puts back" : "Would have removed", text.removed],
+    ).map((fact) => ({ ...fact, text: true })),
+  };
+};
+
+/** Why an agent's undo of this change would be refused, or undefined. */
+function cannotUndo({
+  revision,
+  state,
+  acceptedByPerson,
+}: Awaited<ReturnType<typeof getPersonalInstructionChange>>): string | undefined {
+  if (revision.status !== "applied") return "It can't be undone: it was never applied.";
+  if (state === "undone") return "It was already undone.";
+  if (state !== "applied") return "It can't be undone: a newer change has replaced it.";
+  if (revision.source !== "agent")
+    return "An agent can't undo it: only a change an agent made can be undone this way.";
+  if (acceptedByPerson !== false)
+    return `An agent can't undo it: you ${acceptedByPerson ? "accepted it" : "may have accepted it yourself"}. You can undo it in the app.`;
+  return undefined;
+}
+
+/** Why dismissing this change would be refused, or undefined. */
+function cannotDismiss({ revision }: PersonalInstructionChange): string | undefined {
+  if (revision.status === "applied") return "It can't be dismissed: it was already applied.";
+  if (revision.status === "dismissed") return "It was already dismissed.";
+  return undefined;
+}
+
+/** The Teams bot of the workspace the call names. */
+const teamsBotLookup: Lookup = async (where) => {
+  const workspaceId = await workspaceAccess(where, where.ids.workspaceId, "workspace:admin");
+  const installation = await getWorkspaceTeamsInstallation(where.db, workspaceId);
+  return {
+    kind: "Teams bot",
+    ...(installation?.active
+      ? {}
+      : {
+          noEffect: `No Teams bot is connected ${teamsPlace(where, workspaceId)}, so nothing would change.`,
+        }),
+  };
+};
+
+/** Where a Teams question says it looked; another workspace is named in the question itself. */
+function teamsPlace(where: { chatWorkspaceId: string }, workspaceId: string): string {
+  return workspaceId === where.chatWorkspaceId ? "in this workspace" : "there";
+}
+
+/** The person's own Teams link with the bot of the workspace the call names. */
+const teamsLinkLookup: Lookup = async (where) => {
+  const workspaceId = await workspaceAccess(where, where.ids.workspaceId, "sessions:create");
+  const installation = await getWorkspaceTeamsInstallation(where.db, workspaceId);
+  const link = installation
+    ? await getOwnTeamsLink(where.db, installation, where.subjectId)
+    : undefined;
+  return {
+    kind: "Teams account",
+    ...(link
+      ? {}
+      : {
+          noEffect: installation
+            ? `Your account isn't linked ${teamsPlace(where, workspaceId)}, so nothing would change.`
+            : `No Teams bot is connected ${teamsPlace(where, workspaceId)}, so nothing would change.`,
+        }),
+  };
+};
+
 const githubInstallationLookup: Lookup = async (where) => {
   const workspaceId = await workspaceAccess(where, where.ids.workspaceId, "github:use");
   // As the route reads it: digits, as a number ("0042" is installation 42).
@@ -1577,6 +1783,7 @@ const LOOKUPS: Record<string, Lookup> = {
   "channels/:channelId": named("channel", "sessions:read", schema.channels),
   "document-bases/:baseId": named("document collection", "documents:search", schema.documentBases),
   "documents/:documentId": documentLookup,
+  "files/:fileId": fileLookup,
   "event-sources/:sourceId": eventSourceLookup,
   "bot-templates/:templateId": agentLookup("bot template"),
   "agents/:agentId": agentLookup("agent"),
@@ -1596,11 +1803,24 @@ const LOOKUPS: Record<string, Lookup> = {
   "codex/accounts/:accountId": subscriptionAccountLookup,
   "claude/accounts/:accountId": subscriptionAccountLookup,
   "supergrok/accounts/:accountId": subscriptionAccountLookup,
+  "antigravity/accounts/:accountId": antigravityAccountLookup,
+  "personal-instructions/changes/:revisionId": personalInstructionChangeLookup,
   "github/installations/:installationId": githubInstallationLookup,
   "integrations/:capabilityId": capabilityLookup("integration"),
   "capabilities/:capabilityId": capabilityLookup("integration"),
   "plugins/:pluginKey": pluginLookup,
 };
+
+/** Lookups for what a workspace route without an id of its own changes. */
+const ROUTE_LOOKUPS: Record<string, Lookup> = {
+  "integrations/teams/bot": teamsBotLookup,
+  "integrations/teams/link": teamsLinkLookup,
+};
+
+/** What follows the workspace in a route ("integrations/teams/bot"). */
+function routeWords(segments: readonly string[]): string {
+  return segments.slice(4).join("/");
+}
 
 const KNOWN_PARENTS = new Set([
   ":workspaceId",
@@ -1649,13 +1869,16 @@ export async function savedAppActionApprovalCard(
     sessionId: string;
     turnId: string;
     approvalId: string;
+    /** The tool that asked: an app action, or a session tool on another workspace. */
+    toolName: string;
   },
 ): Promise<
   | {
       title: string;
-      targetFacts: Fact[];
+      targetFacts: Array<{ label: string; value: string }>;
       before?: NonNullable<ToolReviewContext["before"]>;
       after?: NonNullable<ToolReviewContext["after"]>;
+      detailsOnly?: string[];
     }
   | undefined
 > {
@@ -1671,9 +1894,9 @@ export async function savedAppActionApprovalCard(
           eq(schema.connectorActionRequests.sessionId, input.sessionId),
           eq(schema.connectorActionRequests.turnId, input.turnId),
           eq(schema.connectorActionRequests.approvalId, input.approvalId),
-          // Only an app action's own card.
+          // Only that call's own card.
           eq(schema.connectorActionRequests.serverId, "opengeni"),
-          eq(schema.connectorActionRequests.toolName, "admin_action_call"),
+          eq(schema.connectorActionRequests.toolName, input.toolName),
         ),
       )
       .limit(1);
@@ -1687,5 +1910,6 @@ export async function savedAppActionApprovalCard(
     targetFacts: context?.targetFacts ?? [],
     ...(context?.before ? { before: context.before } : {}),
     ...(context?.before && context.after ? { after: context.after } : {}),
+    ...(context?.detailsOnly ? { detailsOnly: context.detailsOnly } : {}),
   };
 }

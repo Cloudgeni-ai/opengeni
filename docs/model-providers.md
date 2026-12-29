@@ -56,7 +56,10 @@ It builds a UTC hour-of-week profile from up to seven days, compares the same
 completed hours this calendar week and last week, and applies damped trend
 scaling. The 5-hour projection additionally uses the last full hour. Combined
 scaling is bounded to 0.5–2x; spikes are winsorized. Missing hours use the observed
-average. Sparse history falls back to average pace since the inferred last reset,
+average. The weekly projection's next twelve hours follow the recent pace instead:
+the demand `h` hours ahead is the pool's movement over the last `h` hours (at least
+one), as observed. So a burst that lasts carries through, one busy hour weighs less
+with every hour ahead, and neither changes anything past the twelve hours. Sparse history falls back to average pace since the inferred last reset,
 only when positive usage and elapsed time are known. Without sufficient evidence,
 it reports an unavailable forecast rather than assuming no use.
 
@@ -70,6 +73,36 @@ left at its own first reset, divided by total weight; it includes usage already
 consumed. Each account's first-reset remainder is counted once, never its later
 refilled capacity. Times display in the viewer's
 timezone. Stale, unknown or already-reset observations never imply a full pool.
+
+The control worker reads the same forecast every ten minutes for each pool some
+workspace used in the last day (`sweepSubscriptionPoolNotices`), and keeps one inbox
+notice while the weekly allowance runs out within six hours and stays out for two
+hours or more. It says which accounts and workspaces, about when they run out, when
+capacity returns and what to do; its first opening also sends one phone push.
+
+A pool is an exact set of accounts, so workspaces that share most of their accounts are
+different pools in one shortage. Each person gets one notice per shortage: their low
+pools of one provider that share accounts, with the first time any of them runs out. A
+pool that joins later updates the notice without another push. When a workspace the
+reader is in runs out, or joins a pool that has, the notice is visible and unread again,
+also after a dismissal, once for each workspace in a shortage and never with a push.
+That holds when two shortages become one, too. A shortage lasts at most until the latest
+refill among the pools it opened with; what is low after that is a new notice, and what
+is low again before it reopens the old one. A pool's notice goes to the people who
+connected the accounts while they can still manage them, otherwise to the organization's
+owners and admins; for a person's own accounts, only to them. It names only workspaces
+the reader is in and counts the others.
+
+The notice changes in place when a time moves by at least an hour and a quarter of the
+time left, says so when a pool has run out, and closes when capacity returns or the
+runout moves more than twelve hours away. Five-hour limits alone never open one. A few
+readings per account rule out the pools that cannot run out soon, so only the others
+cost the two weeks of history. A check takes up to 100 organizations at a time. When a
+batch takes longer than 30 seconds, the next one is smaller, and an organization that is
+too slow alone is logged and left out until the next check. In `packages/subscriptions`,
+`decideSubscriptionPoolNotice` holds the policy for a pool and
+`planSubscriptionShortages` how pools become shortages;
+`opengeni_private.subscription_pool_notices` holds what each person was last told.
 
 `subscription_usage_readings` retains original endpoint/header observations in
 the private schema, including organization Codex inspection without changing
@@ -90,6 +123,17 @@ model calls ran: at most about one reading per window and one total per account
 for every five minutes of activity, plus the changes. The forecast from it
 equals the forecast from every row, except that a total's calls are capped at
 their average size when the forecast damps call-size outliers.
+
+What the read returns can be decided one UTC hour at a time, so worker
+maintenance stores it once per finished hour in `subscription_usage_hours`
+(migration 2277). The read takes stored hours instead of raw rows and returns
+exactly the same. It still reads raw rows for the hours not stored yet (always
+the last one to two), the part of an hour where the 14 days start, the hour of
+each window's newest reading, and hours changed since they were stored. Code
+that writes `subscription_usage_readings` or `subscription_usage_calls` must add
+the changed hour to `subscription_usage_late_hours` in the same transaction when
+the time it records is more than 15 minutes old. `append_usage_reading` and
+`capture_usage_call`, the only writers, do that.
 
 `model_call_facts.connection_id` is the canonical account ID used by Codex and
 Claude Models lists, in both scopes. Facts have no age-based prune job, but writes
@@ -380,7 +424,15 @@ API key; pasting any address Azure shows for the resource (its
 `https://RESOURCE.openai.azure.com` endpoint, its Cognitive Services or Foundry
 endpoint, or a deployment's Target URI) is read as
 `https://RESOURCE.openai.azure.com`, and a Target URI also fills in the
-deployment name. A workspace's own keys are listed with its other accounts,
+deployment name. The API accepts the same resource endpoints
+(`AzureOpenAIEndpoint`): `https://RESOURCE.openai.azure.com`,
+`https://RESOURCE.cognitiveservices.azure.com` and
+`https://RESOURCE.services.ai.azure.com` (also with the `/openai/v1` path, or a
+Foundry project's `/api/projects/NAME` path on the Foundry host) all normalize
+to `https://RESOURCE.openai.azure.com/openai/v1`, the host Microsoft documents
+for the Azure OpenAI v1 API; the resource's deployments, keys and roles are
+the same on every host. Self-hosted Azure installs: see
+[Azure OpenAI and Azure AI Foundry](azure-foundry.md). A workspace's own keys are listed with its other accounts,
 where they can be disconnected. Both use Responses and ordinary function tools; arbitrary proxy endpoints
 are refused. Azure endpoint/deployment/API-version configuration remains available
 separately for deployment operators.
@@ -427,7 +479,9 @@ Such a connection is for any provider or
 self-run server whose API follows OpenAI's Chat Completions or Responses
 format. It has an optional name, the API's
 base URL (such as `https://api.example.com/v1`; a pasted `/chat/completions`
-or `/responses` path is trimmed), an optional API key, the model ID exactly as the
+or `/responses` path is trimmed; on an Azure AI Foundry host,
+`RESOURCE.services.ai.azure.com`, a `/models` path is kept because it is
+the inference endpoint itself), an optional API key, the model ID exactly as the
 provider lists it under `/models` (IDs such as `org/model:tag` are accepted),
 and the API format (Chat Completions by default, or Responses). Each model is
 its own connection.
@@ -441,9 +495,25 @@ endpoint, where an empty key removes it again; a workspace endpoint is
 reconnected). An organization endpoint reports `hasKey`, so its page offers
 Add key or Replace key, and Remove key.
 
+Two optional request options cover APIs that don't take OpenAI's own
+authentication, such as Azure AI Foundry's model inference endpoint
+(`https://RESOURCE.services.ai.azure.com/models`):
+
+- `authHeader`: `authorization_bearer` (the default, `Authorization: Bearer
+  <key>`) or `api_key_header` (`api-key: <key>`).
+- `apiVersion`: an `api-version` query parameter added to every request (the
+  setup check, reasoning discovery and every model call), such as
+  `2024-05-01-preview`. It is a separate field limited to letters, digits,
+  dots, dashes and underscores; the base URL itself still takes no query
+  string. It is recorded as a public request parameter of the route.
+
+Neither applies to a Vertex AI base URL, which signs in with a Google token.
+Both are chosen when connecting; to change them, reconnect. The console offers
+them as **Send the key as** and **API version** on the custom endpoint step.
+
 It is the same workspace-owned rail as OpenAI and Azure OpenAI above, with
 `credentialRole: "direct_openai_compatible"` and
-`directModelProvider: { provider: "openai_compatible", baseUrl, model, api?, label?, reasoning? }`.
+`directModelProvider: { provider: "openai_compatible", baseUrl, model, api?, label?, reasoning?, authHeader?, apiVersion? }`.
 `providerDomain` must be the base URL's host. Over the API:
 
 ```json
@@ -619,7 +689,7 @@ replacement key is saved, and again when a request is built):
 Reasoning levels are not read from a model listing for Vertex AI (and the key
 is never sent to one). A Gemini model starts with `low`, `medium` and `high`,
 with `medium` as its default (`vertexAiGeminiReasoning` in
-`packages/config/src/index.ts`): every Gemini model takes those three as
+`packages/config/src/models/model-capabilities.ts`): every Gemini model takes those three as
 `reasoning_effort`, while `minimal` and `xhigh` are refused by some, so add
 those only for a model known to take them. An administrator can change the
 levels on the endpoint's page, or remove them so that no reasoning parameter
@@ -719,20 +789,42 @@ so the Azure connection has an `authMethod`:
   the directory (tenant) ID, application (client) ID and a client secret; the
   secret is stored in the same encrypted credential column as a key and is
   never returned.
-- `entra_deployment_identity`: the deployment's own workload identity (the
-  standard `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE`
-  or `AZURE_CLIENT_SECRET` variables, as set by AKS workload identity). It is
-  off unless the operator sets `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true`;
-  only then does the console offer it and the API accept it, and the runtime
-  refuses it again at use time if the operator later turns it off. On a shared
-  deployment this lends one identity to every organization that selects it, so
-  operators enable it only where that is intended. Startup fails if it is
-  enabled without an identity.
+- `entra_deployment_identity`: the deployment's own identity. By default
+  that is its workload identity or app (the standard `AZURE_TENANT_ID`,
+  `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE` or `AZURE_CLIENT_SECRET`
+  variables, as set by AKS workload identity). With
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` it is the
+  host's Azure managed identity instead (an Azure VM, scale set or AKS node
+  pool), through the same MSAL managed-identity token source as the built-in
+  `OPENGENI_AZURE_OPENAI_AUTH_MODE=managed_identity`: user-assigned when
+  `AZURE_CLIENT_ID` is set, system-assigned otherwise, with no tenant, secret
+  or token file. The two are never tried one after the other: a refused
+  managed identity fails closed. It is off unless the operator sets
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true`; only then does the
+  console offer it and the API accept it, and the runtime refuses it again at
+  use time if the operator later turns it off. On a shared deployment this
+  lends one identity to every organization that selects it, so operators
+  enable it only where that is intended, and
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` (a
+  comma-separated list of resource names, or `*` for every resource; required
+  at startup except in local access mode) limits the resources it may serve:
+  saving a connection for another resource is a 422, and the runtime refuses
+  an unlisted resource at use time, so removing a name takes effect on the
+  next request. Startup fails if it is enabled without an identity (with the
+  default `deployment_identity`), or if
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` or the
+  resource list is set without enabling it. A managed identity endpoint that
+  answers 400, 401 or 403 (no such identity on the host, such as a wrong
+  `AZURE_CLIENT_ID`) is a refusal: saving is a 422 and a run fails as
+  unavailable without transport retries; a timeout, 404 (the instance
+  metadata service answers 404 while it updates), 429 or 5xx stays
+  temporary.
 
 Tokens come from the Entra v2 token endpoint with scope
 `https://cognitiveservices.azure.com/.default` (client credentials with a
 secret, or a client assertion from the federated token file, which is re-read
-on every request). `@opengeni/network/azure-entra` caches one token per exact
+on every request), or from the host's managed identity endpoint for the same
+resource. `@opengeni/network/azure-entra` caches one token per exact
 credential per process and renews it five minutes before expiry (or at half
 the lifetime of a shorter token), so long turns, compaction and title
 generation keep working. Every request (HTTP and the Responses WebSocket
@@ -742,6 +834,100 @@ refuses fails as `OrganizationAzureOpenAIUnavailableError`. Saving a connection
 signs in once first and returns a safe 422 if Entra refuses it; the identity
 needs the `Cognitive Services OpenAI User` role on the resource. Ownership,
 reach and administration are the same as for a key connection.
+
+##### When an organization key runs out
+
+A prepaid provider account runs out: OpenAI answers `429 insufficient_quota`
+once a key's prepaid credits are gone and no card is on file. The organization
+can name another of its keys that serves the same models, so chats continue on
+it at once and go back to the first key by themselves once it works again. The
+console sets this under **Organization settings → Models → When an API key runs
+out** once two organization keys are connected.
+
+**Setting.** It is a route entry in the organization's model account
+`fallbackOrder` (the same setting, storage, API, SDK, admin actions, workspace
+overrides and locks as the subscription fallback order):
+
+```json
+{ "fallbackOrder": { "organization-openai/*": ["organization-azure-openai/*"] } }
+```
+
+A key `<route>/*` stands for every model the route serves and lists the routes
+to try, in order. Route entries name only routes, and model entries only
+models (`fallbackOrderProblem` refuses a mix). An explicit empty list (for
+example a workspace override) turns it off. It does not depend on
+`crossProviderFailover`, which is about subscriptions.
+
+**Which model serves.** A fallback route serves a model only under the same
+upstream id: `organization-openai/gpt-6.2-sol` falls back to
+`organization-azure-openai/gpt-6.2-sol`, so the Azure deployment must be named
+like the OpenAI model. The worker offers a fallback route only when all of
+these hold, and otherwise the turn behaves as before:
+
+- both routes are the organization's own API-key connections billed to the
+  organization outside Opengeni credits;
+- the fallback model resolves under the turn's residency rules and passes the
+  inference-residency check, and the workspace model policy allows it (never
+  under a policy that restricts credentials);
+- same wire API, the standard latency mode, and the fallback supports every
+  request feature the chosen model uses (structured and lazy tool transports,
+  text verbosity, reasoning summaries and the turn's effort, hosted web search,
+  image input) with a context window at least as large.
+
+**Trigger.** Only a definitive exhaustion refusal: `provider_quota_exhausted`
+in any scope (credits, quota, monthly, daily) carried by an HTTP response, or
+by the provider's own terminal failure of a response that produced no output
+with a structured exhaustion code (`classifyProviderQuotaRefusal`). OpenAI, for
+example, answers a streamed request on an account without credits with HTTP
+200, `response.created` and `response.in_progress`, then `response.failed`
+with `insufficient_quota` / `credit_balance_exhausted`. Lifecycle events
+(`response_started`, the Responses `response.created`, `response.in_progress`
+and `response.queued`, an opening Chat Completions chunk with no content; see
+`stream-lifecycle.ts`) are not output: the fallback holds them and passes them
+on unchanged and in order before the first output, at the end, or before a
+failure that does not move, so the turn receives exactly the serving or
+failing route's events. A non-streamed `failed` response with no output and
+such a code is the same refusal (agent calls, compaction and titles).
+Timeouts, rate limits, other errors, quota wording without a structured code,
+and anything after a stream produced output keep today's handling, so a step
+that may have run is never sent twice. Requests carry the whole input (no
+`previous_response_id`), so another host can serve the same request.
+
+**Switch.** The same request goes to the next route inside the same model call:
+no failure, no park, nothing shown to the person. Compaction and session titles
+use the same fallback. The request is the one the chosen model built; only
+the transport changes, and the session's chosen model and the turn's accepted
+policy never change. The provider's prompt cache starts again once at a switch.
+
+**Skip, then probe.** An exhaustion is recorded per organization and route in
+`model_route_exhaustions` (durable, shared by every worker). Later calls skip
+the route for five minutes (`MODEL_ROUTE_EXHAUSTION_COOLDOWN_MS`); then one
+call claims the probe atomically and tries it first. A success deletes the
+record, so work switches back by itself; another refusal starts a new
+cooldown. A refused request is unbilled and quick, so one probe per route every
+five minutes costs nothing that matters and bounds how long work stays on the
+fallback after a new grant lands. If every route is recorded as exhausted,
+the skipped routes are still tried last. The store is best effort: a database
+error is logged and never fails the call.
+
+Every call of a turn follows the same route state. While one call of the turn
+probes a route, another call of that turn (an in-process title, compaction)
+waits for the probe's outcome instead of deciding on the state from before
+it, then uses the route if it recovered or skips it if it was refused again.
+A title generated by its own workflow pins one route at admission and never
+claims a probe. When it shares the turn's fallback, admission starts at the
+first model response event, once even a first refusal has had a chance to
+switch the route. If the dispatched request ends without output, admission
+uses the route state known at that point. Other titles still start at dispatch.
+
+**Usage.** Usage is recorded and list-priced on the route that served the call:
+the model call's provider, provider API, product model id and processing
+residency are the serving route's, for the agent's requests, compaction and
+titles. A turn's `agent.model.request` events name the route each request was
+sent on: a request the chosen route refused shows a `started` on that route,
+then the same request's `started`, `first_byte` and terminal phase on the
+fallback route that answered it. Admin and console usage views show the
+serving route; people in chat see nothing.
 
 #### What OpenAI, Azure OpenAI and endpoint models you connect cost
 
@@ -760,7 +946,11 @@ OpenAI-compatible model keys. A model has one of:
   operator `OPENGENI_MODEL_PRICING_JSON` entry); the list responses name these
   as `priceBasisModelIds`.
 - **Its own rate** (`{ "basis": "custom", "pricing": { … } }`): input, optional
-  cached-input and output USD micros per 1M tokens. It overrides a base model.
+  cached-input, optional cache-write and output USD micros per 1M tokens
+  (`inputMicrosPerMillionTokens`, `cachedInputMicrosPerMillionTokens`,
+  `cacheWriteMicrosPerMillionTokens`, `outputMicrosPerMillionTokens`); the
+  price dialog has a field for each. Without a cached-input or cache-write
+  rate, those tokens cost the same as input. It overrides a base model.
   An operator `OPENGENI_MODEL_PRICING_JSON` entry for the model's exact
   product id still comes first.
 - **No price** (`null`). An organization OpenAI model named by its OpenAI
@@ -822,6 +1012,83 @@ A new price applies to calls after it; earlier unpriced calls keep their
 unknown cost. Insights shows them as unpriced, never as $0: a spend total
 that leaves them out says how many calls in the period are not priced.
 
+#### What the deployment's own unpriced models cost
+
+A model the deployment configures itself (its built-in OpenAI or Azure
+OpenAI route, `OPENGENI_OPENAI_ALLOWED_MODELS`, or a deployment model
+registry provider) is priced by the deployment: a reviewed or built-in rate
+for its id, a registry rate, or an operator `OPENGENI_MODEL_PRICING_JSON`
+entry. A self-hosted deployment that serves Azure OpenAI by deployment name
+(for example `OPENGENI_OPENAI_ALLOWED_MODELS=reasoning-deployment` with
+`OPENGENI_AZURE_OPENAI_AUTH_MODE=managed_identity`) has model ids no
+catalogue rate matches, so their usage is unpriced. Two ways to price it:
+
+- **The operator**, for every organization. For a model served by a
+  deployment model registry provider (`OPENGENI_MODEL_PROVIDERS_JSON`), give
+  the registry model a list-only price: `listPricingModelId` (a base model,
+  with `listPricingAzureDeployment` for an Azure OpenAI deployment) or its own
+  `listPricing` rate. That price is for usage estimates, spend limits and
+  Insights only: it is outside the model's definition version and never
+  prices a debit. It does not reach a built-in model named in
+  `OPENGENI_OPENAI_ALLOWED_MODELS`, which has no registry entry to carry it.
+  An `OPENGENI_MODEL_PRICING_JSON` entry keyed by the model id also prices
+  it, for example
+  `{"reasoning-deployment":{"inputMicrosPerMillionTokens":2500000,"cachedInputMicrosPerMillionTokens":250000,"outputMicrosPerMillionTokens":15000000}}`,
+  but it is more than a list price. It becomes the model's served price, so
+  it is debit authority: it charges credits for the model once the deployment
+  bills Opengeni credits (`OPENGENI_BILLING_MODE=stripe`) or manages usage
+  limits (`OPENGENI_USAGE_LIMITS_MODE=managed`). And it is part of the model's
+  definition version, so adding or changing it on a live deployment changes
+  that version, as any executable definition change does. A
+  credit-charging model needs this served price.
+- **An organization owner or admin**, for their organization: the same price
+  as a connected model (a base model, with a **deployment type** when the
+  model is served by Azure OpenAI, or their own rate), set with the price
+  button on the model's row under **Organization settings → Models → This
+  deployment's models**, or through the API:
+
+  ```text
+  GET /v1/organizations/:id/deployment-models
+  PUT /v1/organizations/:id/deployment-models/:modelId/list-price
+  ```
+
+  `GET` lists every deployment model with `listPrice`, `listPriceKnown`,
+  `azureOpenAI`, `deploymentPriced` and `version`, plus the base models
+  (`priceBasisModelIds`). `PUT` takes `{ expectedVersion, listPrice }`, where
+  `expectedVersion` is the model's `version` as listed (0 before its first
+  price) and `listPrice` is `null` to clear it; a model id with a `/` is
+  percent-encoded in the path. The console's own origin is required, and only
+  an organization owner or admin may read or write these prices. A
+  deployment that bills Opengeni credits (`OPENGENI_BILLING_MODE=stripe`, the
+  managed service) prices the models it runs itself: it hides the section and
+  answers both routes with 404.
+
+  A base-model price that names no deployment type takes the type the
+  deployment declares for that model's route (its residency), and Global
+  Standard without one. The price dialog offers this as **Use the
+  deployment's configured type**, its default, and then leaves
+  `azureDeployment` out, so reopening such a price and saving it unchanged
+  never replaces the declared type with Global Standard.
+
+An organization's price fills only what the deployment leaves unpriced: an
+operator entry, a registry rate or a catalogue rate always comes first, as
+does a served (debit) price the model has without a list rate, which keeps
+its provider-cost estimate (`deploymentPriced: true`, and a new organization
+price for such a model is refused, though an old one can still be cleared).
+A base model's rate is accepted only when it reaches that exact model: an
+Azure OpenAI model whose base model has no known Azure rate at its effective
+deployment type is refused with 422, so enter the rate yourself instead. It is used exactly like a
+connected model's list price, for usage estimates, Insights, task limits and
+allowances counting unbilled usage, and never as debit authority: a
+credit-charging deployment model still needs an operator price. It is not
+part of the model's definition version, it prices only that organization's
+usage, a new price applies to calls after it, and usage already recorded
+keeps its cost. The prices are stored per organization in
+`organization_deployment_model_list_prices` (migration 2078) and read with the
+organization's other models when a turn or model call is set up
+(`settingsWithOrganizationProviderCredentials`); the resolver is
+`configuredModelListPricingSchedules` in `@opengeni/config`.
+
 #### Organization OpenAI-compatible endpoints
 
 Organization owners/admins connect their own OpenAI-compatible endpoints from
@@ -843,7 +1110,10 @@ DELETE …/endpoints/:connectionId/models/:customModelId
 ```
 
 Connecting takes the same fields as a workspace endpoint above (base URL,
-optional key, first model ID, API format, optional name, optional `reasoning`); more
+optional key, first model ID, API format, optional name, optional `reasoning`,
+optional `authHeader` and `apiVersion`, which the endpoint listing reports
+back; they are stored in `compatible_auth_header` and `compatible_api_version`
+by migration 2080); more
 models can be added later, each with optional `reasoning`. Every model's
 [reasoning levels](#reasoning-levels) are read from the endpoint when not given
 (`null` saves none). `PUT …/reasoning` with `{ expectedVersion, reasoning }`
@@ -869,14 +1139,14 @@ Canonical: `packages/contracts/src/direct-model-provider.ts`,
 `packages/core/src/domain/direct-model-provider.ts` for the setup check,
 `apps/web/src/components/models/vertex-ai-connect.tsx` for the
 [Google Vertex AI](#google-vertex-ai) step,
-`withDirectModelProviders` in `packages/config/src/index.ts`,
-`loadDirectModelProviderConnection` in `packages/db/src/index.ts`, and the direct
+`withDirectModelProviders` in `packages/config/src/models/direct-providers.ts`,
+`loadDirectModelProviderConnection` in `packages/db/src/connections/credentials.ts`, and the direct
 provider form in `apps/web/src/components/direct-model-provider-connection.tsx`
 (onboarding); on the Models page, `ConnectPickerPage` in
 `apps/web/src/components/models/workspace-models-page.tsx` and a workspace's
 own keys in `apps/web/src/components/models/workspace-model-keys.tsx`.
 Organization OpenAI and Azure: `withOrganizationDirectCatalogProvider` /
-`withOrganizationDirectCredential` in `packages/config/src/index.ts`,
+`withOrganizationDirectCredential` in `packages/config/src/models/organization-providers.ts`,
 `packages/db/src/organization-model-providers.ts` (endpoint, digest binding,
 `loadOrganizationModelProviderCredential`),
 `settingsWithOrganizationProviderCredentials` in
@@ -884,7 +1154,7 @@ Organization OpenAI and Azure: `withOrganizationDirectCatalogProvider` /
 `apps/api/src/routes/organization-model-providers.ts`, and the organization
 provider hook `apps/web/src/components/organization-model-provider-connection.tsx`.
 Organization OpenAI-compatible endpoints: `withOrganizationCompatibleProviders`
-in `packages/config/src/index.ts`,
+in `packages/config/src/models/organization-providers.ts`,
 `packages/db/src/organization-compatible-model-endpoints.ts`,
 `apps/api/src/routes/organization-compatible-model-endpoints.ts`, and
 `apps/web/src/components/models/organization-compatible-endpoints.tsx`.
@@ -895,7 +1165,7 @@ in `packages/config/src/index.ts`,
 | ---------------------------- | --------------------------------------------- | ---------------- | ----------------------------------------------------------------- |
 | Opengeni-managed AI Gateway  | `OPENGENI_VERCEL_AI_GATEWAY_API_KEY`          | Responses        | Curated DeepSeek / Kimi, Opengeni credits                         |
 | Workspace AI Gateway         | member connects a Gateway key in Settings     | Responses        | Same curated models plus optional workspace slugs, workspace-paid |
-| Deployment OpenRouter        | `OPENGENI_OPENROUTER_API_KEY`                 | Chat Completions | Curated `openrouter/…` (v1 ships one `:free` starter)             |
+| Deployment OpenRouter        | `OPENGENI_OPENROUTER_API_KEY`                 | Chat Completions | `openrouter/…` models the operator lists (none by default)         |
 | Workspace OpenRouter         | member connects an OpenRouter key in Settings | Chat Completions | `workspace-openrouter/…`, workspace-paid                          |
 | Deployment Opper             | `OPENGENI_OPPER_API_KEY`                      | Chat Completions | Curated EU `opper/…` routes (Claude Opus 5.5 EU), Opengeni credits |
 | Workspace Opper              | member connects an Opper key in Settings      | Chat Completions | `workspace-opper/…` (curated + custom ids), workspace-paid        |
@@ -927,7 +1197,7 @@ A configured model has four distinct identities:
 4. **Upstream model ID** — exact deployment slug sent to the provider, for
    example `grok-4.5`.
 
-`packages/config/src/index.ts` normalizes every built-in and registry entry into
+`packages/config/src/models/configured-model.ts` normalizes every built-in and registry entry into
 `ConfiguredModel`:
 
 ```ts
@@ -1023,13 +1293,15 @@ managed-provider slice of a catalog document:
   replaces that provider's code table, `[]` removes its deployment membership,
   and an omitted key keeps the code table. Unknown keys, `pricing`, credentials,
   billing, and duplicate ids fail boot.
-- Prices never come from this value. Gateway and Opper debit their reported
+- `modelDefinitions` takes the deployment's
+  [live model definitions](#live-model-definitions), including their prices.
+- Apart from `modelDefinitions`, prices never come from this value. Gateway and Opper debit their reported
   per-response cost; the reviewed code price table, then
   `OPENGENI_MODEL_PRICING_JSON`, supply the fallback and the boot validation
   that every credits-billed product has a price.
-- Cost policy still applies. The default `OPENGENI_MODEL_COST_POLICY_JSON` names
-  the OpenRouter starter, so a replaced `openrouterModels` list must also set its
-  own policy (OpenRouter `:free` routes are normally `"free"`).
+- Cost policy still applies. Set `OPENGENI_MODEL_COST_POLICY_JSON` for each
+  model in `openrouterModels` (OpenRouter `:free` routes are normally
+  `"free"`); a model without an entry costs credits.
 - `database` mode ignores this variable (boot logs a warning) so it can never
   bypass the singleton document. Move the same arrays into the document when
   switching sources.
@@ -1096,7 +1368,9 @@ connected-subscription fallback), be active, and resolve through an enabled
 provider. No dummy built-in model is required. Runtime catalog preflight still
 rejects defaults that cannot execute.
 The strict document rejects keys, billing, pricing policy, enabled flags,
-bands, unknown note IDs, duplicate product IDs, and reserved provider IDs.
+bands, unknown note IDs, duplicate product IDs, and reserved provider IDs. Its
+optional `modelDefinitions` map holds [live model definitions](#live-model-definitions);
+a definition's `pricing` is the one price the document may set.
 Notes are at most 500 characters and cannot contain a newline or `|`.
 
 Migration 0389 is a drained maintenance cutover because it changes the exact
@@ -1193,6 +1467,188 @@ classifications; the executable provider inherits those complete maps and its
 credential only from the host declaration. The database document controls
 reviewed model membership and labels only. A mismatch fails closed, preventing
 a database document from redirecting a host credential to another endpoint.
+
+## Live model definitions
+
+Every model property the runtime uses can come from live configuration, so an
+operator can add or tune a model without a code change or a deploy. Compiled
+model profiles in the code are fallback defaults: **a live definition wins,
+then the compiled profile, then the generic defaults.** The runtime reads the
+profile from the model definition it resolved for the turn, never from a
+static lookup by model id, so a live definition reaches every place that sends
+or sizes a request: the turn, compaction and its summarizer, session titles on
+the turn's model, single model calls, Amazon Bedrock discovery and pricing.
+
+A definition is a JSON object with any of these optional fields:
+
+| Field                          | Applies to            | Meaning                                                                                       |
+| ------------------------------ | --------------------- | --------------------------------------------------------------------------------------------- |
+| `label`, `shortLabel`, `logoUrl` | every model         | Display metadata (not part of the definition version).                                        |
+| `contextWindowTokens`          | every model           | The model's context window.                                                                   |
+| `effectiveContextWindowTokens` | every model           | The input window Opengeni plans against. Claude default: window minus output limit.           |
+| `autoCompactTokenLimit`        | every model           | When automatic compaction starts.                                                             |
+| `toolOutputTruncationTokens`   | every model           | Tool-output truncation budget.                                                                |
+| `capabilities`                 | every model           | A complete V1 capability declaration that replaces the model's own.                           |
+| `reasoningEfforts`             | every model           | The efforts the model accepts (`[]` = no reasoning); patches `capabilities.reasoning`.        |
+| `defaultReasoningEffort`       | every model           | The effort used when a turn asks for none (`null` = none); must be one of `reasoningEfforts`. |
+| `maxOutputTokens`              | Claude Messages       | The `max_tokens` cap.                                                                         |
+| `claude.prefixBoundThinking`   | Claude Messages       | Signed thinking is bound to its exact prefix (`drop_block`, the thinking-binding beta, replay scope per system prompt). |
+| `claude.progressUpdates`       | Claude Messages       | The model writes progress updates between tool calls as `thinking` blocks.                    |
+| `claude.conversationSystemMessages` | Claude Messages  | The model accepts `role: "system"` messages inside `messages`.                                |
+| `pricing`                      | deployment catalog only | The model's price (flat or schedule), with the authority of `OPENGENI_MODEL_PRICING_JSON`. |
+
+For a Claude Messages model the efforts, default effort, window, output limit,
+compaction limit and `claude` features form its resolved Claude profile. A
+window above 200K sends the 1M-context beta; efforts turn on adaptive thinking.
+A Claude model with neither a compiled profile nor a definition runs with the
+generic profile: no thinking, a 200K window, a 32K output limit, and automatic
+compaction at `min(150K, window − output − 18K)` (80% of the window at 1M or
+more). A definition only has to name what differs; unnamed fields keep the
+compiled profile, or the generic one. A compiled compaction trigger stays
+while the window is the compiled one and the trigger still fits below the
+window minus the output limit, so a new output limit alone doesn't move it.
+
+### Where definitions live
+
+- **Deployment catalog.** The catalog document (database mode) or
+  `OPENGENI_MANAGED_MODELS_JSON` (code mode) takes a `modelDefinitions` map.
+  A key is either a product model id (`organization-anthropic/<id>`,
+  `openrouter/<id>`, a registry model id, `codex/<slug>` and so on) or
+  `claude/<upstream id>`, which defines that Claude model on every Claude
+  route: Anthropic API keys, Claude subscriptions and Amazon Bedrock (whose
+  profile ids and ARNs map to the same `claude/<base id>` key, priced with the
+  Bedrock multiplier). In database mode, update it with the version-checked
+  `bun run model-catalog:upsert`; running processes read the new document
+  without a restart.
+
+  Releases before live definitions refuse a database catalog that uses them:
+  one with the `modelDefinitions` key, or a registry model with
+  `maxOutputTokens` or `claude`. Their API and worker readiness then fails.
+  The upsert stores `modelDefinitions` only when it defines at least one
+  model, so a catalog that uses none of these stays readable by them during a
+  rolling deploy or after a rollback. Before rolling back past live
+  definitions, upsert the catalog without them; the upsert of either release
+  can do it, including after older pods have already become unready. A Helm
+  rollback does not change the database catalog. In code mode, those releases
+  refuse to boot with `modelDefinitions` in `OPENGENI_MANAGED_MODELS_JSON`, so
+  remove it before running an older image (a Helm rollback restores the
+  older values with the older image); they ignore registry `maxOutputTokens`
+  and `claude` in `OPENGENI_MODEL_PROVIDERS_JSON`.
+- **Organization and workspace custom models.** A custom model may carry its
+  own `definition` (every field above except `pricing`):
+  - create it with `definition` on
+    `POST /v1/organizations/:organizationId/model-providers/:providerKind/custom-models`
+    or the workspace equivalents (Claude API key, Claude subscription, Vercel
+    AI Gateway, OpenRouter, Opper);
+  - replace or clear it (`definition: null`) with
+    `PUT …/custom-models/:customModelId/definition` and
+    `{ "expectedVersion": n, "definition": { … } }`. A stale version answers
+    409; repeating the write that produced the current version returns it.
+  - The SDK exposes `setOrganizationProviderCustomModelDefinition` and
+    `setWorkspaceCustomModelDefinition` from `@opengeni/sdk/custom-model-definitions`.
+  Embedding models take no definition.
+
+Definitions merge field by field (`claude` one level deep), most specific
+last: registry `maxOutputTokens`/`claude` fields, then the catalog's
+`claude/<upstream id>` entry, then its product-id entry, then the custom
+model's own definition. A later definition that sets `capabilities` replaces
+the whole declaration, so it drops the `reasoningEfforts` and
+`defaultReasoningEffort` of earlier definitions; its own reasoning fields
+still apply on top of it.
+
+A custom model's own definition can never make a hosted tool (web search, X
+search, code execution, image generation) runnable when the model is not
+allowed to run it under the deployment's configuration and catalog. It can
+switch hosted tools off, never on.
+
+### Validation
+
+Definitions are validated strictly: known reasoning efforts without
+duplicates, a default effort among the efforts, positive token counts, an
+effective window and output limit below the window, and a compaction limit
+below the window, checked both on the definition alone and on the model it
+produces. `maxOutputTokens` and `claude` are refused on models that do not
+speak Claude Messages. An invalid definition is refused with the reasons when
+it is written: by `bun run model-catalog:upsert`, and by the custom-model API
+with HTTP 422. The API checks a custom model exactly as the catalog will serve
+it: its real product id, provider API and base model, with the deployment
+catalog's definitions for that model merged in. It refuses only problems the
+custom model's own definition adds: a broken deployment entry for the same
+model is the operator's to fix and doesn't block tenant writes (while it is
+broken, reads skip the merged definition with a warning). Code mode refuses
+invalid definitions in `OPENGENI_MANAGED_MODELS_JSON` at boot, since the
+operator wrote them for that deploy. In database mode, boot and catalog reads
+never refuse: a stored definition that does not (or no longer) validates, for
+example after a compiled profile changed underneath it, is skipped with a
+warning and the model keeps its compiled definition, so a definition never
+breaks a turn or a start.
+
+### Accepted turns and caching
+
+A model no definition names keeps exactly its compiled definition, digest and
+request bytes. So does a compiled Claude model whose definition changes only
+the label, logo or compaction trigger, or restates its compiled values: it
+keeps its compiled profile and digest, so a rename or a compaction tweak never
+fails accepted turns closed. A Claude model without a compiled profile gets a
+resolved profile only when its definition sets something that shapes the
+request (efforts, default effort, capabilities, window, output limit or a
+`claude` flag). A definition that changes executable fields changes the model's
+definition version, like any other capability change: turns accepted earlier
+keep their frozen definition digest and fail closed on recovery instead of
+silently running with the new one. The compaction trigger, labels and logo stay
+outside the digest, as for compiled models. A changed definition changes the
+requests of that model like switching models, so its next request writes its
+prompt cache again.
+
+### What still needs code
+
+Only a wire feature the runtime has never implemented (a new request field,
+beta or block type) needs code; then add a flag here for it. Everything
+already implemented is data. Known places that still read code alone:
+
+- Bedrock Chat Completions open-weight models keep their compiled protocol
+  profile (cache mode, required reasoning, scopes).
+- The pinned internal session-title model uses its compiled profile.
+- The prompt-cache-key scope of the built-in OpenAI route is classified by
+  model id (`OPENGENI_OPENAI_PROMPT_CACHE_KEY_SCOPE` overrides it).
+- Organization OpenAI-compatible endpoint models have no per-model definition
+  setter; define them through a product-id key in the deployment catalog.
+- Membership of xAI, Antigravity and Codex models still comes from their own
+  catalogs (`codexModels` and the provider catalogs); a definition tunes a
+  model that is already a member.
+
+Example catalog fragment that adds a Claude model nobody compiled:
+
+```json
+{
+  "modelDefinitions": {
+    "claude/claude-example-9": {
+      "label": "Claude Example 9",
+      "contextWindowTokens": 1000000,
+      "maxOutputTokens": 128000,
+      "autoCompactTokenLimit": 600000,
+      "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+      "defaultReasoningEffort": "high",
+      "claude": {
+        "prefixBoundThinking": true,
+        "progressUpdates": true,
+        "conversationSystemMessages": true
+      },
+      "pricing": {
+        "inputMicrosPerMillionTokens": 5000000,
+        "cachedInputMicrosPerMillionTokens": 500000,
+        "cacheWriteMicrosPerMillionTokens": 6250000,
+        "outputMicrosPerMillionTokens": 25000000
+      }
+    }
+  }
+}
+```
+
+Add `claude-example-9` to a Claude connection (or the organization's model
+list) and it runs with adaptive thinking at `high` by default, a 128K output
+cap, the 1M-context beta, prefix-bound thinking and progress updates, and
+compacts at 600K.
 
 ## Registry configuration
 
@@ -1397,11 +1853,18 @@ existing fenced recovery path from durable history. This is intentionally
 narrower than blindly replaying every interrupted stream; ordinary partial or
 outcome-unknown provider operations retain their existing safety classification.
 
+A response stream that closes without the provider's sign that the response is
+complete is a lost connection (`connection_lost`), in every wire format: the same
+turn recovers with `provider_unavailable`, the same number of attempts and the
+same delays as after a dropped socket. The sign is a finish reason (Chat), a
+terminal event (Responses) or `message_stop` (Claude). A proxy often turns a
+dropped connection into such a clean close. No tool call of the unfinished
+response runs, and text the person has already seen stays.
+
 The Chat streaming adapter also requires a nonempty finish reason on choice 0
 before accepting the SDK's `response_done`. Clean EOF or `[DONE]` alone cannot
-complete partial text or release assembled tool calls. A missing finish reason
-fails with `provider_incomplete_response` without automatic replay; a provider's
-explicit streamed error keeps its original evidence. Usage-only trailing chunks
+complete partial text or release assembled tool calls; a provider's explicit
+streamed error keeps its original evidence. Usage-only trailing chunks
 do not erase an observed finish reason, and a terminal reason does not require a
 redundant `[DONE]` marker.
 
@@ -1609,37 +2072,79 @@ provider counts exactly, and every earlier message and tool prefix was unchanged
 Sources: [OpenRouter prompt caching](https://openrouter.ai/docs/guides/best-practices/prompt-caching)
 and [usage accounting](https://openrouter.ai/docs/cookbook/administration/usage-accounting).
 
-The reviewed code catalog currently ships one v1 starter:
+The deployment's OpenRouter key offers no models by default. Until December
+2026 it offered one free model, `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`
+(Nemotron 3 Ultra), which Opengeni no longer includes and did not replace.
 
-```text
-openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+- **A deployment with only `OPENGENI_OPENROUTER_API_KEY`** still starts, and the
+  API and workers log that the key offers no models. Add a provider, for example
+  `OPENGENI_OPENAI_API_KEY`, or list your own OpenRouter models (example below).
+- **A chat or scheduled task that names the removed model** is refused and asks
+  for another model. It is never switched silently, and the id is never sent to
+  OpenAI or Azure.
+- **`OPENGENI_OPENAI_MODEL` set to the removed model** logs a warning at start.
+  Set it to a model you offer.
+- **A scheduled task that names no model** skips its runs while no provider is
+  ready, for example without any key or while the only subscription needs a new
+  sign-in. It stays active, its owner is told, and runs start again once a
+  provider is ready.
+- **Older cost policies, notes, credit promotions and
+  `OPENGENI_CREDITS_DEFAULT_MODEL`** that name the model still load.
+- **A workspace's own OpenRouter connection** is unchanged.
+
+To offer OpenRouter models with the deployment's key, list them as
+`openrouterModels` in `OPENGENI_MANAGED_MODELS_JSON` (`code` mode) or in the
+deployment catalog (`database` mode). Production never mirrors `GET /models`,
+and the v1 schema accepts `:free` slugs only. Without a cost policy entry a
+listed model costs credits, so a free one needs both settings:
+
+```bash
+OPENGENI_MANAGED_MODELS_JSON='{
+  "openrouterModels": [
+    {
+      "upstreamModelId": "vendor/model:free",
+      "label": "My model",
+      "shortLabel": "My model",
+      "aliases": [],
+      "capabilities": {
+        "reasoning": { "upstream": "unknown", "runnable": false, "efforts": [], "defaultEffort": null, "required": false },
+        "functionCalling": { "upstream": "supported", "runnable": true },
+        "structuredOutput": { "upstream": "unknown", "runnable": false },
+        "hostedTools": {
+          "webSearch": { "upstream": "unknown", "runnable": false },
+          "xSearch": { "upstream": "unknown", "runnable": false },
+          "codeExecution": { "upstream": "unknown", "runnable": false },
+          "imageGeneration": { "upstream": "unknown", "runnable": false }
+        },
+        "inputModalities": ["text"],
+        "inputFileMediaTypes": [],
+        "outputModalities": ["text"],
+        "transports": {
+          "sse": { "upstream": "supported", "runnable": true },
+          "responsesWebSocket": { "upstream": "unknown", "runnable": false },
+          "realtimeAudio": { "upstream": "unsupported", "runnable": false }
+        },
+        "latencyModes": [{ "id": "standard", "upstream": "unknown", "runnable": true }]
+      },
+      "contextWindowTokens": 131072,
+      "effectiveContextWindowTokens": 117964,
+      "autoCompactTokenLimit": 100000
+    }
+  ]
+}'
+OPENGENI_MODEL_COST_POLICY_JSON='{"openrouter/vendor/model:free":"free"}'
+OPENGENI_OPENAI_MODEL=openrouter/vendor/model:free
 ```
 
-On August 27, 2026, OpenRouter advertised that slug with a 262,144-token context
-window, a 235,929-token completion ceiling, text input/output, function tools,
-tool choice, structured outputs, and reasoning controls. A live forced-function
-probe completed with `finish_reason=tool_calls`. Opengeni therefore marks
-function calling and structured output runnable. On September 8, 2026, OpenRouter
-`GET /api/v1/models` explicitly advertised reasoning efforts `low` and `medium`,
-with `medium` as default. Both are runnable; the Chat Completions adapter sends
-the selected value as `reasoning_effort`. Higher levels are not exposed.
+Replace `vendor/model:free`, the labels and the token limits with those of a
+model on OpenRouter, and mark a capability `runnable` only if that model
+supports it.
 
-On December 8, 2026, OpenRouter retired the free Nemotron 3 Super 120B
-(`nvidia/nemotron-3-super-120b-a12b:free` answers 404, pointing to the paid
-slug). The starter moved to its free successor,
-`nvidia/nemotron-3-ultra-550b-a55b:free`: live probes completed a forced
-function call, a strict JSON-schema response and `low` and `medium` reasoning.
-The old id stays an alias, so chats and settings that name it keep working.
-The context figures above are kept as the starter's limits.
-
-OpenRouter membership is curated and production never mirrors `GET /models`.
-The v1 database schema accepts reviewed `:free` slugs only; a key does not make
-every upstream model visible, and workspace policy may hide the starter. The
-provider settles through the deployment's OpenRouter account and appears in the
-Opengeni picker group, while `OPENGENI_MODEL_COST_POLICY_JSON` independently
-decides whether the workspace sees `free` or `credits`. The shipped default is
-`free`. If an operator changes it to `credits`, managed billing also requires a
-separate `OPENGENI_MODEL_PRICING_JSON` entry.
+The provider settles through the deployment's OpenRouter account and appears in
+the Opengeni picker group, while `OPENGENI_MODEL_COST_POLICY_JSON`
+independently decides whether the workspace sees `free` or `credits`. With
+`credits`, managed billing also requires a separate
+`OPENGENI_MODEL_PRICING_JSON` entry.
 
 The generic dispatch path can carry future reviewed deployment OpenRouter chat
 models, but paid deployment-managed OpenRouter membership is intentionally not
@@ -1887,7 +2392,7 @@ decision as the human picker. Its result is one text string in catalog order:
 
 ```text
 Current: gpt-6.3-astra
-- openrouter/nvidia/nemotron-3-ultra-550b-a55b:free | Nemotron 3 Ultra | free | Good for bounded tool-driven work.
+- gpt-6-luna | GPT-6 Luna | free | Good for bounded tool-driven work.
 - gpt-6-sol | GPT-6 Sol | credits
 ```
 
@@ -1933,8 +2438,8 @@ from any other web-search declaration, or combining the enablement with any
 other drift (including the latency/input-modality subsets) still fails closed.
 
 Credential identity is also not a conversation-history compatibility boundary.
-Changing the selected Codex or SuperGrok subscription does not rewrite canonical history or
-a saved approval `RunState`. Responses providers receive canonical structured
+Changing the selected Codex or SuperGrok subscription does not rewrite canonical history
+or a call waiting for approval. Responses providers receive canonical structured
 items directly. Image-capable Chat Completions models receive attached images
 and `view_image` results. Tool images are delivered in a labelled image envelope
 after their paired tool results because Chat tool messages accept text only.
@@ -2496,7 +3001,7 @@ current funding, independently of provider availability.
 
 ## Default model for new work
 
-The deployment default (for example the free OpenRouter model) stays in the
+The deployment default (for example `gpt-6-sol`) stays in the
 catalog, but it is only the last resort for new work that names no model. The
 server resolves the default in `packages/core/src/default-session-model.ts`,
 first match wins:
@@ -2737,7 +3242,9 @@ connections and continuation remain separate. Other providers are unchanged.
 See [design and live measurements](design/codex-cache-affinity.md).
 Each worker process keeps one socket per conversation and handshake identity;
 concurrent cold callers share one handshake and credential changes retire the
-old idle connection. Only explicitly scoped main-turn requests own that pool,
+old idle connection. So does a change of model: a provider can keep answering
+with the model a connection first carried, whatever a later request names, so a
+connection carries requests for one model only. Only explicitly scoped main-turn requests own that pool,
 including on Codex: a session-affinity header alone is not socket ownership.
 Titles explicitly leave the main conversation scope and use HTTP with unchanged
 authentication, affinity, request content and custody. They cannot retire a
@@ -2782,6 +3289,60 @@ so compression state does not replace that retained memory. Reproduce the
 isolated client-memory comparison with
 `bun packages/network/bench/persistent-socket-memory.ts native` and `js` in
 fresh processes; the echo server runs separately.
+
+### HTTP connections to model providers
+
+Model provider HTTP calls (every built-in and organization provider, Codex and
+SuperGrok subscriptions, Anthropic Messages, Bedrock, embeddings, decision
+models, and the HTTP side of the Responses WebSocket transports) go through
+`withModelProviderConnections` / `modelProviderFetch` in `@opengeni/network`.
+On Bun it keeps one `Bun.FetchSession` per provider origin and asks for HTTP/2,
+so parallel calls share one multiplexed connection instead of one socket each.
+While an origin has had a real request in the last 15 minutes, a `HEAD /`
+without credentials is sent after 100 seconds of quiet. That is below the
+shortest idle cutoff measured on a provider (131 seconds), so the next call
+reuses the warm connection instead of paying a new TCP and TLS handshake. After
+15 quiet minutes the warm-ups stop; once no request on the origin is still
+waiting for its response, the origin is forgotten and its session closed, so a
+long-lived multi-tenant process does not keep a session for every endpoint it
+ever called. Responses that are still streaming when a session closes finish
+normally. A graceful GOAWAY from a provider (a load balancer rotating
+connections) also lets in-flight streams finish while new calls open a new
+connection.
+
+Claude subscriptions are the exception. Their requests present themselves as
+Claude Code, which offers only HTTP/1.1 and sends no warm-ups, so they use the
+runtime's ordinary fetch (`anthropicMessagesFetch`). Anthropic API keys use the
+shared connections.
+
+The transport only adds the session and protocol to the fetch init: bodies,
+headers, signals, streaming, retries and error responses are those of the
+caller, and process-level wrappers such as tracing still see every call. An
+origin that does not negotiate HTTP/2 refuses before any request byte is sent;
+the request is then resent unchanged over pooled HTTP/1.1 (a one-shot stream
+body goes over HTTP/1.1 directly until the origin's protocol is known), and the
+origin stays on HTTP/1.1 for 30 minutes before HTTP/2 is tried again. Plain
+`http:` URLs, `Request` objects and non-Bun runtimes pass straight through.
+Bun does not speak HTTP/2 through an egress proxy: with `HTTPS_PROXY` (or a
+`proxy` fetch option) it refuses the HTTP/2 attempt before opening the tunnel,
+so proxied origins use HTTP/1.1 through the proxy, and `NO_PROXY` origins still
+get HTTP/2.
+Workspace OpenAI-compatible endpoints keep their own DNS-pinned transport.
+`OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED=false` sends every provider call over
+pooled HTTP/1.1.
+
+A provider can end an HTTP/2 call in two ways. It can reset one stream, which
+fails only that call (`HTTP2StreamReset`, or `HTTP2RefusedStream` after a
+response started). Or the shared connection is lost, by a dropped socket
+(`ECONNRESET`) or a GOAWAY with an error (`HTTP2GoAway`), and every call in
+flight on it fails together; with HTTP/1.1 only the affected socket's call
+fails. All of these are classified as a lost connection, so each failed call
+goes through its client's normal retry or turn recovery, exactly as for a
+single reset socket. The transport does not resend them itself, because the
+provider may have processed the request. Bun resends only a request the
+provider declared unprocessed (a refused stream, or one above the last stream
+id of a graceful GOAWAY) before any response started. HTTP/2 protocol
+violations keep their own codes and are not treated as a lost connection.
 
 `opengeni_model_transport_*` metrics use the same bounded labels for every
 Responses provider: connection/input mode, first/later request, outcome and
@@ -2862,11 +3423,12 @@ Production and staging use `OPENGENI_CREDIT_MARGIN_BPS_OVERRIDE=0` as verified
 November 3, 2026. Historical tables and debit examples above retain their
 then-configured margins; they are not a promise of a current 5% charge.
 
-GPT-5.6 Sol uses OpenAI's current promotional list price ($4 input, $0.40
-cached input, $5 cache write, and $20 output per million tokens), guaranteed
-through at least 2026-11-21. Its >272K-input tier applies OpenAI's 2x input and
-1.5x output multipliers to the whole request. Re-run the price audit and review
-the official rate before that date.
+GPT-5.6 Sol uses OpenAI's list price, reviewed December 28, 2026: $5 input,
+$0.50 cached input, $6.25 cache write and $30 output per million tokens. Its
+>272K-input tier applies OpenAI's 2x input and 1.5x output multipliers to the
+whole request. OpenAI's earlier promotional price ($4, $0.40, $5 and $20) has
+ended, but Azure still lists it, so GPT-5.6 Sol on Azure keeps that rate.
+To charge a different rate, set `OPENGENI_MODEL_PRICING_JSON`.
 
 `OPENGENI_MODEL_PRICING_JSON` accepts either a flat price or a complete
 `{ default, inputTokenTiers }` schedule. Use the complete schedule when an Azure
@@ -2910,27 +3472,6 @@ deterministic largest-remainder rounding to preserve the total and sets
 class attribution and must retain a null split in the writer. Never run this
 forward helper to reprice historical facts lacking captured class costs.
 
-For explicitly approximate historical attribution, use
-`allocateRecordedModelListCostByClass(settings, model, usage, recordedProviderCostMicros)`.
-It returns a nullable four-class split and `listByClassApprox: true` for every
-eligible allocation, including known zero. The caller supplies the stored
-`estimated_provider_cost_micros`; the helper never recalculates that total,
-`listMicros`, priced-call coverage, credits, or actual charges. Current reviewed
-class rates are **weights only**, multiplied by observed class tokens without
-per-class rounding. Integer-only BigInt largest-remainder allocation preserves
-the supplied total exactly; ties resolve in uncached-input/read/write/output order.
-
-Every input/output/read/write counter must be observed. Missing/invalid counters,
-unpriced models, or unavailable positive-class rates keep the split null, even
-when the recorded total is zero. Known zero/free costs can return zero classes;
-zero total weights cannot explain a positive stored cost. Per-request input tiers
-are used when retained; aggregate-only historical input tiers remain approximate.
-Historical cache-write weights use the selected schedule's single TTL rate, not
-an assertion about the original request's TTL. Reasoning remains inside observed
-output, never an extra cost class. Rollups must sum only eligible class coverage
-and must not present that covered portion as all priced usage. This allocation
-does not relax the forward snapshot's provenance or TTL-knownness requirements.
-
 The added Standard rates were reviewed on 2026-10-03 against
 [OpenAI pricing](https://developers.openai.com/api/docs/pricing),
 [xAI model pricing](https://docs.x.ai/developers/models/grok-4.7),
@@ -2969,7 +3510,7 @@ usage facts.
 ### Price audit (llm-prices canary)
 
 Opengeni debit authority is the unchanged hand-maintained `defaultModelPricing`
-map in `packages/config/src/index.ts` (plus registry /
+map in `packages/config/src/billing/reviewed-pricing.ts` (plus registry /
 `OPENGENI_MODEL_PRICING_JSON` overrides). New comparison-only rates live in
 `reviewedModelListPricing` and reach callers only through provider-gated list
 resolution. The canary inspects both tables without promoting comparison rates
@@ -3181,6 +3722,11 @@ model IDs to each connection; connecting alone does not validate model entitleme
 or make a paid model call. Subscription usage consumes the connected plan's limits;
 API-key usage is billed by Anthropic. Neither uses Opengeni credits.
 
+A Claude model's efforts, limits and wire features come from its resolved
+profile: a [live model definition](#live-model-definitions) when one names the
+model, else the compiled profile. A new Claude model therefore needs no code:
+define it under `claude/<upstream id>`.
+
 The `anthropic-messages` protocol is implemented by
 `packages/runtime/src/anthropic-messages.ts`, through the existing Agents SDK
 model interface and instrumented transport. It posts full projected history to
@@ -3258,12 +3804,22 @@ accepted execution history. Connection/model allowlists still govern execution.
 
 Connecting a Claude account (an Anthropic API key, or a subscription by sign-in or
 setup token) adds the default models `CLAUDE_DEFAULT_CONNECTION_MODEL_IDS`
-(Opus 5.5, Sonnet 5.5 and Haiku 5.5) for that scope and connection kind, but only
+(Opus 5.6, Sonnet 5.6 and Haiku 5.5) for that scope and connection kind, but only
 when the scope has never had a model of that kind, active or removed. A configured
 or trimmed list is never changed, and a removed default stays removed. Migration
 `0684` adds Haiku 5.5 where Claude models of a kind were already in use and Haiku
 5.5 was never added or removed there. Workspace model policy still decides who may
 pick each model.
+
+Check data retention before using Opus 5.6 on an Anthropic API key. Anthropic
+lists it among its Covered Models, which need 30-day retention. An organization
+on standard retention already meets that. One with a zero-data-retention
+arrangement needs to be eligible to use Opus 5.6 under it, or to turn on 30-day
+retention for the workspace the key belongs to; otherwise the Claude API answers
+Opus 5.6 requests with a 400 `invalid_request_error`. Sonnet 5.6 and Haiku 5.5
+are not Covered Models. See Anthropic's
+[model-specific data retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
+(checked 2026-12-22).
 
 Workspace API-key credential rotation and disconnect/reconnect preserve the
 previous connection's model access policy, including deny-all restrictions and
@@ -3298,7 +3854,10 @@ otherwise use WebP with deterministic quality steps. Image payloads never grow.
 Dimension notes describe the transport image; coordinate tools must also account
 for any provider-side resizing. Original uploads, retained artifacts and canonical
 history stay unchanged. Replays produce
-the same projection; URL images keep their existing provider-managed behavior.
+the same projection. A run holds the projected images of its latest request until
+the next one, so a picture is encoded once per run however many other chats share
+the worker; a first request encodes up to four at a time. URL images keep their
+existing provider-managed behavior.
 Usage includes fresh input, cache reads, cache writes and output. Per-response SDK
 usage preserves reported 5-minute and 1-hour creation counts separately; downstream
 durable telemetry and UI currently show aggregate writes. Registry pricing has one
@@ -3306,7 +3865,7 @@ cache-write rate, which must match its configured TTL (do not use a 5-minute wri
 price with `cacheTtl: "1h"`). Managed connections use 5-minute caching and external
 billing; Opengeni does not debit these tokens as credits.
 Managed Claude connections use per-model native profiles from
-`claudeNativeModelProfile` in `packages/config/src/index.ts`. Opus, Sonnet and Haiku 5.5
+`claudeNativeModelProfile` in `packages/config/src/models/claude-models.ts`. Opus, Sonnet and Haiku 5.5
 expose low, medium, high, xhigh and max, with medium as the new-selection default.
 Supported adaptive models use a 1M context window, 872k safe input, 800k compaction
 threshold and up to 128k output; the native request includes the 1M-context beta.
@@ -3532,11 +4091,21 @@ organization from the OAuth profile and sends
 `POST /api/organizations/{organization}/reset_rate_limits` with
 `{ program: "cedar_ember", grant_id, request_id }`. The request id is the caller's
 idempotency key: Claude settles each id once, so an unsettled claim (`retryable`)
-is retried with the same id and can never use two resets. Every claim that reached
-Claude is followed by a usage read past the refresh throttle; a reading below the
-limit ends each stored exhaustion or cooldown whose claimed limits it shows below
-the limit, and waiting turns are woken. Setup tokens cannot claim (no
-`user:profile`).
+is retried with the same id and can never use two resets. Setup tokens cannot claim
+(no `user:profile`).
+
+A `reset` answer is recorded on the stored quota at once: the readings of the
+windows it cleared are forgotten, and each exhaustion or cooldown ends whose claim
+names only those windows and was observed before the reset. A limit the reset did
+not clear, a block without a claim and a later refusal stand. Usage read before the
+reset, however late it arrives, is not merged. Every claim that reached Claude is
+then followed by a usage read past the refresh throttle. That answer leaves out a
+window that has not started again, which in an ordinary reading ends nothing. After
+a claim Claude's own reset status in the same answer decides instead: an older block
+of a limit it does not list as exhausted ends. This also covers `already_used` and a
+claim whose answer was lost, where Claude may have used the grant all the same.
+Waiting turns are woken after every settled claim (`reset` or `already_used`), and
+after any other whose reading ended a block.
 
 Opengeni never claims a grant on its own. Claude Code itself only offers a reset
 to the person at the limit; grants are scarce and expire, and whether one is worth

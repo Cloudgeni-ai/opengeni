@@ -24,6 +24,10 @@ export type RecoveredReply = {
  * resends; neither receipt recovery nor transport reconnect grants another
  * execution. `headers` go with every copy.
  *
+ * `transport.recoveries` fires when the connection came back or the cluster
+ * delivery path changed (a lost route can drop the request or its answer
+ * without any disconnect); each resends the same delivery.
+ *
  * Every copy carries its own reply subject under that one listener. A
  * responder may answer each request delivered to it exactly once (a NATS
  * response permission), and the server counts every delivery of a reply
@@ -36,10 +40,14 @@ export async function recoveringRequest(
   subject: string,
   payload: Uint8Array,
   options: { timeout: number; resendOn?: string; headers?: Record<string, string> },
-  observeTransport: (listener: (status: Status) => void) => () => void,
+  transport: {
+    statuses: (listener: (status: Status) => void) => () => void;
+    recoveries: (listener: () => void) => () => void;
+  },
 ): Promise<RecoveredReply> {
   const subscriptions: Subscription[] = [];
-  let removeReconnect: (() => void) | undefined;
+  let removeStatuses: (() => void) | undefined;
+  let removeRecoveries: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let settled = false;
   let published = false;
@@ -107,8 +115,8 @@ export async function recoveringRequest(
           }),
         );
       }
-      removeReconnect = observeTransport((status) => {
-        if (status.type === "reconnect") send();
+      removeRecoveries = transport.recoveries(send);
+      removeStatuses = transport.statuses((status) => {
         // Core NATS publishes authorization errors on its status feed, not the
         // reply inbox. Preserve the ordinary request API's fail-fast behavior.
         if (
@@ -124,7 +132,8 @@ export async function recoveringRequest(
   } finally {
     settled = true;
     clearTimeout(timer);
-    removeReconnect?.();
+    removeStatuses?.();
+    removeRecoveries?.();
     for (const subscription of subscriptions) subscription.unsubscribe();
   }
 }

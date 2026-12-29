@@ -28,7 +28,8 @@ beforeAll(async () => {
   const db = await acquireSharedTestDatabase("org-agent-publish-move");
   if (!db) throw new Error("test postgres unavailable");
   shared = db;
-  client = createDb(db.appUrl);
+  // One connection: a transaction that waits for a second one hangs its test.
+  client = createDb(db.appUrl, { max: 1 });
 }, 180_000);
 afterAll(async () => {
   await client?.close();
@@ -195,13 +196,12 @@ describe("publish move activities", () => {
 
     async function scan() {
       let cursor: OrgAgentPublishMoveCursor = { workspaceIndex: 0, afterSessionId: null };
-      const totals = { batches: 0, moved: 0, deferred: 0, failed: 0, superseded: false };
+      const totals = { batches: 0, moved: 0, deferred: 0, superseded: false };
       for (;;) {
         const batch = await activities.moveOrgAgentChatsBatch({ ...input, toVersion: 2, cursor });
         totals.batches += 1;
         totals.moved += batch.moved;
         totals.deferred += batch.deferred;
-        totals.failed += batch.failed;
         totals.superseded ||= batch.superseded;
         cursor = batch.cursor;
         if (batch.done) return totals;
@@ -212,7 +212,6 @@ describe("publish move activities", () => {
       batches: 3,
       moved: 3,
       deferred: 1,
-      failed: 0,
       superseded: false,
     });
     for (const session of idle) expect(await f.versionOf(session.id)).toBe(2);
@@ -226,7 +225,7 @@ describe("publish move activities", () => {
 
     // After its turn, the next scan moves it.
     await settleBusy();
-    expect(await scan()).toMatchObject({ moved: 1, deferred: 0, failed: 0 });
+    expect(await scan()).toMatchObject({ moved: 1, deferred: 0 });
     expect(await f.versionOf(busy.id)).toBe(2);
     await activities.finishOrgAgentPublishMove({
       ...input,
@@ -243,6 +242,44 @@ describe("publish move activities", () => {
     expect(finished.finished_at).toBeInstanceOf(Date);
     // A finished operation does not start again.
     expect(await activities.beginOrgAgentPublishMove(input)).toEqual({ proceed: false });
+  }, 180_000);
+
+  test("a chat whose move fails is moved by a later scan, never dropped", async () => {
+    const f = await fixture();
+    const broken = await f.chat(1);
+    const healthy = await f.chat(1);
+    await shared.admin.unsafe(`
+      create function refuse_move() returns trigger language plpgsql as
+        $$ begin raise exception 'the move failed'; end $$;
+      create trigger refuse_move before update of agent_version on sessions for each row
+        when (new.id = '${broken.id}') execute function refuse_move()`);
+    const activities = createOrgAgentPublishMoveActivities(
+      async () =>
+        ({ db: client.db, bus: null, observability }) as unknown as ControlActivityServices,
+    );
+    const input = { accountId: f.accountId, agentId: f.agentId, operationId: f.operationId };
+    const scan = () =>
+      activities.moveOrgAgentChatsBatch({
+        ...input,
+        toVersion: 2,
+        cursor: { workspaceIndex: 0, afterSessionId: null },
+      });
+    await activities.beginOrgAgentPublishMove(input);
+    try {
+      // The workflow ends as succeeded only when a scan leaves nothing deferred.
+      expect(await scan()).toMatchObject({ done: true, moved: 1, deferred: 1 });
+      expect(await f.versionOf(healthy.id)).toBe(2);
+      // Another failed scan does not count the same chat again.
+      expect(await scan()).toMatchObject({ done: true, moved: 0, deferred: 1 });
+      expect(await f.operationRow()).toMatchObject({ moved_count: 1, failed_count: 0 });
+    } finally {
+      await shared.admin.unsafe(
+        "drop trigger refuse_move on sessions; drop function refuse_move()",
+      );
+    }
+    expect(await scan()).toMatchObject({ done: true, moved: 1, deferred: 0 });
+    expect(await f.versionOf(broken.id)).toBe(2);
+    expect(await f.operationRow()).toMatchObject({ moved_count: 2, failed_count: 0 });
   }, 180_000);
 
   test("a newer publish stops the move", async () => {

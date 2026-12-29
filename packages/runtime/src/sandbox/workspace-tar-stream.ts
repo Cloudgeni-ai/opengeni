@@ -58,6 +58,8 @@ export function workspaceTarProtectedPaths(session: unknown): string[] {
 }
 
 const TAR_BLOCK_SIZE = 512;
+/** Far above any real PAX or GNU long-name record: a path is at most 4 KiB. */
+const MAX_TAR_METADATA_BYTES = 1024 * 1024;
 /** Read size for a spool streamed into a sandbox; one reused buffer. */
 const SPOOL_READ_BYTES = 1024 * 1024;
 
@@ -180,11 +182,10 @@ export class WorkspaceTarStreamValidator {
     const size = parseTarOctal(header, 124, 12);
     const padding = Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE - size;
     if (rawType === "x" || rawType === "g" || rawType === "L") {
-      this.capture = {
-        type: rawType,
-        name: readTarString(header, 0, 100),
-        parts: [],
-      };
+      const name = readTarString(header, 0, 100);
+      // These payloads are held in memory to be read, unlike a file's.
+      if (size > MAX_TAR_METADATA_BYTES) throw tarError(name, "metadata record too large");
+      this.capture = { type: rawType, name, parts: [] };
     } else {
       this.capture = null;
       this.onMember(rawType, size);

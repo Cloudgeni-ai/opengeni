@@ -7,6 +7,7 @@ import { agentInitialsAvatar, type AgentTemplate } from "@opengeni/contracts";
 import type { CapabilityCatalogItem } from "@opengeni/react/app/types";
 import { CapabilityCatalogRow, type CapabilityCatalogStatus } from "@opengeni/react/connect";
 import "@opengeni/react/connect.css";
+import { returnToSearch, type ReturnTo } from "@opengeni/react/app/lib/return-to";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { SessionAvatar } from "@opengeni/react/app/components/session/session-avatar";
 import { userErrorText } from "@opengeni/react/ui/api-error";
@@ -88,6 +89,7 @@ export function ReadyMadeSection({
   workspaceId,
   query,
   kind,
+  returnTo,
   canInstallSkills,
   onSkillAdded,
 }: {
@@ -95,6 +97,7 @@ export function ReadyMadeSection({
   query: string;
   /** Only this kind (`?kind=` of the tab), for example agents from the Agents page. */
   kind?: ReadyMadeKind | undefined;
+  returnTo?: ReturnTo | undefined;
   canInstallSkills: boolean;
   onSkillAdded: () => Promise<void>;
 }) {
@@ -212,7 +215,7 @@ export function ReadyMadeSection({
       void navigate({
         to: "/workspaces/$workspaceId/plugins",
         params: { workspaceId },
-        search: { section: "skills" },
+        search: { section: "skills", ...returnToSearch(returnTo) },
       });
     }
   };

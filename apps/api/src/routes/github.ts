@@ -71,6 +71,8 @@ import {
   githubBrowserGrantClaims,
   githubBrowserGrantFromState,
   githubSessionReturnPath,
+  githubStarterAccepted,
+  githubStarterClaims,
 } from "../github-browser-flow";
 import {
   githubBindingStatus,
@@ -84,7 +86,7 @@ import {
   assertPersonalConnectionOwnerPrincipal,
   requireLegacyOAuthActor,
 } from "../connection-ownership";
-import { workspaceIntegrationsPathForUntrusted } from "../integrations/oauth-client";
+import { workspaceIntegrationsPathForUntrusted } from "../integrations/oauth-client/state";
 import { listPersonalGitHubConnections } from "../integrations/personal-github";
 import {
   integrationCommitGrant,
@@ -103,6 +105,8 @@ import {
   githubSuccessHtml,
   type GitHubConnectFailure,
 } from "./github-browser-pages";
+import { keepConnectCallbackResponse } from "../integrations/connect-callback-return";
+import { oauthCallbackBrowser } from "../integrations/oauth-browser-binding";
 import {
   completeGitHubAppConnect,
   isGitHubAppConnectState,
@@ -222,6 +226,7 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
             intent: "installation_authority",
             ...(returnPath ? { returnPath } : {}),
             ...githubBrowserGrantClaims(settings, grant),
+            ...githubStarterClaims(settings, grant.subjectId),
           })
         : null;
     const connectUrl = connectState
@@ -727,6 +732,8 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
         state: c.req.query("state"),
         code: c.req.query("code"),
         error: c.req.query("error"),
+        browser: await oauthCallbackBrowser(c, deps),
+        onBrowserRefused: () => keepConnectCallbackResponse(c),
         requestUrl: c.req.url,
       });
     const code = c.req.query("code");
@@ -1090,6 +1097,12 @@ async function requireGitHubManageGrant(
   try {
     const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "github:manage");
     requireLegacyOAuthActor(access);
+    if (!githubStarterAccepted(expectedState, access.grant.subjectId))
+      throw new GitHubBrowserFailure(
+        403,
+        "This GitHub link was started by another person",
+        "browser_mismatch",
+      );
     return integrationCommitGrant(access, ["github:manage"], {
       settings: deps.settings,
       authorizationHeader: c.req.header("authorization"),

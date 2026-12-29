@@ -7,25 +7,13 @@ import {
 import { hasPermission, type ApiRouteDeps } from "@opengeni/core";
 import { syncName, type AppSyncHooks, type AppSyncUpgradePlan } from "../app-packages/syncs";
 import { issueSummary, withSharedUnionIssues } from "../http/union-issues";
+import { readAppSyncDefinition as readDefinition } from "./definition";
 import {
   createAppSyncFromDefinition,
   listAppSyncDefinitions,
   listAppSyncs,
   updateAppSync,
-} from "./service";
-
-/**
- * A package's sync read as a definition. One that fills a Site SQL table may
- * leave out `collection`; it is the table's name.
- */
-function readDefinition(raw: Record<string, unknown>) {
-  const target = raw.target as { table?: unknown } | null | undefined;
-  return AppSyncDefinition.safeParse(
-    raw.collection === undefined && typeof target?.table === "string"
-      ? { ...raw, collection: target.table }
-      : raw,
-  );
-}
+} from "./manage";
 
 function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message.slice(0, 500) : "Unknown error";

@@ -5,7 +5,7 @@ composable, Vite, and the packaged `createSessionProxyHandler` mounted on
 `Bun.serve`. Embedding Opengeni stays one backend route plus your own UI: the
 browser talks only to its own origin, and the proxy acts as your authenticated
 user with the server-held organization API key. It uses the **published**
-`@opengeni/sdk@1.1.0`; no repository SDK aliases, React packages, runtime
+`@opengeni/sdk@6.48.0`; no repository SDK aliases, React packages, runtime
 embedding, new backend framework, or public deployment are needed. The UI is
 Harbor's, not Opengeni's. For a React product, mount `OpenGeniChat` from
 `@opengeni/react` behind the same proxy instead (see the
@@ -13,7 +13,7 @@ Harbor's, not Opengeni's. For a React product, mount `OpenGeniChat` from
 
 ## Install and run
 
-Requirements: pinned Bun 1.4.5, Node 22.12+ on `PATH` (the Vite, tsrs and Vue mapper
+Requirements: pinned Bun 1.5.0, Node 22.12+ on `PATH` (the Vite, tsrs and Vue mapper
 launchers use Node), a supported tsrs native host (Linux x64/arm64 or macOS arm64),
 and an existing managed Opengeni deployment with a
 server-held full-access organization API key.

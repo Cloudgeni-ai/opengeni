@@ -7,6 +7,7 @@ import {
   requireAccessContext,
   type AccessDeps,
 } from "../access";
+import { requireReachWithinLimit } from "../access/workspace-limit";
 import { releaseMembershipBlocksInOrganization } from "./admission-release";
 
 /** Host service administration is separate from asUser and native-cookie
@@ -36,6 +37,8 @@ export async function updateExternalIdentityMembershipForRequest(
       message: "external identity administration requires an organization service key",
     });
   }
+  // Their membership covers the whole organization, not one workspace.
+  requireReachWithinLimit(service.workspaceScope, null, "Organization membership");
   const parsed = UpdateExternalIdentityMembershipRequest.safeParse(input);
   if (!parsed.success)
     throw new HTTPException(422, { message: "invalid external identity transition" });

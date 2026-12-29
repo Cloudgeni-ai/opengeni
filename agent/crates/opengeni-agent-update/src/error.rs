@@ -80,6 +80,12 @@ pub enum UpdateError {
     /// A whole-app transaction failed and successfully restored the old bundle.
     #[error("whole-app update rolled back: {0}")]
     AppRolledBack(String),
+
+    /// Copies earlier app updates left beside the app could not be removed,
+    /// so this attempt stopped before staging another one. The installed app
+    /// is unchanged.
+    #[error("could not remove earlier app update copies: {0}")]
+    AppCleanup(String),
 }
 
 impl UpdateError {

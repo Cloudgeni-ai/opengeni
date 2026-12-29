@@ -151,19 +151,17 @@ function appContext(permissions: string[], update: ReturnType<typeof mock>) {
     personalGitHubSelection: null,
     personalGitHubBusy: false,
     client: {
-      getGitHubActionPolicies: mock(
-        async (): Promise<GitHubActionPoliciesResponse> => ({
-          enabled: true,
-          actors: [
-            {
-              kind: "workspace_app" as const,
-              installationId: 71,
-              label: "Opengeni bot on Cloudgeni-ai",
-              groups: { routine: "ask" as const, review: "ask" as const, merge: "ask" as const },
-            },
-          ],
-        }),
-      ),
+      getGitHubActionPolicies: mock(async (): Promise<GitHubActionPoliciesResponse> => ({
+        enabled: true,
+        actors: [
+          {
+            kind: "workspace_app" as const,
+            installationId: 71,
+            label: "Opengeni bot on Cloudgeni-ai",
+            groups: { routine: "ask" as const, review: "ask" as const, merge: "ask" as const },
+          },
+        ],
+      })),
       updateGitHubActionPolicy: update,
     },
     disconnectGitHubInstallation: async () => true,

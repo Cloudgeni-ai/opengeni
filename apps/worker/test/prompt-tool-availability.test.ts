@@ -13,7 +13,7 @@ import { inspectPersistentAgentInstructions, type BuildAgentOptions } from "@ope
 import { testSettings } from "@opengeni/testing/settings";
 import { promptToolAvailabilityForTurn } from "../src/activities/agent-turn/prompt-tool-availability";
 import { sessionTitleToolPlan } from "../src/activities/agent-turn/session-title";
-import { linkedTurnFirstPartyPermissions } from "../src/activities/agent-turn/tool-environment";
+import { linkedTurnFirstPartyPermissions } from "../src/activities/agent-turn/tool-environment/policy";
 
 // Tool search on for every transport, so each can install the search router.
 const settings = testSettings({

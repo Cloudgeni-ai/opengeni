@@ -7,7 +7,14 @@ import {
   type WorkspaceIdTarget,
 } from "../tenant-workspaces";
 import type { SendMessageInput } from "../client";
-import type { CreateSessionRequest, CreateSessionResponse, Session, SessionEvent } from "../types";
+import type {
+  CreateSessionRequest,
+  CreateSessionResponse,
+  Session,
+  SessionEvent,
+  SubmitHumanInputResponseRequest,
+} from "../types";
+import { answerNotUsedReason } from "./answer-used";
 import { ChatPendingFold, ChatTurnFold, asRecord, stringValue } from "./fold";
 import { chatIdempotencyKey, chatSessionId } from "./ids";
 import {
@@ -17,6 +24,7 @@ import {
   type ChatMessage,
   type ChatOptions,
   type ChatReply,
+  type ChatReplyStatus,
   type ChatRespondInput,
   type ChatSendOptions,
   type ChatSessionListOptions,
@@ -29,7 +37,11 @@ import {
 export const DEFAULT_OPENGENI_BASE_URL = "https://app.opengeni.ai";
 export const DEFAULT_CHAT_SOURCE = "app";
 
-type SubmittedTurn = { after: number; turnId: string | null };
+type SubmittedTurn = {
+  after: number;
+  turnId: string | null;
+  answerNotUsed?: "answered" | "closed";
+};
 
 const MISSING_API_KEY_MESSAGE =
   "Opengeni requires an apiKey. Set OPENGENI_API_KEY in the server environment.";
@@ -592,29 +604,34 @@ export class Chat {
 
   private async submitResponse(input: ChatRespondInput): Promise<SubmittedTurn> {
     let event: SessionEvent;
+    let answerNotUsed: "answered" | "closed" | null = null;
     if ("decision" in input) {
       event = await this.client.sendApprovalDecision(this.workspaceId, this.sessionId, {
         approvalId: input.requestId,
         decision: input.decision,
         ...(input.message !== undefined ? { message: input.message } : {}),
       });
-    } else if ("answers" in input) {
-      event = await this.client.submitHumanInputResponse(
-        this.workspaceId,
-        this.sessionId,
-        input.requestId,
-        { outcome: "answered", answers: input.answers },
-      );
     } else {
+      const response: SubmitHumanInputResponseRequest =
+        "answers" in input
+          ? { outcome: "answered", answers: input.answers }
+          : { outcome: "skipped" };
+      const clientEventId = crypto.randomUUID();
       event = await this.client.submitHumanInputResponse(
         this.workspaceId,
         this.sessionId,
         input.requestId,
-        { outcome: "skipped" },
+        response,
+        { clientEventId },
       );
+      answerNotUsed = answerNotUsedReason(event, response, clientEventId);
     }
     const submitted = submittedFrom(event);
-    return { ...submitted, turnId: submitted.turnId ?? this.pendingTurnId };
+    return {
+      ...submitted,
+      turnId: submitted.turnId ?? this.pendingTurnId,
+      ...(answerNotUsed ? { answerNotUsed } : {}),
+    };
   }
 
   private async *streamTurn(
@@ -626,6 +643,11 @@ export class Chat {
     if (signal?.aborted) upstream.abort();
     else signal?.addEventListener("abort", onAbort, { once: true });
     const fold = new ChatTurnFold(this.workspaceId, this.sessionId, submitted.turnId);
+    const done = (status: ChatReplyStatus): ChatChunk => {
+      const reply = fold.reply(status);
+      if (submitted.answerNotUsed) reply.answerNotUsed = submitted.answerNotUsed;
+      return { type: "done", reply };
+    };
     // Iterate by hand rather than with for-await: leaving a for-await loop
     // awaits the inner iterator's return(), which awaits the SSE body's
     // cancel(), and some fetch implementations (Next.js on Node) settle that
@@ -656,14 +678,14 @@ export class Chat {
             fold.pending = pending;
             this.pendingTurnId = fold.turnId;
             yield { type: "pending", pending };
-            yield { type: "done", reply: fold.reply("pending") };
+            yield done("pending");
             return;
           }
         }
         if (!step.terminal) continue;
         if (step.terminal === "failed") throw fold.failureError();
         this.pendingTurnId = step.terminal === "pending" ? fold.turnId : null;
-        yield { type: "done", reply: fold.reply(step.terminal) };
+        yield done(step.terminal);
         return;
       }
       if (signal?.aborted) throw abortError();

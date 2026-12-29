@@ -9,6 +9,13 @@
 export const MENU_SURFACE_CLASS =
   "rounded-og-tw-2xl border border-og-border bg-og-surface-1 p-1.5 text-og-fg shadow-og-md";
 
+/**
+ * Keeps a submenu on screen when neither side of its row has room, as on a
+ * phone: it moves over the row by the width that doesn't fit.
+ */
+export const SUBMENU_FIT_CLASS =
+  "data-[side=right]:[translate:min(0px,calc(var(--radix-dropdown-menu-content-available-width)-100%))] data-[side=left]:[translate:max(0px,calc(100%-var(--radix-dropdown-menu-content-available-width)))]";
+
 /** One row: 32px (44px on coarse pointers), 10px radius, 16px muted icons, 14/400 label. */
 export const MENU_ITEM_BASE_CLASS =
   "relative flex min-h-8 w-full min-w-0 cursor-default items-center gap-2.5 rounded-og-md px-2.5 py-1.5 text-left text-og-menu font-normal text-og-fg outline-hidden select-none transition-colors duration-[120ms] pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-og-fg-muted";

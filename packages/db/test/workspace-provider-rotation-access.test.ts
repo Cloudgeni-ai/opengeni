@@ -9,7 +9,7 @@ import {
 } from "../src/index";
 import {
   getModelConnectionAccess,
-  updateModelConnectionAccess,
+  writeModelConnectionAccess,
 } from "../src/model-connection-access";
 import { assertModelConnectionAllowsTurn } from "../src/workspace-model-connection-access";
 
@@ -50,7 +50,7 @@ for (const kind of ["anthropic", "openrouter", "vercel_gateway"] as const) {
       });
       expect(original).not.toBeNull();
       const target = { ...scope, subjectId, kind, connectionId: original!.id };
-      const policy = await updateModelConnectionAccess(client.db, target, {
+      const policy = await writeModelConnectionAccess(client.db, target, {
         allowedModels: denyAll ? [] : [allowedModel],
         allowedWorkspaces: null,
         allowPersonalWorkspaces: false,
@@ -112,7 +112,7 @@ for (const kind of ["anthropic", "openrouter", "vercel_gateway"] as const) {
         from connections where id in (${original!.id}, ${rotated!.id}) order by created_at`;
       expect(rows).toHaveLength(2);
       expect(rows[1]).toEqual(rows[0]);
-      const latestPolicy = await updateModelConnectionAccess(
+      const latestPolicy = await writeModelConnectionAccess(
         client.db,
         {
           ...target,

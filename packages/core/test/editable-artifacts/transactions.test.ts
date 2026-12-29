@@ -248,7 +248,7 @@ describe("authoritative editable artifact transactions", () => {
       clientTransactionId,
       commands: [{ code: "cell.set", payload: { value: 2 } }],
     });
-    expect(
+    await expect(
       service.applyTransaction({
         scope,
         artifactId,
@@ -302,7 +302,7 @@ describe("authoritative editable artifact transactions", () => {
     const changedIndex = changedBytes.length - 1;
     changedBytes[changedIndex] = (changedBytes[changedIndex] ?? 0) ^ 1;
     const changed = { ...request, intentBytes: changedBytes };
-    expect(
+    await expect(
       service.applyTransaction({
         scope,
         artifactId,
@@ -341,7 +341,7 @@ describe("authoritative editable artifact transactions", () => {
     const request = await transactionRequest(service, {
       clientTransactionId: editableArtifactClientTransactionId("client-kernel-failure"),
     });
-    expect(
+    await expect(
       service.applyTransaction({
         scope,
         artifactId,
@@ -574,7 +574,7 @@ describe("authoritative editable artifact transactions", () => {
     const request = await transactionRequest(archived.service, {
       clientTransactionId: editableArtifactClientTransactionId("client-archived"),
     });
-    expect(
+    await expect(
       archived.service.applyTransaction({
         scope,
         artifactId,
@@ -601,7 +601,7 @@ describe("authoritative editable artifact transactions", () => {
     expect(denied.kernel.calls).toHaveLength(0);
 
     const isolated = await artifactFixture();
-    expect(
+    await expect(
       isolated.service.getArtifact({
         scope: otherScope,
         artifactId,
@@ -709,7 +709,7 @@ describe("authoritative kernel contract fencing", () => {
       const request = await transactionRequest(service, {
         clientTransactionId: editableArtifactClientTransactionId(`client-corrupt-${index}`),
       });
-      expect(
+      await expect(
         service.applyTransaction({
           scope,
           artifactId,

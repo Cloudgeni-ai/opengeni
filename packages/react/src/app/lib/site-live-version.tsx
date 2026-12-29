@@ -8,6 +8,9 @@ import type {
 import type { OpenGeniSiteDataChange } from "@opengeni/sdk/site";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { withAppChange, type AppChange } from "./app-change";
+import { useAppChanges } from "./app-pins";
+
 /** How soon an open Site view first checks for versions published elsewhere. */
 export const SITE_VERSION_POLL_MS = 5_000;
 /** Unchanged checks back off up to this. */
@@ -58,6 +61,8 @@ function headSignature(artifact: WorkspaceArtifact): string {
   return JSON.stringify([
     artifact.title,
     artifact.status,
+    artifact.pinned ?? null,
+    artifact.avatar ?? null,
     artifact.currentVersion?.id ?? null,
     artifact.updatedAt,
   ]);
@@ -69,10 +74,22 @@ function signature(detail: WorkspaceArtifactDetailResponse): string {
   return JSON.stringify([
     artifact.title,
     artifact.status,
+    artifact.pinned ?? null,
+    artifact.avatar ?? null,
     artifact.currentVersion?.id ?? null,
     detail.versions.map((version) => version.id),
     detail.events.map((event) => event.id),
   ]);
+}
+
+/** The Site with what the server just saved. */
+function withChange(
+  detail: WorkspaceArtifactDetailResponse,
+  change: AppChange,
+): WorkspaceArtifactDetailResponse {
+  // A server that sends no pin here keeps the page without one.
+  if (detail.artifact.pinned === undefined && change.pinned !== undefined) return detail;
+  return { ...detail, artifact: withAppChange(detail.artifact, change) };
 }
 
 function errorStatus(error: unknown): number | null {
@@ -102,6 +119,7 @@ export function useSiteLiveVersion(
   const [watch, setWatch] = useState<"live" | "reconnecting">("live");
   const [attempt, setAttempt] = useState(0);
   const read = useRef<() => void>(() => {});
+  const saved = useRef<(change: AppChange) => void>(() => {});
   const dataListeners = useRef(new Set<(change: OpenGeniSiteDataChange) => void>());
   useEffect(() => {
     const abort = new AbortController();
@@ -109,23 +127,32 @@ export function useSiteLiveVersion(
     let again = false;
     let shown: string | null = null;
     let head: string | null = null;
+    let latest: WorkspaceArtifactDetailResponse | null = null;
+    /** The pins and icons saved from this browser, in order. */
+    const changes: AppChange[] = [];
     // An older server without the cheap check answers it 404 or 405.
     let cheap = typeof client.getWorkspaceArtifactCurrent === "function";
     let gone = false;
     setDetail(null);
     setFailed(false);
     setWatch("live");
-    const readDetail = async () => {
-      const next = await client.getWorkspaceArtifact(workspaceId, siteId, {
-        signal: abort.signal,
-      });
-      if (abort.signal.aborted) return;
+    const show = (next: WorkspaceArtifactDetailResponse) => {
+      latest = next;
       head = headSignature(next.artifact);
       const nextSignature = signature(next);
       if (nextSignature !== shown) {
         shown = nextSignature;
         setDetail(next);
       }
+    };
+    const readDetail = async () => {
+      const changesBefore = changes.length;
+      const next = await client.getWorkspaceArtifact(workspaceId, siteId, {
+        signal: abort.signal,
+      });
+      if (abort.signal.aborted) return;
+      // An answer that may be from before a change was saved never brings the old value back.
+      show(changes.slice(changesBefore).reduce(withChange, next));
     };
     const changed = async (): Promise<boolean> => {
       if (!cheap || head === null || !client.getWorkspaceArtifactCurrent) return true;
@@ -197,6 +224,11 @@ export function useSiteLiveVersion(
       schedule();
     };
     read.current = () => void check(false);
+    saved.current = (change) => {
+      changes.push(change);
+      if (latest) show(withChange(latest, change));
+      void check(false);
+    };
     void check(false);
     const onVisible = () => {
       if (!visible()) {
@@ -230,6 +262,7 @@ export function useSiteLiveVersion(
       abort.abort();
       stopLive();
       read.current = () => {};
+      saved.current = () => {};
       if (timer !== null) window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onVisible);
@@ -237,6 +270,9 @@ export function useSiteLiveVersion(
     };
   }, [attempt, client, siteId, workspaceId]);
   const check = useCallback(() => read.current(), []);
+  useAppChanges(workspaceId, (change) => {
+    if (change.appId === siteId) saved.current(change);
+  });
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const subscribeDataChanges = useCallback((listener: (change: OpenGeniSiteDataChange) => void) => {
     dataListeners.current.add(listener);

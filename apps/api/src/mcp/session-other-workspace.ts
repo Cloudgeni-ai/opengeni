@@ -1,10 +1,12 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ToolGatewayInvokeResponse } from "@opengeni/contracts";
-import type { Database, WorkspaceContentFlowEnd } from "@opengeni/db";
+import type { Database, SessionAccessReach, WorkspaceContentFlowEnd } from "@opengeni/db";
 import * as z4 from "zod/v4";
 
-import { runOrganizationAction } from "../organization-mcp";
-import type { SessionAdminReach } from "./session-admin-access-tools";
+import type { OrganizationActionContext } from "../organization-mcp/caller";
+import { runOrganizationAction } from "../organization-mcp/run";
+import type { ElsewhereCall, SessionAdminReach } from "./session-admin-access-tools";
+import { isRefusalHttpStatus, markToolRefusal } from "./tool-refusal";
 import {
   otherWorkspaceContentRefusal,
   type OtherWorkspaceContentFlow,
@@ -22,6 +24,7 @@ import {
    -------------------------------------------------------------------------- */
 
 export const OTHER_WORKSPACE_SESSION_TOOLS = [
+  "sessions_list",
   "session_get",
   "session_events",
   "session_wait",
@@ -40,6 +43,7 @@ const OTHER_WORKSPACE_SESSION_TOOL_SET: ReadonlySet<string> = new Set(
  * session's content there.
  */
 const CONTENT_FLOW: Record<OtherWorkspaceSessionTool, OtherWorkspaceContentFlow> = {
+  sessions_list: "from_there",
   session_get: "from_there",
   session_events: "from_there",
   session_wait: "from_there",
@@ -63,16 +67,56 @@ export const workspaceIdToolInput = () =>
       "Only for a chat in another workspace: its workspace id, from its link (/workspaces/<workspaceId>/sessions/<sessionId>). Reaches it when this session has full access, as the person who gave it. Omit for this workspace.",
     );
 
+export const listWorkspaceIdToolInput = () =>
+  z4
+    .string()
+    .uuid()
+    .optional()
+    .describe(
+      "Another workspace's id, from a chat link there: lists its chats. Needs full access. Omit for this workspace.",
+    );
+
+const WORKSPACE_NOT_REACHABLE =
+  "There is no workspace with that id that the person who gave this session full access can use.";
 const NOT_REACHABLE =
   "Session not found or access denied: there is no chat with that id in that workspace that the person who gave this session full access can open.";
-const NO_FULL_ACCESS =
-  "Session tools reach only chats in this workspace: this session has no full access, which is what reaches chats in other workspaces. The person who started this session can give it full access from the session's menu in the app, if their organization allows it.";
-const ENDED =
-  "This session no longer has full access, so session tools reach only chats in this workspace. The person who started it can give it again from the session's menu in the app.";
+/** What reaches how far without full access, as it stands inside a sentence. */
+type Reaching = { reach: string; things: "chats" | "cards" };
+const SESSION_TOOLS: Reaching = { reach: "session tools reach", things: "chats" };
 
-function refusal(message: string): CallToolResult {
+const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+const noFullAccess = ({ reach, things }: Reaching) =>
+  `${capitalized(reach)} only ${things} in this workspace: this session has no full access, which is what reaches ${things} in other workspaces. The person who started this session can give it full access from the session's menu in the app, if their organization allows it.`;
+const ended = ({ reach, things }: Reaching) =>
+  `This session no longer has full access, so ${reach} only ${things} in this workspace. The person who started it can give it again from the session's menu in the app.`;
+const notThisTurn = ({ reach, things }: Reaching) =>
+  `This session still has full access, but this turn can't use it, so ${reach} only ${things} in this workspace right now: this turn has no record that the person who gave that access sent it, signed in. A message they send in this chat can use it; nothing needs to be turned on.`;
+
+/**
+ * The person whose full access this turn can use for this call in another
+ * workspace, or why there is none. With `worksFor`, only when it is that
+ * person's.
+ */
+export async function personWithFullAccess(
+  reach: SessionAdminReach | null,
+  call: ElsewhereCall,
+  what: Reaching = SESSION_TOOLS,
+  worksFor?: string,
+): Promise<{ person: OrganizationActionContext } | { refused: string }> {
+  if (!reach) return { refused: noFullAccess(what) };
+  const person = await reach.fullAccessPerson(call);
+  if (person && "refused" in person) return person;
+  const whose = person?.caller.kind === "person" ? person.caller.subjectId : null;
+  if (person && (worksFor === undefined || whose === worksFor)) return { person };
+  return { refused: ((await reach.sessionHasFullAccess()) ? notThisTurn : ended)(what) };
+}
+
+function failure(message: string): CallToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
 }
+
+/** The call asks for what this turn or its person may not reach; not a fault. */
+const refusal = (message: string): CallToolResult => markToolRefusal(failure(message));
 
 /**
  * Explains a not-found-or-denied answer about a chat in this workspace without
@@ -81,9 +125,11 @@ function refusal(message: string): CallToolResult {
  * chat in another workspace is reached, given whether this session has full
  * access.
  */
-export function sessionToolDenialHint(fullAccess: boolean): string {
+export function sessionToolDenialHint(fullAccess: SessionAccessReach | null): string {
   const visible =
     "Session tools see only chats that the person this turn acts for can open, so another person's private chat is out of reach. A turn started by a message from another person's chat acts for that person.";
+  if (fullAccess === "workspace")
+    return `${visible} Session tools look in this workspace unless you pass workspaceId. For a chat in another workspace, pass the workspaceId from its link (/workspaces/<workspaceId>/sessions/<sessionId>); the person is asked first.`;
   return fullAccess
     ? `${visible} Session tools look in this workspace unless you pass workspaceId. For a chat in another workspace, pass the workspaceId from its link (/workspaces/<workspaceId>/sessions/<sessionId>); this session's full access reaches it as the person who gave that access.`
     : `${visible} Session tools reach only chats in this workspace. A chat in another workspace needs this session to have full access, which the person who started it can give from the session's menu in the app, if their organization allows it; then pass that chat's workspaceId.`;
@@ -147,13 +193,20 @@ export async function reachSessionInOtherWorkspace(input: {
   workspaceId: string;
   toolName: OtherWorkspaceSessionTool;
   arguments: Record<string, unknown>;
+  /** The tool's own input, to read a confirmed call the way this one was read. */
+  toolInput: ElsewhereCall["input"];
   adjust?: (value: unknown) => Promise<unknown>;
 }): Promise<CallToolResult> {
-  if (!input.reach) return refusal(NO_FULL_ACCESS);
+  if (!input.reach) return refusal(noFullAccess(SESSION_TOOLS));
   if (input.toolName === "session_get" && input.arguments["sessionId"] === undefined)
     return refusal("Pass sessionId with workspaceId: it names a chat in that workspace.");
-  const actingPerson = await input.reach.fullAccessPerson();
-  if (!actingPerson) return refusal(ENDED);
+  const notReachable = input.toolName === "sessions_list" ? WORKSPACE_NOT_REACHABLE : NOT_REACHABLE;
+  const acting = await personWithFullAccess(input.reach, {
+    toolName: input.toolName,
+    arguments: { ...input.arguments, workspaceId: input.workspaceId },
+    input: input.toolInput,
+  });
+  if ("refused" in acting) return refusal(acting.refused);
   const contentFlow = {
     here: input.here,
     thereWorkspaceId: input.workspaceId,
@@ -161,7 +214,7 @@ export async function reachSessionInOtherWorkspace(input: {
   };
   const refused = await otherWorkspaceContentRefusal(input.db, contentFlow);
   if (refused) return refused;
-  const outcome = await runOrganizationAction(actingPerson, {
+  const outcome = await runOrganizationAction(acting.person, {
     id: INVOKE_ACTION,
     pathParameters: { workspaceId: input.workspaceId },
     query: {},
@@ -171,7 +224,7 @@ export async function reachSessionInOtherWorkspace(input: {
       arguments: input.arguments,
     },
   });
-  if ("refused" in outcome) return outcome.refused;
+  if ("refused" in outcome) return markToolRefusal(outcome.refused);
   const { response } = outcome;
   // A wait can outlast a setting change: nothing comes back once it refuses.
   const refusedAfter = await otherWorkspaceContentRefusal(input.db, contentFlow, "after");
@@ -186,18 +239,17 @@ export async function reachSessionInOtherWorkspace(input: {
     // A workspace the person can't use and a chat they can't open read the
     // same as one that doesn't exist.
     if (response.status === 401 || response.status === 403 || response.status === 404)
-      return refusal(NOT_REACHABLE);
+      return refusal(notReachable);
     if (response.status >= 500)
-      return refusal("That workspace is temporarily unavailable — retry.");
+      return failure("That workspace is temporarily unavailable — retry.");
     const message = typeof body?.error?.message === "string" ? body.error.message : null;
-    return refusal(
-      `That workspace refused the request (${response.status})${message ? `: ${message}` : "."}`,
-    );
+    const text = `That workspace refused the request (${response.status})${message ? `: ${message}` : "."}`;
+    return isRefusalHttpStatus(response.status) ? refusal(text) : failure(text);
   }
   const parsed = ToolGatewayInvokeResponse.safeParse(await response.json().catch(() => null));
-  if (!parsed.success) return refusal("That workspace is temporarily unavailable — retry.");
+  if (!parsed.success) return failure("That workspace is temporarily unavailable — retry.");
   const result = parsed.data.result;
-  if (result.isError && isDenial(result)) return refusal(NOT_REACHABLE);
+  if (result.isError && isDenial(result)) return refusal(notReachable);
   const content: CallToolResult["content"] = [];
   for (const block of result.content) {
     if (block.type !== "text") {

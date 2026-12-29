@@ -46,6 +46,7 @@ import { connect, createNatsEventBus, type NatsConnection } from "@opengeni/even
 import { AGENT_UNANSWERED_HEADER, NatsControlRpc, NO_WAKE_HEADER } from "@opengeni/runtime/sandbox";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { freePort } from "@opengeni/testing/compose";
+import { ensureTestImage } from "@opengeni/testing/test-image";
 import { testSettings } from "@opengeni/testing/settings";
 import { releaseStoredConnectedCommandOutput } from "../../packages/core/src/sandbox/output-release";
 import {
@@ -56,9 +57,9 @@ import { handleHelloPayload } from "../../apps/api/src/sandbox/metrics-ingestion
 import type { ApiWebSocketConnection } from "../../apps/api/src/api-websocket";
 import {
   reconcileConnectedCommandOutputReleases,
-  reconcileConnectedMachineBackgroundCommands,
   releaseClaimedConnectedCommandOutput,
-} from "../../apps/worker/src/activities/sandbox-lease";
+} from "../../apps/worker/src/activities/sandbox-lease/connected-outputs";
+import { reconcileConnectedMachineBackgroundCommands } from "../../apps/worker/src/activities/sandbox-lease/connected-commands";
 import type { GatewayFrame } from "../../apps/api/src/sandbox/compute-link-frames";
 import { handleAgentEventPayload } from "../../apps/api/src/sandbox/metrics-ingestion";
 import { dispatchApiWebSocketUpgrade } from "../../apps/api/src/http/websocket-upgrade-dispatch";
@@ -80,7 +81,7 @@ const API_KEY = "control-test-key";
 const RELAY_SECRET = "compute-gateway-relay-secret";
 const MAX_WS_MESSAGE = 8 * 1024 * 1024 + 64 * 1024;
 
-type RunningNats = { url: string; stop: () => Promise<void> };
+type RunningNats = { url: string; monitorUrl: string; stop: () => Promise<void> };
 
 async function startPlainNats(): Promise<RunningNats> {
   const port = await freePort();
@@ -103,7 +104,9 @@ async function startPlainNats(): Promise<RunningNats> {
       `127.0.0.1:${port}:4222`,
       "--publish",
       `127.0.0.1:${monitorPort}:8222`,
-      "nats:2.10.21-alpine",
+      await ensureTestImage(
+        "nats:2.10.21-alpine@sha256:b76faa6b447604217b5526b8adc1229d3db5c5d2773e43ae4aea328817e7fecb",
+      ),
       "-m",
       "8222",
     ];
@@ -122,11 +125,12 @@ async function startPlainNats(): Promise<RunningNats> {
     await proc.exited.catch(() => undefined);
     await rm(dir, { recursive: true, force: true });
   };
+  const monitorUrl = `http://127.0.0.1:${monitorPort}`;
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(`http://127.0.0.1:${monitorPort}/healthz`);
-      if (response.ok) return { url: `nats://127.0.0.1:${port}`, stop };
+      const response = await fetch(`${monitorUrl}/healthz`);
+      if (response.ok) return { url: `nats://127.0.0.1:${port}`, monitorUrl, stop };
     } catch {
       // not up yet
     }
@@ -206,6 +210,38 @@ function serveGateway(routes: ComputeGatewayHandle["gateway"][], port = 0) {
       pong: (socket) => socket.data.heard?.(),
     },
   });
+}
+
+/** Wait for a state another process reaches in its own time. The limit is only
+ * for a state that never comes, and well under the lease an unreleased claim
+ * lapses after. */
+async function eventually(what: string, reached: () => Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!(await reached())) {
+    if (Date.now() > deadline) throw new Error(`not reached: ${what}`);
+    await Bun.sleep(20);
+  }
+}
+
+/** Wait until the NATS server has a subscription that takes each subject. The
+ * link confirms no "sub", and a message sent before it arrives is lost. */
+async function subscribed(...subjects: string[]): Promise<void> {
+  for (const subject of subjects) {
+    await eventually(`a subscription for ${subject}`, async () => {
+      const query = new URLSearchParams({ subs: "1", test: subject });
+      const response = await fetch(`${nats.monitorUrl}/subsz?${query}`);
+      const { total } = (await response.json()) as { total?: number };
+      return (total ?? 0) > 0;
+    });
+  }
+}
+
+/** Wait until the gateway has released the agent's claim. */
+async function claimReleased(agent: { workspaceId: string; agentId: string }): Promise<void> {
+  await eventually(
+    `the claim of agent ${agent.agentId} released`,
+    async () => (await getLiveEnrollmentConnection(db, agent.workspaceId, agent.agentId)) === null,
+  );
 }
 
 /** The agent side of a session: answer each request the host is handed
@@ -351,8 +387,7 @@ describe("compute agent gateway (real NATS, Postgres and WebSocket)", () => {
 
     // The agent subscribes to its RPC subject; the host forwards that.
     link.send({ t: "sub", s: 1, sid: 7, subject: `${scope}.rpc` });
-    // Let the subscription reach the server before the request.
-    await Bun.sleep(100);
+    await subscribed(`${scope}.rpc`);
     const request = controlPlane.request(`${scope}.rpc`, new TextEncoder().encode("ping"), {
       timeout: 5_000,
     });
@@ -386,10 +421,9 @@ describe("compute agent gateway (real NATS, Postgres and WebSocket)", () => {
     await handle.gateway.tick();
     expect(await getLiveEnrollmentConnection(db, agent.workspaceId, agent.agentId)).not.toBeNull();
 
-    // The host closes the session: its claim is released at once.
+    // The host closes the session: its claim is released, with the link open.
     link.send({ t: "close", s: 1 });
-    await Bun.sleep(200);
-    expect(await getLiveEnrollmentConnection(db, agent.workspaceId, agent.agentId)).toBeNull();
+    await claimReleased(agent);
     link.close();
   }, 30_000);
 
@@ -596,8 +630,7 @@ describe("compute agent gateway (real NATS, Postgres and WebSocket)", () => {
     expect(await getLiveEnrollmentConnection(db, kept.workspaceId, kept.agentId)).not.toBeNull();
     link.close();
     await link.closed();
-    await Bun.sleep(200);
-    expect(await getLiveEnrollmentConnection(db, kept.workspaceId, kept.agentId)).toBeNull();
+    await claimReleased(kept);
   }, 30_000);
 
   test("a request whose host link ends is delivered again through the replica the agent returns on", async () => {
@@ -663,7 +696,7 @@ describe("compute agent gateway (real NATS, Postgres and WebSocket)", () => {
           return null;
         }),
       );
-      await Bun.sleep(100);
+      await subscribed(`${scope}.rpc`, `${scope}.rpc.replay`);
 
       const rpc = new NatsControlRpc(async () => ({
         supportsHeaders: true,
@@ -814,7 +847,7 @@ describe("compute agent gateway (real NATS, Postgres and WebSocket)", () => {
       link.send({ t: "sub", s: 1, sid: 7, subject: `${scope}.rpc` });
       link.send({ t: "sub", s: 1, sid: 8, subject: `${scope}.ack` });
       link.send({ t: "sub", s: 1, sid: 9, subject: `${scope}.rpc.>` });
-      await Bun.sleep(100);
+      await subscribed(`${scope}.rpc`, `${scope}.ack`, `${scope}.rpc.replay`);
 
       // The host, as compute-link behaves: while the sandbox sleeps, it
       // answers a no-wake request itself ("asleep") and the agent never gets
@@ -1308,7 +1341,7 @@ describe("compute agent gateway (real NATS, Postgres and WebSocket)", () => {
         ).toMatchObject({ t: "opened" });
         const scope = `agent.${agent.workspaceId}.${agent.agentId}.connection.${connection}`;
         link.send({ t: "sub", s, sid: 8, subject: `${scope}.ack` });
-        await Bun.sleep(100);
+        await subscribed(`${scope}.ack`);
         return scope;
       };
       /** The agent reports one page and reads the answer off its ack sid. */

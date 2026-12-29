@@ -20,9 +20,7 @@ const noImage = async () => null;
 async function pixel(png: Buffer, x: number, y: number): Promise<string> {
   const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true });
   const at = (y * info.width + x) * info.channels;
-  return `#${[data[at]!, data[at + 1]!, data[at + 2]!]
-    .map((value) => value.toString(16).padStart(2, "0"))
-    .join("")}`;
+  return `#${data.subarray(at, at + 3).toHex()}`;
 }
 
 describe("bot avatar pictures for Slack", () => {

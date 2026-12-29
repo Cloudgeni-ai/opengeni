@@ -24,7 +24,7 @@ import {
 } from "../src/canonical-human-identities";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
+import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture/maintenance-probes";
 import { withSessionActivityRlsContext } from "../src/database";
 
 const MIGRATION = "1987_reply_push_waits_for_reading.sql";

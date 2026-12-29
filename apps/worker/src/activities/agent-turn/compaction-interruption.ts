@@ -1,7 +1,7 @@
 import type { SessionEvent } from "@opengeni/contracts";
 import type { Database } from "@opengeni/db";
 import { settleInterruptedContextCompactionLandmark } from "../context-compaction";
-import { safeErrorDiagnostic } from "./errors";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
 import { turnOperationCancellationFailure } from "./sandbox-provision";
 
 /**

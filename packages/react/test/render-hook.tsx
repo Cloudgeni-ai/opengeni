@@ -28,13 +28,26 @@ export function registerDom(options: { clock?: "real" | "virtual" } = {}): void 
   GlobalRegistrator.register();
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   if (options.clock === "virtual") {
-    beforeEach(() => jest.useFakeTimers());
+    // Animation frames run on the virtual clock too, one 16 ms frame apart.
+    // Bun 1.5 no longer fakes timer functions captured before
+    // useFakeTimers(), so Happy DOM's own frame scheduling would otherwise
+    // follow real time.
+    const nativeFrame = globalThis.requestAnimationFrame;
+    const nativeCancelFrame = globalThis.cancelAnimationFrame;
+    beforeEach(() => {
+      jest.useFakeTimers();
+      globalThis.requestAnimationFrame = (callback) =>
+        setTimeout(() => callback(performance.now()), 16) as unknown as number;
+      globalThis.cancelAnimationFrame = (handle) => clearTimeout(handle);
+    });
     afterEach(async () => {
       try {
         // Happy DOM coalesces zero-delay callbacks. Finish that batch before
         // replacing the clock, or the next test inherits an orphaned batch.
         if (jest.isFakeTimers()) await act(async () => jest.runOnlyPendingTimers());
       } finally {
+        globalThis.requestAnimationFrame = nativeFrame;
+        globalThis.cancelAnimationFrame = nativeCancelFrame;
         jest.useRealTimers();
       }
     });

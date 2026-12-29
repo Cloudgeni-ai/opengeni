@@ -18,18 +18,23 @@ import {
 } from "@opengeni/contracts";
 import {
   changeKnowledgeEntryReach,
+  KnowledgeFileRefusedError,
+  KnowledgeFileRetryableError,
   prepareKnowledgeFile,
   prepareKnowledgeSave,
   searchKnowledgeEntries,
   KnowledgeVectorCreditsDisabledError,
   KnowledgeVectorFundingError,
   KnowledgeVectorQueryRejectedError,
+  authorizationWorkspaceLimit,
   hasPermission,
   knowledgeContextForAccess,
   requireAccessGrantAuthorization,
+  requireReachWithinLimit,
   requireSessionAuthorization,
   requireWorkspaceContributorGrant,
   requireWorkspaceSettingsGrant,
+  type AccessGrantAuthorization,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
@@ -109,6 +114,20 @@ function knowledgeHttpError(error: unknown): never {
       message: error.message,
       details: { code: error.code },
     });
+  if (error instanceof KnowledgeFileRefusedError)
+    throw new ApiHttpError(422, {
+      code: "validation_failed",
+      message: error.message,
+      details: { code: error.code },
+    });
+  if (error instanceof KnowledgeFileRetryableError)
+    throw new ApiHttpError(503, {
+      code: "upstream_unavailable",
+      message: error.message,
+      retryable: true,
+      outcomeUnknown: false,
+      details: { code: error.code },
+    });
   if (error instanceof z.ZodError) throw requestValidationError(error, "body", KNOWLEDGE_REQUEST);
   const state = nestedPostgresSqlState(error);
   if (state === "40001" || state === "23505")
@@ -127,7 +146,10 @@ export function registerKnowledgeRoutes(app: Hono, deps: ApiRouteDeps) {
   async function run<T>(
     c: Context,
     write: boolean,
-    fn: (context: Awaited<ReturnType<typeof knowledgeContextForAccess>>) => Promise<T>,
+    fn: (
+      context: Awaited<ReturnType<typeof knowledgeContextForAccess>>,
+      access: AccessGrantAuthorization,
+    ) => Promise<T>,
     readPermission: "documents:search" | "workspace:read" = "documents:search",
   ) {
     try {
@@ -152,7 +174,7 @@ export function registerKnowledgeRoutes(app: Hono, deps: ApiRouteDeps) {
       return await withAccessGrantSessionRlsContext(deps, access.grant, async () => {
         const context = await knowledgeContextForAccess(deps, access, permission);
         c.header("cache-control", "private, no-store");
-        return fn(context);
+        return fn(context, access);
       });
     } catch (error) {
       knowledgeHttpError(error);
@@ -342,12 +364,15 @@ export function registerKnowledgeRoutes(app: Hono, deps: ApiRouteDeps) {
     }),
   );
   app.post(base, (c) =>
-    run(c, true, async (context) => {
-      const result = await saveKnowledgeEntry(
-        deps.db,
-        context,
-        await parseRequestJson(c, KnowledgeEntrySaveRequest),
-      );
+    run(c, true, async (context, access) => {
+      const request = await parseRequestJson(c, KnowledgeEntrySaveRequest);
+      if (request.scope === "organization")
+        requireReachWithinLimit(
+          authorizationWorkspaceLimit(access),
+          null,
+          "Organization Knowledge",
+        );
+      const result = await saveKnowledgeEntry(deps.db, context, request);
       return c.json(result, result.replayed ? 200 : 201);
     }),
   );

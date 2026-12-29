@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/capabilities",
-  "version": "6.56.1",
+  "version": "6.61.1",
   "description": "Protocol-neutral capability integration compilers and local MCP adapters for Opengeni.",
   "license": "Apache-2.0",
   "repository": {
@@ -44,7 +44,7 @@
   "devDependencies": {
     "@types/js-yaml": "4.0.9",
     "tsup": "^8.5.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": ">=18"

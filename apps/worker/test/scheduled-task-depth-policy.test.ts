@@ -14,10 +14,8 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { migrate } from "@opengeni/db/migrate";
 import postgres from "postgres";
-import {
-  createScheduledTaskActivities,
-  stampScheduledSessionTitle,
-} from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
+import { stampScheduledSessionTitle } from "../src/activities/scheduled-tasks/session-binding";
 import type { ActivityServices } from "../src/activities/types";
 
 let available = true;

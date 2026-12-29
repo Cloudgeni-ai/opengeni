@@ -10,8 +10,9 @@ icon: "brain"
 
 Knowledge holds facts. A request like "keep replies concise from now on" changes behavior instead, so it belongs in:
 
-- **Workspace instructions** for short rules that apply to every session. These are added to every prompt, so keep them brief.
-- A **Skill** for a procedure or a preference that applies only in some contexts. Only its description is in the prompt; the agent reads the rest when relevant.
+- **Organization instructions** for short rules that every agent in every workspace of the organization follows. Organization owners and admins set them in **Organization settings → General → Instructions**; agents never change them. They come before each workspace's instructions and win where the two conflict.
+- **Workspace instructions** for short rules that apply to every session in one workspace. These are added to every prompt, so keep them brief.
+- A **Skill** for a procedure or a preference that applies only in some contexts. Only its description is in the prompt; the agent reads the rest when relevant. Put long organization-wide guidance in an organization Skill rather than in organization instructions.
 
 The agent tells you whether a change is active, waiting for review, or not saved.
 
@@ -54,13 +55,16 @@ In the SDK, the chat option `memory: "workspace" | "user" | false` picks the sco
 
 **Settings → Agent learning** (also in Knowledge's **⋯** menu) controls what agents can add or change:
 
-| Category               | Default   | What changes                       |
-| ---------------------- | --------- | ---------------------------------- |
-| Knowledge              | Automatic | Sources, findings, and collections |
-| Workspace instructions | Automatic | Short rules added to agent prompts |
-| Skills                 | Automatic | Procedures loaded when relevant    |
+| Category                  | Default   | What changes                                                        |
+| ------------------------- | --------- | ------------------------------------------------------------------- |
+| Knowledge                 | Automatic | Sources, findings, and collections                                  |
+| Workspace instructions    | Automatic | Short rules added to agent prompts                                  |
+| Skills                    | Automatic | Procedures loaded when relevant                                     |
+| Organization instructions | Never     | Short rules for every workspace; only owners and admins change them |
 
-Each category can be:
+Organization instructions are not an Agent learning setting: agents can't change them in any mode.
+
+Each of the other categories can be:
 
 - **Automatic**: changes publish immediately.
 - **Review first**: changes wait in the Review tab. The agent keeps working without asking in chat. You approve, edit, or reject each change, grouped by chat turn or scheduled run.

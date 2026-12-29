@@ -71,6 +71,15 @@ test("structure and safe links survive, scripts and unsafe links do not", () => 
   );
 });
 
+test("list items keep the numbers they show", () => {
+  root.innerHTML =
+    '<ol start="3"><li value="3">november</li><li value="10">november</li><li value="x">end</li></ol>';
+  selectContents(root);
+  expect(selectionClipboardContent(root)!.html).toContain(
+    '<ol start="3"><li value="3">november</li><li value="10">november</li><li>end</li></ol>',
+  );
+});
+
 test("a selection inside one code block keeps its code block", () => {
   root.innerHTML = "<div><pre><code>line one\n  line two\nline three</code></pre></div>";
   const text = root.querySelector("code")!.firstChild!;

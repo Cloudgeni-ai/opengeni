@@ -11,14 +11,14 @@ import {
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useLatestTaskRunner } from "./latest-task-runner";
 
+import { DocumentProjectionArtifactSurface } from "./document-editor";
 import {
-  DocumentProjectionArtifactSurface,
   type DocumentCommit,
   type DocumentCommitHandler,
   type DocumentEditorProjection,
   type DocumentProjectionArtifactSurfaceProps,
   type DocumentProjectionPageGeometry,
-} from "./document-editor";
+} from "./document-editor/types";
 import { EditableArtifactDownloadButton, type EditableArtifactDownload } from "./artifact-download";
 import {
   ArtifactSubmissionProvider,

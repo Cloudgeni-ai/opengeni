@@ -22,6 +22,7 @@ import {
   appRestoreRequestKey,
   appUpgradeOperationKey,
   resolveAppUpgradeSource,
+  skipAppUpgradeSnapshot,
   upgradeAppFromPackage,
 } from "../app-packages/upgrade";
 import { listAppPackageStatus } from "../app-packages/status";
@@ -142,7 +143,8 @@ export function registerAppPackageRoutes(app: Hono, deps: ApiRouteDeps): void {
   // Upgrade an app from a package: a plan (dryRun), or the package's version
   // as a new version of the same app plus only its new data definitions,
   // Skills and automations. `previous` goes back to the app's state before
-  // its last upgrade the same way. Managers of the app who can publish
+  // its last upgrade the same way, and `skipPrevious` only moves past a saved
+  // state that would change nothing now. Managers of the app who can publish
   // (artifacts:publish).
   app.post(
     "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/package/upgrade",
@@ -160,7 +162,7 @@ export function registerAppPackageRoutes(app: Hono, deps: ApiRouteDeps): void {
       const request = await body(context, AppPackageUpgradeRequest);
       const result = await run(async () => {
         const restoreKey =
-          request.previous && request.idempotencyKey
+          (request.previous || request.skipPrevious) && request.idempotencyKey
             ? appRestoreRequestKey(
                 "subject",
                 grant.subjectId,
@@ -168,6 +170,13 @@ export function registerAppPackageRoutes(app: Hono, deps: ApiRouteDeps): void {
                 request.idempotencyKey,
               )
             : null;
+        if (request.skipPrevious)
+          return await skipAppUpgradeSnapshot(deps, grant, parsedId.data, {
+            snapshotId: request.skipPrevious,
+            restoreKey,
+            skillWriter: personSkillWriter(authorization),
+            dryRun: request.dryRun,
+          });
         const source = await resolveAppUpgradeSource(
           deps,
           grant,
@@ -178,6 +187,7 @@ export function registerAppPackageRoutes(app: Hono, deps: ApiRouteDeps): void {
         return await upgradeAppFromPackage(deps, grant, parsedId.data, {
           package: source.package,
           snapshotId: source.snapshotId,
+          serverAccountRoutes: source.serverAccountRoutes,
           restoreKey,
           skillWriter: personSkillWriter(authorization),
           dryRun: request.dryRun,

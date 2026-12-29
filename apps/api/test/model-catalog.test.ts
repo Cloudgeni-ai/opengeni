@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   DEFAULT_OPENROUTER_MODEL_ID,
+  OPENGENI_OPENROUTER_MODELS,
   WORKSPACE_OPENROUTER_MODEL_ID_PREFIX,
   configuredModels,
   applyModelCatalogDocument,
@@ -21,6 +19,7 @@ import {
 import { modelPickerBillingClassFor } from "@opengeni/contracts/model-picker-order";
 import { WorkspaceModelCatalogResponse } from "@opengeni/contracts";
 import { isWorkspaceModelAdmissible, resolveWorkspaceModelSelection } from "@opengeni/core";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 
 test("client catalog retains configured model logos", () => {
   const model = configuredModels(testSettings())[0]!;
@@ -303,7 +302,10 @@ describe("workspace model catalog availability", () => {
 
   test("makes managed OpenRouter selectable from deployment configuration alone", () => {
     const model = buildWorkspaceModelCatalog({
-      settings: testSettings({ openrouterApiKey: "openrouter-workspace-secret" }),
+      settings: testSettings({
+        openrouterApiKey: "openrouter-workspace-secret",
+        resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
+      }),
       policy: null,
       codexSubscriptionActive: false,
       workspaceGatewayConnectionActive: false,
@@ -860,6 +862,7 @@ describe("workspace model catalog defaults", () => {
   test("publishes the resolved new-chat default and the credits default beside the rows", () => {
     const settings = testSettings({
       openrouterApiKey: "openrouter-key",
+      resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
       openaiModel: DEFAULT_OPENROUTER_MODEL_ID,
       openaiAllowedModels: "gpt-6-astra,gpt-6-sol,gpt-6-luna",
     });
@@ -923,14 +926,10 @@ describe("workspace model catalog route discipline", () => {
     expect(runnable(project(true))).toEqual({ standard: true, fast: true, ultrafast: false });
   });
 
-  const here = dirname(fileURLToPath(import.meta.url));
-  const source = readFileSync(resolve(here, "..", "src", "routes", "workspaces.ts"), "utf8");
+  const source = moduleSource("apps/api/src/routes/workspaces");
 
   test("requires workspace:read before policy or connection reads", () => {
-    const start = source.indexOf('app.get("/v1/workspaces/:workspaceId/model-catalog"');
-    expect(start).toBeGreaterThanOrEqual(0);
-    const end = source.indexOf("app.get", start + 10);
-    const handler = source.slice(start, end);
+    const handler = sourceUnit(source, 'app.get("/v1/workspaces/:workspaceId/model-catalog"');
     const grant = handler.indexOf("requireAccessGrant");
     expect(grant).toBeGreaterThanOrEqual(0);
     expect(handler).toContain('"workspace:read"');

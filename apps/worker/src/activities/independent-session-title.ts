@@ -47,11 +47,13 @@ import {
 import { resolveAcceptedTurnModel } from "./agent-turn/tool-policy";
 import {
   emitModelCallUsage,
-  recordAuthoritativeModelCallFact,
-  recordAuthoritativeModelUsageMetrics,
   recordModelUsageAndDebitCredits,
   servedRouteProcessingResidency,
-} from "./agent-turn/model-usage";
+} from "./agent-turn/model-usage/settlement";
+import {
+  recordAuthoritativeModelCallFact,
+  recordAuthoritativeModelUsageMetrics,
+} from "./agent-turn/model-usage/metrics";
 import {
   assertSessionTitleRoute,
   SessionTitleRequest,

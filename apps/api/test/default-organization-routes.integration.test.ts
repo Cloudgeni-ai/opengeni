@@ -8,6 +8,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 // A self-hosted deployment's default organization (OPENGENI_DEFAULT_ORGANIZATION_ID,
 // docs/deployment.md) through the real sign-up, verification, sign-in hooks and
@@ -97,6 +98,7 @@ async function signUp(target: ReturnType<typeof deployment>, email: string): Pro
     headers: requestHeaders(),
     body: JSON.stringify({ name: "Staff Person", email, password: "default-org-password-123" }),
   });
+  await settleDeferredManagedAuthEmails();
   expect(response.status).toBeLessThan(300);
   const verification = target.messages.findLast(
     (message) => message.kind === "email_verification" && message.to === email,

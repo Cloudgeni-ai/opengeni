@@ -5,6 +5,7 @@ import {
   accessContextHasInbox,
   inboxBadgeCount,
   inboxResponseAttention,
+  inboxUrgentNote,
 } from "@opengeni/contracts";
 import type { ChatClient } from "@opengeni/sdk";
 import type {
@@ -14,10 +15,26 @@ import type {
   ListInboxResponse,
   OpenGeniClient,
 } from "@opengeni/sdk";
-import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "./toast";
 
 import { useAppContext, type AppContextValue } from "../app-context";
+import {
+  decisionCardsInChat,
+  decisionCardsNeedingYou,
+  entriesBesideCards,
+  entriesInScope,
+  requestsAreCardsInChat,
+} from "../../decision-cards-enabled";
+import type { DecisionStackSnapshot, DecisionStackStore } from "../../decision-cards-model";
 import { OpenGeniContext } from "../../session-context";
 import { userErrorText } from "../../ui/api-error";
 import {
@@ -27,6 +44,7 @@ import {
   inboxBillingAccountIds,
   type BillingNoticeGroup,
 } from "./inbox-billing";
+import { DecisionCardsGate, type DecisionStackStoreClass } from "./decision-cards-gate";
 import { desktopBridge } from "./desktop";
 import { MOUNT_READ_REUSE_MS } from "../../lib/mount-read-reuse";
 import { appViewerKey } from "./viewer-key";
@@ -114,7 +132,15 @@ export class InboxStore {
   /** Notices dismissed here; a read that started before the server applied it can't bring them back. */
   private dismissedBillingIds = new Set<string>();
 
-  constructor(private readonly client: InboxClient) {}
+  /** When the person's decision cards were last read (epoch ms). */
+  private cardsReadAt: number | null = null;
+  private cardsRead: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly client: InboxClient,
+    /** Their stack of decision cards, read at the same moments; null where nothing serves it. */
+    readonly cards: DecisionCardsGate | null = null,
+  ) {}
 
   get snapshot(): InboxState {
     return this.state;
@@ -154,6 +180,8 @@ export class InboxStore {
    */
   invalidate = (): void => {
     if (!this.active) return;
+    // The hint is all that says decision cards were just turned on.
+    this.readCards(true);
     if (this.inFlight) {
       this.changedDuringRead = true;
       return;
@@ -168,9 +196,11 @@ export class InboxStore {
     this.readsStarted += 1;
     // A later read replaces what the page load listed.
     this.loadRead = null;
+    this.readCards(false);
     const path = currentPath();
     const read: Promise<readonly InboxEntry[] | null> = this.client
       .listInbox()
+      .then((data) => this.afterCards(data))
       .then((data): readonly InboxEntry[] | null => {
         if (request !== this.generation) return null;
         // A body without an item list is not an inbox (a proxy or stub answered);
@@ -204,6 +234,40 @@ export class InboxStore {
     this.inFlight = read;
     return read;
   }
+
+  private readCards(hinted: boolean): void {
+    const { cards } = this;
+    if (!cards) return;
+    if (!hinted && this.cardsReadAt !== null) {
+      if (Date.now() - this.cardsReadAt < MOUNT_READ_REUSE_MS) return;
+    }
+    this.cardsReadAt = Date.now();
+    this.cardsRead = cards.read(hinted);
+  }
+
+  /**
+   * With cards on, the stack read at the same moment goes first: a new question
+   * is a card there, and would otherwise show here too until the stack has it.
+   */
+  private afterCards<Data>(data: Data): Data | Promise<Data> {
+    if (!this.cards?.enabled) return data;
+    return Promise.race([
+      this.cardsRead,
+      new Promise((resolve) => setTimeout(resolve, CARDS_FIRST_MS)),
+    ]).then(() => data);
+  }
+
+  /** The first read of the cards, where no inbox is on screen to make it (Settings). */
+  startCards = (): void => {
+    if (this.active && (this.cardsReadAt === null || this.cards?.unread)) this.readCards(true);
+  };
+
+  /** The cards alone, for a page that shows no inbox. */
+  readCardsUnlessRecent = (maxAgeMs: number): void => {
+    if (!this.active) return;
+    if (this.cardsReadAt !== null && Date.now() - this.cardsReadAt < maxAgeMs) return;
+    this.readCards(false);
+  };
 
   /**
    * A reader's first read on mount: the rail entry and the Inbox page mount
@@ -255,6 +319,7 @@ export class InboxStore {
   /** Retire the old viewer's cache and pending responses before exposing a new viewer. */
   retire() {
     this.active = false;
+    this.cards?.stop();
     this.generation++;
     this.state = EMPTY;
   }
@@ -368,6 +433,9 @@ export class InboxStore {
   }
 }
 
+/** How long the inbox waits for the stack that was read with it. */
+const CARDS_FIRST_MS = 3_000;
+
 /** How long an item this app marked read stays read while the server catches up. */
 const LOCAL_SEEN_MS = 60_000;
 
@@ -388,6 +456,21 @@ function withCounts(data: InboxView, items: InboxEntry[], now: number): InboxVie
   };
 }
 
+/** Only a person has a stack, and only a server that knows decision cards serves it. */
+function cardsFor(
+  context: Pick<AppContextValue, "client" | "accessContext">,
+): DecisionCardsGate | null {
+  const { accessContext, client } = context;
+  if (!hasInbox(accessContext) || typeof client.listDecisionCards !== "function") return null;
+  let storage: Storage | null = null;
+  try {
+    storage = localStorage;
+  } catch {
+    // Blocked storage: an unsent answer lives as long as the page.
+  }
+  return new DecisionCardsGate({ client, subjectId: accessContext.subjectId, storage });
+}
+
 const stores = new WeakMap<InboxClient, { identity: string; store: InboxStore }>();
 
 export function inboxStoreFor(
@@ -401,11 +484,45 @@ export function inboxStoreFor(
   let current = stores.get(client);
   if (!current || current.identity !== identity) {
     current?.store.retire();
-    current = { identity, store: new InboxStore(client) };
+    current = { identity, store: new InboxStore(client, cardsFor(context)) };
     stores.set(client, current);
   }
   return current.store;
 }
+
+/** The live stream hints each change to the person's inbox: read it again. */
+function useInboxHints(store: InboxStore, enabled: boolean): void {
+  const inboxRevision = useContext(OpenGeniContext)?.inboxRevision;
+  useEffect(() => {
+    if (!enabled || !store.takeHint(inboxRevision)) return;
+    // The desktop app's Dock badge follows too.
+    desktopBridge?.inboxChanged?.();
+    if (document.visibilityState !== "hidden") store.invalidate();
+  }, [enabled, inboxRevision, store]);
+}
+
+/** Leaving the page is the end of the time to undo; back online, waiting answers go out. */
+function useCardAnswersGoOut({ cards }: InboxStore, enabled: boolean): void {
+  useEffect(() => {
+    if (!enabled || !cards) return;
+    const flush = () => cards.store?.flush();
+    const retry = () => cards.store?.retry();
+    const leave = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", leave);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", leave);
+    };
+  }, [cards, enabled]);
+}
+
+/** How often the inbox and the cards are read where no page asks for it sooner. */
+const POLL_MS = 30_000;
 
 /** The inbox, polled while mounted. `pollMs` is shortened while the Inbox page is open. */
 export function useInbox(
@@ -420,20 +537,13 @@ export function useInbox(
   const store = inboxStoreFor(context);
   const person = hasInbox(accessContext);
   const enabled = (options.enabled ?? true) && person;
-  const pollMs = options.pollMs ?? 30_000;
+  const pollMs = options.pollMs ?? POLL_MS;
   const state = useSyncExternalStore(
     store.subscribe,
     () => store.snapshot,
     () => EMPTY,
   );
-  // The live stream hints each change to the person's inbox: read it again.
-  const inboxRevision = useContext(OpenGeniContext)?.inboxRevision;
-  useEffect(() => {
-    if (!enabled || !store.takeHint(inboxRevision)) return;
-    // The desktop app's Dock badge follows too.
-    desktopBridge?.inboxChanged?.();
-    if (document.visibilityState !== "hidden") store.invalidate();
-  }, [enabled, inboxRevision, store]);
+  useInboxHints(store, enabled);
   useEffect(() => {
     if (!enabled) return;
     const refresh = () => {
@@ -450,6 +560,8 @@ export function useInbox(
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [enabled, pollMs, store]);
+
+  useCardAnswersGoOut(store, enabled);
 
   const refresh = useCallback(() => store.refresh(), [store]);
   const patchItems = useCallback(
@@ -487,6 +599,151 @@ export function useInbox(
   };
 }
 
+const NO_STACK_SUBSCRIPTION = () => () => undefined;
+const NO_STACK = () => null;
+
+/**
+ * The person's stack of decision cards, kept up to date while {@link useInbox}
+ * is on screen. Null until its code is loaded, which happens where the person
+ * has cards; a page that shows the stack passes `Store` and has it at once.
+ */
+export function useDecisionCards(Store?: DecisionStackStoreClass): {
+  store: DecisionStackStore | null;
+  stack: DecisionStackSnapshot | null;
+} {
+  const context = useAppContext();
+  const inbox = inboxStoreFor(context);
+  const { cards } = inbox;
+  const person = hasInbox(context.accessContext);
+  if (Store) cards?.open(Store);
+  useEffect(() => {
+    if (person) inbox.startCards();
+  }, [inbox, person]);
+  const stack = useSyncExternalStore<DecisionStackSnapshot | null>(
+    cards?.subscribe ?? NO_STACK_SUBSCRIPTION,
+    cards?.getSnapshot ?? NO_STACK,
+    NO_STACK,
+  );
+  return { store: cards?.store ?? null, stack };
+}
+
+/**
+ * The Inbox of the workspace the person is in: its stack shows that workspace's
+ * cards, unless they chose to see all of them on this device. The Inbox page and
+ * the sidebar's count both say it, so they always agree. `page` is the Inbox
+ * itself: leaving it ends whatever else the person looked at for now.
+ */
+export function useInboxOfWorkspace(
+  workspaceId: string,
+  options: { page?: boolean } = {},
+): {
+  /** Look at one workspace's cards, or at all of them (null), from the page's own menu. */
+  pick: (workspaceId: string | null) => void;
+  /** Back to what the Inbox opens on. */
+  open: () => void;
+} {
+  const { cards } = inboxStoreFor(useAppContext());
+  const page = options.page === true;
+  // Before the page's own effects: one of them may open a card from another workspace.
+  useLayoutEffect(() => {
+    if (!cards) return;
+    cards.enter(workspaceId);
+    return page ? cards.back : undefined;
+  }, [cards, page, workspaceId]);
+  return useMemo(
+    () => ({
+      pick: (picked) => cards?.pick(picked),
+      open: () => cards?.back(),
+    }),
+    [cards],
+  );
+}
+
+/**
+ * The workspaces a person's Inbox may have something from, the one they are in
+ * first: those with decision cards on, and those with `items` waiting or new.
+ * More than one is what makes a choice between them worth showing.
+ */
+export function inboxWorkspaces(
+  workspaceId: string,
+  workspaces: AppContextValue["workspaces"],
+  items: readonly Pick<InboxEntry, "workspaceId">[],
+): string[] {
+  const listed = new Set(items.map((item) => item.workspaceId));
+  const others = workspaces.filter(
+    ({ id, settings }) =>
+      id !== workspaceId && (settings?.decisionCardsEnabled === true || listed.has(id)),
+  );
+  return [workspaceId, ...others.map(({ id }) => id)];
+}
+
+/**
+ * {@link useDecisionCards}, kept up to date by whoever shows it: on a phone the
+ * rail, and the inbox entry in it, is only there while it is open. Someone
+ * without cards costs nothing more, and a stack another reader has just read
+ * isn't read again. With `follow` off it is only {@link useDecisionCards}.
+ */
+export function useFollowedDecisionCards(follow = true): ReturnType<typeof useDecisionCards> {
+  const store = inboxStoreFor(useAppContext());
+  const cards = useDecisionCards();
+  const enabled = follow && cards.stack?.enabled === true;
+  useInboxHints(store, enabled);
+  useCardAnswersGoOut(store, enabled);
+  useEffect(() => {
+    if (!enabled) return;
+    const read = (maxAgeMs: number) => {
+      if (document.visibilityState !== "hidden") store.readCardsUnlessRecent(maxAgeMs);
+    };
+    const back = () => read(MOUNT_READ_REUSE_MS);
+    back();
+    // Just under a poll, so that another reader's poll a moment ago serves here too.
+    const timer = window.setInterval(() => read(POLL_MS - 1_000), POLL_MS);
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, [enabled, store]);
+  return cards;
+}
+
+/**
+ * How much of the person's stack is from this chat and the chats below it, and
+ * whether all of `asked` (the chat's own questions or approvals) is. Told from
+ * the stack the app holds already, so a chat asks for nothing to know it, and
+ * is drawn again only when one of the two changes. Nothing without a chat.
+ */
+export function useCardsWaitingInChat(
+  sessionId: string | null,
+  asked: readonly string[],
+): { count: number; covers: boolean } {
+  const { cards } = inboxStoreFor(useAppContext());
+  const subscribe = cards?.subscribe ?? NO_STACK_SUBSCRIPTION;
+  const read = () => {
+    const stack = sessionId === null ? null : cards?.getSnapshot();
+    return stack?.enabled ? stack : null;
+  };
+  const count = useSyncExternalStore(
+    subscribe,
+    () => {
+      const stack = read();
+      return stack ? decisionCardsInChat(stack, sessionId!).length : 0;
+    },
+    () => 0,
+  );
+  const covers = useSyncExternalStore(
+    subscribe,
+    () => {
+      const stack = read();
+      return stack !== null && requestsAreCardsInChat(stack, sessionId!, asked);
+    },
+    () => false,
+  );
+  return { count, covers };
+}
+
 /** Questions, approvals and paused goals wait on the person; notes and replies don't. */
 export function isNeedsYouKind(kind: InboxItem["kind"]): boolean {
   return kind === "question" || kind === "approval" || kind === "goal_paused";
@@ -517,6 +774,24 @@ export function inboxLinkAppPath(url: string, origin: string): string | null {
   }
 }
 
+/** An inbox without what is a card in the person's stack, in every workspace. */
+export function inboxBesideCards<Data extends InboxView | ListInboxResponse>(
+  data: Data,
+  stack: Pick<DecisionStackSnapshot, "enabled" | "requestIds"> | null,
+): Data {
+  const items = entriesBesideCards<InboxEntry>(data.items, stack);
+  return items === data.items ? data : { ...data, items: [...items] };
+}
+
+/** The part of an inbox that is from the workspace the person's stack shows. */
+export function inboxInScope<Data extends InboxView | ListInboxResponse>(
+  data: Data,
+  stack: Pick<DecisionStackSnapshot, "enabled" | "here"> | null,
+): Data {
+  const items = entriesInScope<InboxEntry>(data.items, stack);
+  return items === data.items ? data : { ...data, items: [...items] };
+}
+
 /**
  * The rail's Inbox badge, over the listed items and notices (the API's
  * `attention`) plus the billing notices this view shows (the active
@@ -528,21 +803,43 @@ export function inboxLinkAppPath(url: string, origin: string): string | null {
  * - `updates`: unread notes, replies and notices, and unread billing rows that
  *   don't need the person. They show as a dot, never as a number.
  *
+ * - Decision cards that wait on the person count like any other question. With
+ *   them, all of it is about what the Inbox shows: one workspace, or every one.
+ *   Something in another that can't wait is a dot here.
+ *
  * API chat counts keep their historical meaning.
  */
 export function inboxRailBadge(
   data: InboxView | ListInboxResponse | null,
   billingNeedsYou: (group: BillingNoticeGroup) => boolean = (group) => group.blocking,
+  stack: DecisionStackSnapshot | null = null,
 ): { count: number; updates: number } {
-  if (!data) return { count: 0, updates: 0 };
-  const attention = inboxResponseAttention(data);
-  let count = inboxBadgeCount(attention);
-  let updates = attention.updates;
+  const cards = stack?.enabled ? stack.here : { needsYou: 0, pressing: [] };
+  if (!data) return { count: cards.needsYou, updates: cards.pressing.length };
+  const beside = inboxBesideCards(data, stack);
+  const here = inboxInScope(beside, stack);
+  const attention = inboxResponseAttention(here);
+  let count = inboxBadgeCount(attention) + cards.needsYou;
+  let updates = attention.updates + cards.pressing.length;
+  if (here !== beside && inboxUrgentNote(beside.items) && !inboxUrgentNote(here.items)) {
+    updates += 1;
+  }
   for (const group of groupBillingNotices(data.billingNotifications ?? [])) {
     if (billingNeedsYou(group)) count += 1;
     else if (group.unread) updates += 1;
   }
   return { count, updates };
+}
+
+/** Whether something in any workspace waits on the person, wherever the Inbox looks. */
+export function inboxNeedsYouAnywhere(
+  data: InboxView | ListInboxResponse | null,
+  stack: DecisionStackSnapshot | null,
+): boolean {
+  if (decisionCardsNeedingYou(stack) > 0) return true;
+  return (
+    data !== null && inboxBadgeCount(inboxResponseAttention(inboxBesideCards(data, stack))) > 0
+  );
 }
 
 /**

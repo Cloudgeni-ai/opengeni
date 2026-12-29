@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CreateRecordingImageRequest, RecordingImage } from "@opengeni/contracts";
+import { OpenGeniApiError } from "../src/errors";
 import { addRecordingImage, sha256Hex } from "../src/recordings";
 
 const WORKSPACE = "11111111-1111-4111-8111-111111111111";
@@ -168,5 +169,75 @@ describe("addRecordingImage", () => {
     });
     // Bytes say nothing about their type, so it must be given.
     await expect(addRecordingImage(base)).rejects.toThrow("needs the image's type");
+  });
+
+  test("confirms again while the server can't read the bytes yet, uploading them once more last", async () => {
+    const notStoredYet = () =>
+      new OpenGeniApiError(
+        409,
+        JSON.stringify({
+          error: {
+            code: "conflict",
+            message: "The image's bytes are not stored yet. Upload them again.",
+            retryable: true,
+            details: { code: "image_not_uploaded" },
+          },
+        }),
+      );
+    const run = async (refusals: number, error: () => Error = notStoredYet) => {
+      const calls: string[] = [];
+      let refused = 0;
+      const result = addRecordingImage({
+        client: {
+          async createRecordingImage(_w, _r, request) {
+            return {
+              image: { ...image(request.imageId), state: "pending", url: null, urlExpiresAt: null },
+              upload: {
+                uploaded: false,
+                url: "https://storage.example.test/put",
+                method: "PUT",
+                headers: {},
+                expiresAt: "2026-12-08T10:00:00.000Z",
+              },
+            };
+          },
+          async completeRecordingImage(_w, _r, imageId) {
+            calls.push("complete");
+            if (refused < refusals) {
+              refused += 1;
+              throw error();
+            }
+            return image(imageId);
+          },
+        },
+        workspaceId: WORKSPACE,
+        recordingId: RECORDING,
+        image: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+        positionMilliseconds: 0,
+        source: "screenshot",
+        fetchImpl: (async () => {
+          calls.push("put");
+          return new Response(null, { status: 200 });
+        }) as unknown as typeof fetch,
+      });
+      return { result, calls };
+    };
+
+    const late = await run(1);
+    expect((await late.result).state).toBe("uploaded");
+    expect(late.calls).toEqual(["put", "complete", "complete"]);
+
+    const lost = await run(2);
+    expect((await lost.result).state).toBe("uploaded");
+    expect(lost.calls).toEqual(["put", "complete", "complete", "put", "complete"]);
+
+    const gone = await run(3);
+    await expect(gone.result).rejects.toThrow("not stored yet");
+    expect(gone.calls).toEqual(["put", "complete", "complete", "put", "complete"]);
+
+    // Any other failure is not retried.
+    const other = await run(1, () => new OpenGeniApiError(404, '{"error":{"code":"not_found"}}'));
+    await expect(other.result).rejects.toThrow();
+    expect(other.calls).toEqual(["put", "complete"]);
   });
 });

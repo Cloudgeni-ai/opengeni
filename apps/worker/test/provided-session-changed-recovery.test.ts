@@ -53,9 +53,9 @@ import {
   isProvidedSessionManifestRefusal,
   ProvidedSandboxSessionChangedError,
   sandboxRouteTransitionCode,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/sandbox-failures";
 import { createProvidedSessionMoveTracker } from "../src/activities/agent-turn/turn-sandbox-access";
-import { UNPROVISIONED_BACKEND_KIND } from "../src/sandbox-routing";
+import { UNPROVISIONED_BACKEND_KIND } from "../src/sandbox-routing/wrap-lazy-turn-box";
 
 const agentsCoreEntry = import.meta.resolve("@openai/agents-core");
 const { applyManifestToProvidedSession } = (await import(
@@ -498,24 +498,14 @@ describe("provided session refusal inside a turn", () => {
           signalSource: "provider",
         }),
       },
+      // The route's model writes the checkpoint summary on the agent's own
+      // prepared request (the same model as the turn on this route).
+      {
+        outputText: "Earlier work is done; continue on the moved session.",
+        providerData: { finish_reason: "stop" },
+      },
       { outputText: "Continued on the moved session." },
     ]);
-    const summarizerClient = {
-      chat: {
-        completions: {
-          create: async () => ({
-            id: "chatcmpl-provided-session-change",
-            usage: { prompt_tokens: 321, completion_tokens: 12, total_tokens: 333 },
-            choices: [
-              {
-                message: { content: "Earlier work is done; continue on the moved session." },
-                finish_reason: "stop",
-              },
-            ],
-          }),
-        },
-      },
-    } as unknown as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"];
     let proxy: RoutingSandboxSession | null = null;
     const model: Model = {
       getResponse: async (request) => await scriptedModel.getResponse(request),
@@ -561,7 +551,7 @@ describe("provided session refusal inside a turn", () => {
           api: "chat",
           builtin: false,
         },
-        client: summarizerClient,
+        client: {} as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"],
         model,
         configured: {
           id: "scripted-model",
@@ -618,7 +608,29 @@ describe("provided session refusal inside a turn", () => {
       after: 0,
       limit: 200,
     });
-    return { workspaceId, session, attemptId, result, events, runStreamCalls, proxy };
+    return {
+      workspaceId,
+      session,
+      attemptId,
+      result,
+      events,
+      runStreamCalls,
+      modelCalls: scriptedModel.calls,
+      proxy,
+    };
+  }
+
+  /** The checkpoint stored the route model's summary: one overflowed turn
+   * request plus one summary request, never a trim fallback. */
+  function expectStoredSummary(run: {
+    events: Awaited<ReturnType<typeof listSessionEvents>>;
+    modelCalls: number;
+  }): void {
+    expect(run.modelCalls).toBe(2);
+    const compacted = run.events.filter((event) => event.type === "session.context.compacted");
+    expect(compacted).toHaveLength(1);
+    expect(compacted[0]?.payload).not.toHaveProperty("fallback");
+    expect(compacted[0]?.payload).not.toMatchObject({ implementation: "deterministic_trim" });
   }
 
   test("a refusal proven to follow a move continues the same turn in a fresh attempt", async () => {
@@ -639,9 +651,7 @@ describe("provided session refusal inside a turn", () => {
       activeTurnId: run.result.turnId,
     });
     expect(run.events.map((event) => event.type)).not.toContain("turn.failed");
-    expect(run.events).toContainEqual(
-      expect.objectContaining({ type: "session.context.compacted" }),
-    );
+    expectStoredSummary(run);
     expect(run.events).toContainEqual(
       expect.objectContaining({
         type: "turn.recovery.requested",
@@ -710,9 +720,7 @@ describe("provided session refusal inside a turn", () => {
     expect(run.runStreamCalls).toBe(2);
     expect(run.result).toMatchObject({ status: "recovering", attemptId: run.attemptId });
     expect(run.events.map((event) => event.type)).not.toContain("turn.failed");
-    expect(run.events).toContainEqual(
-      expect.objectContaining({ type: "session.context.compacted" }),
-    );
+    expectStoredSummary(run);
     expect(run.events).toContainEqual(
       expect.objectContaining({
         type: "turn.recovery.requested",
@@ -740,7 +748,7 @@ describe("provided session refusal inside a turn", () => {
     expect(run.runStreamCalls).toBe(2);
     expect(run.result).toMatchObject({ status: "failed", attemptId: run.attemptId });
     const types = run.events.map((event) => event.type);
-    expect(types).toContain("session.context.compacted");
+    expectStoredSummary(run);
     expect(types).toContain("turn.failed");
     expect(types).not.toContain("turn.recovery.requested");
     expect(JSON.stringify(run.events.find((event) => event.type === "turn.failed"))).toContain(

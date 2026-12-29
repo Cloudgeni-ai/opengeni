@@ -3,7 +3,6 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import {
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
-  countSessionRecoveryBacklog,
   createDb,
   createSession,
   initializeSessionStartAtomically,
@@ -11,6 +10,7 @@ import {
   requestSessionTurnRecovery,
   summarizeSessionRecoveryBacklog,
 } from "../src/index";
+import { countSessionRecoveryBacklog } from "./helpers/session-rows";
 
 // The recovery summary is a global, cross-workspace aggregate. This file owns
 // its database, so every assertion below is an exact absolute value.

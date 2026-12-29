@@ -107,3 +107,23 @@ export function resolveAgentBrainPromptModel(
     latencyMode,
   };
 }
+
+/**
+ * The first of `preferences` the workspace can run (for a guided setup's chat:
+ * the model an onboarding checkout paid for, then the person's own new-chat
+ * choice); otherwise `fallback` (the workspace's model), resolved as above.
+ */
+export function resolveFirstRunnableModel(
+  models: WorkspaceModelCatalogModel[],
+  preferences: readonly (AgentBrainPromptModelPreference | null | undefined)[],
+  fallback: AgentBrainPromptModelPreference,
+): AgentBrainPromptModelSelection | null {
+  const runnable = preferences.find(
+    (preference) =>
+      preference &&
+      models.some(
+        (candidate) => candidate.id === preference.model && candidate.availability.selectable,
+      ),
+  );
+  return resolveAgentBrainPromptModel(models, runnable ?? fallback);
+}

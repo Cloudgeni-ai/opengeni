@@ -41,6 +41,7 @@ import { Notice } from "@opengeni/react/ui/notice";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { OwnWhereItWorksSection } from "@opengeni/react/app/components/own-where-it-works";
 import { subscriptionSignInAge } from "./subscription-sign-in-age";
 
@@ -134,7 +135,7 @@ export function SubscriptionAccountPage<Account extends AccountSummary>({
       <DetailPage back={back} className={FLUSH_DETAIL_PAGE_CLASS}>
         <ErrorMessage
           title={`Couldn't load ${providerName} accounts`}
-          action={<RowButton onClick={() => void pool.refresh()}>Try again</RowButton>}
+          action={<RetryButton onRetry={() => pool.refresh()} />}
         >
           {pool.loadError}
         </ErrorMessage>

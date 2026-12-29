@@ -86,6 +86,12 @@ app); otherwise it is refused with 403 and the reason is kept on the
 webhook's last delivery, so managers see it. A person (or their agent) must
 save a webhook; a manager who saves or rotates it takes it over.
 
+A webhook made or changed with a credential limited to selected workspaces (a
+personal key or a connected agent) keeps that limit: automations started by
+what it writes don't use a chat's full access. A later change without such a
+credential doesn't lift it; make a new webhook instead. Only pausing it doesn't
+count.
+
 A record a webhook writes is the webhook's from then on: a data sync with
 `removeMissing` never removes it, even when the sync wrote the same key
 before ([app-sync.md](app-sync.md#removing-records-the-tool-no-longer-returns)).
@@ -125,7 +131,8 @@ bundled app-building Skill and the public docs don't mention it.
 - **Limits.** 30 sends per sender and app in 10 minutes, of which at most 3
   to `"workspace"`; then 429 `rate_limited`.
 - **`key`.** The same key updates the person's existing notification in
-  place (a dismissed one stays dismissed); omitted, every send is new.
+  place. One they dismissed opens and alerts again when its content changed;
+  an unchanged repeat stays dismissed. Omitted, every send is new.
 - **Delivery.** The API inserts one `app_notifications` row (FORCE RLS; the
   runtime role only inserts and reads). Its trigger calls the owner's
   SECURITY DEFINER `opengeni_private.deliver_app_notification_v1(id)`, which

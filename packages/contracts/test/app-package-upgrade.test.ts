@@ -167,3 +167,16 @@ describe("package versions, Skills and automations", () => {
     expect(AppPackageUpgradeRequest.safeParse({}).success).toBe(false);
   });
 });
+
+describe("app package server code", () => {
+  test("is left to the API: the lenient parser neither reads nor reports it", () => {
+    const { package: pkg, problems } = parseAppPackage({
+      format: APP_PACKAGE_FORMAT,
+      version: 1,
+      app: { title: "Board", html: "<h1>Board</h1>", server: { main: "missing.js", files: [] } },
+    });
+    expect(problems).toEqual([]);
+    expect(pkg.app.server).toBeUndefined();
+    expect(pkg.app.html).toBe("<h1>Board</h1>");
+  });
+});

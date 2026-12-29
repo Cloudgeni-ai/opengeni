@@ -52,6 +52,34 @@ describe("AuthNeededRow", () => {
     await viaPlatform.unmount();
   });
 
+  test("the card names the account and shows our own words whole", async () => {
+    const rendered = await renderComponent(
+      <AuthNeededRow item={stepUp({ accountLabel: "ada@example.com" })} />,
+    );
+    expect(rendered.container.textContent).toContain("ada@example.com");
+    expect(rendered.container.querySelector(".line-clamp-2")).toBeNull();
+    await rendered.unmount();
+    // An agent's free text is still shortened.
+    const asked = await renderComponent(
+      <AuthNeededRow
+        item={stepUp({
+          reason: "missing_connection",
+          connectionId: null,
+          capability: {
+            id: "api:mail",
+            name: "Mail",
+            kind: "mcp",
+            action: "connect",
+            rationale: "To read your mail.",
+            requiredVariables: [],
+          } as unknown as NonNullable<AuthNeededItem["capability"]>,
+        })}
+      />,
+    );
+    expect(asked.container.querySelector(".line-clamp-2")?.textContent).toBe("To read your mail.");
+    await asked.unmount();
+  });
+
   test("a step-up names the action, waits for the provider, then says it is allowed", async () => {
     let finish!: (value: { outcome: "done" }) => void;
     const calls: AuthNeededItem[] = [];

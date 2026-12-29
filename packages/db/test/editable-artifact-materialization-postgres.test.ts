@@ -685,6 +685,205 @@ describe("PDF conversion jobs", () => {
   }, 60_000);
 });
 
+describe("requesting a failed export again", () => {
+  const retryable = [
+    "kernel_incompatible",
+    "invalid_job_manifest",
+    "retry_exhausted",
+    "attempts_exhausted",
+  ];
+
+  type Context = Awaited<ReturnType<typeof pinDocument>>;
+  let requests = 0;
+
+  function request(
+    context: Context,
+    profile: ReturnType<typeof docxProfile> | ReturnType<typeof pdfProfile> = docxProfile(),
+    idempotencyKey = `export-${(requests += 1)}:${context.artifactId}`,
+  ) {
+    return durableExports.enqueueMaterialization({
+      ...context,
+      receiptId: nextId(),
+      jobId: nextId(),
+      ...(profile.format === "pdf" ? { sourceJobId: nextId() } : {}),
+      idempotencyKey,
+      requestHash: hash("6"),
+      profile,
+    });
+  }
+
+  async function facts(fixture: ArtifactFixture) {
+    return await shared!.admin`
+      select format, state, attempt_count::int as "attemptCount", error_code as "errorCode",
+        lease_owner as "leaseOwner", settled_by_owner as "settledBy", started_at as "startedAt",
+        completed_at as "completedAt"
+      from editable_artifact_materialization_jobs
+      where account_id = ${fixture.accountId} and workspace_id = ${fixture.workspaceId}
+        and artifact_id = ${fixture.artifactId}
+      order by format`;
+  }
+
+  const unstarted = {
+    state: "pending",
+    attemptCount: 0,
+    errorCode: null,
+    leaseOwner: null,
+    settledBy: null,
+    startedAt: null,
+    completedAt: null,
+  };
+
+  test("starts a job over when no worker could run it", async () => {
+    if (!available || !shared) return;
+    for (const errorCode of retryable) {
+      const fixture = await createArtifact(`export again ${errorCode}`, "document");
+      const context = await pinDocument(fixture);
+      const first = await request(context, docxProfile(), "first");
+      const failing = await claimMaterialization(fixture, "materializer-old-engine");
+      await materializer.fail({ ...leaseFrom(failing!), errorCode });
+
+      // Repeating the same request reports what happened to it.
+      expect(await request(context, docxProfile(), "first")).toMatchObject({
+        value: { replayed: true, job: { state: "failed", errorCode } },
+      });
+      const again = await request(context);
+      expect(again).toMatchObject({
+        value: { replayed: false, job: { state: "pending", errorCode: null } },
+      });
+      expect(again.kind === "result" && again.value.job.id).toBe(
+        first.kind === "result" && first.value.job.id,
+      );
+      expect(await facts(fixture)).toMatchObject([unstarted]);
+
+      const retried = await claimMaterialization(fixture, "materializer-new-engine");
+      expect(retried).toMatchObject({ jobId: failing!.jobId, attemptCount: 1 });
+      // The worker that failed it holds no claim on the new run.
+      await expect(
+        materializer.fail({ ...leaseFrom(failing!), errorCode: "codec.render_failed" }),
+      ).rejects.toThrow();
+      await materializer.fail({ ...leaseFrom(retried!), errorCode: "codec.render_failed" });
+    }
+  }, 120_000);
+
+  test("keeps a failure caused by the content, and a finished or running job", async () => {
+    if (!available || !shared) return;
+    const fixture = await createArtifact("export content failure", "document");
+    const context = await pinDocument(fixture);
+    await request(context);
+    const claimed = await claimMaterialization(fixture, "materializer-running");
+    expect(await request(context)).toMatchObject({ value: { job: { state: "running" } } });
+    expect(await facts(fixture)).toMatchObject([{ state: "running", attemptCount: 1 }]);
+    await materializer.fail({ ...leaseFrom(claimed!), errorCode: "codec.render_failed" });
+    expect(await request(context)).toMatchObject({
+      value: { job: { state: "failed", errorCode: "codec.render_failed" } },
+    });
+    expect(await claimMaterialization(fixture, "materializer-next")).toBeUndefined();
+  }, 60_000);
+
+  test("starts a PDF over together with the Office export it is made from", async () => {
+    if (!available || !shared) return;
+    const fixture = await createArtifact("pdf export again", "document");
+    const context = await pinDocument(fixture);
+    await request(context, pdfProfile());
+    const office = await claimMaterialization(fixture, "materializer-old-engine");
+    await materializer.fail({ ...leaseFrom(office!), errorCode: "kernel_incompatible" });
+    const conversion = await claimConversion(fixture, "converter");
+    await materializer.fail({ ...leaseFrom(conversion!), errorCode: "source_failed" });
+
+    expect(await request(context, pdfProfile())).toMatchObject({
+      value: { job: { state: "pending" } },
+    });
+    expect(await facts(fixture)).toMatchObject([
+      { format: "docx", ...unstarted },
+      { format: "pdf", ...unstarted },
+    ]);
+
+    // A source that failed on its content fails the PDF again, so neither moves.
+    const retriedOffice = await claimMaterialization(fixture, "materializer-new-engine");
+    await materializer.fail({ ...leaseFrom(retriedOffice!), errorCode: "codec.render_failed" });
+    const retried = await claimConversion(fixture, "converter");
+    await materializer.fail({ ...leaseFrom(retried!), errorCode: "source_failed" });
+    expect(await request(context, pdfProfile())).toMatchObject({
+      value: { job: { state: "failed", errorCode: "source_failed" } },
+    });
+    expect(await facts(fixture)).toMatchObject([
+      { state: "failed", errorCode: "codec.render_failed" },
+      { state: "failed", errorCode: "source_failed" },
+    ]);
+  }, 60_000);
+
+  test("lets only a request start a job over", async () => {
+    if (!available || !shared) return;
+    const fixture = await createArtifact("export reopen authority", "document");
+    const context = await pinDocument(fixture);
+    await request(context);
+    const claimed = await claimMaterialization(fixture, "materializer-old-engine");
+    await materializer.fail({ ...leaseFrom(claimed!), errorCode: "kernel_incompatible" });
+    const where = shared.admin`account_id = ${fixture.accountId}
+      and workspace_id = ${fixture.workspaceId} and artifact_id = ${fixture.artifactId}`;
+    // Any role but the table owner is refused, even one that skips row security.
+    // Roles are cluster-wide: name this one after the run.
+    const probe = `export_reopen_probe_${crypto.randomUUID().slice(0, 8)}`;
+    await shared.admin.unsafe(`create role ${probe} bypassrls`);
+    try {
+      await expect(
+        shared.admin.begin(async (tx) => {
+          await tx.unsafe(`grant usage on schema public, opengeni_private to ${probe};
+            grant execute on all functions in schema opengeni_private to ${probe};
+            grant select, update on editable_artifact_materialization_jobs to ${probe};
+            set local role ${probe}`);
+          await tx`update editable_artifact_materialization_jobs
+            set state = 'pending', attempt_count = 0, settled_by_owner = null,
+              error_code = null, started_at = null, completed_at = null
+            where ${where}`;
+        }),
+      ).rejects.toThrow("requires its owner capability");
+    } finally {
+      await shared.admin.unsafe(`drop role ${probe}`);
+    }
+    // Not even the owner may keep parts of the failed run.
+    await expect(
+      shared.admin`update editable_artifact_materialization_jobs
+        set state = 'pending', settled_by_owner = null, error_code = null, completed_at = null
+        where ${where}`,
+    ).rejects.toMatchObject({ code: "23514" });
+    expect(await facts(fixture)).toMatchObject([{ state: "failed" }]);
+  }, 60_000);
+
+  test("starts a job over once when requests and claims arrive together", async () => {
+    if (!available || !shared) return;
+    const fixture = await createArtifact("export again at once", "document");
+    const context = await pinDocument(fixture);
+    await request(context);
+    const failing = await claimMaterialization(fixture, "materializer-old-engine");
+    await materializer.fail({ ...leaseFrom(failing!), errorCode: "kernel_incompatible" });
+
+    const settled = await Promise.allSettled([
+      request(context),
+      request(context),
+      claimMaterialization(fixture, "materializer-a"),
+      claimMaterialization(fixture, "materializer-b"),
+      request(context),
+    ]);
+    // Requests are serializable, so one may be told to try again, as before.
+    const results = settled.filter((outcome) => outcome.status === "fulfilled");
+    expect(results.length).toBeGreaterThanOrEqual(3);
+    await request(context);
+    const [job] = await facts(fixture);
+    expect(["pending", "running"]).toContain(job!.state);
+    const claims = [settled[2]!, settled[3]!].filter(
+      (outcome) => outcome.status === "fulfilled" && outcome.value !== undefined,
+    );
+    expect(claims.length).toBeLessThanOrEqual(1);
+    expect(job!.attemptCount).toBe(claims.length);
+    if (claims.length === 0) {
+      expect(await claimMaterialization(fixture, "materializer-c")).toMatchObject({
+        attemptCount: 1,
+      });
+    }
+  }, 60_000);
+});
+
 async function pinDocument(fixture: ArtifactFixture) {
   const actor = {
     kind: "human" as const,
@@ -946,7 +1145,12 @@ async function createJob(fixture: ArtifactFixture, cacheNibble: string): Promise
   return jobId;
 }
 
-function leaseFrom(claim: ClaimedEditableArtifactMaterializationJob) {
+function leaseFrom(
+  claim: Pick<
+    ClaimedEditableArtifactMaterializationJob,
+    "scope" | "artifactId" | "jobId" | "leaseOwner" | "attemptCount"
+  >,
+) {
   return {
     scope: claim.scope,
     artifactId: claim.artifactId,

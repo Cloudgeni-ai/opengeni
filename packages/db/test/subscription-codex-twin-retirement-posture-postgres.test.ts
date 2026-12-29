@@ -22,7 +22,7 @@ import {
 } from "../src";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import { SUBSCRIPTION_M3_PRECURSOR_PRIVATE_ROUTINES } from "../src/runtime-posture";
+import { SUBSCRIPTION_M3_PRECURSOR_PRIVATE_ROUTINES } from "../src/runtime-posture/subscription-objects";
 
 const realDb = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const options = {

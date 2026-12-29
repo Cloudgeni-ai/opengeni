@@ -47,6 +47,7 @@ use crate::lazy::Fetcher;
 use crate::observe::Alarm;
 use crate::observe::notes::{self, Notes};
 use crate::protocol::Id;
+use crate::rootfs::Cache;
 use crate::state::{Change, Identity, Record, Records, StateError, apply};
 use crate::store::{Receipt, Store};
 
@@ -123,6 +124,11 @@ pub(crate) struct Report {
     /// when it certainly wrote nothing, as a step that never began its
     /// work.
     pub wrote: bool,
+    /// Whether the sandbox's disk shares its blocks with no file more than
+    /// before the step: a checkpoint that removed its clone again, with
+    /// nothing left that may have it open, so what was read of the disk
+    /// before still bounds it (see `disk_growth::Allocated::given_up`).
+    pub unshared: bool,
 }
 
 /// A VM's activity counters, read at one moment: what the host judges
@@ -156,7 +162,9 @@ impl Reading {
 pub(crate) struct Meter {
     /// How often.
     pub every: Duration,
-    pub send: Box<dyn Fn(Reading) + Send + Sync>,
+    /// Takes a reading, and the bytes the VM wrote since the step took it,
+    /// if they can be read: about what the clone of its disk holds alone.
+    pub send: Box<dyn Fn(Reading, Option<u64>) + Send + Sync>,
 }
 
 /// Which stored copy matches the local files. The record says whether an
@@ -180,12 +188,18 @@ pub(crate) struct Job<E: Engine, S> {
     pub spec: VmSpec,
     pub paths: Paths,
     pub cancel: CancellationToken,
+    /// Whether it was cancelled for the disk it frees, which other work
+    /// waits for: a checkpoint then frees its clone's blocks before it ends.
+    pub gives_way: Arc<AtomicBool>,
     pub live: Option<Live<E::Vm>>,
     /// Guest port to tell about a restore, if any.
     pub restore_notice_port: Option<u32>,
-    /// The image the sandbox's disk started as, which a fetched disk
-    /// probably still mostly matches.
-    pub disk_image: PathBuf,
+    /// The images the host keeps, one of which the sandbox's disk may have
+    /// started as.
+    pub rootfs: Arc<Cache>,
+    /// The host's base image, which the disk of a sandbox that names no
+    /// image started as.
+    pub base_image: PathBuf,
     /// The host's guest kernel, linked into the jail at each boot.
     pub kernel: PathBuf,
     /// Fetches remote memory for every VM on the host, when the store keeps
@@ -205,6 +219,9 @@ pub(crate) struct Job<E: Engine, S> {
     /// writing anything, as a checkpoint cancelled before its capture.
     /// Set as the step begins, whatever it was issued with.
     pub untouched: bool,
+    /// Whether a checkpoint left no clone's blocks behind; see
+    /// [`Report::unshared`].
+    pub unshared: bool,
     /// Called once the step no longer does the work its kind's
     /// concurrency limit protects (a wake, once its VMM has resumed), so
     /// another may start while this one waits for its guest.
@@ -325,6 +342,7 @@ impl<E: Engine, S: Store> Job<E, S> {
                 notes,
                 reading,
                 wrote: !self.untouched,
+                unshared: self.unshared,
             },
         }
     }
@@ -506,19 +524,35 @@ impl<E: Engine, S: Store> Job<E, S> {
         // A guest that did not say it wrote its files out is paused all the
         // same, and recorded so: until it runs again, its VM is not ended
         // without its memory saved (see `Record::unsynced`).
-        let unsynced = match self.sync_guest().await {
+        // How many commands its agent runs is asked beside it, for the host
+        // to count sandboxes asleep with commands still running (see
+        // `Record::running_commands`).
+        let (synced, running) = tokio::join!(self.sync_guest(), self.running_by_guest());
+        let unsynced = match synced {
             Synced::Cancelled => return (Outcome::Cancelled, After::Kept(live)),
             Synced::Written => false,
             Synced::Unanswered => true,
         };
-        if (self.record.unsynced != unsynced
+        let needed = self.record.unsynced != unsynced
             || self
                 .record
                 .last_used_ms
-                .is_none_or(|was| was < self.last_used_ms))
-            && let Err(error) = self.commit(Change::new().unsynced(unsynced)).await
-        {
-            return (state_failure(&error), After::Kept(live));
+                .is_none_or(|was| was < self.last_used_ms);
+        if needed || self.record.running_commands != running {
+            match self
+                .commit(Change::new().unsynced(unsynced).running_commands(running))
+                .await
+            {
+                Ok(()) => {}
+                // Only the count of running commands was new, which is told
+                // for watching alone: a store that fails to write it, leaving
+                // the record as it was, keeps no VM awake. The count of the
+                // pause before is then told until a later pause writes one.
+                Err(StateError::Io(error)) if !needed => {
+                    tracing::warn!(id = %self.id, %error, "could not record the commands running as the sandbox paused; it pauses all the same");
+                }
+                Err(error) => return (state_failure(&error), After::Kept(live)),
+            }
         }
         self.simple(self.engine.pause(&live.vm).await, live)
     }
@@ -714,6 +748,12 @@ impl<E: Engine, S: Store> Job<E, S> {
             .end_with_memory(live.vm, live.memory, Outcome::Done)
             .await;
         if outcome == Outcome::Done {
+            // Commands its agent was running as it paused ended with it:
+            // named, so a command later settled lost to a machine restart can
+            // be told apart from one lost elsewhere.
+            if let Some(running) = self.record.running_commands.filter(|running| *running > 0) {
+                tracing::warn!(id = %self.id, running, "ended a paused VM without its memory saved while its agent was running commands; they ended with it");
+            }
             let paths = self.paths.clone();
             let cleared = blocking(move || {
                 withdraw_base(&paths)?;

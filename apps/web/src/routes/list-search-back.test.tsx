@@ -80,6 +80,15 @@ const capabilities = [
 // Everything the pages read that this test doesn't describe answers "nothing".
 const known: Record<string, unknown> = {
   listCapabilities: async () => ({ items: capabilities }),
+  listScheduledTasks: async () => [],
+  listOwnConnectionAccounts: async () => [],
+  listSessionPage: async () => ({ pinned: [], sessions: [], nextCursor: null }),
+  listScheduledTaskAccessAttention: async () => [],
+  listAgents: async () => [],
+  listAgentTemplates: async () => [],
+  listLibrarySkills: async () => [
+    { id: "notes", name: "Release notes", enabled: true, metadata: {} },
+  ],
   listConnections: async () => [],
   connectTransport: () => ({ catalog: async () => [] }),
   tools: { forWorkspace: () => ({}) },
@@ -120,7 +129,16 @@ const context = {
   personalGitHubCatalogReady: true,
   current: null,
   workspaces: [{ id: workspaceId, accountId, name: "Acme", kind: "shared", settings: {} }],
-  clientConfig: { fileUploads: { enabled: false }, features: {} },
+  clientConfig: {
+    fileUploads: { enabled: false },
+    features: {},
+    mcpServers: [],
+    defaultSandboxBackend: "none",
+    eventTriggers: { enabled: false },
+  },
+  workspaceCapabilityCatalog: [],
+  workspaceDefaultToolIds: [],
+  selectedCapabilityToolIds: new Set<string>(),
   managedSelfContext: null,
   accessContext: {
     mode: "managed",
@@ -133,6 +151,7 @@ const context = {
         subjectId: "person",
         permissions: [
           "sessions:create",
+          "scheduled_tasks:manage",
           "sessions:read",
           "artifacts:read",
           "artifacts:publish",
@@ -160,12 +179,21 @@ mock.module("@opengeni/react/app/app-context", () => ({
   useAppContext: () => contextProxy,
 }));
 
+mock.module("@opengeni/react/app/lib/use-workspace-machines", () => ({
+  useWorkspaceMachines: () => ({ machines: [], loading: false }),
+}));
+
+mock.module("@/components/schedules/schedule-composer", () => ({ ComposerField: () => null }));
 const { mountListRoutes, settle } = await import("@/lib/list-search-test-router");
 const { AppsRoute } = await import("@opengeni/react/app/routes/apps");
 const { TooltipProvider } = await import("@opengeni/react/ui/tooltip");
 const { EnableRoute } = await import("./enable");
 const { CapabilitiesRoute } = await import("./capabilities");
-const { enableHref, parseEnableSearch } = await import("@/components/enable/enable-subject");
+const { AutomationsRoute, AutomationFormRoute, EventSourcesRoute, EventSourceNewRoute } =
+  await import("./automations");
+const { parseReturnTo, returnToOf } = await import("@opengeni/react/app/lib/return-to");
+const { ExternalKnowledge } = await import("@/components/knowledge/external-knowledge");
+const { enableHref, parseEnableSearch } = await import("@/lib/enable-route");
 const { useNavigate, useLocation } = await import("@opengeni/react/app/lib/navigation");
 const { WindowBarPageTitle } = await import("@opengeni/react/app/components/window-bar");
 const { useWindowBarTitle } = await import("@opengeni/react/ui/window-bar-title");
@@ -381,3 +409,315 @@ test("Capabilities: Back after leaving, and switching tabs, keep the search and 
     await view.unmount();
   }
 });
+
+const knowledge = `/workspaces/${workspaceId}/state`;
+const externalUrl = `${knowledge}?view=external`;
+const plugins = `/workspaces/${workspaceId}/plugins`;
+function Automations() {
+  const returnTo = returnToOf(parseReturnTo(useLocation().search));
+  return (
+    <TooltipProvider>
+      <AutomationsRoute workspaceId={workspaceId} returnTo={returnTo} />
+    </TooltipProvider>
+  );
+}
+const sourceRoutes = [
+  {
+    path: "/workspaces/$workspaceId/automations/new",
+    render: () => (
+      <TooltipProvider>
+        <AutomationFormRoute workspaceId={workspaceId} mode={{ kind: "create" }} />
+      </TooltipProvider>
+    ),
+  },
+  { path: "/workspaces/$workspaceId/automations", render: () => <Automations /> },
+  {
+    path: "/workspaces/$workspaceId/state",
+    render: () => <ExternalKnowledge workspaceId={workspaceId} />,
+  },
+  { path: "/workspaces/$workspaceId/plugins", render: () => <Capabilities /> },
+];
+
+test("Browse all capabilities keeps a way back to External knowledge on the list", async () => {
+  const view = await mountListRoutes(sourceRoutes, externalUrl);
+  try {
+    await act(async () => button(view.container, /Browse all capabilities/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(plugins);
+    expect(view.search().get("open")).toBeNull();
+    expect(view.text()).toContain("External knowledge");
+    await act(async () => button(view.container, /^Skills$/).click());
+    await settle();
+    expect(view.search().get("section")).toBe("skills");
+    await act(async () => button(view.container, /^External knowledge$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+
+    await view.leave(plugins);
+    expect(view.text()).not.toContain("External knowledge");
+    await view.leave(`${plugins}?from=//example.org&fromLabel=External+knowledge`);
+    expect(view.text()).not.toContain("External knowledge");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Automations keeps the External knowledge link on its list and when returning to Connections", async () => {
+  const view = await mountListRoutes(sourceRoutes, externalUrl);
+  try {
+    await act(async () => button(view.container, /Browse all capabilities/).click());
+    await settle();
+    await act(async () => button(view.container, /^Automations$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(`/workspaces/${workspaceId}/automations`);
+    expect(view.search().get("from")).toBe(externalUrl);
+    await act(async () => button(view.container, /^External knowledge$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+
+    await view.back();
+    await act(async () => button(view.container, /^Connections$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(plugins);
+    await act(async () => button(view.container, /^External knowledge$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("New automation Back and Cancel both restore the External knowledge link", async () => {
+  const view = await mountListRoutes(sourceRoutes, externalUrl);
+  try {
+    await act(async () => button(view.container, /Browse all capabilities/).click());
+    await settle();
+    await act(async () => button(view.container, /^Automations$/).click());
+    await settle();
+    const list = `/workspaces/${workspaceId}/automations`;
+    for (const back of [/^Automations$/, /^Cancel$/]) {
+      await act(async () => button(view.container, /^New automation$/).click());
+      await settle();
+      expect(view.router.state.location.pathname).toBe(`${list}/new`);
+      expect(view.search().has("from")).toBe(false);
+      await act(async () => button(view.container, back).click());
+      await settle();
+      expect(view.router.state.location.pathname).toBe(list);
+      expect(view.search().get("from")).toBe(externalUrl);
+      expect(view.search().get("fromLabel")).toBe("External knowledge");
+    }
+    await act(async () => button(view.container, /^External knowledge$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Connect GitHub from an event source keeps the way back to External knowledge", async () => {
+  context.clientConfig.eventTriggers.enabled = true;
+  known.listEventSources = async () => [];
+  known.getGitHubApp = async () => ({ status: "unbound" });
+  function NewSource() {
+    const { kind } = useLocation().search;
+    return (
+      <TooltipProvider>
+        <EventSourceNewRoute
+          workspaceId={workspaceId}
+          kind={typeof kind === "string" ? kind : undefined}
+        />
+      </TooltipProvider>
+    );
+  }
+  const view = await mountListRoutes(
+    [
+      ...sourceRoutes,
+      {
+        path: "/workspaces/$workspaceId/automations/sources",
+        render: () => (
+          <TooltipProvider>
+            <EventSourcesRoute workspaceId={workspaceId} />
+          </TooltipProvider>
+        ),
+      },
+      { path: "/workspaces/$workspaceId/automations/sources/new", render: () => <NewSource /> },
+    ],
+    externalUrl,
+  );
+  try {
+    async function click(label: RegExp) {
+      await act(async () => button(view.container, label).click());
+      await settle();
+    }
+    await click(/Browse all capabilities/);
+    await click(/^Automations$/);
+    await act(async () => {
+      button(view.container, /More automation actions/).dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+      );
+    });
+    await settle();
+    const sources = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (item) => item.textContent?.trim() === "Event sources",
+    );
+    if (!sources) throw new Error("Missing Event sources");
+    await act(async () => sources.click());
+    await settle();
+    await click(/^Add a source$/);
+    await click(/GitHub/);
+    await click(/^Connect GitHub$/);
+    expect(view.router.state.location.pathname).toBe(plugins);
+    expect(view.search().get("open")).toBe("integration:github");
+    expect(view.search().get("from")).toBe(externalUrl);
+    expect(view.search().get("fromLabel")).toBe("External knowledge");
+    await click(/^External knowledge$/);
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+  } finally {
+    await view.unmount();
+    context.clientConfig.eventTriggers.enabled = false;
+    delete known.listEventSources;
+    delete known.getGitHubApp;
+  }
+});
+
+test("opening an added Ready-made skill keeps the way back to External knowledge", async () => {
+  const view = await mountListRoutes(sourceRoutes, externalUrl);
+  try {
+    await act(async () => button(view.container, /Browse all capabilities/).click());
+    await settle();
+    await act(async () => button(view.container, /^Ready-made$/).click());
+    await settle();
+    await act(async () => button(view.container, /Release notes/).click());
+    await settle();
+    expect(view.search().get("section")).toBe("skills");
+    await act(async () => button(view.container, /^External knowledge$/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+  } finally {
+    await view.unmount();
+  }
+});
+
+function sourceCatalog() {
+  const atlassian = (id: string, url: string) => ({
+    ...capability(id, "Confluence", "Pages and spaces.", "atlassian.com"),
+    endpointUrl: url,
+    mcpUrl: url,
+  });
+  return {
+    items: [
+      atlassian("current", "https://mcp.atlassian.com/v2/mcp?tools=all"),
+      atlassian("legacy", "https://mcp.atlassian.com/v1/mcp/authv2"),
+      capability("notion", "Notion", "Pages and notes.", "notion.so"),
+    ],
+  };
+}
+
+test("Confluence Back distinguishes direct setup from an option opened through its provider", async () => {
+  const previousCatalog = known.listCapabilities;
+  known.listCapabilities = async () => sourceCatalog();
+  const previousUrl = window.location.href;
+  const view = await mountListRoutes(sourceRoutes, externalUrl);
+  try {
+    await act(async () => button(view.container, /^Connect Confluence$/).click());
+    await settle();
+    expect(view.search().get("open")).toBe("item:mcp:current");
+    await act(async () => button(view.container, /External knowledge/).click());
+    await settle();
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+
+    // Keep the browser address in sync with the memory router for the
+    // catalog's in-page navigation, which also reads window.location.
+    async function clickCatalog(label: RegExp) {
+      window.history.replaceState(null, "", view.router.state.location.href);
+      await act(async () => button(view.container, label).click());
+      await settle();
+    }
+    await clickCatalog(/Browse all capabilities/);
+    await clickCatalog(/Jira & Confluence/);
+    expect(view.search().get("open")).toBe("service:atlassian");
+    await clickCatalog(/Let agents work in Jira and Confluence/);
+    expect(view.search().get("open")).toMatch(/^item:mcp:/);
+    await clickCatalog(/^Jira & Confluence$/);
+    expect(view.search().get("open")).toBe("service:atlassian");
+    await clickCatalog(/^Capabilities$/);
+    expect(view.search().has("open")).toBe(false);
+
+    // A single-option row goes back to the list without reopening the provider.
+    await clickCatalog(/Notion/);
+    expect(view.search().get("open")).toBe("item:mcp:notion");
+    await clickCatalog(/^Capabilities$/);
+    expect(view.search().has("open")).toBe(false);
+    await clickCatalog(/^External knowledge$/);
+    expect(view.router.state.location.pathname).toBe(knowledge);
+    expect(view.search().get("view")).toBe("external");
+
+    const direct = `${plugins}?open=item:mcp:current`;
+    window.history.replaceState(null, "", direct);
+    await view.leave(direct);
+    await act(async () => button(view.container, /Jira & Confluence/).click());
+    await settle();
+    expect(view.search().get("open")).toBe("service:atlassian");
+  } finally {
+    await view.unmount();
+    window.history.replaceState(null, "", previousUrl);
+    known.listCapabilities = previousCatalog;
+  }
+});
+
+for (const parent of ["provider", "list", null, "unknown"]) {
+  test(`Successful OAuth returns through the ${parent ?? "direct"} setup path`, async () => {
+    const previousUrl = window.location.href;
+    const previousCatalog = known.listCapabilities;
+    known.listCapabilities = async () => sourceCatalog();
+    const enable = mock(async () => undefined);
+    known.enableCapability = enable;
+    const item = parent === "list" ? "mcp:notion" : "mcp:current";
+    const params = new URLSearchParams({
+      open: `item:${item}`,
+      connect_item: item,
+      integration_oauth: "success",
+      connectionId: `connection-${parent}`,
+      providerDomain: parent === "list" ? "notion.so" : "atlassian.com",
+      from: externalUrl,
+      fromLabel: "External knowledge",
+    });
+    if (parent) params.set("catalogParent", parent);
+    const url = `${plugins}?${params}`;
+    window.history.replaceState(null, "", url);
+    const view = await mountListRoutes(sourceRoutes, url);
+    try {
+      await settle();
+      expect(enable).toHaveBeenCalledTimes(1);
+      expect(view.search().has("integration_oauth")).toBe(false);
+      if (parent === "provider" || parent === "list") {
+        expect(view.search().get("open")).toBe(`item:${item}`);
+        if (parent === "provider") {
+          await act(async () => button(view.container, /^Jira & Confluence$/).click());
+          await settle();
+          expect(view.search().get("open")).toBe("service:atlassian");
+          window.history.replaceState(null, "", view.router.state.location.href);
+        }
+        await act(async () => button(view.container, /^Capabilities$/).click());
+        await settle();
+        expect(view.search().has("open")).toBe(false);
+        await act(async () => button(view.container, /^External knowledge$/).click());
+        await settle();
+      }
+      expect(view.router.state.location.pathname).toBe(knowledge);
+      expect(view.search().get("view")).toBe("external");
+    } finally {
+      await view.unmount();
+      window.history.replaceState(null, "", previousUrl);
+      known.listCapabilities = previousCatalog;
+      delete known.enableCapability;
+    }
+  });
+}

@@ -90,8 +90,6 @@ export const VAULT_ITEM_CATEGORIES = {
   person: "identity",
   photo: "file",
 } as const satisfies Record<string, VaultItemType>;
-export type KnownVaultItemCategory = keyof typeof VAULT_ITEM_CATEGORIES;
-
 /**
  * The category token for a provider's own category or record-type name:
  * "BankAccount", "bank account" and "bankAccount" all become "bank_account".
@@ -296,10 +294,6 @@ export const VaultProviderFreshness = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type VaultProviderFreshness = z.infer<typeof VaultProviderFreshness>;
-/** Lookup order for references that name no vault; index = tier. */
-export const VAULT_LOOKUP_TIERS = ["task", "user", "workspace", "organization"] as const;
-export type VaultLookupTier = (typeof VAULT_LOOKUP_TIERS)[number];
-
 export const VAULT_LIMITS = {
   vaultsPerOwnerScope: 200,
   itemsPerVault: 2_000,
@@ -322,13 +316,6 @@ export const VAULT_LIMITS = {
   searchCursorMaxChars: 1_024,
   providerReadsPerAttempt: 50,
   providerValueCacheMs: 60_000,
-} as const;
-
-/** Default names of lazily created hosted vaults (Q-06). */
-export const DEFAULT_VAULT_NAMES = {
-  user: "Private",
-  workspace: "Shared",
-  task: "Task",
 } as const;
 
 /**
@@ -356,6 +343,12 @@ export const PASSKEY_FIELD_NAMES = [
   "backupEligibility",
   "backupState",
 ] as const;
+
+/**
+ * A text field of a passkey item an agent's browser registered while another
+ * vault was chosen for new secrets: why that vault doesn't hold it.
+ */
+export const PASSKEY_WHY_HERE_FIELD = "whyHere";
 
 // Forbidden anywhere in a name: / { } # \ and C0/C1 control characters.
 // oxlint-disable-next-line no-control-regex
@@ -449,6 +442,8 @@ export const VaultSummary = /* @__PURE__ */ defineSchema(() =>
     /** Organization and Only-me vaults; null for workspace and task vaults. */
     availability: VaultAvailability.nullable(),
     isDefault: primitives.boolean,
+    /** The connected vault its owner chose for the secrets their agents save. */
+    takesNewSecrets: primitives.boolean.optional(),
     itemCount: z.number().int(),
     canWrite: primitives.boolean,
     canManage: primitives.boolean,
@@ -517,6 +512,11 @@ export const PasskeySummary = /* @__PURE__ */ defineSchema(() =>
     signCount: z.number().int(),
     leasedUntil: primitives.nullableString,
     lastUsedAt: primitives.nullableString,
+    /**
+     * Why the passkey is kept here although its owner chose another vault for
+     * new secrets. Absent when it isn't so, and from older servers.
+     */
+    whyHere: primitives.string.optional(),
   }),
 );
 export type PasskeySummary = z.infer<typeof PasskeySummary>;
@@ -587,6 +587,8 @@ export const UpdateVaultRequest = /* @__PURE__ */ defineSchema(() =>
       name: VaultName.optional(),
       description: primitives.string.max(VAULT_LIMITS.descriptionMaxChars).nullable().optional(),
       availability: VaultAvailability.optional(),
+      /** Your own writable connected vault: agents save new secrets there instead of Private. */
+      takesNewSecrets: primitives.boolean.optional(),
     })
     .strict(),
 );
@@ -736,32 +738,6 @@ export const ListVaultItemsQuery = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type ListVaultItemsQuery = z.infer<typeof ListVaultItemsQuery>;
-
-export const ListVaultsResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({ vaults: z.array(VaultSummary) }),
-);
-export type ListVaultsResponse = z.infer<typeof ListVaultsResponse>;
-/**
- * Every organization vault, wherever it works. `complete` is false while the
- * server can only list the ones that work in the requested workspace.
- */
-export const ListOrganizationVaultsResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({ vaults: z.array(VaultSummary), complete: z.boolean() }),
-);
-export type ListOrganizationVaultsResponse = z.infer<typeof ListOrganizationVaultsResponse>;
-export const ListVaultItemsResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    items: z.array(VaultItemSummary),
-    nextCursor: primitives.nullableString,
-  }),
-);
-export type ListVaultItemsResponse = z.infer<typeof ListVaultItemsResponse>;
-export const ListVaultFieldVersionsResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    versions: z.array(VaultFieldVersionMeta),
-  }),
-);
-export type ListVaultFieldVersionsResponse = z.infer<typeof ListVaultFieldVersionsResponse>;
 
 export const SetSessionVaultPolicyRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({ policy: VaultPolicy }).strict(),
@@ -1189,15 +1165,6 @@ export const VAULT_ERROR_HTTP_STATUS: Readonly<Record<VaultErrorCode, number>> =
 // Agent tools (capability `secrets`)
 // ---------------------------------------------------------------------------
 
-export const SECRET_TOOL_NAMES = [
-  "secret_search",
-  "secret_save",
-  "secret_get",
-  "secret_move",
-  "secret_delete",
-] as const;
-export type SecretToolName = (typeof SECRET_TOOL_NAMES)[number];
-
 export const SECRET_SAVE_TO = /* @__PURE__ */ defineSchema(() =>
   z.enum(["user", "task", "workspace"]),
 );
@@ -1340,9 +1307,6 @@ export const SecretGetInput = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type SecretGetInput = z.infer<typeof SecretGetInput>;
-export const SecretGetOutput = RevealVaultFieldResponse;
-export type SecretGetOutput = RevealVaultFieldResponse;
-
 export const SecretMoveInput = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -1364,55 +1328,84 @@ export const SecretMoveOutput = /* @__PURE__ */ defineSchema(() =>
 export type SecretMoveOutput = z.infer<typeof SecretMoveOutput>;
 
 export const SecretDeleteInput = /* @__PURE__ */ defineSchema(() =>
-  z.object({ reference: primitives.nonEmptyString.max(VAULT_LIMITS.referenceMaxChars) }).strict(),
+  z
+    .object({
+      reference: primitives.nonEmptyString.max(VAULT_LIMITS.referenceMaxChars),
+      erase: z.boolean().optional(),
+    })
+    .strict(),
 );
 export type SecretDeleteInput = z.infer<typeof SecretDeleteInput>;
 export const SecretDeleteOutput = /* @__PURE__ */ defineSchema(() =>
-  z.object({ archived: z.literal(true), restoreHint: primitives.string }),
+  z.union([
+    z.object({ archived: z.literal(true), restoreHint: primitives.string }),
+    // erase: true on an item this chat created that nothing else moved,
+    // copied, edited or used (2060).
+    z.object({ erased: z.literal(true), note: primitives.string }),
+  ]),
 );
 export type SecretDeleteOutput = z.infer<typeof SecretDeleteOutput>;
+
+/**
+ * The model-facing `secret_delete` description: the archive text it always
+ * had, plus one sentence for the opt-in erase (2060).
+ */
+export const SECRET_DELETE_DESCRIPTION =
+  "Archive a saved item you no longer need. A person can restore it from the vault's archived items. With erase: true, an item this chat created with secret_save or a secret question is erased for good instead, unless it was since archived, moved or copied, saved by reference in a credential profile or schedule, or edited or used outside this chat; the result says which happened.";
+
+/** `secret_delete` result for an erased item (erase: true, and the item qualified). */
+export function secretDeleteErased(name: string): SecretDeleteOutput {
+  return {
+    erased: true,
+    note: `${name} was created in this chat, so it is erased for good; it can't be restored.`,
+  };
+}
+
+/**
+ * `secret_delete` result for an archived item without erase, unchanged from
+ * before 2060; `place` names where a person restores it.
+ */
+export function secretDeleteArchived(name: string, place: string): SecretDeleteOutput {
+  return { archived: true, restoreHint: `A person can restore ${name} from ${place}.` };
+}
+
+/**
+ * `secret_delete` result when erase was asked for but the item was archived
+ * instead. `providerPlace` is set for a connected vault, whose items are never
+ * erased here, and names where a person restores it.
+ */
+export function secretDeleteNotErased(name: string, providerPlace?: string): SecretDeleteOutput {
+  return {
+    archived: true,
+    restoreHint:
+      providerPlace === undefined
+        ? `${name} was archived, not erased: it wasn't created in this chat, or since then it was archived, moved, copied, saved by reference in a credential profile or schedule, or edited or used outside this chat. A person can restore it or delete it permanently from the vault's archived items.`
+        : `${name} was archived, not erased: items in a connected vault are never erased here. A person can restore it from ${providerPlace}.`,
+  };
+}
+
+/**
+ * `secret_delete` result when erase was asked for an item this chat created
+ * but that is archived already, so no reachable item matches any more.
+ */
+export function secretDeleteAlreadyArchived(name: string): SecretDeleteOutput {
+  return {
+    archived: true,
+    restoreHint: `${name} is already archived, so it can't be erased here. A person can delete it permanently from the vault's archived items.`,
+  };
+}
+
+/**
+ * `secret_delete` result when erase was asked for but whether something saved
+ * for later still uses the item couldn't be checked, so it was archived.
+ */
+export function secretDeleteUnconfirmed(name: string): SecretDeleteOutput {
+  return {
+    archived: true,
+    restoreHint: `${name} was archived, not erased: it couldn't be confirmed that nothing saved for later still uses it. A person can restore it or delete it permanently from the vault's archived items.`,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Events, audit and metrics (§10B.1.9)
 // ---------------------------------------------------------------------------
-
-export const VAULT_POLICY_UPDATED_EVENT_TYPE = "session.vaultPolicy.updated" as const;
-
-export const VAULT_AUDIT_ACTIONS = [
-  "vault.created",
-  "vault.updated",
-  "vault.deleted",
-  "vault.item.created",
-  "vault.item.updated",
-  "vault.item.archived",
-  "vault.item.restored",
-  "vault.item.deleted",
-  "vault.item.moved",
-  "vault.item.copied",
-  "vault.field.set",
-  "vault.field.revealed",
-  "vault.secret.used",
-  "vault.secret.read",
-  "vault.secret.read.denied",
-  "vault.reference.failed",
-  "vault.provider.connected",
-  "vault.provider.linked",
-  "vault.provider.synced",
-  "vault.provider.error",
-  "vault.passkey.registered",
-  "vault.passkey.asserted",
-  "vault.policy.updated",
-  "vault.migrated",
-] as const;
-export const VaultAuditAction = /* @__PURE__ */ defineSchema(() => z.enum(VAULT_AUDIT_ACTIONS));
-export type VaultAuditAction = z.infer<typeof VaultAuditAction>;
-export const VAULT_AUDIT_TARGET_TYPES = ["vault", "vault_item"] as const;
-
-export const VAULT_METRIC_NAMES = {
-  resolutions: "opengeni_secret_resolutions_total",
-  resolutionDuration: "opengeni_secret_resolution_duration_seconds",
-  execEnvBytes: "opengeni_secret_exec_env_bytes",
-  providerCalls: "opengeni_vault_provider_calls_total",
-  providerRateLimited: "opengeni_vault_provider_rate_limited_total",
-  passkeyAssertions: "opengeni_passkey_assertions_total",
-} as const;

@@ -1,3 +1,5 @@
+import type { WithdrawEarlierRunCredentials } from "./earlier-run-credentials";
+import type { RewriteRunFilesOnReplacement } from "./replaced-sandbox-run-files";
 import type { TurnHeartbeatDetails } from "../../op-journal";
 import type { AppActionApprovalCard } from "./app-action-confirmation";
 import type { Settings } from "@opengeni/config";
@@ -31,29 +33,20 @@ import type { CodemodeTokenRenewalController } from "../codemode-token-renewal";
 import type { GitCredentialRenewalController } from "../git-credential-renewal";
 import type { RunCredentialRenewalController } from "../run-credential-renewal";
 import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
-import type { createRuntimeBatcher, startActivityHeartbeat } from "../streaming";
-import type { RunAgentTurnResult } from "../types";
-import type {
-  ModelRequestPreDispatchStage,
-  TurnOutcome,
-  TurnRecoveryCause,
-} from "../../observability-metrics";
-import type {
-  ResumedTurnSandbox,
-  TurnSandboxLeaseHolderId,
-  WarmWorkspaceSnapshotPromise,
-} from "../../sandbox-resume";
-import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage";
+import type { SessionLiveEvents } from "../session-live-events";
+import type { createRuntimeBatcher } from "../streaming";
+import { createTurnHeartbeat, type TurnHeartbeat } from "../turn-heartbeat";
+import type { ClaimedTurnEnd, RunAgentTurnResult } from "../types";
+import type { ModelRequestPreDispatchStage } from "../../observability-metrics/streaming";
+import type { TurnOutcome, TurnRecoveryCause } from "../../observability-metrics/turn-lifecycle";
+import type { ResumedTurnSandbox, TurnSandboxLeaseHolderId } from "../../sandbox-resume/services";
+import type { WarmWorkspaceSnapshotPromise } from "../../sandbox-resume/workspace-snapshot";
+import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage/events";
 import type { TurnSandboxProvisioner } from "./sandbox-provision";
 import { InitialModelWireDispatchClock } from "./model-wire-dispatch";
 
 /** Stamps the claimed turn/attempt ids onto a phase's own outcome. */
-export type ClaimedResult = (
-  result: Omit<
-    Extract<RunAgentTurnResult, { status: Exclude<RunAgentTurnResult["status"], "unclaimed"> }>,
-    "turnId" | "attemptId"
-  >,
-) => RunAgentTurnResult;
+export type ClaimedResult = (result: ClaimedTurnEnd) => RunAgentTurnResult;
 
 export type TurnSettleInput = {
   events: Array<Omit<AppendEventInput, "producerId" | "producerSeq" | "turnId">>;
@@ -67,6 +60,8 @@ export type TurnSettleInput = {
     | "requires_action";
   sessionStatus: SessionStatus;
   activeTurnId: string | null;
+  /** Why the provider refused the failed attempt; see `ApplySessionTurnSettlementInput`. */
+  providerRefusal?: ApplySessionTurnSettlementInput["providerRefusal"];
   suppressGoalContinuation?: boolean;
   allowanceGoalPause?: ApplySessionTurnSettlementInput["allowanceGoalPause"];
   consumeRequestedCompactionFailure?: boolean;
@@ -112,12 +107,18 @@ export type AttemptIdentityState = {
   /** Durable recovery policy reason; never inferred from display wording. */
   providerRecoveryPolicyCode?: string | undefined;
   providerRecoveryStartedAt?: number | undefined;
+  /** When the turn's current wait on Opengeni's own dependencies began, if it is in one. */
+  dependencyWaitStartedAt?: number | undefined;
   providerRecoveryObservation?:
     | import("./provider-recovery-metrics").ProviderRecoveryObservation
     | undefined;
   modelMetricRoute?: { provider: string; model: string };
   /** Public display labels of the accepted model route, for recovery copy only. */
   modelRoutePresentation?: { model: string; modelLabel: string; providerLabel: string };
+  /** The sandbox capacity line place the turn held when this attempt was claimed. */
+  sandboxCapacityWait?: import("@opengeni/db").SandboxCapacityWait | undefined;
+  /** The subscription release line ticket that released this turn, when one did. */
+  subscriptionCapacityRelease?: import("@opengeni/db").SubscriptionCapacityRelease | undefined;
   /** The stored shared-core lease-busy chain this turn's previous attempt recorded. */
   subscriptionLeaseBusy?: { startedAt: number; executionGeneration: number } | undefined;
   modelRequestStarted: boolean;
@@ -184,6 +185,20 @@ export type SandboxRuntimeState = {
   // resolves, so milestones recorded before then fall back to the turn's own
   // recorded backend and later ones report the effective route.
   startupMilestoneBackend: Settings["sandboxBackend"] | null;
+  /**
+   * Removes the run credential files an earlier turn left in a box, before
+   * this turn runs anything there. Set for a turn without credentials of its
+   * own (see earlier-run-credentials.ts).
+   */
+  withdrawEarlierRunCredentials?: WithdrawEarlierRunCredentials;
+  /**
+   * Gives a box restored from a whole-machine image this turn's own files, in
+   * place of those the image brought back, and publishes the box once they are
+   * there (see replaced-sandbox-run-files.ts).
+   */
+  rewriteRunFilesOnReplacement?: RewriteRunFilesOnReplacement;
+  /** Renewals that hold `previous` write through `session` from now on. */
+  runFilesFollowSession?: (previous: unknown, session: object) => void;
 };
 
 export type RenewalState = {
@@ -208,7 +223,10 @@ export type RenewalState = {
 
 export type EventingState = {
   heartbeatDetails: TurnHeartbeatDetails | null;
-  heartbeatTimer: ReturnType<typeof startActivityHeartbeat> | undefined;
+  /** The activity's one heartbeat, from services start through cleanup. */
+  heartbeat: TurnHeartbeat;
+  /** The session's live events, shared by the turn's listeners. */
+  liveEvents: SessionLiveEvents | null;
   batcher: ReturnType<typeof createRuntimeBatcher<SessionEventMutation<"event">>> | null;
   preparedTools: Awaited<ReturnType<OpenGeniRuntime["prepareTools"]>> | null;
   toolPreparationReady: Promise<void> | null;
@@ -290,6 +308,12 @@ export type SubscriptionCoreTurn = {
    * write so far and is true when one ended a stored exhaustion.
    */
   quota?: { settled(): Promise<boolean> };
+  /**
+   * Starts loading the credential of the request being admitted, so that it
+   * is ready when the admission is; that request takes it (a failure too).
+   * Resolves once the load has ended, never with its failure.
+   */
+  loadNextCredential?: () => Promise<void>;
 };
 
 /** A Codex chat turn running on the shared subscription core (M3 name). */
@@ -337,11 +361,6 @@ export type ProviderTurnState = {
    */
   xaiSubscriptionCore: SubscriptionCoreTurn | null;
   antigravitySubscriptionCore: SubscriptionCoreTurn | null;
-  // The session's Codex credential BEFORE this turn resolved its own — captured
-  // before recordSessionActiveCodexCredential overwrites the durable pointer, so
-  // a per-call usage log can report whether the serving account CHANGED since the
-  // session's previous call (the prompt-cache account-switch hypothesis).
-  priorSessionCodexCredentialId: string | null;
   // The latest usage-header snapshot scraped for free off this turn's
   // `/codex/responses` responses (a turn issues many model calls; latest wins).
   // Flushed ONCE into the P2 usage cache for the serving account in the turn
@@ -367,6 +386,8 @@ export type TurnContext = {
 export function createTurnContext(input: {
   settings: Settings;
   cancellationRequestedAt: number | null;
+  heartbeat?: TurnHeartbeat;
+  liveEvents?: SessionLiveEvents;
 }): TurnContext {
   return {
     control: {
@@ -434,7 +455,8 @@ export function createTurnContext(input: {
     },
     eventing: {
       heartbeatDetails: null,
-      heartbeatTimer: undefined,
+      heartbeat: input.heartbeat ?? createTurnHeartbeat(null),
+      liveEvents: input.liveEvents ?? null,
       batcher: null,
       preparedTools: null,
       toolPreparationReady: null,
@@ -478,7 +500,6 @@ export function createTurnContext(input: {
       xaiRequestContext: null,
       xaiSubscriptionCore: null,
       antigravitySubscriptionCore: null,
-      priorSessionCodexCredentialId: null,
       latestCodexUsage: null,
       lastCodexRequestOpaqueArtifacts: [],
     },

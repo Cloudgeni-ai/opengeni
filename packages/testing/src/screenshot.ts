@@ -38,11 +38,7 @@ export async function inspectScreenshotPixels(
 ): Promise<ScreenshotPixelStats> {
   const base64 = Buffer.from(png).toString("base64");
   return await page.evaluate(async (encoded) => {
-    const binary = atob(encoded);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) {
-      bytes[index] = binary.charCodeAt(index);
-    }
+    const bytes = Uint8Array.fromBase64(encoded);
 
     const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
     try {

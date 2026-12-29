@@ -10,6 +10,7 @@ const claim: ExpiredFileUploadCleanupClaim = {
   workspaceId: "22222222-2222-4222-8222-222222222222",
   fileId: "66666666-6666-4666-8666-666666666666",
   objectKey: "private-upload-key",
+  objectUpload: null,
 };
 
 function services(warn: ReturnType<typeof mock>): () => Promise<ActivityServices> {
@@ -68,6 +69,47 @@ describe("expired file upload reaper", () => {
     expect(await retried.reapExpiredFileUploads()).toEqual({ claimed: 1, deleted: 1, failed: 0 });
     expect(deleteObject).toHaveBeenCalledWith(expect.anything(), claim.objectKey);
     expect(completeFileUpload).toHaveBeenCalledWith(expect.anything(), claim);
+  });
+
+  test("deletes the object even when its parts cannot be discarded", async () => {
+    const warn = mock(() => undefined);
+    const steps: string[] = [];
+    const parts = { ...claim, objectUpload: { kind: "parts" as const, partUploadId: "u-1" } };
+    const reaper = createFileUploadReaperActivities(services(warn), {
+      graceMs: 0,
+      claimTimeoutMs: 0,
+      batchSize: 10,
+      claimFileUploads: async () => [parts],
+      completeFileUpload: async () => true,
+      abortUpload: async (_storage, key, upload) => {
+        steps.push(`abort:${key}:${upload?.kind}`);
+        throw Object.assign(new Error("AccessDenied"), { name: "AccessDenied", status: 403 });
+      },
+      deleteObject: async (_storage, key) => {
+        steps.push(`delete:${key}`);
+      },
+    });
+    expect(await reaper.reapExpiredFileUploads()).toEqual({ claimed: 1, deleted: 1, failed: 0 });
+    expect(steps).toEqual([`abort:${claim.objectKey}:parts`, `delete:${claim.objectKey}`]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls[0])).not.toContain(claim.objectKey);
+  });
+
+  test("passes each claim's recorded plan to abort, so one PUT makes no part call", async () => {
+    const plans: unknown[] = [];
+    const reaper = createFileUploadReaperActivities(services(mock(() => undefined)), {
+      graceMs: 0,
+      claimTimeoutMs: 0,
+      batchSize: 10,
+      claimFileUploads: async () => [claim, { ...claim, objectUpload: { kind: "single" } }],
+      completeFileUpload: async () => true,
+      abortUpload: async (_storage, _key, upload) => {
+        plans.push(upload);
+      },
+      deleteObject: async () => undefined,
+    });
+    expect(await reaper.reapExpiredFileUploads()).toEqual({ claimed: 2, deleted: 2, failed: 0 });
+    expect(plans).toEqual([null, { kind: "single" }]);
   });
 
   test("maps private provider codes to an allowlisted category", async () => {

@@ -43,7 +43,7 @@ mod time;
 
 pub use host::{
     Action, Capacity, Claims, CpuCapacity, CreateRoom, DiskCapacity, DiskSpace, Failure, Host,
-    Input, MemoryLevels, Notice, Outcome, Resource, SandboxView, ShrinkCause, Size,
+    Input, KnownCommands, MemoryLevels, Notice, Outcome, Resource, SandboxView, ShrinkCause, Size,
 };
 pub use ids::{BalloonRequest, CacheId, HoldId, LoanId, OpId, SandboxId, ShrinkRequest};
 pub use level::{Durability, Level, Priority, State, Step};
@@ -51,4 +51,5 @@ pub use policy::{
     Admission, Backoff, DiskPolicy, FIRST_CHECKPOINT, HostPolicy, MemoryPolicy, Outgrowth,
     PolicyError, Rule, SleepPolicy, SleepRules, StepLimits,
 };
+pub use sandbox::GaveWay;
 pub use time::At;

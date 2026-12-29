@@ -91,6 +91,7 @@ export function VaultChips({
     chips.push(<MetaChip key="task">This task</MetaChip>);
   if (provider && inHeader)
     chips.push(<MetaChip key="source">{PROVIDERS[provider].name}</MetaChip>);
+  if (vault.takesNewSecrets) chips.push(<MetaChip key="new">New secrets</MetaChip>);
   if (vault.mode === "read_only") chips.push(<MetaChip key="mode">Read-only</MetaChip>);
   if (chips.length === 0) return null;
   return <span className="inline-flex flex-wrap items-center gap-1.5">{chips}</span>;

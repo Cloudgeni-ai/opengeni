@@ -106,8 +106,9 @@ The chart accepts native Kubernetes volume and volume-mount lists at:
 | API | `api.extraVolumes` | `api.extraVolumeMounts` |
 | Control and turn workers | `worker.extraVolumes` | `worker.extraVolumeMounts` |
 | Optional OTEL collector | `observability.collector.extraVolumes` | `observability.collector.extraVolumeMounts` |
+| In-cluster PostgreSQL | `postgres.extraVolumes` | `postgres.extraVolumeMounts` |
 
-All six default to `[]`. Entries are appended, not substituted for built-in
+All eight default to `[]`. Entries are appended, not substituted for built-in
 volumes. The collector keeps its `config` volume mounted at `/conf`. Worker
 entries apply to **both** worker roles. Collector entries take effect only when
 `observability.collector.enabled=true`. No other workloads inherit these lists.
@@ -139,6 +140,33 @@ or shadow their mount paths. Values
 are emitted as YAML, not evaluated as Helm templates. Secret rotation and any
 required process reload/restart remain the operator's responsibility; external
 Secret contents do not enter the chart's rollout checksum.
+
+### A second disk for PostgreSQL
+
+The in-cluster PostgreSQL can keep a tablespace, for example its largest
+indexes, on a disk other than its data volume:
+
+```yaml
+postgres:
+  extraVolumes:
+    - name: fast-disk
+      hostPath:
+        path: /mnt/fast-disk/postgres
+        type: Directory
+  extraVolumeMounts:
+    - name: fast-disk
+      mountPath: /mnt/fast-disk/postgres
+```
+
+Create the directory on the mounted disk, owned by the image's `postgres` user
+(uid 999) with mode 0700. `type: Directory` then keeps the pod waiting while the
+disk isn't mounted, instead of starting on an empty folder. `DirectoryOrCreate`
+would create that folder, so don't use it here. Both the server and the
+major-version upgrade step get the mount.
+
+Once a tablespace is in use, PostgreSQL needs the volume at every start: keep it
+in the values, and don't roll back to a release without it. `pg_restore` needs
+`--no-tablespaces` on a server that doesn't have the tablespace.
 
 Render and test locally with Helm on `PATH`:
 
@@ -180,6 +208,12 @@ a small team's cluster, pass `values.small.yaml` first, before your own values
 replica of each Opengeni process with right-sized requests, about 0.5 CPU and
 1.75 GiB requested for those processes against 3.2 CPU and 7.5 GiB, limits
 unchanged. `test/small-profile.test.ts` renders both profiles.
+`values.aks-pilot.example.yaml` is a sizing overlay for a pilot of roughly 20
+to 50 people: it turns on the resource-based autoscalers with conservative
+bounds, raises the turn worker's memory request and keeps the defaults' other
+requests, limits and disruption budgets
+([Running on AKS](../../../docs/aks.md#how-it-scales);
+`test/aks-pilot-profile.test.ts` renders it).
 
 When a workload's `autoscaling.enabled` is true (API, web, relay, control
 worker, turn worker), its HPA owns the replica count. The Deployment then keeps
@@ -196,7 +230,15 @@ replacement turn pod before removing an old one, and renders
 `worker.terminationGracePeriodSeconds`, 120): 90 seconds of natural completion,
 then the recoverable `WORKER_SHUTDOWN` checkpoint and an SDK force stop at 105
 seconds, with process exit by 115. Rendering fails for explicit values that do
-not fit. See
+not fit.
+
+`maxSurge` does not count pods that are shutting down, so a fast-starting
+release can run every new turn pod next to every old one that still drains. Set
+`worker.turns.minReadySeconds` to at least the drain time (115 at the defaults)
+to replace turn pods at the pace the old ones exit, with at most two extra, or
+one with `maxSurge: 0` and `maxUnavailable: 1`, which leaves one pod fewer
+taking turns until each replacement is ready. A rollout or rollback then takes
+about `replicaCount` times that long, so raise Helm's `--timeout` too. See
 [`worker-autoscaling.md`](../../../docs/worker-autoscaling.md#deletion-and-shutdown-limitations).
 
 `worker.turns.autoscaling.queueDemand` is an explicit, default-off schema-v1

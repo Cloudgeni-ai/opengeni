@@ -2,7 +2,7 @@ import { requireAccessGrant, type ApiRouteDeps } from "@opengeni/core";
 import { readSubscriptionUsagePool, resolveNamedManagedPersonalWorkspaceGrant } from "@opengeni/db";
 import { SubscriptionUsagePoolsResponse } from "@opengeni/contracts";
 import type { Hono } from "hono";
-import { requireOrganizationSubscriptionAdministrator } from "./codex";
+import { requireOrganizationSubscriptionAdministrator } from "./codex/authority";
 import { requirePrivateSubscriptionHuman } from "./subscription-pool-access";
 
 /** Cached observations only; provider checks stay on the page's existing Refresh path. */

@@ -56,6 +56,16 @@ const CONSISTENT_READ = {
 
 export class AttachedBrowserDeviceNotFoundError extends Error {
   readonly name = "AttachedBrowserDeviceNotFoundError";
+
+  /** `machine` is set when the id asked for belongs to a connected machine
+   *  this viewer can use, and only then: an id of anything else, also of a
+   *  machine hidden from the viewer, fails exactly like an unknown one. */
+  constructor(
+    message: string,
+    readonly machine: { sandboxId: string; machineName: string } | null = null,
+  ) {
+    super(message);
+  }
 }
 
 export class AttachedBrowserInventoryConflictError extends Error {
@@ -181,6 +191,20 @@ async function visibleEnrollments(
   });
 }
 
+/** The viewer's usable machine an id names, by its sandbox or enrollment. */
+function usableMachine(
+  visibility: EnrollmentVisibility,
+  id: string,
+): { sandboxId: string; machineName: string } | null {
+  const wanted = id.toLowerCase();
+  for (const enrollmentId of visibility.active) {
+    const machine = visibility.machines.get(enrollmentId);
+    if (machine?.sandboxId && (machine.sandboxId === wanted || enrollmentId === wanted))
+      return { sandboxId: machine.sandboxId, machineName: machine.machineName };
+  }
+  return null;
+}
+
 /** Run `read` once per workspace holding visible machines, the viewer's own
  *  workspace first, each under that workspace's row-level security, inside
  *  the caller's transaction. The viewer's machine listing already authorized
@@ -275,8 +299,8 @@ function profileCopies(
     if (group) group.push(device);
     else byMachine.set(machine, [device]);
   }
-  const listed = [...byMachine.values()].map(
-    (copies) => preferredDevice(copies, visibility, viewerWorkspaceId)!,
+  const listed = [...byMachine.values()].map((copies) =>
+    preferredDevice(copies, visibility, viewerWorkspaceId)!,
   );
   if (listed.length <= 1) return { listed, addressed: listed[0] ?? null };
   const own = listed.filter((device) => visibility.own.has(device.enrollmentId));
@@ -1222,7 +1246,11 @@ export async function getAttachedBrowserDevice(
         visibility,
         input.workspaceId,
       ).addressed;
-      if (!device) throw new AttachedBrowserDeviceNotFoundError("Attached browser not found");
+      if (!device)
+        throw new AttachedBrowserDeviceNotFoundError(
+          "Attached browser not found",
+          usableMachine(visibility, input.deviceId),
+        );
       return device;
     },
     CONSISTENT_READ,

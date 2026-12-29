@@ -183,7 +183,14 @@ describe("canary acknowledgement and receipt phases", () => {
         cohort,
         f.store,
         "synthetic-secret-token",
-        reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
+        reader((name) =>
+          Response.json(
+            metadata(
+              cohort.find((pkg) => pkg.name === name)!,
+              false,
+            ),
+          ),
+        ),
         (async () => {
           writes++;
           throw new Error("root was signed by 0/3 keys");
@@ -282,7 +289,12 @@ describe("canary acknowledgement and receipt phases", () => {
           return accepted();
         }) as typeof libnpmpublish.publish,
         read: reader((name) =>
-          Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false)),
+          Response.json(
+            metadata(
+              cohort.find((pkg) => pkg.name === name)!,
+              false,
+            ),
+          ),
         ),
         now: () => elapsed,
         sleep: async (ms) => {
@@ -356,7 +368,14 @@ describe("canary acknowledgement and receipt phases", () => {
         cohort,
         f.store,
         "synthetic-secret-token",
-        reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
+        reader((name) =>
+          Response.json(
+            metadata(
+              cohort.find((pkg) => pkg.name === name)!,
+              false,
+            ),
+          ),
+        ),
         (async (manifest: Record<string, unknown>, packed: Buffer) => {
           written.push(`${String(manifest.name)}:${packed.toString()}`);
           throw new Error("synthetic-secret-token");
@@ -408,7 +427,14 @@ describe("canary acknowledgement and receipt phases", () => {
       cohort,
       f.store,
       "synthetic-token",
-      reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
+      reader((name) =>
+        Response.json(
+          metadata(
+            cohort.find((pkg) => pkg.name === name)!,
+            false,
+          ),
+        ),
+      ),
       (async () => {
         if (++writes === 1) throw httpError(503, "Service Unavailable");
         return accepted();
@@ -442,7 +468,10 @@ describe("canary acknowledgement and receipt phases", () => {
       reader((name) =>
         // The first package becomes visible after its lost acknowledgement.
         Response.json(
-          metadata(cohort.find((pkg) => pkg.name === name)!, writes > 0 && name === names[0]),
+          metadata(
+            cohort.find((pkg) => pkg.name === name)!,
+            writes > 0 && name === names[0],
+          ),
         ),
       ),
       (async () => {
@@ -554,7 +583,10 @@ describe("canary acknowledgement and receipt phases", () => {
           "synthetic-token",
           reader((name) =>
             Response.json(
-              metadata(cohort.find((pkg) => pkg.name === name)!, servedAfterWrite && writes > 0),
+              metadata(
+                cohort.find((pkg) => pkg.name === name)!,
+                servedAfterWrite && writes > 0,
+              ),
             ),
           ),
           (async () => {
@@ -584,7 +616,14 @@ describe("canary acknowledgement and receipt phases", () => {
         f.store,
         "synthetic-token",
         // npm would answer a resend with a conflict; it must never get one.
-        reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
+        reader((name) =>
+          Response.json(
+            metadata(
+              cohort.find((pkg) => pkg.name === name)!,
+              false,
+            ),
+          ),
+        ),
         (async () => {
           writes++;
           if (writes > 1) throw conflict();
@@ -618,7 +657,14 @@ describe("canary acknowledgement and receipt phases", () => {
         cohort,
         f.store,
         "synthetic-token",
-        reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
+        reader((name) =>
+          Response.json(
+            metadata(
+              cohort.find((pkg) => pkg.name === name)!,
+              false,
+            ),
+          ),
+        ),
         (async () => {
           writes++;
           // Every write fails only after a long wait, as npm's timeouts do.
@@ -666,7 +712,12 @@ describe("canary acknowledgement and receipt phases", () => {
           f.store,
           "synthetic-token",
           reader((name) =>
-            Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false)),
+            Response.json(
+              metadata(
+                cohort.find((pkg) => pkg.name === name)!,
+                false,
+              ),
+            ),
           ),
           (async () => {
             writes++;
@@ -801,7 +852,14 @@ describe("canary acknowledgement and receipt phases", () => {
         cohort,
         custody,
         "synthetic-token",
-        reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
+        reader((name) =>
+          Response.json(
+            metadata(
+              cohort.find((pkg) => pkg.name === name)!,
+              false,
+            ),
+          ),
+        ),
         (async () => {
           writes++;
           return accepted();
@@ -838,7 +896,14 @@ describe("canary acknowledgement and receipt phases", () => {
         cohort,
         f.store,
         "synthetic-token",
-        reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
+        reader((name) =>
+          Response.json(
+            metadata(
+              cohort.find((pkg) => pkg.name === name)!,
+              false,
+            ),
+          ),
+        ),
         publish as typeof libnpmpublish.publish,
         10,
         undefined,
@@ -1120,7 +1185,12 @@ describe("fresh complete-cohort qualification", () => {
         read: reader((name) => {
           const final = writes === cohort.length;
           if (final && name === names[0] && ++firstPackageReads === 2) elapsed = 1001;
-          return Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, final));
+          return Response.json(
+            metadata(
+              cohort.find((pkg) => pkg.name === name)!,
+              final,
+            ),
+          );
         }),
         now: () => elapsed,
         timeoutMs: 1000,
@@ -1150,7 +1220,12 @@ describe("fresh complete-cohort qualification", () => {
             renameSync(f.directory, retained);
             moved = true;
           }
-          return Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, final));
+          return Response.json(
+            metadata(
+              cohort.find((pkg) => pkg.name === name)!,
+              final,
+            ),
+          );
         }),
       }),
     ).rejects.toThrow();
@@ -1177,7 +1252,12 @@ describe("fresh complete-cohort qualification", () => {
       read: reader((name) => {
         const final = writes === cohort.length;
         if (final) receiptReads.set(name, (receiptReads.get(name) ?? 0) + 1);
-        return Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, final));
+        return Response.json(
+          metadata(
+            cohort.find((pkg) => pkg.name === name)!,
+            final,
+          ),
+        );
       }),
     });
     expect(pins).toEqual(Object.fromEntries(names.map((name) => [name, version])));

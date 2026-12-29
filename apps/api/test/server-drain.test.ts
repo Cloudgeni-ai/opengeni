@@ -231,5 +231,12 @@ describe("graceful HTTP drain", () => {
     expect(source).toContain("httpDrain.stop(server, httpDrainDeadline)");
     expect(source).toContain("httpDrain.stop(metricsServer, httpDrainDeadline)");
     expect(source).toContain("timeoutMs: settings.apiShutdownGraceMs");
+    // Running subscription token refreshes store their token before the pool closes.
+    const drained = source.indexOf("await httpDrained;");
+    const refreshesSettled = source.indexOf("settleSubscriptionRefreshes(httpDrainDeadline");
+    const poolsClosed = source.indexOf("        dbClient.close(),\n        readinessPool");
+    expect(drained).toBeGreaterThan(-1);
+    expect(refreshesSettled).toBeGreaterThan(drained);
+    expect(poolsClosed).toBeGreaterThan(refreshesSettled);
   });
 });

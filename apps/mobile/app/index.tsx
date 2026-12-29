@@ -1,9 +1,13 @@
-import { compactModelPill } from "@opengeni/react/model-policy";
+import { coerceReasoningEffortForModel, compactModelPill } from "@opengeni/react/model-policy";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { newConversationErrorMessage } from "@opengeni/react/session";
-import { homeSessionSections } from "@opengeni/react/session-list-model";
-import type { LatencyMode, ReasoningEffort } from "@opengeni/sdk";
+import {
+  homeSessionSections,
+  scheduledTaskIdOf,
+  sessionDisplayTitle,
+} from "@opengeni/react/session-list-model";
+import type { ChatSession, LatencyMode, ReasoningEffort } from "@opengeni/sdk";
 import { useNativeFileAttachments } from "@opengeni/react-native";
 import {
   AttachmentChips,
@@ -55,6 +59,7 @@ import {
   NewSessionOptionChips,
   useNewSessionOptions,
 } from "@/new-session-options";
+import { MENU_ROWS } from "@/project-chats";
 import { useHomeDraftSync } from "@/new-session-draft-sync";
 import { createSessionFromDraft } from "@/new-session-create";
 import { SignInScreen } from "@/sign-in-screen";
@@ -215,7 +220,9 @@ function Home() {
       // their parent and would otherwise crowd the list.
       // The page also carries every pin, which leads the list as on web.
       // Enough for every pin plus a screenful of recent work below them.
-      const page = await client.listSessionPage(workspaceId, { limit: 24, parentSessionId: null });
+      // Runs of one automation are one row, as in the sidebar, so an automation
+      // that runs often can't fill the page.
+      const page = await client.listSessionPage(workspaceId, { limit: 24, ...MENU_ROWS });
       const next = { pinned: page.pinned, sessions: page.sessions };
       rememberLists(workspaceId, { home: next });
       if (shownWorkspace.current !== workspaceId) return;
@@ -267,10 +274,17 @@ function Home() {
     null;
   const ownPick = picked.workspaceId === workspaceId ? picked : null;
   const model = ownPick?.model ?? fallbackModel;
-  const effort =
+  const chosenEffort =
     ownPick?.effort ??
     (preset && preset.model === model ? preset.reasoningEffort : null) ??
     ((config?.defaultReasoningEffort ?? null) as ReasoningEffort | null);
+  // The deployment's effort may belong to another model, and the API refuses
+  // one this model does not offer.
+  const modelRow = catalog.rows.find((row) => row.id === model);
+  const effort =
+    chosenEffort && modelRow
+      ? coerceReasoningEffortForModel(modelRow.catalog, chosenEffort)
+      : chosenEffort;
   const latencyMode = ownPick?.latencyMode ?? "standard";
   // One choice reports model, effort and latency in a row: each patch builds
   // on the previous one, or a later patch would restore the old model.
@@ -283,10 +297,20 @@ function Home() {
     }));
   const pill = model ? compactModelPill(t, models, model, effort) : null;
   const sections = useMemo(
-    () => homeSessionSections(t, lists.sessions, lists.pinned, HOME_RECENT_LIMIT),
+    () =>
+      homeSessionSections(t, lists.sessions, lists.pinned, HOME_RECENT_LIMIT, undefined, {
+        groupRuns: true,
+      }),
     [t, lists],
   );
-  const togglePin = useSessionPinToggle({ client, workspaceId, setLists });
+  // Pinning an automation's row takes its newest run out; the read puts the others back.
+  const reloadChats = useCallback(() => void load(), [load]);
+  const togglePin = useSessionPinToggle({ client, workspaceId, setLists, onSettled: reloadChats });
+  const showRuns = useCallback((session: ChatSession) => {
+    const id = scheduledTaskIdOf(session);
+    if (!id) return;
+    router.push({ pathname: "/runs/[id]", params: { id, title: sessionDisplayTitle(session) } });
+  }, []);
   const chatCount = sections.pinned.length + sections.recent.length;
   const hasChats = chatCount > 0;
   // Home opens on the person's chats: the welcome line is for an empty workspace.
@@ -341,7 +365,9 @@ function Home() {
     !creating &&
     (Boolean(draft.trim()) || attached) &&
     !attachments.uploading &&
-    !attachments.hasUnresolved;
+    !attachments.hasUnresolved &&
+    // A chat whose machine is offline is never sent somewhere else.
+    !options.runsOnAttention;
 
   const consent = useAiConsent();
   // `retried`: the one Send again after the server asked for permission and the person gave it.
@@ -370,6 +396,7 @@ function Home() {
           ...(latencyMode !== "standard" ? { latencyMode } : {}),
           ...(chosen.visibility ? { visibility: chosen.visibility } : {}),
           ...(chosen.targetSandboxId ? { targetSandboxId: chosen.targetSandboxId } : {}),
+          ...(chosen.sandboxBackend ? { sandboxBackend: chosen.sandboxBackend } : {}),
           ...(chosen.channelId ? { channelId: chosen.channelId } : {}),
           ...(chosen.excludedMcpServerIds
             ? { excludedMcpServerIds: chosen.excludedMcpServerIds }
@@ -407,7 +434,7 @@ function Home() {
   const agentCall = useAgentCall();
   const [calling, setCalling] = useState(false);
   const startCall = async () => {
-    if (!workspaceId || calling || creating) return;
+    if (!workspaceId || calling || creating || options.runsOnAttention) return;
     // Before the conversation exists: Not now starts nothing.
     if (!(await consent.ensure())) return;
     setCalling(true);
@@ -421,6 +448,7 @@ function Home() {
         ...(latencyMode !== "standard" ? { latencyMode } : {}),
         ...(chosen.visibility ? { visibility: chosen.visibility } : {}),
         ...(chosen.targetSandboxId ? { targetSandboxId: chosen.targetSandboxId } : {}),
+        ...(chosen.sandboxBackend ? { sandboxBackend: chosen.sandboxBackend } : {}),
         ...(chosen.channelId ? { channelId: chosen.channelId } : {}),
         ...(chosen.excludedMcpServerIds
           ? { excludedMcpServerIds: chosen.excludedMcpServerIds }
@@ -438,6 +466,8 @@ function Home() {
   };
 
   const problem = error?.message ?? listError;
+  // Where the chat would run is offline: say so above the composer, as web does.
+  const notice = problem ?? options.runsOnAttention;
   const servers = new Set(accounts.map((each) => each.baseUrl)).size;
   return (
     <>
@@ -603,6 +633,7 @@ function Home() {
                   avatarClient={client}
                   onOpen={(sessionId) => router.push(`/session/${sessionId}`)}
                   onTogglePin={(session) => void togglePin(session)}
+                  onShowRuns={showRuns}
                 />
               </View>
             ) : null}
@@ -624,7 +655,11 @@ function Home() {
             voice={voice}
             call={
               workspaceId
-                ? { onPress: () => void startCall(), busy: calling, disabled: creating }
+                ? {
+                    onPress: () => void startCall(),
+                    busy: calling,
+                    disabled: creating || Boolean(options.runsOnAttention),
+                  }
                 : undefined
             }
             onPasteImages={(files) => void attachments.addFiles(files)}
@@ -638,19 +673,19 @@ function Home() {
                 options={options}
               />
             )}
-            // A refused Send or a failed list says why right above the composer.
+            // A refused Send, a failed list or an offline machine says why right above the composer.
             above={
-              problem ? (
+              notice ? (
                 <Text
                   style={{
                     ...fontStyle(theme),
                     fontSize: 13,
                     lineHeight: 18,
-                    color: c["status-failed"],
+                    color: problem ? c["status-failed"] : c["fg-muted"],
                     paddingHorizontal: 4,
                   }}
                 >
-                  {problem}
+                  {notice}
                 </Text>
               ) : null
             }
@@ -675,6 +710,7 @@ function Home() {
                 />
               ) : null
             }
+            optionsPending={!pill && catalog.models.length === 0 && catalog.error === null}
           />
         </KeyboardLiftColumn>
       </TabScreen>

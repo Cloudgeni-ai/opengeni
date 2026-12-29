@@ -23,7 +23,7 @@ import {
   viewerReadsOwnConnections,
   viewerSessionLinkReader,
 } from "../integrations/session-link-viewer-status";
-import { requireWorkspaceToolGatewayAuthorization } from "../workspace-tool-gateway";
+import { requireWorkspaceToolGatewayAuthorization } from "../workspace-tool-gateway/authorization";
 
 export type ViewerReaderFactory = (
   deps: ApiRouteDeps,

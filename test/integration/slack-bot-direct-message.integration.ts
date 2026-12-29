@@ -19,7 +19,6 @@ import {
   createWorkspace,
   grantWorkspaceAccess,
   listSessionEvents,
-  saveSlackBotUserLink,
 } from "@opengeni/db";
 import { createNatsEventBus, type EventBus } from "@opengeni/events";
 import { createProductionAgentRuntime } from "@opengeni/runtime";
@@ -33,8 +32,9 @@ import { testSettings } from "@opengeni/testing/settings";
 import { createActivityTestHarness as createWorkerActivities } from "../../apps/worker/src/activities";
 import { createApp, type SessionWorkflowClient } from "../../apps/api/src/app";
 import type { ApiRouteDeps } from "@opengeni/core";
-import { drainSlackInteractionsOnce } from "../../apps/api/src/integrations/slack-interactions";
-import { slackBotDirectMessageOperationId } from "../../apps/api/src/integrations/slack-bot";
+import { drainSlackInteractionsOnce } from "../../apps/api/src/integrations/slack-interactions/pump";
+import { slackBotDirectMessageOperationId } from "../../apps/api/src/integrations/slack-bot/posting";
+import { saveSlackBotUserLink } from "../../packages/db/test/helpers/slack-rows";
 
 const noopWorkflowClient: SessionWorkflowClient = {
   signalUserMessage: async () => undefined,
@@ -431,12 +431,13 @@ describe("Slack bot direct messages end to end", () => {
 
     // The person replies in the DM's thread. They are a linked workspace
     // member, so the reply reaches the chat that sent the DM as a new message;
-    // nothing new is posted or started.
+    // nothing new is posted or started. Reading the thread back below needs
+    // this person to be allowed to view connections.
     await grantWorkspaceAccess(dbClient.db, {
       accountId,
       workspaceId,
       subjectId: "user:on-call",
-      permissions: ["sessions:create", "sessions:read", "sessions:control"],
+      permissions: ["sessions:create", "sessions:read", "sessions:control", "connections:read"],
     });
     const [botConnection] = await admin<{ id: string }[]>`
       select id from connections

@@ -19,7 +19,6 @@ import {
   reserveSessionTitleDispatch,
   getSessionTitleOperation,
   updateSessionTitleWithEvent,
-  aggregateModelCallFacts,
 } from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
 import { TurnExecutionPolicyV1 } from "@opengeni/contracts";
@@ -521,21 +520,13 @@ describe.skipIf(!enabled)("independent title native request custody", () => {
         max(sequence) filter (where type = 'agent.model.usage') as usage
         from session_events where turn_id = ${work.identity.turnId}::uuid`;
       expect(Number(order!.usage)).toBeGreaterThan(Number(order!.completion));
-      const totals = await aggregateModelCallFacts(fixture.client.db, {
-        workspaceId: org.workspaceId,
-        since: new Date(Date.now() - 60_000),
-        until: new Date(Date.now() + 60_000),
-      });
-      expect(totals).toHaveLength(1);
-      expect(totals[0]).toMatchObject({
-        calls: 1,
-        inputTokens: 50,
-        outputTokens: 12,
-        totalTokens: 62,
-      });
       const facts =
-        await shared.admin`select source_key, processing_residency from model_call_facts where turn_id = ${work.identity.turnId}::uuid`;
+        await shared.admin`select source_key, processing_residency, input_tokens, output_tokens, total_tokens
+          from model_call_facts where turn_id = ${work.identity.turnId}::uuid`;
       expect(facts).toHaveLength(1);
+      expect(
+        [facts[0]!.input_tokens, facts[0]!.output_tokens, facts[0]!.total_tokens].map(Number),
+      ).toEqual([50, 12, 62]);
       expect(facts[0]!.processing_residency).toEqual(recordedResidency);
       if (gateway) {
         const [receipt] =

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parse } from "yaml";
+import { YAML } from "bun";
 
 const workflowDir = resolve(import.meta.dir, "../.github/workflows");
 const ciEnvironment =
@@ -20,7 +20,7 @@ const credentials: Record<string, readonly string[]> = {
 const workflows = new Map(
   readdirSync(workflowDir)
     .filter((name) => /\.ya?ml$/.test(name))
-    .map((name) => [name, parse(readFileSync(resolve(workflowDir, name), "utf8"))]),
+    .map((name) => [name, YAML.parse(readFileSync(resolve(workflowDir, name), "utf8"))]),
 );
 
 describe("release credential environment boundary", () => {

@@ -1,8 +1,26 @@
 import { EventEmitter } from "node:events";
 
-class FakeNotification extends EventEmitter {
+/** A system notification; the ones shown while `supported` are in `shown`. */
+export class FakeNotification extends EventEmitter {
+  static supported = false;
+  static shown: FakeNotification[] = [];
   static isSupported() {
-    return false;
+    return FakeNotification.supported;
+  }
+  constructor(readonly options: { title?: string; actions?: { text: string }[] } = {}) {
+    super();
+  }
+  show(): void {
+    FakeNotification.shown.push(this);
+  }
+  close(): void {
+    this.emit("close");
+  }
+  /** Press one of its buttons, as a person would. */
+  press(label: string): void {
+    const index = this.options.actions?.findIndex((action) => action.text === label) ?? -1;
+    if (index < 0) throw new Error(`No "${label}" button`);
+    this.emit("action", {}, index);
   }
 }
 
@@ -80,7 +98,33 @@ export class FakeBrowserWindow extends EventEmitter {
   }
 }
 
-const display = { id: 1, workArea: { x: 0, y: 0, width: 1440, height: 900 } };
+const display = {
+  id: 1,
+  label: "Built-in Display",
+  size: { width: 1440, height: 900 },
+  scaleFactor: 2,
+  workArea: { x: 0, y: 0, width: 1440, height: 900 },
+};
+
+/**
+ * A window built from a `BaseWindow`, as an app's main window with
+ * `WebContentsView`s is. Like Electron, `getAllWindows()` lists these and the
+ * `BrowserWindow`s together.
+ */
+export class FakeBaseWindow extends EventEmitter {
+  static made: FakeBaseWindow[] = [];
+  static getAllWindows(): EventEmitter[] {
+    return [...FakeBaseWindow.made, ...FakeBrowserWindow.made].filter(
+      (window) => !window.destroyed,
+    );
+  }
+  destroyed = false;
+
+  constructor(readonly options: Record<string, unknown> = {}) {
+    super();
+    FakeBaseWindow.made.push(this);
+  }
+}
 
 /**
  * The part of Electron the main-process modules under test use. Bun shares
@@ -89,7 +133,7 @@ const display = { id: 1, workArea: { x: 0, y: 0, width: 1440, height: 900 } };
  */
 export const electronStub = {
   app: { isPackaged: true },
-  BaseWindow: EventEmitter,
+  BaseWindow: FakeBaseWindow,
   BrowserWindow: FakeBrowserWindow,
   WebContentsView: EventEmitter,
   clipboard: {},

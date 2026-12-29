@@ -130,6 +130,9 @@ describe("organization OpenAI execution overlay", () => {
       ),
       spyOn(opengeniDb, "loadOrganizationModelProviderApiKey").mockResolvedValue(null),
       spyOn(opengeniDb, "listOrganizationCompatibleEndpointsForWorkspace").mockResolvedValue([]),
+      spyOn(opengeniDb, "listOrganizationDeploymentModelListPricesForWorkspace").mockResolvedValue(
+        {},
+      ),
       spyOn(opengeniDb, "loadOrganizationModelProviderCredential").mockImplementation(
         async (_db, _settings, input) => (input.providerKind === "openai" ? credential : null),
       ),

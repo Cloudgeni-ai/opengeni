@@ -68,6 +68,12 @@ A migration-time backfill over a FORCE-RLS table must do one of:
    `NO FORCE` relaxes **only the owner**; the application role stays policy-bound
    throughout. The runner executes each file as one implicit transaction, so a
    failure rolls back the posture change together with the data repair.
+   Both `ALTER TABLE` statements take `ACCESS EXCLUSIVE`, held until the file
+   commits, so every reader of the table waits for the whole backfill. Use this
+   window only for small tables nothing reads during the deploy; for anything
+   traffic reads (schedules, artifacts, app data), add a GUC-gated owner policy
+   and run a `-- opengeni:batched-backfill` file, as
+   [migrations-expand-contract.md](migrations-expand-contract.md) describes.
 
 2. **Set the tenant GUC** around the statement, when the work is genuinely
    single-tenant.
@@ -89,9 +95,10 @@ has the identical failure mode: **zero rows, no error.**
 
 Two rules, both of which fail silently when broken:
 
-1. **Open the capability window before the read.** A table like
-   `organization_memberships` carries no GUC-only read policy; every branch is
-   `current_user = <owner> AND <x>_capability_active()`. Installing the
+1. **Open the capability window before the read.** On a capability-gated table
+   every branch is `current_user = <owner> AND <x>_capability_active()`. (Since
+   migration 2141 `organization_memberships` also admits its owner to the
+   organization in scope, for reading and locking only.) Installing the
    capability *after* the `SELECT` (or after an `IF FOUND` on it) makes the read
    match nothing and takes the not-found path.
 2. **A capability-gated read must carry no locking clause.** PostgreSQL applies a
@@ -184,6 +191,35 @@ bodies by design and structurally cannot see any of them.
 
 `packages/db/test/owner-migrated-tenancy-cutover.test.ts` is the
 regression harness for the runtime half.
+
+A routine that acts on another person's sessions meets a second set of policies:
+the restrictive ones on `sessions` hide private sessions, and sessions started
+from an app, from every subject but their owner's. An administrator's command has
+that administrator as its subject. The membership commands, workspace removal and
+the connected-machine audience change therefore hold the maintenance claim
+`access_change` while they run (migration 2121); without it they skipped those
+sessions and everything that hangs on them, and still reported success. A new
+command that takes access away belongs in
+`packages/db/test/membership-commands-owner-posture.test.ts`, which runs each one
+under both kinds of owner and compares every row they leave.
+
+The third variant is a routine whose rows are in another workspace of the same
+organization: a personal or organization environment, a machine, a connection, a
+document's file. The caller's scope is one workspace, so the owner finds nothing
+there. Migration 2142 opens the matching access in the routines that had this
+fault, after they have authorized their caller, and closes it before they return.
+`packages/db/test/owner-routines-own-access-postgres.test.ts` runs each through
+its own entry point under both kinds of owner.
+
+`packages/db/test/owner-rls-definer-guard-postgres.test.ts` checks every owner
+definer against the policies of the tables it reads, locks, updates or deletes.
+A helper named `..._open` or `..._open_v<n>` that runs with its caller's rights
+counts as part of the routine that calls it. A routine that opens none of the
+needed accesses either way is listed in
+`packages/db/test/fixtures/owner-rls-definers-reviewed.ts` with the reason, for
+example that its caller holds the access. The guard sees which access a routine
+opens, not whether it asks for rows outside its caller's workspace; that takes a
+test with both owners.
 
 ### Enforcement
 

@@ -9,32 +9,50 @@ import {
   acquireSubscriptionOperationLease,
   configurePolicyPredecessorResolver,
   assertSubscriptionTurnLeaseCurrent,
-  assertSubscriptionOperationLeaseCurrent,
   claimSubscriptionCapacityWakeDeliveries,
   createDb,
   createSession,
   ensureManagedAccessForUser,
   listSubscriptionConnectionsForPlacement,
   markSubscriptionCapacityWakeDelivered,
-  observeSubscriptionCapacityWaiterWake,
-  persistSubscriptionCodexRefresh,
   readSubscriptionSessionBinding,
   writeSubscriptionSessionBinding,
   releaseSubscriptionOperationLease,
   releaseSubscriptionTurnLease,
   renewSubscriptionOperationLease,
   renewSubscriptionTurnLease,
-  withSubscriptionCorePlacementWorld,
-  withSubscriptionCoreCodexRefreshLock,
-  upsertSubscriptionCapacityWaiter,
-  wakeSubscriptionCapacityWaiter,
   withRlsContext,
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
 import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
+import { RUNTIME_PRIVATE_ROUTINES_NOT_YET_CREATED } from "../src/runtime-posture/runtime-routines";
 import { withPoolWakeServiceScopeInTransaction } from "../src/subscription-session-access";
+import {
+  upsertSubscriptionCapacityWaiter,
+  wakeSubscriptionCapacityWaiter,
+  observeSubscriptionCapacityWaiterWake,
+  assertSubscriptionOperationLeaseCurrent,
+} from "./helpers/subscription-waiter-rows";
+import { SUBSCRIPTION_CORE_CODEX } from "../src/subscription-core-codex-adapter";
+import {
+  claimSubscriptionCoreTurnRefresh,
+  withSubscriptionCoreProviderPlacementWorld,
+} from "../src/subscription-core-placement-world";
+import {
+  persistPreviousReleaseCodexRefresh,
+  previousReleaseCodexRefresh,
+} from "./fixtures/previous-release-subscription-refresh";
+
+/** What this release does instead: claim the refresh lease for the same turn. */
+const claimRefresh = (request: Parameters<typeof claimSubscriptionCoreTurnRefresh>[2]) =>
+  claimSubscriptionCoreTurnRefresh(client!.db, SUBSCRIPTION_CORE_CODEX, request, {
+    owner: crypto.randomUUID(),
+    observedRefreshGeneration: 1,
+    failuresBefore: undefined,
+    wait: true,
+  });
 
 setDefaultTimeout(180_000);
 let shared: SharedTestDatabase | null = null;
@@ -191,6 +209,12 @@ const REFRESH_SEAM_ROUTINES = [
   "opengeni_private.subscription_core_refresh_write_allowed(text,uuid,uuid,uuid)",
   "opengeni_private.begin_subscription_core_refresh(text,uuid,uuid,uuid,uuid,text,text,uuid,text,bigint)",
   "opengeni_private.persist_subscription_core_refresh(text,uuid,uuid,uuid,uuid,uuid,bigint,text,timestamptz,timestamptz)",
+  "opengeni_subscription_internal.set_subscription_refresh_row_access(text,uuid,uuid,uuid,boolean)",
+  "opengeni_subscription_internal.await_subscription_refresh_lease(text,uuid,uuid,uuid)",
+  "opengeni_subscription_internal.claim_subscription_refresh_lease(text,text,uuid,uuid,uuid)",
+  "opengeni_subscription_internal.resume_subscription_refresh_lease(text,uuid,uuid,uuid)",
+  "opengeni_subscription_internal.release_subscription_refresh_lease(text,uuid,uuid,uuid)",
+  "opengeni_subscription_internal.renew_subscription_refresh_lease(text,uuid,uuid,uuid)",
 ] as const;
 
 async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise<T> {
@@ -236,7 +260,8 @@ async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise
   try {
     await shared!.admin.unsafe(`
       create role ${probeRole} nosuperuser nobypassrls nologin;
-      grant create, usage on schema public, opengeni_private to ${probeRole};
+      grant create, usage on schema public, opengeni_private, opengeni_subscription_internal
+        to ${probeRole};
       grant all privileges on all tables in schema public, opengeni_private to ${probeRole};
       grant all privileges on all sequences in schema public, opengeni_private to ${probeRole};
       grant execute on all functions in schema public, opengeni_private to ${probeRole};
@@ -409,7 +434,11 @@ describe("provider-neutral subscription runtime persistence", () => {
         where namespace.nspname = 'opengeni_private'
           and procedure.proname = any(${references}::text[])`;
       const available = new Set(procedures.map((procedure) => procedure.name));
-      expect(references.filter((name) => !available.has(name))).toEqual([]);
+      // Exactly the routines named one release before their migration may be
+      // absent. A listed one that exists fails too, so the list cannot go stale.
+      const nameOf = (signature: string) => signature.slice(0, signature.indexOf("("));
+      const notYetCreated = RUNTIME_PRIVATE_ROUTINES_NOT_YET_CREATED.map(nameOf).sort();
+      expect(references.filter((name) => !available.has(name))).toEqual(notYetCreated);
     },
     180_000,
   );
@@ -718,8 +747,9 @@ describe("provider-neutral subscription runtime persistence", () => {
           ${state.workspaceId}::uuid, 'organization'
         )`;
 
-      const result = await withSubscriptionCorePlacementWorld(
+      const result = await withSubscriptionCoreProviderPlacementWorld(
         client!.db,
+        SUBSCRIPTION_CORE_CODEX,
         {
           accountId: state.accountId,
           workspaceId: state.workspaceId,
@@ -793,8 +823,9 @@ describe("provider-neutral subscription runtime persistence", () => {
         return modelId === "codex/b" ? ["codex/a"] : [];
       });
       const place = () =>
-        withSubscriptionCorePlacementWorld(
+        withSubscriptionCoreProviderPlacementWorld(
           client!.db,
+          SUBSCRIPTION_CORE_CODEX,
           {
             accountId: state.accountId,
             workspaceId: state.workspaceId,
@@ -848,8 +879,9 @@ describe("provider-neutral subscription runtime persistence", () => {
           const nested = await Promise.race([
             single.db.transaction(async (tx) => {
               await rawRows(tx, sql`select 1 as one`);
-              return await withSubscriptionCorePlacementWorld(
+              return await withSubscriptionCoreProviderPlacementWorld(
                 tx as never,
+                SUBSCRIPTION_CORE_CODEX,
                 {
                   accountId: state.accountId,
                   workspaceId: state.workspaceId,
@@ -1438,7 +1470,7 @@ describe("provider-neutral subscription runtime persistence", () => {
         let result:
           | Awaited<
               ReturnType<
-                typeof withSubscriptionCorePlacementWorld<{
+                typeof withSubscriptionCoreProviderPlacementWorld<{
                   connectionIds: string[];
                   personalAuthority: unknown[];
                 }>
@@ -1452,8 +1484,9 @@ describe("provider-neutral subscription runtime persistence", () => {
                 transaction as never,
                 { accountId: state.accountId, workspaceId: membership!.personal_workspace_id },
                 async (ownerDb) => {
-                  result = await withSubscriptionCorePlacementWorld(
+                  result = await withSubscriptionCoreProviderPlacementWorld(
                     ownerDb,
+                    SUBSCRIPTION_CORE_CODEX,
                     request,
                     async (_tx, placement) => ({
                       connectionIds: placement.connections.map((connection) => connection.id),
@@ -1964,13 +1997,13 @@ describe("provider-neutral subscription runtime persistence", () => {
       expect(lease).toMatchObject({ turnId: serviceTurn.id, generation: 1 });
 
       const result = await withSessionRlsActorContext(actor, () =>
-        withSubscriptionCoreCodexRefreshLock(client!.db, request, async (db, credential) => {
+        previousReleaseCodexRefresh(client!.db, request, async (db, credential) => {
           // The pre-call authorization is not a write capability.
           const authorizedOnlyScopeWrite = await db.execute(sql`
             update subscription_connections set scope_kind = 'workspaces'
             where account_id = ${state.accountId}::uuid and id = ${state.connectionId}::uuid
             returning id`);
-          const persisted = await persistSubscriptionCodexRefresh(db, {
+          const persisted = await persistPreviousReleaseCodexRefresh(db, {
             ...request,
             expectedRefreshGeneration: credential.refreshGeneration,
             credentialEncrypted: "v1:c2VydmljZS10b2tlbg==:c2VjcmV0",
@@ -2032,8 +2065,8 @@ describe("provider-neutral subscription runtime persistence", () => {
       expect(lease).toMatchObject({ generation: 1, turnId: state.turnId });
 
       const result = await withSessionRlsActorContext(actor, () =>
-        withSubscriptionCoreCodexRefreshLock(client!.db, request, async (db) => {
-          const persisted = await persistSubscriptionCodexRefresh(db, {
+        previousReleaseCodexRefresh(client!.db, request, async (db) => {
+          const persisted = await persistPreviousReleaseCodexRefresh(db, {
             ...request,
             expectedRefreshGeneration: 1,
             credentialEncrypted: "v1:dG9rZW4=:c2VjcmV0",
@@ -2045,6 +2078,7 @@ describe("provider-neutral subscription runtime persistence", () => {
       );
       // Authorization refuses an API-key connection before any provider call.
       expect(result).toEqual({ status: "refused" });
+      expect(await claimRefresh(request)).toEqual({ status: "refused", reason: "refused" });
       const standalonePersist = await withSessionRlsActorContext(
         { subjectId: "service:subscription-core", initiatingHumanSubjectId: state.subjectId },
         () =>
@@ -2052,7 +2086,7 @@ describe("provider-neutral subscription runtime persistence", () => {
             client!.db,
             { accountId: state.accountId, workspaceId: state.workspaceId },
             (db) =>
-              persistSubscriptionCodexRefresh(db, {
+              persistPreviousReleaseCodexRefresh(db, {
                 ...request,
                 expectedRefreshGeneration: 1,
                 credentialEncrypted: "v1:dG9rZW4=:c2VjcmV0",
@@ -2150,10 +2184,10 @@ describe("provider-neutral subscription runtime persistence", () => {
 
       // Exercise UPDATE RLS as the production-style table/function owner.
       const refreshed = await withNonSuperuserRefreshOwners(() =>
-        withSubscriptionCoreCodexRefreshLock(client!.db, request, async (db) => {
-          const persisted = await persistSubscriptionCodexRefresh(db, refreshInput);
+        previousReleaseCodexRefresh(client!.db, request, async (db) => {
+          const persisted = await persistPreviousReleaseCodexRefresh(db, refreshInput);
           // One begin authorizes exactly one write, even at the next generation.
-          const persistedAgain = await persistSubscriptionCodexRefresh(db, {
+          const persistedAgain = await persistPreviousReleaseCodexRefresh(db, {
             ...refreshInput,
             expectedRefreshGeneration: 2,
             credentialEncrypted: "v1:c2Vjb25k:c2VjcmV0",
@@ -2264,7 +2298,7 @@ describe("provider-neutral subscription runtime persistence", () => {
                   ${attempt.connectionId}::uuid, ${attempt.holderId}, ${attempt.generation}::bigint
                 )`,
               );
-              const wrote = await persistSubscriptionCodexRefresh(db, {
+              const wrote = await persistPreviousReleaseCodexRefresh(db, {
                 ...refreshInput,
                 ...overrides,
                 expectedRefreshGeneration: 2,
@@ -2285,7 +2319,10 @@ describe("provider-neutral subscription runtime persistence", () => {
           client!.db,
           { accountId: state.accountId, workspaceId: state.workspaceId },
           (db) =>
-            persistSubscriptionCodexRefresh(db, { ...refreshInput, expectedRefreshGeneration: 2 }),
+            persistPreviousReleaseCodexRefresh(db, {
+              ...refreshInput,
+              expectedRefreshGeneration: 2,
+            }),
         ),
       );
       expect(standalonePersist).toBe(false);
@@ -2433,7 +2470,7 @@ describe("provider-neutral subscription runtime persistence", () => {
             ),
         );
 
-        const refresh = await withSubscriptionCoreCodexRefreshLock(
+        const refresh = await previousReleaseCodexRefresh(
           transaction as never,
           request,
           async (db) => {
@@ -2444,7 +2481,7 @@ describe("provider-neutral subscription runtime persistence", () => {
                 ${state.connectionId}::uuid, 'shared', 'people', null, null, 'codex'
               ) as visible`,
             );
-            const persisted = await persistSubscriptionCodexRefresh(db, {
+            const persisted = await persistPreviousReleaseCodexRefresh(db, {
               ...request,
               expectedRefreshGeneration: 1,
               credentialEncrypted: "v1:b3duZXJsZXNzLXRva2Vu:c2VjcmV0",
@@ -2555,14 +2592,14 @@ describe("provider-neutral subscription runtime persistence", () => {
       // Production-style non-superuser owners, so the write really depends on
       // the refresh-only SELECT and UPDATE policies once visibility is revoked.
       const refreshResult = await withNonSuperuserRefreshOwners(async () => {
-        const refreshPromise = withSubscriptionCoreCodexRefreshLock(
+        const refreshPromise = previousReleaseCodexRefresh(
           client!.db,
           request,
           async (db, credential) => {
             signalAuthorized();
             // The provider has accepted the old refresh token and rotated it.
             await providerCall;
-            return await persistSubscriptionCodexRefresh(db, {
+            return await persistPreviousReleaseCodexRefresh(db, {
               ...request,
               expectedRefreshGeneration: credential.refreshGeneration,
               credentialEncrypted: rotated,
@@ -2624,10 +2661,11 @@ describe("provider-neutral subscription runtime persistence", () => {
         scope_kind: "people",
       });
       // With the lease gone and access revoked, a new refresh is not authorized.
-      const reacquired = await withSubscriptionCoreCodexRefreshLock(client!.db, request, async () =>
+      const reacquired = await previousReleaseCodexRefresh(client!.db, request, async () =>
         Promise.resolve("must not run"),
       );
       expect(reacquired.status).not.toBe("completed");
+      expect((await claimRefresh(request)).status).toBe("refused");
     },
     180_000,
   );
@@ -2663,8 +2701,8 @@ describe("provider-neutral subscription runtime persistence", () => {
       ).toMatchObject({ turnId: ownerless.turnId, generation: 1 });
       const rotated = "v1:b3duZXJsZXNzLW9r:c2VjcmV0";
       const refreshed = await withNonSuperuserRefreshOwners(() =>
-        withSubscriptionCoreCodexRefreshLock(client!.db, request, async (db, credential) =>
-          persistSubscriptionCodexRefresh(db, {
+        previousReleaseCodexRefresh(client!.db, request, async (db, credential) =>
+          persistPreviousReleaseCodexRefresh(db, {
             ...request,
             expectedRefreshGeneration: credential.refreshGeneration,
             credentialEncrypted: rotated,
@@ -2745,7 +2783,7 @@ describe("provider-neutral subscription runtime persistence", () => {
       const replaced = "v1:YWRtaW4tcmVwbGFjZWQ=:c2VjcmV0";
 
       // An administrator replaces the credential while a refresh is in flight.
-      const refresh = await withSubscriptionCoreCodexRefreshLock(
+      const refresh = await previousReleaseCodexRefresh(
         client!.db,
         request,
         async (db, credential) => {
@@ -2757,7 +2795,7 @@ describe("provider-neutral subscription runtime persistence", () => {
                 returning refresh_generation::text`,
             ),
           );
-          const persisted = await persistSubscriptionCodexRefresh(db, {
+          const persisted = await persistPreviousReleaseCodexRefresh(db, {
             ...request,
             expectedRefreshGeneration: credential.refreshGeneration,
             credentialEncrypted: "v1:c3RhbGUtcm90YXRpb24=:c2VjcmV0",
@@ -2939,8 +2977,8 @@ describe("provider-neutral subscription runtime persistence", () => {
         ),
       ).toMatchObject({ generation: 1 });
       const refreshOnce = (credentialEncrypted: string) =>
-        withSubscriptionCoreCodexRefreshLock(client!.db, request, async (db, credential) =>
-          persistSubscriptionCodexRefresh(db, {
+        previousReleaseCodexRefresh(client!.db, request, async (db, credential) =>
+          persistPreviousReleaseCodexRefresh(db, {
             ...request,
             expectedRefreshGeneration: credential.refreshGeneration,
             credentialEncrypted,
@@ -2960,6 +2998,7 @@ describe("provider-neutral subscription runtime persistence", () => {
         update subscription_settings set personal_connections_allowed = false
         where account_id = ${state.accountId}::uuid and workspace_id is null`;
       expect(await refreshOnce("v1:cGVyc29uYWwtdHdv:c2VjcmV0")).toEqual({ status: "refused" });
+      expect(await claimRefresh(request)).toEqual({ status: "refused", reason: "refused" });
       await shared!.admin`
         update subscription_settings set personal_connections_allowed = true
         where account_id = ${state.accountId}::uuid and workspace_id is null`;
@@ -3003,7 +3042,7 @@ describe("provider-neutral subscription runtime persistence", () => {
             ${state.accountId}::uuid, ${personalWorkspaceId}::uuid, ${personalSession.id}::uuid,
             ${otherTurnId}::uuid, ${connectionId}::uuid, ${state.subjectId}
           )`);
-          const refreshed = await withSubscriptionCoreCodexRefreshLock(
+          const refreshed = await previousReleaseCodexRefresh(
             transaction as never,
             request,
             async () => "must not run",

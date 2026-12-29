@@ -22,7 +22,7 @@ import {
   createDb,
   createSession,
   ensureManagedAccessForUser,
-  getSubscriptionCoreCodexCapacityWaitForSession,
+  getSubscriptionCoreCapacityWaitForSession,
   mutateSessionControlInTransaction,
   peekSessionWork,
   submitHumanPromptInTransaction,
@@ -211,7 +211,7 @@ describe.skipIf(!realDb)(
         return subscriptionCoreCodexCapacityWaitRef(armed.waiter);
       };
       const currentRef = async () => {
-        const waiter = await getSubscriptionCoreCodexCapacityWaitForSession(
+        const waiter = await getSubscriptionCoreCapacityWaitForSession(
           client!.db,
           workspaceId,
           sessionId,

@@ -23,13 +23,13 @@ const FLOATING_UI_MARKER = "<!--__VISUALIZATION_FLOATING_UI__-->";
 type Vendored = { name: string; version: string; file: string; license: string };
 const FLOATING_UI_CORE: Vendored = {
   name: "@floating-ui/core",
-  version: "1.7.3",
+  version: "1.8.1",
   file: "dist/floating-ui.core.umd.min.js",
   license: "MIT License, Copyright (c) 2021-present Floating UI contributors",
 };
 const FLOATING_UI_DOM: Vendored = {
   name: "@floating-ui/dom",
-  version: "1.7.4",
+  version: "1.8.1",
   file: "dist/floating-ui.dom.umd.min.js",
   license: "MIT License, Copyright (c) 2021-present Floating UI contributors",
 };

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { codexModelsForPicker } from "../src/routes/codex";
+import { codexModelsForPicker } from "../src/routes/codex/availability";
 import {
   applyModelCatalogDocument,
   configuredModels,

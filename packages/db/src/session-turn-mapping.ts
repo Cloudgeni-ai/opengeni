@@ -14,6 +14,10 @@ import {
   type ToolRef,
 } from "@opengeni/contracts";
 import { fromPostgresLosslessText } from "./lossless-json";
+import {
+  SANDBOX_CAPACITY_WAIT_METADATA_KEY,
+  SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY,
+} from "./capacity-release-line";
 import type * as schema from "./schema";
 import { initiatorFromStorage } from "./turn-initiator";
 
@@ -74,4 +78,20 @@ export function mapSessionTurn(row: typeof schema.sessionTurns.$inferSelect): Se
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+/** Turn metadata only the server reads: a place in a capacity release line
+ *  carries a deployment-wide ticket number. */
+const SERVER_ONLY_TURN_METADATA_KEYS = [
+  SANDBOX_CAPACITY_WAIT_METADATA_KEY,
+  SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY,
+];
+
+/** A turn as API callers read it: `mapSessionTurn` without server-only metadata. */
+export function publicSessionTurn<T extends SessionTurn>(turn: T): T {
+  const metadata = turn.metadata as Record<string, unknown> | null | undefined;
+  if (!metadata || !SERVER_ONLY_TURN_METADATA_KEYS.some((key) => key in metadata)) return turn;
+  const visible = { ...metadata };
+  for (const key of SERVER_ONLY_TURN_METADATA_KEYS) delete visible[key];
+  return { ...turn, metadata: visible };
 }

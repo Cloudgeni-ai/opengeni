@@ -1,9 +1,28 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
+import { ToolReviewEditable } from "./tool-review-edits";
 import { z } from "zod";
 
 /** Gmail's batch modify limit: one review never selects more messages than this. */
 export const TOOL_REVIEW_SELECTION_LABELS_MAX = 1000;
+/**
+ * An exact moment the review's own words name. `text` is how it stands there
+ * ("Mon 28 Dec 2026, 10:00–11:00 (Europe/Oslo)"), for a surface that can't
+ * know the reader's time zone; a card writes it in the device's own instead.
+ * An all-day event has none: its date is the same everywhere.
+ */
+export const ToolReviewTime = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      text: z.string().min(1).max(256),
+      start: z.string().max(40),
+      end: z.string().max(40).optional(),
+      /** The IANA zone the event itself is kept in, when it has one. */
+      zone: z.string().max(64).optional(),
+    })
+    .strict(),
+);
+export type ToolReviewTime = z.infer<typeof ToolReviewTime>;
 /** One selected item described by trusted provider metadata, never by agent arguments. */
 const ToolReviewSelectionLabel = /* @__PURE__ */ defineSchema(() =>
   z
@@ -11,6 +30,8 @@ const ToolReviewSelectionLabel = /* @__PURE__ */ defineSchema(() =>
       id: z.string().max(256),
       title: z.string().max(256),
       subtitle: z.string().max(256).optional(),
+      /** When it arrived. Only the details page reads it; a sample's subtitle says it. */
+      at: z.string().max(40).optional(),
       provenance: z.literal("provider_metadata"),
     })
     .strict(),
@@ -28,6 +49,8 @@ const ToolReviewSample = /* @__PURE__ */ defineSchema(() =>
       title: z.string().max(256),
       subtitle: z.string().max(256).optional(),
       provenance: z.enum(["provider_metadata", "host"]),
+      /** What couldn't be read, so `title` says that instead of naming it. */
+      unread: z.enum(["message", "conversation"]).optional(),
     })
     .strict(),
 );
@@ -54,16 +77,25 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       kind: z.enum(["generic", "gmail", "api"]).default("generic"),
+      /** The address of the server the tool runs on, from its configuration, never from the call. */
+      server: z.string().max(2048).optional(),
       title: z.string().max(256).optional(),
       accountLabel: z.string().max(256).optional(),
       fieldLabels: z.record(primitives.string, z.string().max(256)).optional(),
       protectedFields: z.array(primitives.string).optional(),
+      /**
+       * Paths of arguments the card leaves out because its title already names
+       * what they identify ("/sessionId"). Details still lists them.
+       */
+      detailsOnly: z.array(z.string().max(1024)).max(32).optional(),
       email: z
         .object({
           from: z.string().max(4096),
           to: z.string().max(32768),
           cc: z.string().max(32768),
           bcc: z.string().max(32768),
+          /** Where replies go instead of `from`; absent when the message names nobody. */
+          replyTo: z.string().max(32768).optional(),
           subject: z.string().max(32768),
           textBody: z.string().max(262144),
           htmlBody: z.string().max(262144),
@@ -79,10 +111,43 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
                 .strict(),
             )
             .max(100),
+          /** The message a reply answers, from the mailbox itself, never from the call. */
+          inReplyTo: z
+            .object({ from: z.string().max(4096), subject: z.string().max(32768) })
+            .strict()
+            .optional(),
         })
         .strict()
         .optional(),
+      /**
+       * The calendar event the call adds, changes or deletes, in words a person
+       * reads. A new event is what the call creates; for a change or deletion
+       * it is the event as the calendar holds it now, never the call's text.
+       */
+      event: z
+        .object({
+          title: z.string().max(1024),
+          /** "Mon 28 Dec 2026, 10:00–11:00". */
+          when: z.string().max(256),
+          /** The time after a change that sets it, worded the same way. */
+          movesTo: z.string().max(256).optional(),
+          where: z.string().max(1024).optional(),
+          guests: z.array(z.string().max(1024)).max(200).optional(),
+          description: z.string().max(65536).optional(),
+          /** The call acts on one occurrence of a repeating event, or on all of them. */
+          repeats: z.enum(["one", "every"]).optional(),
+          /** Which guests the calendar emails about it; absent when it has no guests. */
+          emails: z.enum(["none", "all", "externalOnly"]).optional(),
+        })
+        .strict()
+        .optional(),
+      /** The mailbox's own names for the label ids the call uses. */
+      labelNames: z.record(primitives.string, z.string().max(256)).optional(),
       samples: z.array(ToolReviewSelectionLabel).max(3).optional(),
+      /** The samples that couldn't be read: their titles say so. */
+      unreadSamples: z.array(z.string().max(256)).max(3).optional(),
+      /** The exact moments the texts above and below name. */
+      times: z.array(ToolReviewTime).max(16).optional(),
       /**
        * What an app action changes, as facts the server read from its own
        * records when the approval was prepared ("Connection: Gmail",
@@ -101,6 +166,39 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
             .strict(),
         )
         .max(12)
+        .optional(),
+      /**
+       * Who and what a call reaches when its arguments carry only identifiers
+       * (a calendar event's guests, a Teams chat's members), read from the
+       * provider with the account the action runs on. Shown above the call's
+       * own arguments, which stay on the card.
+       */
+      affected: z
+        .object({
+          facts: z
+            .array(
+              z
+                .object({
+                  label: z.string().max(64),
+                  value: z.string().max(1000),
+                  /**
+                   * The value for everyone except the person whose own account
+                   * it was read with ("3 guests"); absent, they don't see it.
+                   */
+                  shared: z.string().max(256).optional(),
+                })
+                .strict(),
+            )
+            .max(12),
+          /** Labels of what could not be read, so the card says so. */
+          unread: z.array(z.string().max(64)).max(12).optional(),
+          /**
+           * What was shown, as a digest. The runtime reads it again right
+           * before the approved call runs and refuses when it changed.
+           */
+          sha256: primitives.string.regex(/^[0-9a-f]{64}$/).optional(),
+        })
+        .strict()
         .optional(),
       /**
        * Provider metadata for the whole selection, read when the review was
@@ -150,6 +248,28 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type ToolReviewContext = z.infer<typeof ToolReviewContext>;
+
+/**
+ * The review context as one viewer may read it. Names of affected people and
+ * records come from the account's own data, so a viewer who may not see that
+ * account's values gets only the shared wording.
+ */
+export function toolReviewContextForViewer(
+  context: ToolReviewContext | undefined,
+  seesAccountValues: boolean,
+): ToolReviewContext | undefined {
+  if (!context?.affected || seesAccountValues) return context;
+  const facts = context.affected.facts.flatMap(({ label, shared }) =>
+    shared === undefined ? [] : [{ label, value: shared }],
+  );
+  const { detailsOnly, ...shown } = context;
+  return {
+    ...shown,
+    // An identifier stays on the card of whoever isn't told what it names.
+    ...(detailsOnly && facts.length === context.affected.facts.length ? { detailsOnly } : {}),
+    affected: { ...context.affected, facts },
+  };
+}
 
 // Names are exact saved identities, never display labels. A name protected by
 // any reachable schema stays protected at every depth (conservative for sibling
@@ -233,6 +353,15 @@ function schemaProtectedFields(root: Record<string, unknown>): string[] {
   }
 }
 
+/** The address in `ToolReviewContext.server`; undefined when a server's URL can't be read. */
+export function toolServerAddress(url: string | undefined): string | undefined {
+  try {
+    return new URL(url ?? "").origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export function toolReviewContextFromSchema(
   inputSchema: unknown,
   hints: Omit<ToolReviewContext, "fieldLabels" | "protectedFields">,
@@ -250,6 +379,7 @@ export function toolReviewContextFromSchema(
       .slice(0, 256);
   return {
     kind: hints.kind,
+    ...(hints.server ? { server: hints.server } : {}),
     ...(hints.title ? { title: clean(hints.title) } : {}),
     ...(hints.accountLabel ? { accountLabel: clean(hints.accountLabel) } : {}),
     fieldLabels: Object.fromEntries(
@@ -385,6 +515,11 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
        */
       samples: z.array(ToolReviewSample).max(3).optional(),
       fields: z.array(ToolReviewField),
+      /**
+       * The exact moments that rows, samples and changes name, each with its
+       * text there, so a card can write them in the reader's own time zone.
+       */
+      times: z.array(ToolReviewTime).max(16).optional(),
       moreFields: primitives.nonnegativeInteger,
       reason: primitives.string,
       reasonCode: ToolReviewReasonCode.optional(),
@@ -433,6 +568,28 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
       /** For an app action: whether it creates, updates or removes something. */
       changeKind: z.enum(["create", "update", "delete"]).optional(),
       detailsAvailable: primitives.boolean,
+      /**
+       * What this viewer may change before approving, with its whole current
+       * value (`ToolReviewEdits`). Only where the workspace has decision cards
+       * on; absent, the action is approved as it is.
+       */
+      editable: ToolReviewEditable.optional(),
+      /** A person changed it before approving: the review shows their version. */
+      edited: primitives.optionalBoolean,
+      /**
+       * Changes whom something reaches, or names people its rows leave out:
+       * only the full card offers Approve, never the inbox or a notification.
+       * On an app action, whose question is whole in the inbox, it holds back
+       * only a notification, also in an app that doesn't read `knownHarmless`.
+       */
+      approveOnCard: primitives.optionalBoolean,
+      /**
+       * While it waits: the server knows this tool, by its server and name, or
+       * this app action, by its whole request, as one that reaches nobody,
+       * spends nothing and removes nothing. Only then may a notification offer
+       * Approve, if `approvableUnseen` finds nobody in the call either.
+       */
+      knownHarmless: primitives.optionalBoolean,
     })
     .strict(),
 );
@@ -456,6 +613,8 @@ export const ToolReviewDetailsPage = /* @__PURE__ */ defineSchema(() =>
           })
           .strict(),
       ),
+      /** The exact moments the items' `detail` lines name, as in `ToolActionReview.times`. */
+      times: z.array(ToolReviewTime).max(50).optional(),
       total: primitives.nonnegativeInteger,
       nextOffset: z.number().int().nonnegative().nullable(),
     })
@@ -466,6 +625,7 @@ export type ToolReviewDetailsPage = z.infer<typeof ToolReviewDetailsPage>;
 export {
   TOOL_REVIEW_CHANGED,
   TOOL_REVIEW_HIDDEN,
+  toolReviewAddressChange,
   toolReviewBeforeValues,
   toolReviewChangeFacts,
   toolReviewChangeSummary,
@@ -479,7 +639,17 @@ export {
   decodeReviewArguments,
   safeReviewValue,
   toolReviewAction,
+  toolReviewArgumentTimes,
   toolReviewDetails,
   toolReviewFieldLabel,
   toolReviewFields,
+  toolReviewIdempotencyKeys,
 } from "./tool-review-presentation";
+export * from "./tool-review-text";
+export * from "./tool-review-times";
+export * from "./tool-review-edits";
+export {
+  editableEmailToolSends,
+  editableReviewEmail,
+  editedReviewEmail,
+} from "./tool-review-email-edits";

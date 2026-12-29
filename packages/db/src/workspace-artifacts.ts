@@ -2,6 +2,7 @@ import {
   WorkspaceArtifactRequestedTools,
   type McpConnectionAccountBinding,
   type AppServerManifest,
+  type SessionAvatar,
   type SiteAssetManifest,
   type ToolGatewayIdentity,
   type WorkspaceArtifact,
@@ -13,8 +14,15 @@ import {
 import { parseVerifiedAttemptToolCatalog } from "@opengeni/codemode";
 import { and, desc, eq, lt, or, sql } from "drizzle-orm";
 import { isDeepStrictEqual } from "node:util";
+import { appAvatarField } from "./app-avatar";
 import type { Database } from "./database";
-import { withRlsContext, withWorkspaceRls, withWorkspaceSubjectRls } from "./database";
+import {
+  withRlsContext,
+  withWorkspaceRls,
+  withWorkspaceSubjectRls,
+  WorkspaceNotFoundError,
+} from "./database";
+import type { PrivateSubjectId } from "./private-subject";
 import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
 import { parseAcceptedMcpAccountBindings } from "./mcp-account-bindings";
@@ -24,22 +32,23 @@ import { notifyAppBadgesChanged } from "./session-list-notifications";
 type ArtifactRow = typeof schema.workspaceArtifacts.$inferSelect;
 
 /**
- * Who is reading Sites: the person, or the person an agent acts for. They see
- * every workspace Site plus their own Only me Sites. Null (keys, services and
- * runs without a person) sees workspace Sites only. Every read and mutation
- * takes one, so no path can skip the audience.
+ * Who is reading Sites: the person, or the person an agent acts for while they
+ * have access. They see every workspace Site plus their own Only me Sites. Null
+ * (keys, services, runs without a person or for one who left) sees workspace
+ * Sites only. Every read and mutation takes one, so no path can skip the
+ * audience.
  */
-export type WorkspaceArtifactViewer = { subjectId: string | null };
+export type WorkspaceArtifactViewer = { privateSubject: PrivateSubjectId | null };
 
 /** Internal replay reads of an operation the caller already proved it owns. */
 const OPERATION_REPLAY = Symbol("operation-replay");
 
 function visibleTo(viewer: WorkspaceArtifactViewer) {
-  return viewer.subjectId === null
+  return viewer.privateSubject === null
     ? eq(schema.workspaceArtifacts.visibility, "workspace_shared")
     : or(
         eq(schema.workspaceArtifacts.visibility, "workspace_shared"),
-        eq(schema.workspaceArtifacts.ownerSubjectId, viewer.subjectId),
+        eq(schema.workspaceArtifacts.ownerSubjectId, viewer.privateSubject),
       )!;
 }
 
@@ -441,6 +450,7 @@ function artifactFromRow(row: ArtifactRow, version: VersionRow | null): Workspac
     status: row.status,
     visibility: row.visibility === "user_private" ? "private" : "workspace",
     ownerSubjectId: row.ownerSubjectId,
+    ...appAvatarField(row.avatar),
     currentVersion: version ? versionFromRow(version) : null,
     createdBySubjectId: row.createdBySubjectId,
     createdAt: iso(row.createdAt),
@@ -705,27 +715,32 @@ export async function getWorkspaceArtifactContentRef(
  * The asset manifest of one version, for the console's asset route. That
  * route has no signed-in caller (app frames send no credentials): the
  * version's unguessable token in the URL is the capability, checked by the
- * caller against this manifest. Null for an unknown version or a
- * single-file app.
+ * caller against this manifest. Null for an unknown version, a single-file
+ * app, or a workspace that no longer exists.
  */
 export async function getSiteVersionAssetManifest(
   db: Database,
   workspaceId: string,
   versionId: string,
 ): Promise<SiteAssetManifest | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({ assetManifest: schema.workspaceArtifactVersions.assetManifest })
-      .from(schema.workspaceArtifactVersions)
-      .where(
-        and(
-          eq(schema.workspaceArtifactVersions.workspaceId, workspaceId),
-          eq(schema.workspaceArtifactVersions.id, versionId),
-        ),
-      )
-      .limit(1);
-    return row?.assetManifest ?? null;
-  });
+  try {
+    return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+      const [row] = await scopedDb
+        .select({ assetManifest: schema.workspaceArtifactVersions.assetManifest })
+        .from(schema.workspaceArtifactVersions)
+        .where(
+          and(
+            eq(schema.workspaceArtifactVersions.workspaceId, workspaceId),
+            eq(schema.workspaceArtifactVersions.id, versionId),
+          ),
+        )
+        .limit(1);
+      return row?.assetManifest ?? null;
+    });
+  } catch (error) {
+    if (error instanceof WorkspaceNotFoundError && error.workspaceId === workspaceId) return null;
+    throw error;
+  }
 }
 
 type PublishMetadata = {
@@ -1034,6 +1049,36 @@ function toolIdentityKey(identity: ToolGatewayIdentity): string {
   return `${identity.serverId}\u0000${identity.toolName}`;
 }
 
+/**
+ * Whether a create with this idempotency key has committed: a retry then
+ * replays it, so a caller can skip work only a fresh create needs (checks
+ * that may fail now although the first attempt passed them).
+ */
+export async function hasWorkspaceArtifactCreateReceipt(
+  db: Database,
+  input: { accountId: string; workspaceId: string; operationKey: string },
+): Promise<boolean> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const [event] = await scopedDb
+        .select({ id: schema.workspaceArtifactEvents.id })
+        .from(schema.workspaceArtifactEvents)
+        .where(
+          and(
+            eq(schema.workspaceArtifactEvents.workspaceId, input.workspaceId),
+            eq(schema.workspaceArtifactEvents.operationKey, input.operationKey),
+            eq(schema.workspaceArtifactEvents.type, "published"),
+            sql`${schema.workspaceArtifactEvents.fromVersionId} is null`,
+          ),
+        )
+        .limit(1);
+      return event !== undefined;
+    },
+  );
+}
+
 async function replayForOperation(scopedDb: any, workspaceId: string, operationKey: string) {
   const [event] = await scopedDb
     .select()
@@ -1107,6 +1152,7 @@ function assertCreateReplayMatchesInput(
     slug: string;
     title: string;
     description: string | null;
+    avatar?: SessionAvatar | null;
     requestedSlug?: string | null;
   },
 ): void {
@@ -1230,6 +1276,7 @@ export async function createWorkspaceArtifact(
     slug: string;
     title: string;
     description: string | null;
+    avatar?: SessionAvatar | null;
     requestedSlug?: string | null;
     /** Who can see it; `user_private` needs an owner. */
     visibility: "workspace_shared" | "user_private";
@@ -1270,6 +1317,7 @@ export async function createWorkspaceArtifact(
               slug: input.slug,
               title: input.title,
               description: input.description,
+              avatar: input.avatar ?? null,
               createdBySubjectId: input.actorSubjectId,
               visibility: input.visibility,
               ownerSubjectId: input.ownerSubjectId,
@@ -1431,6 +1479,7 @@ export async function duplicateWorkspaceArtifact(
             slug: input.slugFor(title, input.artifactId),
             title,
             description: original.description,
+            avatar: original.avatar,
             createdBySubjectId: input.actorSubjectId,
             visibility: audience.visibility,
             ownerSubjectId: audience.ownerSubjectId,
@@ -1499,6 +1548,8 @@ export async function publishWorkspaceArtifactVersion(
     expectedCurrentVersionId: string;
     title?: string;
     description?: string | null;
+    /** Omitted: the app keeps the one it has. Null removes it. */
+    avatar?: SessionAvatar | null;
     viewer: WorkspaceArtifactViewer;
   },
 ): Promise<WorkspaceArtifactMutationResponse> {
@@ -1595,6 +1646,7 @@ export async function publishWorkspaceArtifactVersion(
           };
           if (input.title !== undefined) update.title = input.title;
           if (input.description !== undefined) update.description = input.description;
+          if (input.avatar !== undefined) update.avatar = input.avatar;
           const [updated] = await tx
             .update(schema.workspaceArtifacts)
             .set(update)
@@ -1862,7 +1914,10 @@ export async function updateWorkspaceArtifactVisibility(
       true,
     );
     if (!artifact) throw new WorkspaceArtifactNotFoundError("Artifact not found");
-    if (input.viewer.subjectId === null || artifact.ownerSubjectId !== input.viewer.subjectId)
+    if (
+      input.viewer.privateSubject === null ||
+      artifact.ownerSubjectId !== input.viewer.privateSubject
+    )
       throw new WorkspaceArtifactOwnerRequiredError(
         "Only the person who owns this app can change who can see it",
       );
@@ -1879,6 +1934,42 @@ export async function updateWorkspaceArtifactVisibility(
               ),
             )
             .returning();
+    return artifactFromRow(updated!, await currentVersion(scopedDb, updated!));
+  });
+}
+
+/**
+ * Set or remove (null) an app's avatar. Display metadata: it makes no version
+ * and doesn't count as an update. The caller has checked the publish permission.
+ */
+export async function updateWorkspaceArtifactAvatar(
+  db: Database,
+  input: {
+    workspaceId: string;
+    artifactId: string;
+    viewer: WorkspaceArtifactViewer;
+    avatar: SessionAvatar | null;
+  },
+): Promise<WorkspaceArtifact> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const artifact = await artifactRow(
+      scopedDb,
+      input.workspaceId,
+      input.artifactId,
+      input.viewer,
+      true,
+    );
+    if (!artifact) throw new WorkspaceArtifactNotFoundError("Artifact not found");
+    const [updated] = await scopedDb
+      .update(schema.workspaceArtifacts)
+      .set({ avatar: input.avatar })
+      .where(
+        and(
+          eq(schema.workspaceArtifacts.workspaceId, input.workspaceId),
+          eq(schema.workspaceArtifacts.id, artifact.id),
+        ),
+      )
+      .returning();
     return artifactFromRow(updated!, await currentVersion(scopedDb, updated!));
   });
 }

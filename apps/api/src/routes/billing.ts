@@ -17,12 +17,10 @@ import {
   OrganizationUsageQuery,
   OrganizationUsageWorkspacePageQuery,
   type AccessContext,
-  type Permission,
   type PromotionalCreditScope,
 } from "@opengeni/contracts";
 import { BillingCreditDailySpendQuery } from "@opengeni/contracts/billing-credit-spend";
 import { OrganizationModelUsageQuery } from "@opengeni/contracts/organization-model-usage";
-import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { configuredEntitlements, promotionalCreditScope } from "@opengeni/config";
 import { creditScopeMetadata, creditScopeFromMetadata } from "../credit-promotion-snapshot";
 import {
@@ -34,6 +32,8 @@ import {
   markBillingCreditNotificationRead,
   dismissBillingCreditNotification,
   applyCreditLedgerEntryOnce,
+  billingAutoTopUpStore,
+  enqueueBillingAutoTopUpNotification,
   getBillingBalance,
   readCreditPromotionPolicy,
   getBillingCustomer,
@@ -51,23 +51,18 @@ import {
   recordStripeWebhookEvent,
   upsertBillingCustomer,
 } from "@opengeni/db";
-import { managedAccounts } from "@opengeni/db/schema";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import Stripe from "stripe";
-import { and, eq, sql } from "drizzle-orm";
+import type Stripe from "stripe";
 import {
   holdsOrganizationAdministration,
   organizationPermissionRefusal,
   requireAccessContext,
 } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
-import type { Settings } from "@opengeni/config";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
-import { managedAuthPublicBaseUrls } from "../auth/managed-auth";
 import { subscriptionStore } from "../billing-subscription-store";
 import { StripeSubscriptions, subscriptionWebhookEvent } from "../billing-subscriptions";
-import { serializedStripeCustomer, stripeProviderForSecretKey } from "../billing-stripe-customer";
 import { listStripeReceipts } from "../billing-receipts";
 import { parseRequestBody, parseRequestQuery } from "../http/request-body";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -79,6 +74,16 @@ import {
   handleCardVerificationWebhookSession,
   registerBillingCardVerificationRoutes,
 } from "./billing-card-verification";
+import { handleFailedCardAttempt } from "./billing-card-attempts";
+import {
+  billingReturnOrigins,
+  checkoutReturnUrl,
+  getOrCreateStripeCustomer,
+  requireSelectedAccount,
+  stripeClient,
+  stripeCustomerProvider,
+} from "./billing-stripe";
+import { stripeSdk } from "../stripe-sdk-loader";
 
 export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
   registerBillingAutoTopUpRoutes(app, deps);
@@ -318,7 +323,7 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
     } catch (error) {
       // Stripe refuses a code whose restrictions this purchase doesn't meet
       // (first purchase only, a minimum amount, another customer's code).
-      if (promotion && error instanceof Stripe.errors.StripeInvalidRequestError) {
+      if (promotion && error instanceof stripeSdk().errors.StripeInvalidRequestError) {
         throw new HTTPException(422, { message: "This code can't be used for this purchase." });
       }
       throw error;
@@ -355,7 +360,7 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
     try {
       session = await stripe.checkout.sessions.retrieve(checkoutSessionId);
     } catch (error) {
-      if (error instanceof Stripe.errors.StripeInvalidRequestError) {
+      if (error instanceof stripeSdk().errors.StripeInvalidRequestError) {
         throw new HTTPException(404, { message: "checkout not found" });
       }
       throw error;
@@ -416,7 +421,7 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
       );
     } catch (error) {
       // A cursor from another customer, or one Stripe no longer knows.
-      if (query.cursor && error instanceof Stripe.errors.StripeInvalidRequestError) {
+      if (query.cursor && error instanceof stripeSdk().errors.StripeInvalidRequestError) {
         throw new HTTPException(400, { message: "invalid receipts cursor" });
       }
       throw error;
@@ -746,44 +751,6 @@ export function stripeBillingPortalSessionCreateParams(input: {
   };
 }
 
-/**
- * Opengeni's other public hosts a Stripe page may return to: the allowed
- * hosts (OPENGENI_BETTER_AUTH_ALLOWED_HOSTS), such as the Console host.
- */
-export function billingReturnOrigins(
-  settings: Pick<Settings, "publicBaseUrl" | "betterAuthAllowedHosts">,
-): string[] {
-  return managedAuthPublicBaseUrls(settings, undefined).map((base) => new URL(base).origin);
-}
-
-export function checkoutReturnUrl(
-  publicBaseUrl: string | undefined,
-  webBaseUrl: string | undefined,
-  candidate: string | undefined,
-  fallbackPath: string,
-  field: string,
-  returnOrigins: readonly string[] = [],
-): string {
-  if (!publicBaseUrl) {
-    throw new HTTPException(500, {
-      message: "OPENGENI_PUBLIC_BASE_URL is required for Stripe redirects",
-    });
-  }
-  const base = new URL(webBaseUrl ?? publicBaseUrl);
-  const fallback = new URL(fallbackPath, base).toString();
-  if (!candidate) {
-    return fallback;
-  }
-  const parsed = new URL(candidate);
-  const allowedOrigins = new Set([new URL(publicBaseUrl).origin, base.origin, ...returnOrigins]);
-  if (!allowedOrigins.has(parsed.origin)) {
-    throw new HTTPException(400, {
-      message: `${field} must use the Opengeni public${allowedOrigins.size > 1 ? " or web" : ""} origin`,
-    });
-  }
-  return parsed.toString();
-}
-
 export async function handleStripeWebhookEvent(
   deps: ApiRouteDeps,
   stripe: Stripe,
@@ -816,6 +783,9 @@ export async function handleStripeWebhookEvent(
       // A delayed payment method failed. Completion reported it `unpaid`, so
       // no credit was granted and there is nothing to reverse.
       return;
+    case "setup_intent.setup_failed":
+      await handleFailedCardAttempt(deps, stripe, event.data.object as Stripe.SetupIntent);
+      return;
     case "payment_intent.succeeded":
     case "payment_intent.payment_failed":
     case "payment_intent.canceled":
@@ -835,9 +805,8 @@ export async function handleStripeWebhookEvent(
       return;
     case "refund.created":
     case "refund.updated":
-      await handleRefundEvent(deps, stripe, event);
-      return;
     case "refund.failed":
+      await handleRefundEvent(deps, stripe, event);
       return;
     case "charge.dispute.created":
     case "charge.dispute.funds_withdrawn":
@@ -1131,15 +1100,28 @@ async function handleRefundEvent(
   stripe: Stripe,
   event: Stripe.Event,
 ): Promise<void> {
-  await applyRefundDebit(deps, stripe, event.data.object as Stripe.Refund);
+  await applyRefundDebit(
+    deps,
+    stripe,
+    event.data.object as Stripe.Refund,
+    event.type === "refund.failed",
+  );
 }
 
+/**
+ * Takes the refunded credits back once per refund, and returns them once if
+ * the refund fails or is canceled: Stripe can report `succeeded` first and
+ * `failed` up to weeks later, in any order and more than once. Both receipts
+ * are written together, so a late `succeeded` finds its debit already there.
+ */
 async function applyRefundDebit(
   deps: ApiRouteDeps,
   stripe: Stripe,
   refund: Stripe.Refund,
+  failed = false,
 ): Promise<void> {
-  if (refund.status && refund.status !== "succeeded") {
+  const returned = failed || refund.status === "failed" || refund.status === "canceled";
+  if (!returned && refund.status && refund.status !== "succeeded") {
     return;
   }
   const metadata = await metadataForRefund(stripe, refund);
@@ -1148,24 +1130,76 @@ async function applyRefundDebit(
     return;
   }
   const idempotencyKey = `stripe:refund:${refund.id}`;
-  if (await hasCreditLedgerEntry(deps.db, accountId, idempotencyKey)) {
+  const returnIdempotencyKey = `stripe:refund_return:${refund.id}`;
+  if (
+    await hasCreditLedgerEntry(deps.db, accountId, returned ? returnIdempotencyKey : idempotencyKey)
+  ) {
     return;
   }
   const debitMicros = await creditAdjustmentMicros(deps, metadata, refund.amount);
-  await applyCreditLedgerEntry(deps.db, {
-    accountId,
-    type: "credit_refund",
-    amountMicros: -debitMicros,
-    sourceType: "stripe_refund",
-    sourceId: refund.id,
-    idempotencyKey,
-    metadata: {
-      stripeRefundId: refund.id,
-      stripePaymentIntentId: paymentIntentId(refund.payment_intent),
-      stripeRefundAmountCents: refund.amount,
-    },
+  const paidCents = returned ? null : await settledPaymentCents(deps, accountId, metadata);
+  const stripePaymentIntentId = paymentIntentId(refund.payment_intent);
+  const debited = await autoTopUpStore(deps).locked(accountId, async (account) => {
+    const { inserted } = await applyCreditLedgerEntryOnce(account.tx, {
+      accountId,
+      type: "credit_refund",
+      amountMicros: -debitMicros,
+      sourceType: "stripe_refund",
+      sourceId: refund.id,
+      idempotencyKey,
+      metadata: {
+        stripeRefundId: refund.id,
+        stripePaymentIntentId,
+        stripeRefundAmountCents: refund.amount,
+      },
+    });
+    if (returned) {
+      // Return what this refund actually took, not a newly computed amount.
+      const debit = await getCreditLedgerEntry(account.tx, accountId, idempotencyKey);
+      if (!debit) throw new Error("Stripe refund debit is missing");
+      await applyCreditLedgerEntryOnce(account.tx, {
+        accountId,
+        type: "credit_dispute_release",
+        amountMicros: -debit.amountMicros,
+        sourceType: "stripe_refund",
+        sourceId: refund.id,
+        idempotencyKey: returnIdempotencyKey,
+        metadata: { stripeRefundId: refund.id, stripePaymentIntentId },
+      });
+      return false;
+    }
+    // Only the delivery that records the refund pauses, so a repeated one
+    // never switches top-up off again after the owner turned it back on.
+    if (
+      inserted &&
+      paidCents !== null &&
+      (await account.refundedCents(stripePaymentIntentId, refund.id)) >= paidCents
+    ) {
+      await account.pause("refund", refund.id);
+    }
+    return inserted;
   });
-  recordCreditMicrosMetric(deps, "refund", debitMicros);
+  if (debited) recordCreditMicrosMetric(deps, "refund", debitMicros);
+}
+
+function autoTopUpStore(deps: ApiRouteDeps) {
+  return billingAutoTopUpStore(deps.db, enqueueBillingAutoTopUpNotification);
+}
+
+/** What the customer paid for the credits these Stripe metadata name, null when unknown. */
+async function settledPaymentCents(
+  deps: ApiRouteDeps,
+  accountId: string,
+  metadata: Stripe.Metadata,
+): Promise<number | null> {
+  const creditKey = metadata.opengeni_credit_idempotency_key;
+  const receipt = creditKey ? await getCreditLedgerEntry(deps.db, accountId, creditKey) : null;
+  const paidCents =
+    receipt?.metadata.stripeAmountTotalCents ??
+    Number(metadata.opengeni_credit_micros ?? Number.NaN) / 10_000;
+  return typeof paidCents === "number" && Number.isFinite(paidCents) && paidCents > 0
+    ? paidCents
+    : null;
 }
 
 async function holdDisputedCredits(
@@ -1180,14 +1214,17 @@ async function holdDisputedCredits(
     return;
   }
   const debitMicros = await creditAdjustmentMicros(deps, metadata, dispute.amount);
-  await applyCreditLedgerEntry(deps.db, {
-    accountId,
-    type: "credit_dispute_hold",
-    amountMicros: -debitMicros,
-    sourceType: "stripe_dispute",
-    sourceId: dispute.id,
-    idempotencyKey: `stripe:dispute_hold:${dispute.id}`,
-    metadata: { stripeDisputeId: dispute.id, stripeEventType: event.type },
+  await autoTopUpStore(deps).locked(accountId, async (account) => {
+    const { inserted } = await applyCreditLedgerEntryOnce(account.tx, {
+      accountId,
+      type: "credit_dispute_hold",
+      amountMicros: -debitMicros,
+      sourceType: "stripe_dispute",
+      sourceId: dispute.id,
+      idempotencyKey: `stripe:dispute_hold:${dispute.id}`,
+      metadata: { stripeDisputeId: dispute.id, stripeEventType: event.type },
+    });
+    if (inserted) await account.pause("dispute", dispute.id);
   });
 }
 
@@ -1197,7 +1234,13 @@ async function releaseDisputedCredits(
   event: Stripe.Event,
 ): Promise<void> {
   const dispute = event.data.object as Stripe.Dispute;
-  if (event.type === "charge.dispute.closed" && dispute.status !== "won") {
+  // `warning_closed` ends an inquiry that never became a chargeback, and it no
+  // longer can. One that did escalates as the same dispute and closes won or lost.
+  if (
+    event.type === "charge.dispute.closed" &&
+    dispute.status !== "won" &&
+    dispute.status !== "warning_closed"
+  ) {
     return;
   }
   const metadata = await metadataForDispute(stripe, dispute);
@@ -1207,10 +1250,10 @@ async function releaseDisputedCredits(
   }
   const holdIdempotencyKey = `stripe:dispute_hold:${dispute.id}`;
   const debitMicros = await creditAdjustmentMicros(deps, metadata, dispute.amount);
-  await withRlsContext(deps.db, { accountId }, async (tx) => {
+  await autoTopUpStore(deps).locked(accountId, async (account) => {
     // Stripe can deliver the resolution before the hold. Materialize both
     // receipts atomically so a late hold cannot withhold restored credits.
-    await applyCreditLedgerEntry(tx, {
+    const { inserted } = await applyCreditLedgerEntryOnce(account.tx, {
       accountId,
       type: "credit_dispute_hold",
       amountMicros: -debitMicros,
@@ -1219,15 +1262,19 @@ async function releaseDisputedCredits(
       idempotencyKey: holdIdempotencyKey,
       metadata: { stripeDisputeId: dispute.id, stripeEventType: event.type },
     });
-    await applyCreditLedgerEntry(tx, {
+    // Return what the hold took: this event may report another amount.
+    const hold = await getCreditLedgerEntry(account.tx, accountId, holdIdempotencyKey);
+    if (!hold) throw new Error("Stripe dispute hold is missing");
+    await applyCreditLedgerEntry(account.tx, {
       accountId,
       type: "credit_dispute_release",
-      amountMicros: debitMicros,
+      amountMicros: -hold.amountMicros,
       sourceType: "stripe_dispute",
       sourceId: dispute.id,
       idempotencyKey: `stripe:dispute_release:${dispute.id}`,
       metadata: { stripeDisputeId: dispute.id, stripeEventType: event.type },
     });
+    if (inserted) await account.pause("dispute", dispute.id);
   });
 }
 
@@ -1360,64 +1407,6 @@ function creditMetadata(
   };
 }
 
-export async function getOrCreateStripeCustomer(
-  deps: ApiRouteDeps,
-  stripe: Stripe,
-  context: AccessContext,
-  accountId: string,
-): Promise<string> {
-  const provider = stripeCustomerProvider(deps);
-  return await serializedStripeCustomer({
-    stripe,
-    provider,
-    accountId,
-    ...(looksLikeEmail(context.subjectLabel) ? { email: context.subjectLabel } : {}),
-    locked: (run) =>
-      withRlsContext(deps.db, { accountId, workspaceId: null }, async (tx) => {
-        // Same account lock as credit writers. All top-up/portal/subscription
-        // callers share transactional read/create/persist under this one fence.
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${accountId}))`);
-        // Whole-row projection keeps the billing path compatible before the
-        // rolling migration adds the closure field.
-        const [closed] = await tx
-          .select({ id: managedAccounts.id })
-          .from(managedAccounts)
-          .where(
-            and(
-              eq(managedAccounts.id, accountId),
-              sql`to_jsonb(${sql.identifier("managed_accounts")})->>'closed_by_account_deletion' is not null`,
-            ),
-          );
-        if (closed) throw new HTTPException(404, { message: "account not found" });
-        return await run({
-          read: async () =>
-            (await getBillingCustomer(tx, accountId, provider))?.providerCustomerId ?? null,
-          account: async () => {
-            const account = await getManagedAccount(tx, accountId);
-            if (!account) throw new HTTPException(404, { message: "account not found" });
-            return account;
-          },
-          save: (customer) =>
-            upsertBillingCustomer(tx, {
-              accountId,
-              provider,
-              providerCustomerId: customer.id,
-              email: customer.email,
-            }),
-        });
-      }),
-  });
-}
-
-export function stripeCustomerProvider(
-  input: ApiRouteDeps | Stripe.Event,
-): "stripe:live" | "stripe:test" {
-  if ("livemode" in input) {
-    return input.livemode ? "stripe:live" : "stripe:test";
-  }
-  return stripeProviderForSecretKey(input.settings.stripeSecretKey);
-}
-
 /** Billing routes do not traverse the workspace actor middleware. Always bind
  * these reads explicitly; only a revalidated live attempt may supply a human
  * initiator. Neither query parameters nor serviceInitiator claims are proof. */
@@ -1435,25 +1424,6 @@ export async function withBillingUsageActor<T>(
   );
   if (attemptGrant) return await withAccessGrantSessionRlsContext(deps, attemptGrant, read);
   return await withSessionRlsActorContext({ subjectId: context.subjectId }, read);
-}
-
-export function requireSelectedAccount(
-  context: AccessContext,
-  requested: string | undefined,
-  permission: Permission,
-): string {
-  const accountId = requested ?? context.defaultAccountId ?? undefined;
-  if (!accountId) {
-    throw new HTTPException(409, { message: "account selection is required" });
-  }
-  const grant = context.accountGrants.find((candidate) => candidate.accountId === accountId);
-  if (
-    !grant ||
-    (!grant.permissions.includes(permission) && !grant.permissions.includes("account:admin"))
-  ) {
-    throw organizationPermissionRefusal(context, permission);
-  }
-  return accountId;
 }
 
 /**
@@ -1476,13 +1446,6 @@ function requireAlertSwitchAccount(context: AccessContext, requested: string | u
   }
 }
 
-export function stripeClient(deps: ApiRouteDeps): Stripe {
-  if (!deps.settings.stripeSecretKey) {
-    throw new HTTPException(500, { message: "Stripe secret key is not configured" });
-  }
-  return new Stripe(deps.settings.stripeSecretKey);
-}
-
 function centsToMicros(cents: number): number {
   return cents * 10_000;
 }
@@ -1496,10 +1459,4 @@ function paymentIntentId(value: string | Stripe.PaymentIntent | null | undefined
     return null;
   }
   return typeof value === "string" ? value : value.id;
-}
-
-function looksLikeEmail(value: string | undefined): value is string {
-  // An account without an email address has a placeholder no mail reaches.
-  if (!accountContactEmail(value)) return false;
-  return Boolean(value && value.includes("@"));
 }

@@ -3,6 +3,7 @@ import {
   deferScheduledTaskScheduleReconciliation,
   listExhaustedScheduledTasks,
   listScheduledTaskScheduleReconciliations,
+  parkScheduledTaskScheduleReconciliation,
   QUEUE_DUE_WAKE_TRIGGERS,
   queueEarliestDueInMs,
   retireExhaustedScheduledTask,
@@ -10,9 +11,13 @@ import {
   type Database,
 } from "@opengeni/db";
 import type { ScheduledTask } from "@opengeni/contracts";
+import { ScheduledTaskScheduleRejectedError } from "@opengeni/core";
 import type { EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
-import { reviewScheduledTaskBlockerInventory } from "./scheduled-task-blockers";
+import {
+  reviewScheduledTaskBlockerInventory,
+  type CardTrialUsedUp,
+} from "./scheduled-task-blockers";
 import { errorMessage } from "@opengeni/contracts/values";
 import { queueWakeTriggersReady, startWakeablePump } from "./queue-wake-pump";
 
@@ -36,7 +41,10 @@ type Dependencies = {
   sync(task: Pick<ScheduledTask, "id" | "workspaceId" | "temporalScheduleId">): Promise<void>;
   /** Enables blocked-schedule review: self-pause and the owner notice it posts. */
   bus?: EventBus;
-  observability?: Pick<Observability, "error"> & Partial<Pick<Observability, "incrementCounter">>;
+  /** Lets that review pause a schedule that keeps failing for want of a verified card. */
+  cardTrialUsedUp?: CardTrialUsedUp;
+  observability?: Pick<Observability, "error"> &
+    Partial<Pick<Observability, "warn" | "incrementCounter">>;
 };
 
 /**
@@ -53,6 +61,7 @@ export async function reconcileExhaustedScheduledTasks(deps: Dependencies): Prom
       db: deps.db,
       bus: deps.bus,
       observability: deps.observability,
+      cardTrialUsedUp: deps.cardTrialUsedUp,
     });
   }
   const exhausted = await listExhaustedScheduledTasks(deps.db);
@@ -75,6 +84,26 @@ export async function reconcileExhaustedScheduledTasks(deps: Dependencies): Prom
         pending.id,
       );
     } catch (error) {
+      if (error instanceof ScheduledTaskScheduleRejectedError) {
+        // Retrying the same schedule every minute fails the same way: park
+        // it (retried rarely), said once per try, until a change to the
+        // task's schedule or status queues it again.
+        await parkScheduledTaskScheduleReconciliation(
+          deps.db,
+          pending.workspace_id,
+          pending.id,
+        ).catch(() =>
+          deferScheduledTaskScheduleReconciliation(deps.db, pending.workspace_id, pending.id),
+        );
+        deps.observability?.warn?.(
+          "Scheduled task schedule rejected; retried rarely until it changes",
+          {
+            taskId: pending.task_id,
+            error: errorMessage(error),
+          },
+        );
+        continue;
+      }
       await deferScheduledTaskScheduleReconciliation(deps.db, pending.workspace_id, pending.id);
       deps.observability?.error("Exhausted schedule reconciliation will retry", {
         taskId: pending.task_id,

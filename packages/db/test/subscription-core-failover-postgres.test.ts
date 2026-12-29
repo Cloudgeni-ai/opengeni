@@ -724,7 +724,7 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
     expect(await fixture.binding(ownerless, target.adapter.provider)).toBeNull();
   });
 
-  test("D-38 unresolved source requests fence typed and direct admission across real recovery/reclaim", async () => {
+  test("D-58 unresolved requests of a closed earlier attempt fence no provider across real recovery/reclaim", async () => {
     for (const outcome of ["unknown", "reserved"] as const) {
       for (const closure of [
         "interrupted_recoverable",
@@ -794,6 +794,18 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
           holderId: next.holderId,
           generation: next.executionGeneration,
         };
+        // The database guard admits a direct insert, and so does the typed path.
+        const directOperationId = crypto.randomUUID();
+        await withSubscriptionCoreAcceptedTurn(fixture.client.db, next.identity, (tx) =>
+          tx.execute(sql`
+          insert into subscription_operation_leases(account_id, workspace_id, operation_id, attempt_id, operation_kind,
+            session_id, turn_id, provider, connection_id, holder_id, generation, leased_until,
+            request_id, transport_attempt, request_reserved_at, request_outcome)
+          values (${org.accountId}::uuid, ${org.workspaceId}::uuid, ${directOperationId}::uuid, ${next.attemptId}::uuid, 'model',
+            ${next.identity.sessionId}::uuid, ${next.identity.turnId}::uuid, ${target.adapter.provider}, ${destination}::uuid,
+            ${next.holderId}, ${next.executionGeneration}, clock_timestamp() + interval '1 minute',
+            ${crypto.randomUUID()}, 1, clock_timestamp(), 'reserved')`),
+        );
         await expect(
           subscriptionCoreRequests(target).reserveSubscriptionCoreRequest(
             fixture.client.db,
@@ -801,28 +813,13 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
             targetRef,
             request,
           ),
-        ).rejects.toMatchObject({ code: "subscription_core_request_outcome_unknown" });
-        const direct = withSubscriptionCoreAcceptedTurn(fixture.client.db, next.identity, (tx) =>
-          tx.execute(sql`
-          insert into subscription_operation_leases(account_id, workspace_id, operation_id, attempt_id, operation_kind,
-            session_id, turn_id, provider, connection_id, holder_id, generation, leased_until,
-            request_id, transport_attempt, request_reserved_at, request_outcome)
-          values (${org.accountId}::uuid, ${org.workspaceId}::uuid, ${crypto.randomUUID()}::uuid, ${next.attemptId}::uuid, 'model',
-            ${next.identity.sessionId}::uuid, ${next.identity.turnId}::uuid, ${target.adapter.provider}, ${destination}::uuid,
-            ${next.holderId}, ${next.executionGeneration}, clock_timestamp() + interval '1 minute',
-            ${crypto.randomUUID()}, 1, clock_timestamp(), 'reserved')`),
-        );
-        let error: unknown;
-        try {
-          await direct;
-        } catch (caught) {
-          error = caught;
-        }
-        expect(error).toBeDefined();
-        const messages: string[] = [];
-        for (let cause = error; cause instanceof Error; cause = cause.cause)
-          messages.push(cause.message);
-        expect(messages.join(" ")).toContain("prior request outcome is unresolved");
+        ).resolves.toHaveProperty("operationId");
+        // Admission settles nothing: the source request keeps its outcome.
+        const [stored] = await fixture.admin<
+          { request_outcome: string }[]
+        >`select request_outcome from subscription_operation_leases
+          where operation_id = ${reserved.operationId}::uuid`;
+        expect(stored).toEqual({ request_outcome: outcome });
         // Credential/media custody is not model custody and is not fenced.
         await expect(
           subscriptionCoreRequests(target).reserveSubscriptionCoreTurnCredentialRequest(
@@ -832,7 +829,7 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
             { ...request, requestId: crypto.randomUUID() },
           ),
         ).resolves.toHaveProperty("operationId");
-        // SAME-provider closed-generation recovery is deliberately preserved.
+        // The source provider itself is not fenced either.
         await fixture.release(next);
         await fixture.admin`delete from subscription_connection_quota where connection_id = ${source}::uuid`;
         expect(await place(fixture.client.db, home, next)).toMatchObject({
@@ -848,6 +845,78 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
           ),
         ).resolves.toHaveProperty("operationId");
       }
+    }
+  }, 180_000);
+
+  test("D-58 an earlier attempt without a recoverable closure still fences another provider", async () => {
+    // The turn resumes from these, so the earlier answer may still be used.
+    for (const closure of ["requires_action", "waiting_capacity"] as const) {
+      const org = await fixture.organization();
+      const source = await fixture.connection(org, home);
+      const destination = await fixture.connection(org, target);
+      const work = await fixture.turn(org);
+      await place(fixture.client.db, home, work);
+      const ref = {
+        connectionId: source,
+        holderId: work.holderId,
+        generation: work.executionGeneration,
+      };
+      const attempt = { attemptId: work.attemptId, executionGeneration: work.executionGeneration };
+      const reservation = await subscriptionCoreRequests(home).reserveSubscriptionCoreRequest(
+        fixture.client.db,
+        work.identity,
+        ref,
+        { requestId: crypto.randomUUID(), transportAttempt: 1, ...attempt },
+      );
+      await subscriptionCoreRequests(home).settleSubscriptionCoreRequest(
+        fixture.client.db,
+        work.identity,
+        ref,
+        { ...reservation, ...attempt, outcome: "unknown" },
+      );
+      await fixture.exhausted(org.accountId, source);
+      const next = await fixture.recover(work);
+      await place(fixture.client.db, home, next);
+      // Only the earlier attempt's record differs from the admitted case.
+      await fixture.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update session_turn_attempts set outcome = ${closure}
+          where id = ${work.attemptId}::uuid`;
+      });
+      await expect(
+        subscriptionCoreRequests(target).reserveSubscriptionCoreRequest(
+          fixture.client.db,
+          next.identity,
+          {
+            connectionId: destination,
+            holderId: next.holderId,
+            generation: next.executionGeneration,
+          },
+          {
+            requestId: crypto.randomUUID(),
+            transportAttempt: 1,
+            attemptId: next.attemptId,
+            executionGeneration: next.executionGeneration,
+          },
+        ),
+      ).rejects.toMatchObject({ code: "subscription_core_request_outcome_unknown" });
+      await expect(
+        withSubscriptionCoreAcceptedTurn(fixture.client.db, next.identity, (tx) =>
+          tx.execute(sql`
+          insert into subscription_operation_leases(account_id, workspace_id, operation_id, attempt_id, operation_kind,
+            session_id, turn_id, provider, connection_id, holder_id, generation, leased_until,
+            request_id, transport_attempt, request_reserved_at, request_outcome)
+          values (${org.accountId}::uuid, ${org.workspaceId}::uuid, ${crypto.randomUUID()}::uuid, ${next.attemptId}::uuid, 'model',
+            ${next.identity.sessionId}::uuid, ${next.identity.turnId}::uuid, ${target.adapter.provider}, ${destination}::uuid,
+            ${next.holderId}, ${next.executionGeneration}, clock_timestamp() + interval '1 minute',
+            ${crypto.randomUUID()}, 1, clock_timestamp(), 'reserved')`),
+        ).catch((error: unknown) => {
+          const messages: string[] = [];
+          for (let cause = error; cause instanceof Error; cause = cause.cause)
+            messages.push(cause.message);
+          throw new Error(messages.join(" "));
+        }),
+      ).rejects.toThrow("prior request outcome is unresolved");
     }
   }, 180_000);
 
@@ -926,26 +995,6 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
     }
   });
 
-  test("D-39 refusal count includes held providers without registry filtering", async () => {
-    const { countSubscriptionCoreTurnRefusalsAcrossProviders: count } =
-      await import("../src/subscription-core/failover");
-    const org = await fixture.organization();
-    const source = await fixture.connection(org, home);
-    const destination = await fixture.connection(org, target);
-    const work = await fixture.turn(org);
-    for (const [provider, connectionId, refusals] of [
-      [home.adapter.provider, source, 2],
-      [target.adapter.provider, destination, 1],
-    ] as const)
-      await fixture.admin`insert into subscription_turn_failures(account_id, workspace_id, session_id, turn_id, connection_id, provider, failure_kind, recovery_evidence)
-        values (${org.accountId}::uuid, ${org.workspaceId}::uuid, ${work.identity.sessionId}::uuid, ${work.identity.turnId}::uuid,
-          ${connectionId}::uuid, ${provider}, 'exhausted', ${fixture.admin.json({ refusals })}::jsonb)`;
-    expect(await count(fixture.client.db, work.identity)).toBe(3);
-    expect(
-      await count(fixture.client.db, { ...work.identity, workspaceId: crypto.randomUUID() }),
-    ).toBeNull();
-  });
-
   test("D-53 own subscriptions turned on here come first; failover reaches only own turned-on targets", async () => {
     const org = await fixture.organization();
     const source = await fixture.connection(org, home);
@@ -993,9 +1042,11 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
       kind: "run",
       connectionId: sharedTarget,
     });
+    // Nor does a used-up shared account make them serve.
+    await fixture.exhausted(org.accountId, sharedTarget);
+    expect(await evaluate(fixture.client.db, home, next)).toMatchObject({ kind: "wait" });
     // The Personal workspace needs no switch (D-28).
     const personal = await fixture.turn(org, { workspaceId: org.personalWorkspaceId });
-    await fixture.exhausted(org.accountId, sharedTarget);
     expect(await place(fixture.client.db, home, personal)).toMatchObject({
       kind: "run",
       connectionId: ownTarget,
@@ -1699,9 +1750,9 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
   });
 
   test("D-33 opposite-direction placements serialize with pin, refresh, disconnect and request reservation", async () => {
-    const { withSubscriptionCoreRefreshLock } =
+    const { claimSubscriptionCoreTurnRefresh } =
       await import("../src/subscription-core-placement-world");
-    const { persistSubscriptionCoreRefresh } = await import("../src/subscription-core-repository");
+    const { withSubscriptionRefreshLease } = await import("../src/subscription-core/refresh-lease");
     const { disconnectSubscriptionCoreConnection } =
       await import("../src/subscription-core/connections");
     const org = await fixture.organization();
@@ -1719,7 +1770,7 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
     const left = { ...(await fixture.turn(org)), models: catalog };
     const right = { ...(await fixture.turn(org, { model: reverseModel })), models: catalog };
     // Existing own home leases let a physical reservation and a real refresh
-    // race the switch. No provider I/O: the refresh callback persists a local fixture.
+    // race the switch. No provider I/O: the exchange answers with a local fixture.
     await withSubscriptionCoreAcceptedTurn(fixture.client.db, left.identity, (tx) =>
       acquireSubscriptionTurnLease(tx, {
         ...left.identity,
@@ -1753,25 +1804,37 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
       place(fixture.client.db, home, left),
       place(fixture.client.db, target, right),
       fixture.pin(org, left, target.adapter.provider, destination, "target/model"),
-      withSubscriptionCoreRefreshLock(
+      withSubscriptionRefreshLease(
         fixture.client.db,
-        target,
         {
-          ...refreshing.identity,
+          provider: target.adapter.provider,
+          accountId: org.accountId,
+          workspaceId: refreshing.identity.workspaceId,
           connectionId: destination,
-          holderId: refreshing.holderId,
-          generation: refreshing.executionGeneration,
         },
-        (tx, credential) =>
-          persistSubscriptionCoreRefresh(tx, {
-            ...refreshing.identity,
-            provider: target.adapter.provider,
-            connectionId: destination,
-            expectedRefreshGeneration: credential.refreshGeneration,
-            credentialEncrypted: encryptEnvironmentValue(Buffer.alloc(32, 73), "fixture-rotated"),
-            expiresAt: null,
-            lastRefreshAt: new Date(),
-          }),
+        1,
+        (request) =>
+          claimSubscriptionCoreTurnRefresh(
+            fixture.client.db,
+            target,
+            {
+              ...refreshing.identity,
+              connectionId: destination,
+              holderId: refreshing.holderId,
+              generation: refreshing.executionGeneration,
+            },
+            request,
+          ),
+        {
+          exchange: async () => encryptEnvironmentValue(Buffer.alloc(32, 73), "fixture-rotated"),
+          record: (settle, credentialEncrypted) =>
+            settle.persist({
+              credentialEncrypted,
+              expiresAt: null,
+              refreshedAt: new Date(),
+              planType: null,
+            }),
+        },
       ),
       disconnectSubscriptionCoreConnection(fixture.client.db, target, {
         accountId: org.accountId,
@@ -1806,7 +1869,7 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
     });
     expect(raced[3]).toMatchObject({
       status: "fulfilled",
-      value: { status: "completed", value: true },
+      value: { status: "completed", recorded: true },
     });
     expect(raced[4]).toMatchObject({ status: "fulfilled", value: { outcome: "removed" } });
     expect(await fixture.binding(left, target.adapter.provider)).toMatchObject({

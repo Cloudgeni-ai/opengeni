@@ -26,7 +26,10 @@ export type NavArrangement = { top: string[]; group: string[] };
  * The rail's entries in a person's order. Entries their order doesn't name
  * (one the rail added later, or one it doesn't show) keep their own place,
  * just after the entry before them in the rail's own order; names the rail
- * doesn't have are skipped.
+ * doesn't have are skipped. An entry inside the group (as saved, or by
+ * default when nothing is saved) stays inside even when the order names it
+ * too: the full console, which shows no group, saves every entry it shows
+ * in the order.
  */
 export function arrangeNav(
   defaults: NavArrangement,
@@ -34,12 +37,21 @@ export function arrangeNav(
   group: readonly string[] | null | undefined,
 ): NavArrangement {
   if (!order && !group) return { top: [...defaults.top], group: [...defaults.group] };
+  // Meetings pinned into an order that leaves Apps out (the Apps page's
+  // switch) shows where it was pinned, just after Apps, wherever the order
+  // has it: placing it among the order's entries would move the ones the
+  // rail fills in around it.
+  if (order && !order.includes("apps") && order.includes("meetings"))
+    order = order.filter((key) => key !== "meetings");
   const known = new Set([...defaults.top, ...defaults.group]);
+  const grouped = new Set(
+    (group ?? defaults.group).filter((key) => key !== NAV_GROUP_KEY && !topOnly(key)),
+  );
   const placed = new Set<string>();
   const top: string[] = [];
   const inside: string[] = [];
   for (const key of order ?? [])
-    if (known.has(key) && !placed.has(key)) {
+    if (known.has(key) && !placed.has(key) && !grouped.has(key)) {
       top.push(key);
       placed.add(key);
     }
@@ -161,15 +173,20 @@ function sameArrangement(a: NavArrangement, b: NavArrangement): boolean {
 /**
  * `next` with the saved entries it lacks put back, each after the entry
  * before it in the saved order: entries one interface (the simplified one,
- * say) doesn't show keep their place for the other.
+ * say) doesn't show keep their place for the other. An entry moved into the
+ * group keeps its place in the top's order too, for the full console, which
+ * shows no group.
  */
 export function keepSavedElsewhere(
   next: NavArrangement,
   savedTop: readonly string[] | null | undefined,
   savedGroup: readonly string[] | null | undefined,
 ): NavArrangement {
-  const present = new Set([...next.top, ...next.group]);
-  const restore = (list: readonly string[], saved: readonly string[] | null | undefined) => {
+  const restore = (
+    list: readonly string[],
+    saved: readonly string[] | null | undefined,
+    present: Set<string>,
+  ) => {
     const out = [...list];
     (saved ?? []).forEach((key, index) => {
       if (present.has(key)) return;
@@ -186,7 +203,59 @@ export function keepSavedElsewhere(
     });
     return out;
   };
-  return { top: restore(next.top, savedTop), group: restore(next.group, savedGroup) };
+  return {
+    top: restore(next.top, savedTop, new Set(next.top)),
+    group: restore(next.group, savedGroup, new Set([...next.top, ...next.group])),
+  };
+}
+
+/**
+ * What a move saves: `moved` with the saved entries it lacks kept
+ * (`keepSavedElsewhere`). Where the rail shows no group (`withGroup` false,
+ * the full console) only the order changes, and the group stays as saved
+ * (null when nothing is saved, so the other interface keeps its default).
+ */
+export function navArrangementToSave(
+  moved: NavArrangement,
+  savedTop: readonly string[] | null | undefined,
+  savedGroup: readonly string[] | null | undefined,
+  withGroup: boolean,
+): { top: string[]; group: string[] | null } {
+  if (withGroup) return keepSavedElsewhere(moved, savedTop, savedGroup);
+  const { top } = keepSavedElsewhere({ top: moved.top, group: [] }, savedTop, null);
+  return { top, group: savedGroup ? [...savedGroup] : null };
+}
+
+/**
+ * A move replayed on what is saved now (`latest`), when its turn to save
+ * comes: the arrangement the rail shows for it (`before`: `defaultsFor` its
+ * order, since a pinned Meetings joins the entries, with the sidebar's
+ * `items` placed, in the layout's order saved by then), the move made on
+ * that (`after`), and what it saves. Changes saved since the move was made
+ * (Meetings pinned on the Apps page, a move before it) stay. `after` and
+ * `saved` are null when the move no longer changes anything.
+ */
+export function replayNavMove(
+  latest: { navOrder?: readonly string[] | null; navSetup?: readonly string[] | null } | null,
+  defaultsFor: (order: readonly string[] | null) => NavArrangement,
+  items: readonly string[],
+  withGroup: boolean,
+  move: (arrangement: NavArrangement) => NavArrangement | null,
+): {
+  before: NavArrangement;
+  after: NavArrangement | null;
+  saved: { top: string[]; group: string[] | null } | null;
+} {
+  const order = latest?.navOrder ?? null;
+  const savedGroup = latest?.navSetup ?? null;
+  const entries = arrangeNav(defaultsFor(order), order, withGroup ? savedGroup : []);
+  const before = { top: placeSidebarItems(entries.top, order, items), group: entries.group };
+  const after = move(before);
+  return {
+    before,
+    after,
+    saved: after ? navArrangementToSave(after, order, savedGroup, withGroup) : null,
+  };
 }
 
 /**

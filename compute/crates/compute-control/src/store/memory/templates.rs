@@ -136,7 +136,17 @@ impl Inner {
             .is_some()
     }
 
-    pub(super) fn unused_images(&mut self, now_ms: u64, before_ms: u64) -> Vec<ImageId> {
+    pub(super) fn unused_images(
+        &mut self,
+        now_ms: u64,
+        before_ms: u64,
+        stored_before_ms: u64,
+    ) -> Vec<ImageId> {
+        // Stored and never recorded, as when the service stopped asking
+        // before it heard of it.
+        for image in self.stored_images(stored_before_ms) {
+            self.captured.entry(image).or_default();
+        }
         let images: Vec<ImageId> = self.captured.keys().copied().collect();
         let mut collect = Vec::new();
         for image in images {

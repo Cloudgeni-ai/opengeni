@@ -91,7 +91,7 @@ pub use desktop::{
     CompositorKey, CompositorLayout, KeymapNames, LinuxDesktop, LinuxPasteOffer, LinuxPasteOutcome,
     LinuxPreviousClipboard, LinuxRgbaFrame, LinuxWindow, LinuxWindowRect, X11Display, XServerCheck,
 };
-pub use error::{PlatformError, PlatformResult};
+pub use error::{PlatformError, PlatformResult, UNSUPPORTED_DETAIL_KEY, UNSUPPORTED_PLATFORM};
 #[cfg(unix)]
 pub use exec_handover::{
     discard_inherited_fd, keep_inherited_fd_private, ExecHandover, OpCgroupHandover, ProcHandover,
@@ -418,14 +418,27 @@ pub trait Platform: Send + Sync {
         None
     }
 
+    /// Why this computer's system cannot run managed browsers at all, when
+    /// the agent found that out (a browser request is then refused with
+    /// [`PlatformError::UnsupportedPlatform`]).
+    fn browser_control_unavailable_reason(&self) -> Option<String> {
+        None
+    }
+
     /// Ensures one placement-scoped browser controller sidecar.
     async fn browser_control_ensure(
         &self,
         req: &v1::BrowserControlEnsureRequest,
     ) -> PlatformResult<v1::BrowserControlEnsureResponse> {
         let backend = self.browser_control_backend().ok_or_else(|| {
-            PlatformError::Unsupported(
-                "browser_control_ensure: browser controller sidecar is unavailable".to_string(),
+            self.browser_control_unavailable_reason().map_or_else(
+                || {
+                    PlatformError::Unsupported(
+                        "browser_control_ensure: browser controller sidecar is unavailable"
+                            .to_string(),
+                    )
+                },
+                PlatformError::UnsupportedPlatform,
             )
         })?;
         let endpoint = backend.ensure(req).await?;

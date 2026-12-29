@@ -26,6 +26,7 @@ import {
   pptxBubbleSeriesName,
 } from "./presentation-pptx";
 import type { ArtifactKernelRuntime } from "./runtime";
+import { keepPptxText } from "./zip-text";
 
 /**
  * Native presentation -> PPTX export for durable materialization. Each slide
@@ -167,14 +168,12 @@ export function projectNativePresentation(
         notes: slide.notes,
       });
     });
-    const semantic = slides.map(
-      (slide): SemanticSlide => [
-        slide.nodes
-          .map(semanticElement)
-          .filter((element): element is SemanticElement => element !== null),
-        normalizeSemanticText(slide.notes ? richTextString(slide.notes) : ""),
-      ],
-    );
+    const semantic = slides.map((slide): SemanticSlide => [
+      slide.nodes
+        .map(semanticElement)
+        .filter((element): element is SemanticElement => element !== null),
+      normalizeSemanticText(slide.notes ? richTextString(slide.notes) : ""),
+    ]);
     return Object.freeze({
       slideWidthEmu: positiveSize(metadata.slideSize.width),
       slideHeightEmu: positiveSize(metadata.slideSize.height),
@@ -210,6 +209,7 @@ export async function exportProjectedPresentationPptx(
       if (notes.length > 0) slide.addNotes(notes);
     }
   }
+  keepPptxText(pptx);
   const output = await pptx.write({ outputType: "uint8array" });
   if (!(output instanceof Uint8Array)) throw unsupported();
   return await canonicalizeGeneratedPptx(output, {

@@ -10,7 +10,13 @@ import {
 } from "@opengeni/contracts/organization-agents";
 import { stringify } from "yaml";
 import { type LoadedAgentFile, loadAgentDirectory } from "./agent-files";
-import { type ApiClientOptions, CliApiError, requestJson } from "./api";
+import { type ApiClientOptions, apiErrorMessage, CliApiError, requestJson } from "./api";
+import {
+  type AvailabilityResult,
+  availabilityJson,
+  availabilityLine,
+  changeAvailability,
+} from "./availability";
 
 export type DeployOptions = {
   directory: string;
@@ -20,6 +26,12 @@ export type DeployOptions = {
   dryRun: boolean;
   json: boolean;
   cwd: string;
+  /**
+   * Workspaces to add every deployed agent to (`--workspace`), as
+   * `opengeni agents enable` does after each successful deploy.
+   */
+  workspaceIds?: readonly string[];
+  sleep?: (ms: number) => Promise<void>;
 };
 
 type Output = { stdout(text: string): void; stderr(text: string): void };
@@ -33,35 +45,10 @@ export type DeployResult =
       localHash: string;
       /** Dry runs: the change against the published version (`-` published, `+` this file). */
       diff?: string;
+      /** With `--workspace`: adding the workspaces to the agent's Available in. */
+      availability?: AvailabilityResult;
     }
   | { key: string; path: string; ok: false; error: string; code?: string; status?: number };
-
-function apiErrorMessage(
-  error: unknown,
-  key: string,
-): { message: string; code?: string; status?: number } {
-  if (!(error instanceof CliApiError))
-    return { message: (error as Error).message ?? String(error) };
-  const base = { ...(error.code ? { code: error.code } : {}), status: error.status };
-  if (error.code === "agent_managed_in_console") {
-    return {
-      ...base,
-      message: `'${key}' is managed in Console, so code deploys are refused. Move it back to code in Console (Agent settings) or remove this file.`,
-    };
-  }
-  if (error.status === 401)
-    return { ...base, message: "the API key was not accepted (401). Check OPENGENI_API_KEY." };
-  if (error.status === 403) {
-    return {
-      ...base,
-      message: `the API key may not manage agents in this organization (403${error.code ? ` ${error.code}` : ""}). It needs the agents:manage permission.`,
-    };
-  }
-  return {
-    ...base,
-    message: `${error.message}${error.code ? ` (${error.code})` : ""}${error.status ? ` [HTTP ${error.status}]` : ""}`,
-  };
-}
 
 function shortHash(hash: string): string {
   return hash.startsWith("sha256:") ? `sha256:${hash.slice(7, 19)}` : hash;
@@ -111,10 +98,41 @@ export async function deployAgents(
     if (options.dryRun && result.ok) {
       result = { ...result, diff: await publishedDiff(api, options.organizationId, agent) };
     }
+    const workspaceIds = options.workspaceIds ?? [];
+    if (result.ok && workspaceIds.length > 0) {
+      const availability: AvailabilityResult =
+        options.dryRun && result.response.outcome === "created" && !result.response.agent
+          ? // A dry run of a new agent: there is nothing to read yet.
+            {
+              key: agent.key,
+              ok: true,
+              outcome: "added",
+              workspaces: [...workspaceIds],
+              workspaceIds: [...workspaceIds],
+            }
+          : await changeAvailability(api, {
+              organizationId: options.organizationId,
+              key: agent.key,
+              change: "enable",
+              workspaceIds,
+              dryRun: options.dryRun,
+              // The agent as the apply left it; it is read only when this is missing (older
+              // servers) or the write conflicts. It also covers an archived agent, which
+              // a deploy brings back but a plain read doesn't find.
+              agent: result.response.agent,
+              ...(options.sleep ? { sleep: options.sleep } : {}),
+            });
+      result = { ...result, availability };
+    }
     results.push(result);
     if (!options.json) {
       out.stdout(`${resultLine(result, options.dryRun)}\n`);
       if (result.ok && result.diff) out.stdout(result.diff);
+      if (result.ok && result.availability) {
+        out.stdout(
+          `${availabilityLine(result.availability, "enable", options.dryRun, "workspaces failed")}\n`,
+        );
+      }
     }
     if (result.ok && result.response.configHash !== result.localHash) {
       out.stderr(
@@ -123,6 +141,10 @@ export async function deployAgents(
     }
   }
   const failed = results.filter((result) => !result.ok).length;
+  // Deployed, but adding the workspaces failed: reported apart so a log doesn't read as a failed deploy.
+  const workspacesFailed = results.filter(
+    (result) => result.ok && result.availability?.ok === false,
+  ).length;
   if (options.json) {
     out.stdout(
       `${JSON.stringify(
@@ -139,6 +161,9 @@ export async function deployAgents(
                   configHash: result.response.configHash,
                   operation: result.response.operation,
                   ...(result.diff !== undefined ? { diff: result.diff } : {}),
+                  ...(result.availability
+                    ? { availability: availabilityJson(result.availability) }
+                    : {}),
                 }
               : {
                   key: result.key,
@@ -156,7 +181,11 @@ export async function deployAgents(
   }
   if (failed > 0)
     out.stderr(`${failed} of ${results.length} agent${results.length === 1 ? "" : "s"} failed.\n`);
-  return { exitCode: failed > 0 ? 1 : 0, results };
+  if (workspacesFailed > 0)
+    out.stderr(
+      `${workspacesFailed} of ${results.length} agent${results.length === 1 ? "" : "s"} ${options.dryRun ? "checked" : "deployed"}, but couldn't be added to the workspaces.\n`,
+    );
+  return { exitCode: failed > 0 || workspacesFailed > 0 ? 1 : 0, results };
 }
 
 /**
@@ -190,7 +219,7 @@ async function publishedDiff(
   } catch (error) {
     if (error instanceof CliApiError && error.status === 404) label = "new agent";
     else
-      return `  (couldn't read the published version: ${apiErrorMessage(error, agent.key).message})\n`;
+      return `  (couldn't read the published version: ${apiErrorMessage(error, agent.key, "for this diff").message})\n`;
   }
   const before = published ? agentYamlLines(agent.key, published) : [];
   const after = agentYamlLines(agent.key, agent.definition);
@@ -268,7 +297,11 @@ async function applyAgent(
     );
     return { key: agent.key, path: agent.path, ok: true, response, localHash: agent.configHash };
   } catch (error) {
-    const decoded = apiErrorMessage(error, agent.key);
+    const decoded = apiErrorMessage(
+      error,
+      agent.key,
+      options.dryRun ? "for a dry run" : "to deploy",
+    );
     return {
       key: agent.key,
       path: agent.path,
@@ -324,7 +357,7 @@ export async function exportAgent(
     const message =
       error instanceof CliApiError && error.status === 404
         ? `agent '${options.key}' was not found in this organization.`
-        : apiErrorMessage(error, options.key).message;
+        : apiErrorMessage(error, options.key, "to export").message;
     out.stderr(`error: ${message}\n`);
     return 1;
   }

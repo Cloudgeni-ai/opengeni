@@ -1,22 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
 
 const repoRoot = join(import.meta.dir, "../../..");
 
 describe("composer submit application boundary", () => {
   test("keeps the HTTP route as an adapter over the public core command", () => {
-    const routeSource = readFileSync(join(repoRoot, "apps/api/src/routes/sessions.ts"), "utf8");
-    const start = routeSource.indexOf(
+    const handler = sourceUnit(
+      moduleSource("apps/api/src/routes/sessions"),
       'app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/composer-draft/submit"',
     );
-    const end = routeSource.indexOf(
-      'app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/events"',
-      start,
-    );
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    const handler = routeSource.slice(start, end);
 
     expect(handler).toContain("submitComposerDraftForRequest(");
     expect(handler).toContain("payload,");

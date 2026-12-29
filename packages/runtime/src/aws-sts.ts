@@ -102,7 +102,8 @@ export function awsStsEndpoint(region: string): URL {
   return new URL(`https://sts.${region}.${domain}/`);
 }
 
-async function boundedText(response: Response): Promise<string> {
+/** A response's text, up to 64 KB; the rest is never buffered. */
+export async function boundedAwsText(response: Response): Promise<string> {
   if (!response.body) return "";
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -113,7 +114,8 @@ async function boundedText(response: Response): Promise<string> {
     chunks.push(value);
     size += value.byteLength;
   }
-  await reader.cancel().catch(() => undefined);
+  // Not awaited: a transport whose cancel never settles must not hold the request.
+  void reader.cancel().catch(() => undefined);
   return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, MAX_STS_RESPONSE_BYTES));
 }
 
@@ -270,7 +272,7 @@ export async function assumeAwsRole(input: AssumeAwsRoleInput): Promise<AssumedA
       body,
       signal: AbortSignal.timeout(input.timeoutMs ?? AWS_STS_TIMEOUT_MS),
     });
-    xml = await boundedText(response);
+    xml = await boundedAwsText(response);
   } catch (error) {
     throw new AwsStsError(
       `could not reach STS (${error instanceof Error ? error.name : "network error"})`,

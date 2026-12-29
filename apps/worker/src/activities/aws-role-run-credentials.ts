@@ -15,17 +15,7 @@ import {
   awsStsRegion,
   awsWorkspaceCredentials,
 } from "@opengeni/core";
-import {
-  createCloudIdentityResolver,
-  type CloudIdentityResolution,
-  type CloudIdentityResolver,
-} from "./cloud-identity-resolver";
-
-/**
- * `renewAt` (with keys or a failure notice): when to call this resolver
- * again. It is the renewal schedule, separate from the keys' real expiry.
- */
-export type WorkspaceAwsRoleResolution = CloudIdentityResolution;
+import { createCloudIdentityResolver, type CloudIdentityResolver } from "./cloud-identity-resolver";
 
 export type WorkspaceAwsRoleResolver = CloudIdentityResolver;
 

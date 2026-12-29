@@ -618,13 +618,27 @@ export type DesktopDictationReport =
        */
       warning?: string;
     }
-  | { dictationId: string; phase: "transcribing" }
+  | {
+      dictationId: string;
+      phase: "transcribing";
+      /**
+       * A plain sentence shown while it is saved and transcribed, when
+       * something holds it up (storage can't be reached, so the speech
+       * waits on this computer). Ignored by older apps.
+       */
+      warning?: string;
+    }
   | {
       dictationId: string;
       phase: "done";
       text: string;
       /** The speech that was recorded, for the app to keep with the text. */
       audio?: DesktopDictationAudio;
+      /**
+       * A plain sentence shown once the text is typed, such as that the
+       * recording stopped early. Ignored by older apps.
+       */
+      notice?: string;
     }
   | {
       dictationId: string;
@@ -648,6 +662,11 @@ export type DesktopDictationReport =
        * to keep with its recent dictations; it is deleted everywhere else.
        */
       audio?: DesktopDictationAudio;
+      /**
+       * A plain sentence for the app to show once it has kept the speech,
+       * such as that it is in the recent dictations. Ignored by older apps.
+       */
+      notice?: string;
     };
 
 /** A finished dictation, kept on this computer so its text can be copied again. */

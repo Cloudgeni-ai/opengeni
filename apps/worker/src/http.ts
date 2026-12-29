@@ -27,6 +27,9 @@ export type ReadinessResult = {
 
 export type WorkerLifecycleState = "starting" | "ready" | "draining" | "stopped" | "failed";
 
+/** How long one readiness probe waits for its checks. */
+export const WORKER_READINESS_PROBE_TIMEOUT_MS = 2_000;
+
 export type WorkerHttpLifecycle = {
   role: "control" | "turn";
   state: () => WorkerLifecycleState;
@@ -44,7 +47,7 @@ export function createWorkerHttpHandler(
   input: WorkerHttpServerInput,
 ): (request: Request) => Promise<Response> {
   const { settings, observability, checks, lifecycle } = input;
-  const timeoutMs = input.timeoutMs ?? 2_000;
+  const timeoutMs = input.timeoutMs ?? WORKER_READINESS_PROBE_TIMEOUT_MS;
   return async (request) => {
     const url = new URL(request.url);
     if (request.method !== "GET") {
@@ -103,7 +106,7 @@ export function startWorkerHttpServer(input: WorkerHttpServerInput): ReturnType<
 
 export async function runReadinessChecks(
   checks: ReadinessChecks,
-  timeoutMs = 2_000,
+  timeoutMs = WORKER_READINESS_PROBE_TIMEOUT_MS,
 ): Promise<ReadinessResult> {
   const entries = await Promise.all(
     (Object.entries(checks) as Array<[ReadinessCheckName, () => Promise<void> | void]>).map(
@@ -155,9 +158,36 @@ export function dbReadyCheck(
   };
 }
 
-export function natsReadyCheck(bus: EventBus): () => void {
+/**
+ * How long a worker stays ready while its NATS connection is reconnecting.
+ *
+ * Worker readiness routes no traffic: the worker Service serves only metrics,
+ * workers pull their work from Temporal, and turns stay durable while NATS is
+ * away. What readiness does gate is the worker PodDisruptionBudgets and
+ * rollouts. Failing it for an ordinary broker restart (about a minute when the
+ * NATS node drains) made every worker unready at once, so the drain of the
+ * node they ran on stalled behind their PDBs. Readiness fails only once NATS
+ * has been gone longer than a restart takes; a persistent outage still shows.
+ */
+export const NATS_READINESS_GRACE_MS = 120_000;
+
+export function natsReadyCheck(
+  bus: EventBus,
+  graceMs: number = NATS_READINESS_GRACE_MS,
+): () => void {
   return () => {
     requireSessionEventDurableFanoutCapability(bus);
+    if (bus.disconnectedForMs) {
+      const disconnectedForMs = bus.disconnectedForMs();
+      if (disconnectedForMs > graceMs) {
+        throw new Error(
+          Number.isFinite(disconnectedForMs)
+            ? `NATS has been disconnected for ${Math.round(disconnectedForMs / 1_000)}s`
+            : "NATS is closed",
+        );
+      }
+      return;
+    }
     if (bus.isConnected && !bus.isConnected()) {
       throw new Error("NATS is not connected");
     }

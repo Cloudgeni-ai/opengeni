@@ -50,7 +50,7 @@ import {
 import { readSitePlatformUsageView } from "../site-publishing/platform-usage";
 import { applySitePublishWarningFix, SiteFixTargetMissing } from "../site-publishing/readiness";
 import { SiteDataError } from "@opengeni/db";
-import { SiteSqlError } from "../site-sql/service";
+import { SiteSqlError } from "../site-sql/access";
 import { siteDataHttpError } from "./site-data";
 import { siteSqlHttpError } from "./site-sql";
 import {

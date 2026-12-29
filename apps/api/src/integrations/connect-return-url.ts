@@ -5,7 +5,7 @@ import { HTTPException } from "hono/http-exception";
 
 import { allowedCorsOrigin } from "../http/cors";
 import { trustedBrowserOrigins } from "../http/browser-mutation-origin";
-import { integrationBaseUrl } from "./oauth-client";
+import { integrationBaseUrl } from "./oauth-client/state";
 
 type ReturnOriginSettings = Pick<
   Settings,

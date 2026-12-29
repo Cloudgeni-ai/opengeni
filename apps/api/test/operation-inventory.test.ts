@@ -176,13 +176,11 @@ async function report(
         reportId,
         page: 0,
         pages: 1,
-        operations: operations.map(
-          ([opId, generation, state]): InventoryOperation => ({
-            opId,
-            connectionGeneration: String(generation),
-            complete: state === "complete",
-          }),
-        ),
+        operations: operations.map(([opId, generation, state]): InventoryOperation => ({
+          opId,
+          connectionGeneration: String(generation),
+          complete: state === "complete",
+        })),
       },
     },
   }).finish();
@@ -441,10 +439,10 @@ test("a malformed or oversized page, or an inactive enrollment, gets no answer",
     machine,
     bus,
     instance,
-    Array.from(
-      { length: CONNECTED_COMMAND_CLASSIFY_LIMIT + 1 },
-      (_, n): Reported => [`op-${n}`, 1],
-    ),
+    Array.from({ length: CONNECTED_COMMAND_CLASSIFY_LIMIT + 1 }, (_, n): Reported => [
+      `op-${n}`,
+      1,
+    ]),
   );
   expect(sent).toEqual([]);
   // At the limit it is answered.

@@ -20,7 +20,9 @@ import {
   withRlsContext,
   withSessionRlsActorContext,
   withWorkspaceRls,
+  readInWorkspace,
 } from "./database";
+import { privateFileReadable } from "./file-read-authority";
 import * as schema from "./schema";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { creditDebitAttributionForTurn } from "./credit-debit-attribution";
@@ -80,7 +82,7 @@ export async function getWorkspaceVideoGenerationPolicy(
   db: Database,
   workspaceId: string,
 ): Promise<VideoGenerationPolicyValue> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select()
       .from(schema.workspaceVideoGenerationPolicies)
@@ -102,6 +104,10 @@ export async function updateWorkspaceVideoGenerationPolicy(
     defaultModelId: string | null;
   },
 ): Promise<VideoGenerationPolicyValue> {
+  // No stored policy can be at a revision that has no successor.
+  if (!Number.isSafeInteger(input.expectedRevision + 1)) {
+    throw new VideoGenerationConflictError("Video generation policy changed");
+  }
   const requested = VideoGenerationPolicy.parse({
     schemaVersion: 1,
     revision: input.expectedRevision + 1,
@@ -378,27 +384,6 @@ export async function markVideoGenerationPrepared(
       .returning();
     return requireRow(updated, "seal video generation references");
   });
-}
-
-/** Final authorization fence. Call only after the accepted function output is durable. */
-export async function markVideoGenerationAccepted(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    operationId: string;
-    requestDigest: string;
-  },
-): Promise<VideoGenerationOperation> {
-  return await mutateOperation(
-    db,
-    input,
-    async (tx, operation) =>
-      await markVideoGenerationAcceptedInTransaction(tx, {
-        workspaceId: input.workspaceId,
-        operation,
-      }),
-  );
 }
 
 /**
@@ -1020,43 +1005,12 @@ export async function getGeneratedVideoArtifact(
         and(
           eq(schema.generatedVideoArtifacts.workspaceId, workspaceId),
           eq(schema.generatedVideoArtifacts.id, artifactId),
+          privateFileReadable(),
         ),
       )
       .limit(1);
     return row ?? null;
   });
-}
-
-export async function listSessionGeneratedVideoArtifacts(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-): Promise<
-  Array<{
-    artifact: GeneratedVideoArtifact;
-    file: typeof schema.files.$inferSelect;
-  }>
-> {
-  return await withWorkspaceRls(
-    db,
-    workspaceId,
-    async (scopedDb) =>
-      await scopedDb
-        .select({
-          artifact: schema.generatedVideoArtifacts,
-          file: schema.files,
-        })
-        .from(schema.generatedVideoArtifacts)
-        .innerJoin(schema.files, eq(schema.files.id, schema.generatedVideoArtifacts.primaryFileId))
-        .where(
-          and(
-            eq(schema.generatedVideoArtifacts.workspaceId, workspaceId),
-            eq(schema.generatedVideoArtifacts.sessionId, sessionId),
-            sql`${schema.generatedVideoArtifacts.deletedAt} is null`,
-          ),
-        )
-        .orderBy(schema.generatedVideoArtifacts.createdAt, schema.generatedVideoArtifacts.id),
-  );
 }
 
 /**

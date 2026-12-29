@@ -14,10 +14,13 @@ import {
 import {
   accountScopedApiKeyWorkspaceAuthority,
   createOrganizationConnector,
+  credentialWorkspaceLimit,
   listOrganizationConnectorsForAdministration,
   previewOrganizationApiIntegration,
   removeOrganizationConnector,
   requireAccessContext,
+  requireAvailabilityWithinLimit,
+  requireReachWithinLimit,
   updateOrganizationConnectorSettings,
   type ApiRouteDeps,
   type ResolveOrganizationApiIntegration,
@@ -156,6 +159,28 @@ export function registerOrganizationConnectorRoutes(app: Hono, deps: ApiRouteDep
     };
   };
 
+  /**
+   * An agent or personal key limited to selected workspaces only changes a
+   * connector that works within them, before and after.
+   */
+  const requireConnectorWithinLimit = async (
+    context: Context,
+    input: Awaited<ReturnType<typeof administration>>,
+    id: string,
+    requested?: OrganizationConnector["availability"],
+  ) => {
+    const limit = credentialWorkspaceLimit(await requireAccessContext(context, deps));
+    if (limit.kind === "all") return;
+    const stored = (await listOrganizationConnectorsForAdministration(input)).find(
+      (connector) => connector.id === id,
+    );
+    requireAvailabilityWithinLimit(
+      limit,
+      [stored?.availability, requested].filter((availability) => availability !== undefined),
+      "This connector",
+    );
+  };
+
   app.get(path, async (context) => {
     context.header("cache-control", "private, no-store");
     const input = await administration(context, false);
@@ -187,6 +212,10 @@ export function registerOrganizationConnectorRoutes(app: Hono, deps: ApiRouteDep
       await context.req.json().catch(() => null),
       { status: 422, message: "Invalid organization connector" },
     );
+    const limit = credentialWorkspaceLimit(await requireAccessContext(context, deps));
+    if (payload.availability)
+      requireAvailabilityWithinLimit(limit, [payload.availability], "This connector");
+    else requireReachWithinLimit(limit, null, "This connector");
     const connector = await connectorResponse(() =>
       createOrganizationConnector({ ...input, payload }),
     );
@@ -202,9 +231,10 @@ export function registerOrganizationConnectorRoutes(app: Hono, deps: ApiRouteDep
       await context.req.json().catch(() => null),
       { status: 422, message: "Invalid organization connector change" },
     );
-    const connector = await connectorResponse(() =>
-      updateOrganizationConnectorSettings({ ...input, connectorId: id, payload }),
-    );
+    const connector = await connectorResponse(async () => {
+      await requireConnectorWithinLimit(context, input, id, payload.availability);
+      return await updateOrganizationConnectorSettings({ ...input, connectorId: id, payload });
+    });
     return context.json(OrganizationConnector.parse(connector));
   });
 
@@ -212,7 +242,10 @@ export function registerOrganizationConnectorRoutes(app: Hono, deps: ApiRouteDep
     context.header("cache-control", "private, no-store");
     const input = await administration(context, true);
     const id = connectorId(context);
-    await connectorResponse(() => removeOrganizationConnector({ ...input, connectorId: id }));
+    await connectorResponse(async () => {
+      await requireConnectorWithinLimit(context, input, id);
+      await removeOrganizationConnector({ ...input, connectorId: id });
+    });
     return context.body(null, 204);
   });
 }

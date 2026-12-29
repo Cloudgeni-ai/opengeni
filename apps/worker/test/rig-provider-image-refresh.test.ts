@@ -6,6 +6,7 @@ import {
 
 const VERSION_ID = "44444444-4444-4444-8444-444444444444";
 const WORKSPACE_ID = "22222222-2222-4222-8222-222222222222";
+const VERSION_WORKSPACE_ID = "33333333-3333-4333-8333-333333333333";
 const CONTENT = `sha256:${"b".repeat(64)}`;
 
 async function settle(): Promise<void> {
@@ -31,6 +32,34 @@ describe("stale sandbox environment provider image refresh", () => {
     await settle();
     expect(requested).toBe(true);
     expect(starts).toEqual([
+      { workspaceId: WORKSPACE_ID, versionId: VERSION_ID, contentHash: CONTENT },
+    ]);
+  });
+
+  test("an organization or personal version is rebuilt in the workspace its rows live in", async () => {
+    const starts: unknown[] = [];
+    for (const versionWorkspaceId of [VERSION_WORKSPACE_ID, null, undefined]) {
+      requestStaleRigProviderImageRefresh({
+        selection: { reason: "content_mismatch", contentHash: CONTENT },
+        turnUsesDeploymentBase: true,
+        workspaceId: WORKSPACE_ID,
+        versionWorkspaceId,
+        versionId: VERSION_ID,
+        start: async (input) => {
+          starts.push(input);
+          return "started";
+        },
+        warn: () => {
+          throw new Error("no warning expected");
+        },
+      });
+    }
+    await settle();
+    expect(starts).toEqual([
+      // The version's own workspace, where the rebuild can read and record it.
+      { workspaceId: VERSION_WORKSPACE_ID, versionId: VERSION_ID, contentHash: CONTENT },
+      // A database function before 2074 names none: the chat's workspace, as before.
+      { workspaceId: WORKSPACE_ID, versionId: VERSION_ID, contentHash: CONTENT },
       { workspaceId: WORKSPACE_ID, versionId: VERSION_ID, contentHash: CONTENT },
     ]);
   });

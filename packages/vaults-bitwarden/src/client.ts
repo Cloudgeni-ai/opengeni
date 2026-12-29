@@ -14,6 +14,7 @@
  * digest of the credential so two connections never share one.
  */
 import { createHash } from "node:crypto";
+import { cutText } from "@opengeni/vaults";
 import { VaultProviderError } from "./contract";
 
 export type BitwardenFetch = (input: string, init: RequestInit) => Promise<Response>;
@@ -195,14 +196,10 @@ export class BitwardenHttp {
       const body = await readBounded(response, options.maxBytes ?? SMALL_RESPONSE_BYTES);
       return { status: response.status, headers: response.headers, body };
     } catch (error) {
-      if (error instanceof VaultProviderError) throw error;
+      // An answer too large to read says nothing about whether a write was applied.
+      if (error instanceof VaultProviderError && !(options.write && sent)) throw error;
       if (options.signal?.aborted && !timedOut) options.signal.throwIfAborted();
-      if (options.write) {
-        throw new VaultProviderError(
-          "provider_outcome_unknown",
-          `Bitwarden did not confirm ${options.what}${sent ? "" : " (the request may not have been sent)"}; check the item before trying again`,
-        );
-      }
+      if (options.write) throw unconfirmedWrite(options.what, sent);
       throw new VaultProviderError(
         "provider_unavailable",
         timedOut
@@ -304,7 +301,14 @@ export class BitwardenHttp {
     const parsed = record(safeJson(response.body));
     if (response.status === 400 || response.status === 401) {
       const error = typeof parsed?.error === "string" ? parsed.error : "";
-      if (error === "invalid_client" || error === "invalid_grant" || response.status === 401) {
+      const message = typeof parsed?.message === "string" ? parsed.message : "";
+      if (
+        error === "invalid_client" ||
+        error === "invalid_grant" ||
+        response.status === 401 ||
+        // Vaultwarden leaves `error` empty and says it only in words.
+        /\bclient_(?:id|secret)\b|\buser has been disabled\b/i.test(message)
+      ) {
         throw new VaultProviderError(
           "provider_auth_invalid",
           "Bitwarden rejected the API key. Check the client ID and secret under Settings, Security, Keys, View API key.",
@@ -487,6 +491,14 @@ async function readBounded(response: Response, maxBytes: number): Promise<Uint8A
   return out;
 }
 
+/** A write whose answer never came or can't be read: it may have been applied. */
+export function unconfirmedWrite(what: string, sent = true): VaultProviderError {
+  return new VaultProviderError(
+    "provider_outcome_unknown",
+    `Bitwarden did not confirm ${what}${sent ? "" : " (the request may not have been sent)"}; check the item before trying again`,
+  );
+}
+
 function tooLarge(): VaultProviderError {
   return new VaultProviderError(
     "provider_inventory_incomplete",
@@ -510,9 +522,15 @@ function parseJson(body: Uint8Array, what: string): unknown {
   return value;
 }
 
+/** The longest a 429 is honored, whatever its `Retry-After` says. */
+const MAX_RETRY_AFTER_MS = 60 * 60_000;
+
 export function rateLimited(headers: Headers, what: string): VaultProviderError {
   const seconds = Number(headers.get("retry-after"));
-  const retryAfterMs = Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : 60_000;
+  const retryAfterMs =
+    Number.isFinite(seconds) && seconds > 0
+      ? Math.min(seconds * 1_000, MAX_RETRY_AFTER_MS)
+      : 60_000;
   return new VaultProviderError(
     "provider_rate_limited",
     `Bitwarden is limiting requests (${what}); try again shortly`,
@@ -525,16 +543,16 @@ export function serverMessage(json: unknown): string | null {
   const body = record(json);
   if (!body) return null;
   const direct = body.message ?? body.Message;
-  if (typeof direct === "string" && direct.trim()) return direct.trim().slice(0, 300);
+  if (typeof direct === "string" && direct.trim()) return cutText(direct.trim(), 300);
   const model = record(body.validationErrors ?? body.ValidationErrors);
   if (model) {
     for (const value of Object.values(model)) {
-      if (Array.isArray(value) && typeof value[0] === "string") return value[0].slice(0, 300);
+      if (Array.isArray(value) && typeof value[0] === "string") return cutText(value[0], 300);
     }
   }
   const errorModel = record(body.errorModel ?? body.ErrorModel);
   const nested = errorModel?.message ?? errorModel?.Message;
-  return typeof nested === "string" && nested.trim() ? nested.trim().slice(0, 300) : null;
+  return typeof nested === "string" && nested.trim() ? cutText(nested.trim(), 300) : null;
 }
 
 export function statusError(

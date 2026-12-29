@@ -19,6 +19,12 @@ export class AnthropicRequestError extends Error {
    * owned by account rotation and capacity waits, never by API-key quota rules.
    */
   readonly subscription: boolean;
+  /**
+   * Built from an `event: error` Claude sent inside a response that was
+   * already streaming, not from an HTTP response. Its `status` is then the
+   * status that error type maps to, kept for retry classification.
+   */
+  readonly streamEvent: boolean;
   #detail: string | undefined;
   #errorType: string | undefined;
 
@@ -28,11 +34,12 @@ export class AnthropicRequestError extends Error {
     readonly code: string,
     source: unknown,
     headers: Headers,
-    options: { subscription?: boolean } = {},
+    options: { subscription?: boolean; streamEvent?: boolean } = {},
   ) {
     super(message);
     this.name = "AnthropicRequestError";
     this.subscription = options.subscription === true;
+    this.streamEvent = options.streamEvent === true;
     const error =
       source && typeof source === "object" && !Array.isArray(source)
         ? (source as Record<string, unknown>)

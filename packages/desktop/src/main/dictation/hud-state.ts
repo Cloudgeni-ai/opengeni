@@ -14,7 +14,12 @@ export type DictationHudState =
       /** Held down: letting go stops it, so there is no stop button. */
       hold: boolean;
     }
-  | { kind: "transcribing"; label: string | null }
+  | {
+      kind: "transcribing";
+      label: string | null;
+      /** Shown in place of the label while something holds the dictation up. */
+      warning?: string | null;
+    }
   | {
       kind: "notice";
       tone: "info" | "success" | "error";

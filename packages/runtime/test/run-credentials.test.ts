@@ -1,15 +1,22 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { chownSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   RUN_CREDENTIAL_FILES_DIRECTORY,
   RunCredentialValidationError,
   clearRunCredentials,
+  clearRunCredentialsExceptLive,
   clearRunCredentialsForAttempt,
   materializeBackgroundRunCredentials,
   materializeRunCredentials,
   normalizeRunCredentialsResolution,
   renewableRunCredentialMaterial,
+  runCredentialFilesRemain,
   runCredentialRoot,
+  withRunCredentialEnvironment,
   withRunCredentialsSession,
 } from "../src/sandbox";
 import {
@@ -386,6 +393,244 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       cmd: `printf '%s|%s' "\${AWS_ACCESS_KEY_ID-unset}" "\${KUBECONFIG-unset}"`,
     });
     expect(cleared.stdout).toBe("unset|unset");
+  });
+
+  test("tells whether an attempt's files or an Azure CLI sign-in remain", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const remain = async () => await runCredentialFilesRemain(session as never, sessionId);
+    expect(await remain()).toBe(false);
+
+    const attempt = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    const material = normalizeRunCredentialsResolution(resolution(), expected);
+    await materializeRunCredentials(session as never, material, attempt);
+    expect(await remain()).toBe(true);
+
+    // What an ordinary turn end leaves (empty folders, wrappers) isn't a credential.
+    await clearRunCredentialsForAttempt(session as never, attempt);
+    expect(await remain()).toBe(false);
+
+    // A write that stopped halfway leaves only a staged directory.
+    await session.exec({ cmd: `mkdir -p ${root}/versions/.stage-abandoned` });
+    expect(await remain()).toBe(true);
+    await clearRunCredentials(session as never, sessionId);
+    expect(await remain()).toBe(false);
+
+    await session.exec({ cmd: `mkdir -p ${root}/azure-cli` });
+    expect(await remain()).toBe(true);
+    await clearRunCredentials(session as never, sessionId);
+    expect(await remain()).toBe(false);
+  });
+
+  test("only an answer that says none remain counts as clean", async () => {
+    const answering = (answer: (cmd: string) => string) =>
+      runCredentialFilesRemain(
+        { exec: async (args: { cmd: string }) => ({ output: answer(args.cmd) }) } as never,
+        crypto.randomUUID(),
+      );
+    expect(await answering(() => "\n__OPENGENI_RUN_CREDENTIAL_COMMAND_OK__\n")).toBe(true);
+    // A failure that repeats the command holds both markers, but not as an answer.
+    await expect(answering((cmd) => `failed: ${cmd}`)).rejects.toThrow(
+      "run credential materialization command failed",
+    );
+  });
+
+  test("the check runs on an image without bash", async () => {
+    const noBash = mkdtempSync(join(tmpdir(), "opengeni-no-bash-"));
+    try {
+      for (const tool of ["sh", "ls", "env"]) symlinkSync(Bun.which(tool)!, join(noBash, tool));
+      const box = {
+        exec: async (args: { cmd: string }) => {
+          const ran = spawnSync(join(noBash, "sh"), ["-c", args.cmd], {
+            encoding: "utf8",
+            env: { PATH: noBash },
+          });
+          return { exitCode: ran.status, output: ran.stdout + ran.stderr };
+        },
+      };
+      expect(await runCredentialFilesRemain(box as never, crypto.randomUUID())).toBe(false);
+    } finally {
+      rmSync(noBash, { recursive: true, force: true });
+    }
+  });
+
+  // Root opens every folder whatever its mode.
+  test.skipIf(process.getuid?.() === 0)(
+    "finds and removes files in folders a command closed to its own user",
+    async () => {
+      const session = await makeBox();
+      const material = normalizeRunCredentialsResolution(resolution(), expected);
+      for (const closed of ["", "/versions", "/versions/*", "/versions/*/files"]) {
+        for (const clear of [clearRunCredentials, clearRunCredentialsExceptLive]) {
+          const sessionId = crypto.randomUUID();
+          const root = runCredentialRoot(sessionId);
+          const attempt = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+          await materializeRunCredentials(session as never, material, attempt);
+          await session.exec({ cmd: `rm -f ${root}/live; chmod 000 ${root}${closed}` });
+          expect(await runCredentialFilesRemain(session as never, sessionId)).toBe(true);
+          await clear(session as never, sessionId);
+          expect(await runCredentialFilesRemain(session as never, sessionId)).toBe(false);
+        }
+      }
+    },
+  );
+
+  test("clearing for a running command keeps only the cloud sign-in `live` names", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const base = resolution();
+    const file = (path: string) => ({ path, content: "x", mode: "0400" as const });
+    const material = normalizeRunCredentialsResolution(
+      {
+        ...base,
+        files: [
+          ...(base.files ?? []),
+          file("kube/config"),
+          file("azure/one/token.jwt"),
+          file("azure/one/expires-at"),
+          file("azure/unrenewed/token.jwt"),
+          file("gcp/two/token.jwt"),
+          file("gcp/two/expires-at"),
+        ],
+      },
+      expected,
+    );
+    const older = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    const kept = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 2 };
+    const write = async (attempt: typeof older) =>
+      await materializeRunCredentials(session as never, material, attempt);
+    const list = async (path: string) =>
+      (await session.exec({ cmd: `ls -A ${root}/${path} 2>/dev/null || true` })).stdout
+        .split("\n")
+        .filter(Boolean)
+        .sort();
+    await write(older);
+    await write(kept);
+    const ownStage = `.stage-${kept.attemptId}-2-${crypto.randomUUID()}`;
+    const otherStage = `.stage-${older.attemptId}-1-${crypto.randomUUID()}`;
+    await session.exec({
+      cmd: [
+        `cp -pR ${root}/live/ ${root}/versions/${ownStage}`,
+        // A renewal that has not written its expiry file yet.
+        `rm -f ${root}/versions/${ownStage}/files/azure/one/expires-at`,
+        `cp -pR ${root}/live/ ${root}/versions/${otherStage}`,
+      ].join("\n"),
+    });
+    const live = (await session.exec({ cmd: `readlink ${root}/live` })).stdout
+      .trim()
+      .replace("versions/", "");
+
+    await clearRunCredentialsExceptLive(session as never, sessionId);
+    expect(await list("versions")).toEqual([ownStage, live].sort());
+    expect(await list("live/")).toEqual(["files"]);
+    expect(await list("live/files")).toEqual(["azure", "gcp"]);
+    expect(await list("live/files/azure")).toEqual(["one"]);
+    expect(await list("live/files/azure/one")).toEqual(["expires-at", "token.jwt"]);
+    expect(await list("live/files/gcp/two")).toEqual(["expires-at", "token.jwt"]);
+    expect(await list(`versions/${ownStage}`)).toEqual(["files"]);
+    expect(await list(`versions/${ownStage}/files`)).toEqual(["azure", "gcp"]);
+    expect(await list(`versions/${ownStage}/files/azure/one`)).toEqual(["token.jwt"]);
+    const environment = await session.exec({
+      cmd: withRunCredentialEnvironment('printf %s "${AWS_SECRET_ACCESS_KEY:-unset}"', sessionId),
+    });
+    expect(environment.stdout).toBe("unset");
+
+    // Without a cloud sign-in, a command keeps nothing after a normal turn end.
+    await materializeRunCredentials(
+      session as never,
+      normalizeRunCredentialsResolution(resolution(), expected),
+      kept,
+    );
+    await clearRunCredentialsExceptLive(session as never, sessionId);
+    expect(await runCredentialFilesRemain(session as never, sessionId)).toBe(false);
+
+    // With no usable `live`, nothing is known to be in use.
+    for (const target of [null, "versions/missing", "../elsewhere", `versions/${ownStage}`]) {
+      await write(older);
+      await session.exec({
+        cmd: `rm -f ${root}/live; ${target ? `ln -s ${target} ${root}/live` : ":"}`,
+      });
+      await clearRunCredentialsExceptLive(session as never, sessionId);
+      expect(await runCredentialFilesRemain(session as never, sessionId)).toBe(false);
+    }
+  });
+
+  test("credentials load only from a directory that belongs to the command's user", () => {
+    const parent = mkdtempSync(join(tmpdir(), "opengeni-credential-owner-"));
+    try {
+      const sessionId = crypto.randomUUID();
+      const directory = dirname(runCredentialRoot(sessionId));
+      const read = (at: string, uid: string) =>
+        spawnSync(
+          "sh",
+          [
+            "-c",
+            `id() { echo ${uid}; }\n${withRunCredentialEnvironment(
+              `printf '%s' "\${PLANTED-unset}"`,
+              sessionId,
+            ).replaceAll(directory, at)}`,
+          ],
+          { encoding: "utf8" },
+        ).stdout;
+      const own = join(parent, "own");
+      const root = join(own, sessionId);
+      mkdirSync(join(root, "versions", "v1"), { recursive: true });
+      writeFileSync(join(root, "current"), "v1\n");
+      writeFileSync(join(root, "versions", "v1", "env"), "export PLANTED=yes\n");
+      const link = join(parent, "link");
+      symlinkSync(own, link);
+
+      expect(read(own, "1000")).toBe("yes");
+      expect(read(link, "1000")).toBe("unset");
+      expect(read(link, "0")).toBe("unset");
+      // Another owner's directory; only root can make one here.
+      if (process.getuid?.() === 0) {
+        chownSync(own, 1234, 1234);
+        expect(read(own, "1000")).toBe("unset");
+        expect(read(own, "0")).toBe("unset");
+      }
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a credential folder that isn't the user's own refuses the write and says why", async () => {
+    const session = await makeBox();
+    const parent = mkdtempSync(join(tmpdir(), "opengeni-credential-refusal-"));
+    try {
+      const sessionId = crypto.randomUUID();
+      const directory = dirname(runCredentialRoot(sessionId));
+      mkdirSync(join(parent, "own"));
+      const link = join(parent, "link");
+      symlinkSync(join(parent, "own"), link);
+      const refused = materializeRunCredentials(
+        session as never,
+        normalizeRunCredentialsResolution(resolution(), expected),
+        {
+          sessionId,
+          attemptId: crypto.randomUUID(),
+          executionGeneration: 1,
+          // The check runs against the link; its message keeps the real path.
+          commandRunner: (async (
+            box: { exec: (args: { cmd: string }) => Promise<unknown> },
+            args: { cmd: string },
+          ) =>
+            await box.exec({
+              ...args,
+              cmd: args.cmd
+                .replaceAll(directory, link)
+                .replaceAll(`${link} belongs`, `${directory} belongs`),
+            })) as never,
+        },
+      );
+      await expect(refused).rejects.toThrow(
+        `${directory} belongs to another user of this computer. Remove it, or run Opengeni as the user who owns it`,
+      );
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
   });
 
   test("renewable files keep their path and name each other; other files keep their bytes", async () => {

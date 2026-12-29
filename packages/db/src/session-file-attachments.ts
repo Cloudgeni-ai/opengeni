@@ -87,7 +87,10 @@ export async function readSessionFileAttachments(
     from opengeni_private.read_session_file_attachments(
       ${input.accountId}::uuid,${input.workspaceId}::uuid,${input.access.sessionId}::uuid,
       ${input.access.authorityEpoch},ARRAY(select jsonb_array_elements_text(${JSON.stringify([...new Set(input.fileIds)])}::jsonb))::uuid[],
-      ${JSON.stringify(input.access.actor)}::jsonb)`,
+      ${JSON.stringify(input.access.actor)}::jsonb)
+    -- A file whose only read authority is a chat (a recording excerpt) is
+    -- never a message attachment; see file-read-authority.ts.
+    where read_through_session_id is null`,
     );
     return rows.map(({ appShot, pastedTextLines, ...row }) => {
       const capture = appShot == null ? null : AppShotCapture.safeParse(appShot);

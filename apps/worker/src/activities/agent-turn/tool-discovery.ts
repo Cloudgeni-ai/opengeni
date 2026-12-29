@@ -1,5 +1,5 @@
-import type { Settings } from "@opengeni/config";
-import { knowledgeEmbeddingTarget } from "@opengeni/core";
+import { sideFeatureProcessingResidency, type Settings } from "@opengeni/config";
+import { knowledgeEmbeddingTarget, withInternalEmbeddingUsage } from "@opengeni/core";
 import { recordUsageEvent, type Database, type UsageEventProcessingResidency } from "@opengeni/db";
 import { DecisionError, type DecisionUsage, type DecisionModel } from "@opengeni/decisions";
 import { createDocumentEmbedder, type DocumentEmbedder } from "@opengeni/documents";
@@ -29,6 +29,17 @@ export function configuredToolMeaningRanker(input: {
   settings: Settings;
   onError?: (error: unknown) => void;
   embedder?: (settings: Settings) => DocumentEmbedder;
+  /**
+   * Who the run's tool-search embedding requests are recorded for: one
+   * reporting-only usage record per provider request (a cached tool vector
+   * sends nothing and records nothing).
+   */
+  usage?: {
+    db: Database;
+    accountId: string;
+    workspaceId: string;
+    onError?: (error: unknown) => void;
+  };
 }): ToolMeaningRanker | undefined {
   if (input.settings.documentEmbeddingProvider === "deterministic") return undefined;
   const embedder = (input.embedder ?? createDocumentEmbedder)(input.settings);
@@ -50,8 +61,21 @@ export function configuredToolMeaningRanker(input: {
     meaningRankers.set(space, ranker);
   }
   const shared = ranker;
+  const usage = input.usage;
+  const rank: ToolMeaningRanker = usage
+    ? (search) =>
+        withInternalEmbeddingUsage(
+          {
+            ...usage,
+            settings: input.settings,
+            purpose: "tool_search",
+            processingResidency: sideFeatureProcessingResidency(input.settings, target),
+          },
+          () => shared(search),
+        )
+    : shared;
   return async (search) =>
-    sideFeatureRouteRunnable(input.settings, target) ? await shared(search) : undefined;
+    sideFeatureRouteRunnable(input.settings, target) ? await rank(search) : undefined;
 }
 
 /** Explicitly configured typed inference, never a borrowed customer key/subscription. */
@@ -97,7 +121,8 @@ export function configuredToolDecisionModel(input: {
             ...options,
             onUsage: async (usage) => {
               inputTokens = usage.inputTokens;
-              await input.recordUsage(route.id, usage, requestId);
+              // Recorded where it ran: an Azure resource serving the API is Azure.
+              await input.recordUsage(route.servedId, usage, requestId);
               await options.onUsage?.(usage);
             },
           }),

@@ -11,6 +11,7 @@ import {
   isPreemptedModelResponse,
   preemptedResponseCutOffText,
   preemptedResponseDone,
+  preemptedResponseStreamStarted,
   streamWithPreemption,
 } from "../src/model-preemption";
 
@@ -91,6 +92,8 @@ describe("streamWithPreemption", () => {
     expect(seen).toHaveLength(1);
     expect(isPreemptedModelResponse(seen[0])).toBe(true);
     expect((seen[0] as any).response.output).toEqual([]);
+    // Nothing reached the provider, so nothing was billed.
+    expect(preemptedResponseStreamStarted(seen[0])).toBe(false);
   });
 
   test("a transport that throws on preemption still ends cleanly with its streamed text", async () => {
@@ -107,6 +110,28 @@ describe("streamWithPreemption", () => {
     expect(isPreemptedModelResponse(done)).toBe(true);
     expect(done.response.output).toEqual([]);
     expect(preemptedResponseCutOffText(done)).toBe("Half an ans");
+    // The provider had answered: it bills the request though no usage came.
+    expect(preemptedResponseStreamStarted(done)).toBe(true);
+  });
+
+  test("a Steer before the provider answered marks no started stream", async () => {
+    const { done } = await preemptAfter(
+      // A transport whose provider has not answered: its first read waits.
+      (req) => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () =>
+            new Promise<IteratorResult<StreamEvent>>((_, reject) => {
+              if (req.signal!.aborted) reject(req.signal!.reason);
+              req.signal!.addEventListener("abort", () => reject(req.signal!.reason), {
+                once: true,
+              });
+            }),
+        }),
+      }),
+      { afterMs: 10 },
+    );
+    expect(isPreemptedModelResponse(done)).toBe(true);
+    expect(preemptedResponseStreamStarted(done)).toBe(false);
   });
 
   test("a transport that ignores the abort is still cut within the grace period", async () => {

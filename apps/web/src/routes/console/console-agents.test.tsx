@@ -252,6 +252,11 @@ const requestJson = mock(
       };
     }
     if (method === "GET" && path === `${base}/agents/${agentId}`) return { agent: agentRecord };
+    if (method === "PATCH" && path === `${base}/agents/${agentId}`) {
+      const { workspaceIds } = _body as { workspaceIds: string[] };
+      agentRecord = { ...agentRecord, workspaceIds, rowVersion: 6 };
+      return { agent: agentRecord };
+    }
     if (method === "GET" && path === `${base}/agents/compute`) return compute;
     if (method === "GET" && path === `${base}/agents/tool-servers`)
       return { toolServers: [toolServer] };
@@ -571,20 +576,60 @@ describe("Console agent editor", () => {
     expect(textarea.some((element) => element.readOnly || element.disabled)).toBe(false);
   });
 
-  test("a code-managed agent opens read-only; owners can move it to Console", async () => {
+  test("a code-managed agent opens read-only but where it's available; owners can move it to Console", async () => {
     agentRecord = agent({ managedBy: "code", publishedVersion: 3 });
     await render(createElement(ConsoleAgentRoute));
     expect(text()).toContain("Managed by code");
     expect(text()).toContain("Manage in Console");
+    expect(text()).toContain("Here you can change only where it's available.");
     expect(text()).not.toContain("Save draft");
     expect(text()).not.toContain("Publish v3");
-    const fields = [...document.querySelectorAll("textarea, input:not([role=switch])")];
+    const teamWorkspaces = [...document.querySelectorAll("fieldset")].find(
+      (fieldset) => fieldset.querySelector("legend")?.textContent === "Team workspaces",
+    );
+    const fields = [...document.querySelectorAll("textarea, input:not([role=switch])")].filter(
+      (element) => !teamWorkspaces?.contains(element),
+    );
     expect(fields.length).toBeGreaterThan(0);
     const editable = fields.filter(
       (element) =>
         !(element as HTMLInputElement).readOnly && !(element as HTMLInputElement).disabled,
     );
-    expect(editable).toEqual([]);
+    expect(editable.length).toBe(0);
+    // Deploys never set where an agent is available, so owners and admins
+    // add team workspaces here too.
+    const label = [...document.querySelectorAll("label")].find(
+      (candidate) => candidate.textContent === "Analysts",
+    );
+    const analysts = document.getElementById(label!.htmlFor) as HTMLButtonElement | null;
+    expect(analysts?.disabled).toBe(false);
+    await act(async () => analysts!.click());
+    const save = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Save",
+    );
+    expect(save?.disabled).toBe(false);
+    await act(async () => save!.click());
+    await settle();
+    expect(
+      requestJson.mock.calls.filter(([method]) => method === "PATCH").map(([, , body]) => body),
+    ).toEqual([{ expectedVersion: 5, workspaceIds: [workspaceId] }]);
+    expect(
+      requestJson.mock.calls.some(([method, path]) => method === "PUT" && path.endsWith("/draft")),
+    ).toBe(false);
+  });
+
+  test("a Viewer can't change where a code-managed agent is available", async () => {
+    consoleAccess = "viewer";
+    agentRecord = agent({ managedBy: "code", publishedVersion: 3 });
+    await render(createElement(ConsoleAgentRoute));
+    expect(text()).toContain("Here it's read-only.");
+    const analysts = [...document.querySelectorAll("label")].find(
+      (label) => label.textContent === "Analysts",
+    );
+    expect(document.getElementById(analysts!.htmlFor)).toHaveProperty("disabled", true);
+    expect(
+      [...document.querySelectorAll("button")].some((button) => button.textContent === "Save"),
+    ).toBe(false);
   });
 
   test("members who don't own the organization don't get the switch", async () => {

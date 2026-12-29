@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/agent-proto",
-  "version": "6.56.1",
+  "version": "6.61.1",
   "description": "Generated TypeScript wire-protocol types for the Opengeni self-hosted agent — the control-plane side of the single-source-of-truth codegen from agent/proto/opengeni_agent.proto.",
   "license": "Apache-2.0",
   "repository": {
@@ -40,7 +40,7 @@
   "devDependencies": {
     "ts-proto": "^2.7.7",
     "tsup": "^8.5.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": ">=18"

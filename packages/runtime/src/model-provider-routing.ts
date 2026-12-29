@@ -3,14 +3,22 @@ import {
   REASONING_EFFORT_LEVELS,
   type ReasoningEffort,
 } from "@opengeni/contracts";
-import type { ConfiguredModel, ResolvedModelProvider, Settings } from "@opengeni/config";
+import type {
+  ClaudeNativeModelProfile,
+  ConfiguredModel,
+  ResolvedModelProvider,
+  Settings,
+} from "@opengeni/config";
 import {
   BEDROCK_MODEL_ID_PREFIX,
   builtinModelResidency,
   configuredProviders,
+  isRemovedOpenRouterModelId,
   modelRouteMeetsResidencyRequirement,
   organizationCompatibleConnectionIdOf,
+  providerSendsDeclaredReasoning,
   resolveModelProvider,
+  TurnExecutionPolicyModelUnavailableError,
 } from "@opengeni/config";
 import {
   InferenceRegionRestrictedError,
@@ -51,7 +59,9 @@ import {
   withChatReasoning,
   type ChatReasoning,
 } from "./chat-reasoning";
-import { instrumentedModelFetch } from "./model-provider-client";
+import { anthropicMessagesFetch, instrumentedModelFetch } from "./model-provider-client";
+import { modelRouteReporter } from "./model-call-lifecycle";
+import { RouteFallbackModel, type ModelRouteFallback } from "./model-route-fallback";
 import { CODEX_MODEL_ID_PREFIX, classifyEncryptedArtifactRejection } from "@opengeni/codex";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
 import {
@@ -61,22 +71,51 @@ import {
 
 import { AppendOnlyOpenAIResponsesModel } from "./append-only-responses-model";
 import { recordModelPreparationMeasurement } from "./model-preparation-diagnostics";
+import {
+  chatStreamUsageObserver,
+  reportFailedChatCompletion,
+  reportUnsuccessfulResponse,
+  responsesStreamUsageObserver,
+} from "./unsuccessful-response-usage";
 import { isModelPreempted, preemptedResponseDone } from "./model-preemption";
 import { chatOutputTokensWithReasoning, modelUsageTokenCountOrNull } from "./usage-telemetry";
 import {
+  failedResponsesRefusal,
   ResponsesStreamingTerminalError,
   responsesStreamingTerminalError,
 } from "./responses-terminal-error";
+import { markProviderFailureBeforeOutput } from "./provider-quota";
+import { markChatStreamError, providerInStreamError } from "./provider-stream-failure";
+import { isLifecycleStreamEvent } from "./stream-lifecycle";
 import { buildProviderClient } from "./model-provider-client";
 import {
   CodexSubscriptionUnavailableError,
-  IncompleteChatCompletionError,
+  IncompleteModelResponseError,
   UnknownModelFinishReasonError,
   XaiSubscriptionUnavailableError,
 } from "./model-provider-errors";
 
 function isUnknownFinishReason(value: unknown): boolean {
   return typeof value === "string" && value.trim().toLowerCase() === "unknown";
+}
+
+/** The stream unchanged, observed for usage the turn would never see. */
+async function* usageObservedStream(
+  stream: AsyncIterable<OpenAI.Responses.ResponseStreamEvent>,
+  usage: ReturnType<typeof responsesStreamUsageObserver>,
+): AsyncIterable<OpenAI.Responses.ResponseStreamEvent> {
+  let failure: unknown;
+  try {
+    for await (const event of stream) {
+      await usage.observe(event);
+      yield event;
+    }
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    await usage.end(failure);
+  }
 }
 
 function chatCompletionFinishReason(value: unknown): unknown {
@@ -246,6 +285,34 @@ function sdkChatInputTokenDetails(details: Record<string, unknown>): Record<stri
   );
 }
 
+/** A Chat response reduced to its id and usage, in the shape a finished one reports them. */
+function chatResponseWithUsage(id: string, usage: unknown): unknown {
+  const inputTokensDetails = chatInputTokenDetails(usage);
+  return withOpperReportedCost(
+    {
+      id,
+      usage,
+      ...(inputTokensDetails
+        ? { providerData: { usage: { prompt_tokens_details: inputTokensDetails } } }
+        : {}),
+    },
+    opperReportedCostUsd(usage),
+  );
+}
+
+/**
+ * A provider stream that failed with the provider's own in-stream error (see
+ * providerInStreamError) after only lifecycle events (see
+ * isLifecycleStreamEvent) failed before any output: mark that provider error
+ * as evidence the provider refused the request (see
+ * classifyProviderQuotaRefusal). Evidence only; the error is unchanged.
+ */
+function markIfFailedBeforeOutput(error: unknown, produced: boolean): void {
+  if (produced) return;
+  const own = providerInStreamError(error);
+  if (own) markProviderFailureBeforeOutput(own);
+}
+
 /** Reject ambiguous completion before the SDK can commit output or execute tools. */
 export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
   private readonly modelId: string;
@@ -287,6 +354,7 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
   override async getResponse(request: ModelRequest): Promise<ModelResponse> {
     const response = await super.getResponse(this.request(request));
     if (isUnknownFinishReason(chatCompletionFinishReason(response.providerData))) {
+      await reportFailedChatCompletion(response.providerData, chatResponseWithUsage);
       throw new UnknownModelFinishReasonError();
     }
     const outputTokens = chatOutputTokensWithReasoning(response.providerData?.usage);
@@ -316,6 +384,34 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
   }
 
   override async *getStreamedResponse(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
+    let produced = false;
+    let ambiguous = false;
+    let unidentifiedText = false;
+    const usage = chatStreamUsageObserver({
+      preempted: () => isModelPreempted(request.signal),
+      response: chatResponseWithUsage,
+    });
+    try {
+      for await (const event of this.checkedStream(request)) {
+        produced ||= !isLifecycleStreamEvent(event);
+        if (event.type === "model") usage.observe(event.event);
+        else if (event.type === "response_done") usage.complete();
+        else if (event.type === "output_text_delta") unidentifiedText ||= !event.itemId;
+        yield event;
+      }
+    } catch (error) {
+      ambiguous = error instanceof UnknownModelFinishReasonError;
+      // Text shown without a response id cannot be told apart from a retry's
+      // text: clients would join the two. Such a turn is not retried.
+      if (!unidentifiedText) markChatStreamError(error);
+      markIfFailedBeforeOutput(error, produced);
+      throw error;
+    } finally {
+      await usage.end({ ambiguous });
+    }
+  }
+
+  private async *checkedStream(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
     let finishReason: unknown;
     let reasoning: ChatReasoning | undefined;
     let reasoningDetails: Record<string, unknown>[] | undefined;
@@ -355,7 +451,7 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
         // Require the primary choice's terminal evidence before releasing
         // assembled tool calls or treating partial text as a complete answer.
         if (typeof finishReason !== "string" || !finishReason.trim()) {
-          throw new IncompleteChatCompletionError();
+          throw new IncompleteModelResponseError();
         }
         if (isUnknownFinishReason(finishReason)) throw new UnknownModelFinishReasonError();
       }
@@ -379,25 +475,25 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
                       },
                     }
                   : {}),
-                ...(inputTokensDetails || outputLimited
-                  ? {
-                      providerData: {
-                        ...event.response.providerData,
-                        // Match non-streaming Chat's providerData.usage evidence so
-                        // telemetry retains invalid-field diagnostics and unknowns
-                        // rather than mistaking SDK sanitization for provider zero.
-                        ...(inputTokensDetails
-                          ? { usage: { prompt_tokens_details: inputTokensDetails } }
-                          : {}),
-                        ...(outputLimited
-                          ? {
-                              status: "incomplete",
-                              incomplete_details: { reason: "max_output_tokens" },
-                            }
-                          : {}),
-                      },
-                    }
-                  : {}),
+                providerData: {
+                  ...event.response.providerData,
+                  // The primary choice's finish reason, which the non-streaming
+                  // response carries in its choices. A caller that accepts only
+                  // a finished answer (the compaction checkpoint) reads it here.
+                  finish_reason: finishReason,
+                  // Match non-streaming Chat's providerData.usage evidence so
+                  // telemetry retains invalid-field diagnostics and unknowns
+                  // rather than mistaking SDK sanitization for provider zero.
+                  ...(inputTokensDetails
+                    ? { usage: { prompt_tokens_details: inputTokensDetails } }
+                    : {}),
+                  ...(outputLimited
+                    ? {
+                        status: "incomplete",
+                        incomplete_details: { reason: "max_output_tokens" },
+                      }
+                    : {}),
+                },
                 output: withChatReasoning(
                   this.withToolCallOrigins(event.response.output),
                   reasoning,
@@ -490,9 +586,11 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
   override async *getStreamedResponse(request: ModelRequest): AsyncIterable<ResponseStreamEvent> {
     for (let attempt = 0; ; attempt += 1) {
       let started = false;
+      let produced = false;
       try {
         for await (const event of this.preemptibleStream(request)) {
           started = true;
+          produced ||= !isLifecycleStreamEvent(event);
           if (event.type !== "response_done") {
             yield event;
             continue;
@@ -502,6 +600,7 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
         }
         return;
       } catch (error) {
+        markIfFailedBeforeOutput(error, produced);
         // Only a request refused before any output is resent.
         if (started || attempt > 0 || !this.refusedNativeArtifacts(error)) throw error;
       }
@@ -553,7 +652,24 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
   ): Promise<OpenAI.Responses.Response | AsyncIterable<OpenAI.Responses.ResponseStreamEvent>> {
     if (!stream || !this.ownsResponsesTerminalClassification()) {
       // Subscription transports retain the SDK's request-id and error handling.
-      return await super._fetchResponse(request, stream as false);
+      if (stream) {
+        // The SDK's declarations type only the non-streaming overload.
+        const events = (await super._fetchResponse(
+          request,
+          stream as false,
+        )) as unknown as AsyncIterable<OpenAI.Responses.ResponseStreamEvent>;
+        return usageObservedStream(events, this.streamUsageObserver(request));
+      }
+      // The SDK rejects a failed or incomplete response after this returns.
+      const response = await super._fetchResponse(request, false);
+      await reportUnsuccessfulResponse(response);
+      // Except an exhaustion refusal, thrown with its provider code as the
+      // streamed path throws it, so both reach the route fallback alike.
+      const refusal = this.ownsResponsesTerminalClassification()
+        ? failedResponsesRefusal(response)
+        : null;
+      if (refusal) throw refusal;
+      return response;
     }
     // Reuse the SDK's full request conversion, but retain its HTTP receipt
     // before the SDK's stream wrapper discards the response headers.
@@ -572,31 +688,56 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
     if (typeof pending.withResponse !== "function") {
       // The SDK also permits custom clients returning only the stream promise.
       // Such clients cannot supply HTTP evidence, but must remain usable.
-      return this.classifiedResponseStream(await pending, new Headers(), null);
+      return this.classifiedResponseStream(
+        await pending,
+        new Headers(),
+        null,
+        this.streamUsageObserver(request),
+        request.signal,
+      );
     }
     const receipt = await pending.withResponse();
     return this.classifiedResponseStream(
       receipt.data,
       receipt.response.headers,
       receipt.request_id,
+      this.streamUsageObserver(request),
+      request.signal,
     );
+  }
+
+  /**
+   * Usage the provider bills for this accepted request that the turn would
+   * never see (see responsesStreamUsageObserver). Created in the request's
+   * async context; a Steer's preemption ends with its own response.
+   */
+  private streamUsageObserver(request: ModelRequest) {
+    return responsesStreamUsageObserver(() => isModelPreempted(request.signal));
   }
 
   private async *classifiedResponseStream(
     stream: AsyncIterable<OpenAI.Responses.ResponseStreamEvent>,
     headers: Headers,
     requestId: string | null,
+    usage: ReturnType<typeof responsesStreamUsageObserver>,
+    signal: AbortSignal | undefined,
   ): AsyncIterable<OpenAI.Responses.ResponseStreamEvent> {
+    let completed = false;
     try {
       for await (const event of stream) {
+        // The provider bills a failed or incomplete response's reported
+        // usage; report it before either throw below or the SDK's discards it.
+        await usage.observe(event);
         const failure = responsesStreamingTerminalError(event, headers);
         if (failure) throw failure;
         // response.done is supported by the pinned terminal reducer but absent
         // from the OpenAI wire declaration.
         const eventType: string = event.type;
+        const completes = eventType === "response.completed" || eventType === "response.done";
+        completed ||= completes;
         if (
           requestId &&
-          (eventType === "response.completed" || eventType === "response.done") &&
+          completes &&
           "response" in event &&
           event.response &&
           !("_request_id" in event.response)
@@ -614,6 +755,9 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
         }
         yield event;
       }
+      // The OpenAI SDK ends the stream quietly when the request is cancelled;
+      // the caller's own reason then decides what happens.
+      if (!completed && !signal?.aborted) throw new IncompleteModelResponseError();
     } catch (error) {
       // The OpenAI parser can throw a top-level `error` before yielding it.
       // Convert inside the stream, before the Agents SDK's span error handler,
@@ -622,6 +766,9 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
         throw new ResponsesStreamingTerminalError("response.error", error.error, headers);
       }
       throw error;
+    } finally {
+      // Ended without a terminal carrying usage: the provider still bills it.
+      await usage.end();
     }
   }
 
@@ -673,12 +820,15 @@ export function buildModelInstance(
   modelId: string,
   residency: InferenceResidencyRequirement | null = null,
   declaredReasoning?: DeclaredModelReasoning,
+  /** The configured model's resolved Claude profile (a live definition's, else compiled). */
+  claudeProfile?: ClaudeNativeModelProfile,
 ): Model {
   if (provider.api === "anthropic-messages")
     return new AnthropicMessagesModel(
       provider,
       modelId,
-      instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+      instrumentedModelFetch(provider.id, anthropicMessagesFetch(provider), false, residency),
+      claudeProfile,
     );
   return provider.api === "chat"
     ? new OpenGeniChatCompletionsModel(client, modelId, declaredReasoning, provider.id)
@@ -693,11 +843,7 @@ function declaredReasoningFor(
   provider: ResolvedModelProvider,
   configured: ConfiguredModel,
 ): DeclaredModelReasoning | undefined {
-  return provider.kind === "direct-compatible-workspace" ||
-    provider.kind === "direct-compatible-organization" ||
-    (provider.bedrock && provider.api === "chat")
-    ? configured.capabilities.reasoning
-    : undefined;
+  return providerSendsDeclaredReasoning(provider) ? configured.capabilities.reasoning : undefined;
 }
 
 /**
@@ -740,6 +886,7 @@ export function resolveTurnModel(
       resolved.model.upstreamModelId,
       inferenceResidencyRequirement(settings),
       declaredReasoningFor(resolved.provider, resolved.model),
+      resolved.model.claudeProfile,
     ),
     configured: resolved.model,
   };
@@ -768,10 +915,46 @@ export function resolveTurnModel(
 export class MultiProviderModelProvider implements ModelProvider {
   // Per-run only: preserve Claude prompt/request lineage across tool iterations.
   private readonly anthropicModels = new Map<string, Model>();
-  constructor(private readonly settings: Settings) {}
+  constructor(
+    private readonly settings: Settings,
+    /**
+     * The turn's route fallback: the chosen model's name resolves to its
+     * route's model wrapped so that an exhausted route's request moves to
+     * the next route (see `model-route-fallback.ts`).
+     */
+    private readonly routeFallback?: ModelRouteFallback | null,
+  ) {}
 
   async getModel(modelName?: string): Promise<Model> {
     const binding = this.resolveBinding(modelName);
+    const model = this.modelOf(binding);
+    const fallback = this.routeFallback;
+    if (
+      !fallback ||
+      binding.provider.id !== fallback.primary.providerId ||
+      binding.modelId !== fallback.primary.upstreamModelId
+    ) {
+      return model;
+    }
+    return new RouteFallbackModel(
+      fallback,
+      model,
+      async (route) => {
+        const routeBinding = this.resolveBinding(route.productModelId);
+        // Never send a fallback request anywhere but the route it names.
+        if (
+          routeBinding.provider.id !== route.providerId ||
+          routeBinding.modelId !== route.upstreamModelId
+        ) {
+          throw new Error(`The fallback route for ${route.productModelId} is unavailable`);
+        }
+        return this.modelOf(routeBinding);
+      },
+      modelRouteReporter,
+    );
+  }
+
+  private modelOf(binding: ModelProviderBinding): Model {
     if (binding.provider.api !== "anthropic-messages") return binding.model;
     const key = `${binding.provider.id}/${binding.modelId}`;
     const cached = this.anthropicModels.get(key);
@@ -834,6 +1017,9 @@ export class MultiProviderModelProvider implements ModelProvider {
           model: resolved.model,
           modelId: resolved.configured.upstreamModelId,
           residency: resolved.configured.residency,
+          ...(resolved.configured.claudeProfile
+            ? { claudeProfile: resolved.configured.claudeProfile }
+            : {}),
         };
       }
       // A `codex/<slug>` id only resolves when the per-workspace worker overlay
@@ -857,6 +1043,14 @@ export class MultiProviderModelProvider implements ModelProvider {
       // default provider, which would send the prompt to another host.
       if (modelName.startsWith(BEDROCK_MODEL_ID_PREFIX)) {
         throw new Error(`Amazon Bedrock is not available for ${modelName}`);
+      }
+      // The free OpenRouter model was removed: its id is not an OpenAI model
+      // or an Azure deployment.
+      if (isRemovedOpenRouterModelId(this.settings, modelName)) {
+        throw new TurnExecutionPolicyModelUnavailableError(
+          "The selected model is no longer available",
+          modelName,
+        );
       }
     }
     if (
@@ -895,6 +1089,8 @@ export type ModelProviderBinding = {
   modelId: string;
   /** The residency record of the route that serves the binding (never from a name). */
   residency: ConfiguredModel["residency"];
+  /** The resolved Claude profile of the bound model, when it has one. */
+  claudeProfile?: ClaudeNativeModelProfile;
 };
 
 function settingsForRunScopedModelResolution(settings: Settings, modelName: string): Settings {

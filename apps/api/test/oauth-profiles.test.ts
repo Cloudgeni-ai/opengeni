@@ -17,7 +17,7 @@ import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { testSettings } from "@opengeni/testing/settings";
 import { HTTPException } from "hono/http-exception";
 import { createApp } from "../src/app";
-import { buildAuthorizationUrl } from "../src/integrations/oauth-client";
+import { buildAuthorizationUrl } from "../src/integrations/oauth-client/authorize-url";
 import {
   DEFAULT_OAUTH_PROFILE,
   OFFICIAL_GMAIL_MCP_URL,

@@ -283,7 +283,11 @@ returns `null`. If no review is found (`null` or a 404 `OpenGeniApiError`),
 the standard card appears. Any other failure shows the
 standard card, still decidable, with Try again. `availableActions` decides
 whether Approve is offered, and `approvedBy` / `accountOwnerLabel` say who may
-approve. A question from the tool's MCP server is never read as a review.
+approve. A review that offers only Decline without `approvedBy` shows its
+plain `reason` when it has no `reasonCode`; a coded policy reason (every server
+review has one) or an empty one gets a neutral line, in your catalog's words,
+that it can't be approved here. It never guesses why, as on the web. A question from the tool's MCP
+server is never read as a review.
 
 The card is the same standard card as the web's: a quiet status line, the
 heading, up to three named records (`samples`, which your own review may supply
@@ -353,6 +357,7 @@ function AgentCall({ session }: { session: SessionInputs }) {
 
 - `useNativeSessionRealtime` takes the same session inputs as `useSessionRealtime` from `@opengeni/react/session-realtime` (client, workspace, session, status, control, events). Pick the voice model with `useRealtimeModelSelection`. Native voice supports the WebRTC models; check with `nativeRealtimeModelSupported`.
 - `useNativeRealtimeCall` starts and ends the system call with the voice session and mirrors mute both ways. Without a call adapter, voice still works without a system call; on Android, `systemCall` stays false because there is no call screen.
+- A deployment can mute a GPT-Live voice when the person asks it to be quiet (see `docs/decision-models.md`). `OpenGeniNativeCallView` then shows it, with a button that turns the voice on again; pass `canShowVoiceQuiet: true` to `useNativeSessionRealtime` with it, and show `call.voiceQuiet` with a button for `call.hearVoiceAgain()` wherever else the call shows. `NativeAgentCallProvider` does all of this. Without the option the voice is never muted this way.
 - When a live call is silent on one side, `notice` says why and the call view shows it: the microphone picks up no sound at all, or a reply arrived but did not play. The realtime snapshot carries the same as the `no_input_audio` and `output_silent` diagnostics.
 - `connectedAt` is when voice first went live on the call. The call view and the on-call pill count the call's time from it, so the time keeps running across minimize, expand and reconnects; `useNativeCallDuration(call)` and `formatNativeCallDuration` give your own call indicator the same time.
 - Calls started outside the app (Siri, Phone recents, a home-screen quick action whose type ends in `.call`, a voice command) arrive as `startRequested` events, or through `takePendingStartRequest()` after a cold launch. The host decides which session they talk to. A request that names a chat carries its `target` session and its `workspaceId`; `callFromOutside(sessionId, workspaceId)` calls a session in another workspace of the signed-in account. Requests wait natively until JavaScript takes them (for up to a minute), so a request that launched the app is not lost to an early listener, and each starts once.

@@ -65,8 +65,3 @@ export function takeIntegrationConnectReturn(): IntegrationConnectReturn | null 
   pendingReturn = null;
   return value;
 }
-
-export function resetIntegrationConnectReturnForTests(): void {
-  pendingReturn = null;
-  observed = false;
-}

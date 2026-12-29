@@ -9,6 +9,7 @@ mod group;
 mod grow_disk;
 mod images;
 mod lease;
+mod leaving;
 mod lifecycle;
 mod metrics;
 mod moves;

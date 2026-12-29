@@ -4,7 +4,6 @@ import { createBoundedObjectReadPort, type VersionedRangeObjectBackend } from "@
 import {
   EditableArtifactSnapshotVerificationError,
   ProductionEditableArtifactSnapshotVerifier,
-  editableArtifactMaterializationKey,
   type EditableArtifactSnapshotReplayPlan,
   type IsolatedEditableArtifactSnapshotKernelPort,
   type IsolatedEditableArtifactSnapshotKernelResult,
@@ -311,43 +310,6 @@ describe("production editable-artifact snapshot verifier", () => {
     }
     expect(failure).toMatchObject({ code: "kernel_rejected" });
     expect((failure as Error).message).not.toContain(secret);
-  });
-});
-
-describe("editable artifact materialization key", () => {
-  const base = {
-    stateHash: `sha256:${"1".repeat(64)}`,
-    format: "xlsx",
-    optionsHash: `sha256:${"2".repeat(64)}`,
-    codecVersion: "xlsx-codec/1",
-    kernelVersion: "kernel/1",
-    fontRegistryHash: `sha256:${"3".repeat(64)}`,
-    policyHash: `sha256:${"4".repeat(64)}`,
-  };
-
-  test("is deterministic and includes every documented identity field", () => {
-    const key = editableArtifactMaterializationKey(base);
-    expect(editableArtifactMaterializationKey({ ...base })).toBe(key);
-    for (const [field, value] of [
-      ["stateHash", `sha256:${"5".repeat(64)}`],
-      ["format", "pdf"],
-      ["optionsHash", `sha256:${"6".repeat(64)}`],
-      ["codecVersion", "xlsx-codec/2"],
-      ["kernelVersion", "kernel/2"],
-      ["fontRegistryHash", `sha256:${"7".repeat(64)}`],
-      ["policyHash", `sha256:${"8".repeat(64)}`],
-    ] as const) {
-      expect(editableArtifactMaterializationKey({ ...base, [field]: value })).not.toBe(key);
-    }
-  });
-
-  test("rejects noncanonical hashes and ambiguous versions", () => {
-    expect(() => editableArtifactMaterializationKey({ ...base, optionsHash: "bad" })).toThrow(
-      "canonical SHA-256",
-    );
-    expect(() =>
-      editableArtifactMaterializationKey({ ...base, codecVersion: "bad\nversion" }),
-    ).toThrow("invalid");
   });
 });
 

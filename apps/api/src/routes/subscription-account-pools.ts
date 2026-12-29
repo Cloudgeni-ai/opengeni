@@ -10,7 +10,7 @@ import {
 import {
   requireOrganizationSubscriptionAdministrator,
   requireOrganizationSubscriptionMutationOrigin,
-} from "./codex";
+} from "./codex/authority";
 import {
   coreOrganizationAccount,
   coreOrganizationAccounts,

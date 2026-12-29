@@ -32,7 +32,9 @@ stop deciding ownership questions one at a time.
    explicit action by someone who manages both sides.
 5. **Only me things** reach their owner's Personal workspace plus the
    workspaces where the owner turned them on. A new Only me thing starts in
-   the workspace where it was added. Personal Skills follow their owner
+   the workspace where it was added. Turning a machine off in a workspace
+   also ends what single chats there were allowed; turning it on again
+   doesn't give that back. Personal Skills follow their owner
    everywhere, because they carry preferences rather than access.
 6. **A shared workspace's things never reach anyone's Personal workspace**,
    and a Personal workspace's own things never leave it.

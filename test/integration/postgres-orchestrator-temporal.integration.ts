@@ -21,7 +21,12 @@ import {
   recordOrchestratorCutoverMarker,
   signalOrchestratorSession,
 } from "@opengeni/orchestrator";
-import { readOrchestratorSession } from "@opengeni/orchestrator/testing";
+import {
+  readOrchestratorSession,
+  claimDueOrchestratorSessions,
+  insertOrchestratorTurnDispatch,
+  readOrchestratorTurnDispatch,
+} from "@opengeni/orchestrator/testing";
 import { resolveOrchestratorEngines } from "@opengeni/config";
 import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
 import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
@@ -961,12 +966,21 @@ suite("worker engine resolution while Temporal runs", () => {
       settings,
       db,
       markerRecheckMs: 100,
+      shutdownTiming: { graceMs: 0, forceMs: 50, processExitDeadlineMs: 3000 },
     });
     expect(runtime!.worker.dormant).toBe(true);
     expect(runtime!.engines.postgres).toBe(false);
     await runtime!.check();
+    const entered = Promise.withResolvers<void>();
+    const checkpoint = Promise.withResolvers<void>();
     const target = runtime!.worker.runTarget({
-      activities: { runAgentTurn: async () => ({ status: "idle" }) },
+      activities: {
+        runAgentTurn: async () => {
+          entered.resolve();
+          await checkpoint.promise;
+          return { status: "idle" };
+        },
+      },
       admission: fixedTurnAdmission(1),
     });
     const running = target.run();
@@ -1000,6 +1014,30 @@ suite("worker engine resolution while Temporal runs", () => {
       // and it keeps Temporal for the work Temporal still owns.
       await waitFor(() => runtime!.engines.postgres, { timeoutMs: 10_000 });
       expect(runtime!.engines.temporal).toBe(true);
+      const owner = crypto.randomUUID();
+      const [claimed] = await claimDueOrchestratorSessions(db, {
+        taskQueue: "opengeni-runs-ts",
+        owner,
+        leaseMs: 60000,
+        limit: 1,
+      });
+      expect(claimed?.sessionId).toBe(sessionId);
+      const id = crypto.randomUUID(),
+        attemptId = crypto.randomUUID();
+      expect(
+        await insertOrchestratorTurnDispatch(db, {
+          id,
+          attemptId,
+          sessionId,
+          workflowRunId: claimed!.runId!,
+          epoch: claimed!.epoch,
+          owner,
+          leaseMs: 60000,
+          taskQueue: runtime!.worker.turnQueueIdentity.taskQueue,
+          input: { attemptId, turn: {} },
+        }),
+      ).toBe(true);
+      await entered.promise;
       await waitFor(
         async () => {
           try {
@@ -1011,7 +1049,14 @@ suite("worker engine resolution while Temporal runs", () => {
         },
         { timeoutMs: 10_000 },
       );
+      target.shutdown();
+      await running;
+      expect(target.inFlightActivities?.()).toBe(1);
+      checkpoint.resolve();
+      await waitFor(() => target.inFlightActivities?.() === 0);
+      expect((await readOrchestratorTurnDispatch(db, id))?.state).toBe("completed");
     } finally {
+      checkpoint.resolve();
       target.shutdown();
       await running;
       await runtime!.close();

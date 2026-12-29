@@ -155,6 +155,8 @@ describe("agents through the API (real PostgreSQL)", () => {
       "incident-responder",
       "dependency-updater",
       "product-analyst",
+      "optimizer",
+      "knowledge-curator",
     ]);
     const missing = await call(alice, "POST", `${root}/agent-templates/nope/agents`, {});
     expect(missing.status).toBe(404);
@@ -297,6 +299,15 @@ describe("agents through the API (real PostgreSQL)", () => {
       ],
       nextCursor: null,
     });
+
+    // Revisions are PostgreSQL integers: a cursor past them starts at the newest.
+    for (const cursor of ["2147483647", "2147483648", String(Number.MAX_SAFE_INTEGER)]) {
+      const all = await call(alice, "GET", `${base}/${agent.id}/revisions?cursor=${cursor}`);
+      expect(all.status, `${cursor}: ${JSON.stringify(all.json)}`).toBe(200);
+      expect(all.json.revisions.map((entry: { revision: number }) => entry.revision)).toEqual([
+        2, 1,
+      ]);
+    }
 
     expect((await call(reader, "DELETE", `${base}/${agent.id}`)).status).toBe(403);
     expect((await call(alice, "DELETE", `${base}/${agent.id}`)).json).toEqual({ deleted: true });

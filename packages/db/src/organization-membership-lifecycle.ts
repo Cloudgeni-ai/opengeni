@@ -40,7 +40,7 @@ import {
   type RevokeOrganizationWorkspaceMemberResponse as RevokeOrganizationWorkspaceMemberResponseType,
   type UpdateOrganizationMemberRequest,
 } from "@opengeni/contracts";
-import { and, eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   applyInvitationConsoleRole,
   clearConsoleMemberRole,
@@ -61,14 +61,14 @@ import { getOrganizationAdministrationWorkspace } from "./organization-administr
 export * from "./organization-administration-directory";
 import {
   readSignupNetworkEvaluateAccounts,
+  setSignupMailDomainForSetup,
   setSignupMailSignalForSetup,
   setSignupNetworkSourceForSetup,
   type SignupMailSignal,
   type SignupNetworkSource,
 } from "./managed-user-setup";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { closePendingSessionToolCallsInTransaction } from "./session-tool-call-settlement";
-import * as schema from "./schema";
 
 export async function createManagedOrganization(
   db: Database,
@@ -103,6 +103,8 @@ export async function createManagedOrganizationWithSignupNetwork(
     trialCreditModelIds?: string[] | undefined;
     signupNetwork?: SignupNetworkSource | null;
     signupMailSignal?: SignupMailSignal | null;
+    /** The signed-in owner's address; only its mail domain's class is used. */
+    ownerEmail?: string | null;
   },
 ): Promise<{ organization: CreateOrganizationResponseType; evaluateAccountIds: string[] }> {
   return await db.transaction(async (tx) => {
@@ -126,6 +128,7 @@ export async function createManagedOrganizationWithSignupNetwork(
     );
     await setSignupNetworkSourceForSetup(tx as unknown as Database, input.signupNetwork);
     await setSignupMailSignalForSetup(tx as unknown as Database, input.signupMailSignal);
+    await setSignupMailDomainForSetup(tx as unknown as Database, input.ownerEmail);
     const [row] = await rawRows<{ result: unknown }>(
       tx,
       sql`select create_managed_organization(
@@ -160,6 +163,8 @@ export async function createAdditionalManagedOrganizationWithSignupNetwork(
     operationId: string;
     signupNetwork?: SignupNetworkSource | null;
     signupMailSignal?: SignupMailSignal | null;
+    /** The signed-in owner's address; only its mail domain's class is used. */
+    ownerEmail?: string | null;
   },
 ): Promise<{
   organization: CreateAdditionalOrganizationResponseType;
@@ -169,6 +174,7 @@ export async function createAdditionalManagedOrganizationWithSignupNetwork(
     await setSubjectRlsContext(tx as unknown as Database, input.subjectId);
     await setSignupNetworkSourceForSetup(tx as unknown as Database, input.signupNetwork);
     await setSignupMailSignalForSetup(tx as unknown as Database, input.signupMailSignal);
+    await setSignupMailDomainForSetup(tx as unknown as Database, input.ownerEmail);
     const [row] = await rawRows<{ result: unknown }>(
       tx,
       sql`select create_additional_managed_organization(
@@ -393,7 +399,7 @@ async function settleOrganizationMembershipProtocols(
               throw new Error("Organization membership protocol settlement lost its locked turn");
             }
             const now = new Date();
-            const closedTools = await closePendingSessionToolCallsInTransaction(scopedDb, {
+            await closePendingSessionToolCallsInTransaction(scopedDb, {
               accountId: settlement.accountId,
               workspaceId,
               sessionId: settlement.sessionId,
@@ -403,22 +409,6 @@ async function settleOrganizationMembershipProtocols(
               now,
               turnAssociation: settlement.turnAssociation,
             });
-            if (closedTools.sequence !== session.lastSequence) {
-              const [updated] = await scopedDb
-                .update(schema.sessions)
-                .set({ lastSequence: closedTools.sequence, updatedAt: now })
-                .where(
-                  and(
-                    eq(schema.sessions.accountId, settlement.accountId),
-                    eq(schema.sessions.workspaceId, workspaceId),
-                    eq(schema.sessions.id, settlement.sessionId),
-                  ),
-                )
-                .returning({ id: schema.sessions.id });
-              if (!updated) {
-                throw new Error("Organization membership protocol sequence changed under its lock");
-              }
-            }
           }
         },
       );

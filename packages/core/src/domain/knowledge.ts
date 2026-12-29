@@ -6,11 +6,13 @@ import type {
   Permission,
 } from "@opengeni/contracts";
 import {
+  freezeAgentLearningPolicy,
   getKnowledgeEntryReach,
   listSharedWorkspaceIdsForAccount,
   namedSubjectPersonalWorkspaceId,
   ownRecordingWorkspaces,
   setKnowledgeEntryReach,
+  type Database,
   type KnowledgeContext,
 } from "@opengeni/db";
 import {
@@ -19,9 +21,49 @@ import {
   MissingPermissionRefusal,
   type AccessGrantAuthorization,
 } from "../access";
-import { requireLiveAgentAttemptAuthorization } from "../session-authorization";
+import { authorizationWorkspaceLimit } from "../access/workspace-limit";
+import { requireLiveAgentAttempt, type LiveAgentAttempt } from "../session-authorization";
 import type { ApiRouteDeps } from "../dependencies";
 import { HTTPException } from "hono/http-exception";
+
+/** The chat learns for a person who can no longer open the workspace. */
+export class KnowledgePersonLeftError extends HTTPException {
+  constructor() {
+    super(403, {
+      message:
+        "The person this task works for no longer has access to this workspace, so Knowledge can't be read or changed in this chat.",
+    });
+  }
+}
+
+/**
+ * The one way an agent attempt gets a Knowledge scope. In a chat that learns
+ * for the person it works for, every Knowledge read and write is that person's,
+ * so none is left once they lost access to the workspace. Chats that learn for
+ * the workspace never see personal Knowledge and go on.
+ */
+export async function agentKnowledgeContext(
+  db: Database,
+  grant: AccessGrant,
+  sessionId: string,
+  /** Workspace instructions share the scope, but are the workspace's own. */
+  surface: "knowledge" | "instruction" = "knowledge",
+): Promise<{ context: KnowledgeContext; attempt: LiveAgentAttempt }> {
+  const attempt = await requireLiveAgentAttempt(db, grant, sessionId);
+  const { callerSessionId, turnId, attemptId, executionGeneration } = attempt.actor;
+  const context: KnowledgeContext = {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    actor: { kind: "agent", sessionId: callerSessionId, turnId, attemptId, executionGeneration },
+  };
+  if (
+    surface === "knowledge" &&
+    attempt.personLeft &&
+    (await freezeAgentLearningPolicy(db, context)).defaultScope === "personal"
+  )
+    throw new KnowledgePersonLeftError();
+  return { context, attempt };
+}
 
 /** A delegated MCP gateway can retrieve shared Knowledge. Its subject label
  * does not establish personal ownership or human review authority. */
@@ -35,18 +77,7 @@ export async function knowledgeContextForGateway(
     const sessionId = grant.metadata?.sessionId;
     if (typeof sessionId !== "string")
       throw new HTTPException(403, { message: "Knowledge attempt unavailable" });
-    const attempt = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
-    return {
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId,
-      actor: {
-        kind: "agent",
-        sessionId: attempt.callerSessionId,
-        turnId: attempt.turnId,
-        attemptId: attempt.attemptId,
-        executionGeneration: attempt.executionGeneration,
-      },
-    };
+    return (await agentKnowledgeContext(deps.db, grant, sessionId)).context;
   }
   return {
     accountId: grant.accountId,
@@ -76,19 +107,11 @@ export async function knowledgeContextForAccess(
     const sessionId = grant.metadata?.sessionId;
     if (typeof sessionId !== "string")
       throw new HTTPException(403, { message: "Knowledge attempt unavailable" });
-    const attempt = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
-    return {
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId,
-      actor: {
-        kind: "agent",
-        sessionId: attempt.callerSessionId,
-        turnId: attempt.turnId,
-        attemptId: attempt.attemptId,
-        executionGeneration: attempt.executionGeneration,
-      },
-    };
+    return (await agentKnowledgeContext(deps.db, grant, sessionId)).context;
   }
+  // Agents in every workspace read organization Knowledge, so a credential
+  // limited to selected workspaces doesn't write it.
+  const reachesEveryWorkspace = authorizationWorkspaceLimit(access).kind === "all";
   if (
     grant.principalKind === "service" ||
     grant.principalKind === "api_key" ||
@@ -100,7 +123,11 @@ export async function knowledgeContextForAccess(
     )
       ? ["workspace"]
       : [];
-    if (writeScopes.length && access.accountGrant?.permissions.includes("account:admin"))
+    if (
+      writeScopes.length &&
+      reachesEveryWorkspace &&
+      access.accountGrant?.permissions.includes("account:admin")
+    )
       writeScopes.push("organization");
     return {
       accountId: grant.accountId,
@@ -132,7 +159,7 @@ export async function knowledgeContextForAccess(
   const writeScopes: KnowledgeEntryScope[] = canWrite ? ["workspace", "personal"] : [];
   // Organization authority does not follow from the workspace-admin wildcard:
   // the organization's owner or admins write organization Knowledge.
-  if (canWrite && authorizationHoldsOrganizationAdministration(access))
+  if (canWrite && reachesEveryWorkspace && authorizationHoldsOrganizationAdministration(access))
     writeScopes.push("organization");
   return {
     accountId: grant.accountId,

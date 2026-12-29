@@ -8,6 +8,7 @@ import {
   withCodexTokenDeadline,
 } from "../src/codex-token-resolver";
 import type { Database } from "../src/database";
+import { settleSubscriptionRefreshes } from "../src/subscription-core/background-refresh";
 import { errorMessage } from "@opengeni/contracts/values";
 
 type PendingTimer = { callback: () => void; dueAt: number };
@@ -99,12 +100,21 @@ function staleCredential(): CodexCredentialForRun {
 function fakeAuthDeps(overrides: Partial<CodexAuthDeps>): CodexAuthDeps {
   return {
     loadCredential: async () => staleCredential(),
-    recordRefresh: async () => true,
-    setStatus: async () => true,
     refresh: async () => ({ accessToken: "fresh-access", refreshToken: "refresh-2" }),
     encrypt: () => "encrypted",
     keyBytes: () => Buffer.alloc(32, 1),
-    withRefreshLock: async (lockedDb, _workspaceId, _credentialId, fn) => await fn(lockedDb),
+    withRefreshLease: async (_db, _credential, work) => {
+      const exchanged = await work.exchange({
+        signal: new AbortController().signal,
+        beforeSend: () => undefined,
+      });
+      const settle = { persist: async () => true, fail: async () => true };
+      return {
+        status: "completed",
+        recorded: await work.record(settle, exchanged),
+        exchanged,
+      };
+    },
     ...overrides,
   };
 }
@@ -122,15 +132,15 @@ describe("buildCodexTokenResolver refresh single-flight", () => {
       "credential-shared",
       fakeAuthDeps({
         refreshKeyScope: "codex_apps",
-        // The designation disappears while the Apps refresh waits for the lock.
+        // The designation disappears while the Apps refresh waits for the lease.
         loadCredential: async () => {
           appsLoads += 1;
           if (appsLoads > 1) throw new Error("designated Apps credential unavailable");
           return staleCredential();
         },
-        withRefreshLock: async (lockedDb, _workspaceId, _credentialId, fn) => {
+        withRefreshLease: async () => {
           await appsLock.promise;
-          return await fn(lockedDb);
+          return { status: "refused", reason: "changed" };
         },
       }),
     );
@@ -156,6 +166,80 @@ describe("buildCodexTokenResolver refresh single-flight", () => {
 
     appsLock.resolve();
     expect(await appsOutcome).toBe("designated Apps credential unavailable");
+  });
+});
+
+describe("buildCodexTokenResolver with a token that still works", () => {
+  const settings = {} as Settings;
+  const build = (expiresInMs: number, overrides: Partial<CodexAuthDeps>, id: string) =>
+    buildCodexTokenResolver(
+      {} as Database,
+      settings,
+      "workspace-shared",
+      id,
+      fakeAuthDeps({
+        loadCredential: async () => ({
+          ...staleCredential(),
+          id,
+          expiresAt: new Date(Date.now() + expiresInMs),
+        }),
+        ...overrides,
+      }),
+    );
+
+  test("goes on with it while the refresh runs or fails; an expired or refused one waits and fails", async () => {
+    const waits: boolean[] = [];
+    const failing: Partial<CodexAuthDeps> = {
+      withRefreshLease: async (_db, _credential, _work, { wait }) => {
+        waits.push(wait);
+        throw new Error("not refreshed");
+      },
+    };
+    expect((await build(240_000, failing, "works").getToken()).accessToken).toBe("old-access");
+    await settleSubscriptionRefreshes();
+    await expect(build(-1_000, failing, "expired").getToken()).rejects.toThrow("not refreshed");
+    await expect(build(240_000, failing, "works").refresh()).rejects.toThrow("not refreshed");
+    expect(waits).toEqual([false, true, true]);
+  });
+
+  test("doesn't wait for a provider that hasn't answered, and the refresh is stored afterwards", async () => {
+    const answer = deferred<void>();
+    let stored = 0;
+    const slow: Partial<CodexAuthDeps> = {
+      withRefreshLease: async (_db, _credential, work) => {
+        const exchanged = await work.exchange({
+          signal: new AbortController().signal,
+          beforeSend: () => undefined,
+        });
+        await answer.promise;
+        const persist = async () => ((stored += 1), true);
+        const recorded = await work.record({ persist, fail: async () => true }, exchanged);
+        return { status: "completed", recorded, exchanged };
+      },
+    };
+    expect((await build(240_000, slow, "slow").getToken()).accessToken).toBe("old-access");
+    expect(stored).toBe(0);
+    answer.resolve();
+    await settleSubscriptionRefreshes();
+    expect(stored).toBe(1);
+  });
+
+  test("doesn't wait for a refresh this process already has under way", async () => {
+    const gate = deferred<void>();
+    let calls = 0;
+    const slow: Partial<CodexAuthDeps> = {
+      withRefreshLease: async () => {
+        calls += 1;
+        await gate.promise;
+        return { status: "refused", reason: "changed" };
+      },
+    };
+    const forced = build(240_000, slow, "busy").refresh();
+    await flushMicrotasks();
+    expect((await build(240_000, slow, "busy").getToken()).accessToken).toBe("old-access");
+    expect(calls).toBe(1);
+    gate.resolve();
+    await forced;
   });
 });
 

@@ -1,9 +1,12 @@
 //! The schema of the store in Postgres, and bringing a database up to it.
 
-use deadpool_postgres::Object;
+use std::time::Duration;
+
+use deadpool_postgres::{Object, Transaction};
+use tokio_postgres::error::SqlState;
 
 use super::{corrupt, database};
-use crate::store::Result;
+use crate::store::{Result, StoreError};
 
 /// The schema, one migration for each version, applied in order by
 /// [`migrate`]. A released migration is never changed: a change to the
@@ -24,7 +27,14 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_13,
     MIGRATION_14,
     MIGRATION_15,
+    MIGRATION_16,
 ];
+
+/// Version 16: the places each host keeps for sandboxes leaving a draining
+/// host (`HostRow::arriving`). An older build neither reads nor changes it.
+const MIGRATION_16: &str = "
+alter table compute_hosts add column if not exists arriving jsonb not null default '[]';
+";
 
 // Old signals are memory-only and expire after 30 seconds. Old writers
 // can still insert without specifying these columns during a rollout.
@@ -287,47 +297,60 @@ alter table compute_sandboxes add column if not exists left_at bigint;
 /// turns migrating by.
 const MIGRATION_LOCK: i64 = 7_231_401;
 
+/// How long a migration waits for each lock it needs. Whatever reads or
+/// writes a table queues behind a migration that waits to change it, the
+/// hosts' renewals too: well under the term they keep their sandboxes for
+/// without one ([`compute_fleet::LeaseTerms`]).
+const LOCKED_WITHIN: Duration = Duration::from_secs(3);
+
 /// Brings the schema to the latest version, in one transaction: either
 /// every migration it lacked is applied, or none is. Replicas starting
 /// together take turns.
+///
+/// A schema at the latest version already is only read: that waits for no
+/// lock on another table, nor for a replica that migrates.
+///
+/// # Errors
+///
+/// When the database refuses, or a table to change stays locked longer than
+/// [`LOCKED_WITHIN`], as by a backup: the service then does not start, and
+/// its next start tries again.
 pub(super) async fn migrate(client: &mut Object) -> Result<()> {
     let transaction = client.transaction().await.map_err(database)?;
+    if is_latest(version(&transaction).await?) {
+        return Ok(());
+    }
     transaction
         .execute("select pg_advisory_xact_lock($1)", &[&MIGRATION_LOCK])
         .await
         .map_err(database)?;
+    // From here on: a replica's turn is waited for as long as it takes.
     transaction
-        .batch_execute(
-            "create table if not exists compute_schema ( \
+        .batch_execute(&format!(
+            "set local lock_timeout = {}; \
+             create table if not exists compute_schema ( \
              one boolean primary key default true check (one), \
              version integer not null)",
-        )
+            LOCKED_WITHIN.as_millis()
+        ))
         .await
         .map_err(database)?;
-    let version = transaction
-        .query_opt("select version from compute_schema", &[])
-        .await
-        .map_err(database)?
-        .map_or(0, |row| row.get::<_, i32>(0));
-    let at = usize::try_from(version).map_err(corrupt)?;
-    if at > MIGRATIONS.len() {
-        // A newer build migrated it; its migrations keep what this one
-        // reads.
-        tracing::warn!(
-            version,
-            known = MIGRATIONS.len(),
-            "the database's schema is newer than this build's"
-        );
+    // Another replica may have migrated it meanwhile.
+    let at = version(&transaction).await?;
+    if is_latest(at) {
         return Ok(());
     }
-    if at == MIGRATIONS.len() {
-        return Ok(());
-    }
-    for migration in &MIGRATIONS[at..] {
+    for (before, migration) in MIGRATIONS.iter().enumerate().skip(at) {
         transaction
             .batch_execute(migration)
             .await
-            .map_err(database)?;
+            .map_err(|error| {
+                if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) {
+                    still_locked(at, before + 1)
+                } else {
+                    database(error)
+                }
+            })?;
     }
     let latest = i32::try_from(MIGRATIONS.len()).map_err(corrupt)?;
     transaction
@@ -339,10 +362,48 @@ pub(super) async fn migrate(client: &mut Object) -> Result<()> {
         .await
         .map_err(database)?;
     transaction.commit().await.map_err(database)?;
-    tracing::info!(
-        from = version,
-        to = latest,
-        "migrated the database's schema"
-    );
+    tracing::info!(from = at, to = latest, "migrated the database's schema");
     Ok(())
+}
+
+/// The version the schema is at: 0 for a database without one.
+async fn version(transaction: &Transaction<'_>) -> Result<usize> {
+    let there = transaction
+        .query_one("select to_regclass('compute_schema') is not null", &[])
+        .await
+        .map_err(database)?;
+    if !there.get::<_, bool>(0) {
+        return Ok(0);
+    }
+    let version = transaction
+        .query_opt("select version from compute_schema", &[])
+        .await
+        .map_err(database)?
+        .map_or(0, |row| row.get::<_, i32>(0));
+    usize::try_from(version).map_err(corrupt)
+}
+
+/// Whether a schema at `version` needs no migration of this build's.
+fn is_latest(version: usize) -> bool {
+    if version > MIGRATIONS.len() {
+        // A newer build migrated it; its migrations keep what this one
+        // reads.
+        tracing::warn!(
+            version,
+            known = MIGRATIONS.len(),
+            "the database's schema is newer than this build's"
+        );
+    }
+    version >= MIGRATIONS.len()
+}
+
+/// A schema left at version `at`: the migration to version `to` did not get
+/// a lock it needs in time.
+fn still_locked(at: usize, to: usize) -> StoreError {
+    StoreError::Database(format!(
+        "the schema stays at version {at}: the migration to version {to} waited {} s for a \
+         lock on a table it changes, which another transaction holds, such as a backup's; \
+         the next start tries again",
+        LOCKED_WITHIN.as_secs()
+    ))
 }

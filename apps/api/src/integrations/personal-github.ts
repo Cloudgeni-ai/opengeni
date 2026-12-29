@@ -1,5 +1,5 @@
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
-import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client/acquisition";
 import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import {
   oauthBrowserBindingForStart,
@@ -66,10 +66,9 @@ import {
 import {
   integrationBaseUrl,
   oauthStateFailureReturn,
-  oauthStateTtlMs,
-  requireIntegrationsStateSecret,
   workspaceIntegrationsPath,
-} from "./oauth-client";
+} from "./oauth-client/state";
+import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
 
 const PERSONAL_GITHUB_OAUTH_STATE_KIND = "personal_github_oauth";
 const GITHUB_RESPONSE_MAX_BYTES = 256 * 1024;

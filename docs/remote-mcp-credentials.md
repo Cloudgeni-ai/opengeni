@@ -224,7 +224,10 @@ The same list serves a person's own logins, model subscriptions and machines:
 `GET /v1/workspaces/:workspaceId/own-resources/reach?resourceKind=&resourceId=`
 returns each workspace with `on`, `alwaysOn` and `canChange`, Personal first,
 and `PUT` on the same path with `{ resourceKind, resourceId, on }` turns it on
-or off in the path's workspace. `resourceKind` is `connection`,
+or off in the path's workspace. For a machine that is on, `GET` also gives
+`chatsUsingIt: { count, working }`: the caller's chats there that lose it when
+it is turned off, and how many are working on it now. It is absent when they
+can't be counted. `resourceKind` is `connection`,
 `subscription_connection` or `connected_machine` (the machine's enrollment id).
 Anything that isn't the caller's own answers `404`; turning a login or plan off
 in its owner's Personal workspace answers `422`.
@@ -356,7 +359,7 @@ integration).
   when both have one, else the email), at most 100. One token's refusal
   doesn't prove the grant ended (a password change, the per-client token cap
   or an unused token's expiry ends only that token), so the broker then
-  refreshes each one with its own token under its own refresh lock and
+  refreshes each one with its own token under its own refresh lease and
   version check, detached from the failing request. Only a connection whose
   own refresh is refused moves to `needs_reauth`, through the normal path
   (provider adapter, or the generic transition with
@@ -458,6 +461,13 @@ fixed for the occurrence and its retries. Delivery copies the exact accepted
 receipt even if a shared account has since lapsed. Credential resolution and
 provider requests still reject an inactive or different account generation;
 the stale receipt cannot block later inputs or authorize a replacement account.
+
+**Risk:** a turn without a binding set (absent or null, from before bindings were
+recorded, and work that continues such a turn) has no fixed account. Each call
+uses whichever eligible account is connected when it runs, so connecting a
+different account changes the account that turn's remaining calls use. Send a new
+message after changing accounts to get a turn with fixed ones.
+
 Only a person can pin accounts
 (`pinnedAccounts`) on a schedule that starts its own session; a pin narrows
 only its own connector. Removing an MCP tool also removes its pins. Pins for
@@ -477,7 +487,8 @@ Tool search and tool listing report the same connectors in
 `unavailableSources`, beside connectors that fail to connect or list at run
 time; a setup refused a credential there says why (for example an expired
 sign-in or a personal sign-in not usable in this workspace) instead of a bare
-HTTP 401. A setup whose address gave no answer says which way (this deployment
+HTTP 401, for remote and built-in connectors alike. An account's entry starts
+with its connector and account name, since its route id says neither. A setup whose address gave no answer says which way (this deployment
 could not find the address, its network rules do not allow it, or the
 connection was refused or timed out), that it is not a sign-in problem, and
 that every turn tries the address again; a server that answered keeps its HTTP
@@ -494,6 +505,31 @@ working, and `capability_catalog_search` returns them in `setup.reconnect`.
 automatically when exactly one account fits) posts a card that reconnects the
 same account rather than a fresh Connect, which the already-connected account
 would refuse. An account added in another workspace is reconnected there.
+
+A connector's own server can refuse the credential too, and nothing but a new
+one fixes that. One refusal can still be a passing fault, so the first, when a
+turn connects or lists its tools, is only saved as a setup diagnostic with its
+time. A second one at least ten minutes later, with no working setup in
+between, moves the account to `needs_reauth` in the same way: no later use
+sends the credential, and the person is told once
+(`packages/db/src/connections/credential-refusal.ts`). This counts as a refusal:
+
+- **401** for a key, or for an OAuth token that has no refresh token. An OAuth
+  token with one is refreshed instead, and only the refused refresh stops the
+  account.
+- **403 for a key, when the answer says the key isn't accepted**: an
+  `invalid_token` challenge, or a short text that names the key or token
+  (`packages/runtime/src/mcp/credential-refusal.ts`).
+
+A 403 that says anything else (nothing at all, a firewall's HTML page, a limit,
+a blocked address, a missing scope) and every 5xx or timeout keep the account
+in use, as does any answer to one tool's call. So does a key read from a vault:
+it can be replaced there without this connection changing.
+
+This never stops a connection an embedding product set up, since its users have
+nowhere to reconnect it. Only one that a signed-in person added and last saved,
+in a workspace that isn't a product's, can stop. Credentials the host resolves
+itself, or sends with a session, never reach this code.
 
 Only the credential decides whether an account needs reconnecting. When this
 deployment refuses the connector's address or cannot find it (DNS answers that
@@ -565,9 +601,37 @@ the server-written `connections.oauth_client` column
   method and token endpoint stored with the connection. It never uses a
   configured client's secret, and a stored value that equals a configured
   client's ID or secret is never sent as a secret.
+- **A custom API sign-in app** (`{"source":"custom_api_app"}`: a member's
+  sign-in to a custom API, docs/capabilities.md, "Custom API sign-in"). The
+  connection names its workspace's app for its own provider domain
+  (`custom_api_oauth_apps`), with the app generation, client ID and token
+  endpoint the sign-in used, and stores no client secret. The token endpoint
+  is in the binding only: the credential's `token_endpoint` is the non-URL
+  `opengeni:custom-api-app`, and the binding is matched against the
+  credential alone, never metadata. A release from before this binding (a
+  rollback, an older worker in a rolling deploy, or a self-hosted API updated
+  before its worker) parses no binding, falls back to the connection's own
+  client, and stops at that value before any request (a stored value wins
+  over metadata there too). It leaves the connection active (refresh failed,
+  not needs-reauth) instead of sending the refresh token without the app's
+  secret, or to a `tokenEndpoint` written into metadata, and the next release
+  that knows the binding refreshes it normally. A new sign-in carries no
+  client ID or token endpoint over from the connection's metadata. Every refresh reads the app's current
+  secret and auth method under the refresh lease, so an administrator's
+  rotation takes effect without a new sign-in. Refresh fails closed, before
+  any request, once the app is removed (even if it is set up again, which
+  gives it a new generation) or names a different client ID or token
+  endpoint: the provider refuses the old refresh token anyway, so the
+  connection moves to needs-reauth and the member signs in again. The access
+  token already issued stays usable until it expires. HTTP Basic client
+  authentication form-encodes the client ID and secret first (RFC 6749
+  section 2.3.1); a refresh asks again for the scopes the server granted at
+  sign-in (`refresh_scope`), not only the scopes the API document declares
+  and never more than were granted.
 
 A client ID alone never selects a configured client. Callers cannot choose the
-binding: only the server's own connect flows record a configured client, and
+binding: only the server's own connect flows record a configured client or
+a custom API sign-in app, and
 an OAuth credential saved or replaced through the generic connection APIs is
 always the connection's own client.
 Every process that refreshes connections (API and worker) needs the configured
@@ -580,20 +644,26 @@ fixed origin, or, for clients without one, when the stored secret is that
 client's current secret; otherwise its own client. A binding whose client ID or
 token endpoint no longer matches the stored credential (a release from before
 the column replaced the credential) is decided the same way, and the backfill
-records the new decision.
+records the new decision. A stored value that is absent is no mismatch for a
+configured client's binding, nor a stored token endpoint of
+`opengeni:custom-api-app` for a custom API sign-in app's.
 
-Releases before migration 1886 refresh only from a copy of the configured
-client's secret in the stored credential. So that they keep working during a
-rolling update, connect flows in this release still write that copy
-(`legacyOperatorClientSecretCopy`); this release never reads it for a bound
-connection. The next release stops writing it.
+Connect flows store no copy of a configured client's secret. Releases before
+migration 1886 refreshed only from such a copy, so the release that added the
+column still wrote it. A release that stores no copy therefore must not serve
+alongside a release from before migration 1886; the rolling release's previous
+release (the pinned production baseline) already has it. The backfill is not
+needed for refresh: a row it never bound still holds the copy its release
+wrote, and refresh decides it from that as described above.
 
 After a release with migration 1886 has fully rolled out (no older API or
 worker still serving), run the backfill with the API's settings and the
 migration owner's database URL. It binds every OAuth connection and removes
-the configured client secrets stored in credentials. Run it again after the
-release that stops writing the copy has rolled out, to remove the copies
-written in between. Without `--apply` it only reports counts, including
+the configured client secrets stored in credentials, so they no longer sit in
+the stored credentials and every refresh need not decide the row again. Run it
+again after the release that stopped writing the copy has rolled out, to
+remove the copies written in between. Skipping it loses no connection; it only
+leaves those copies in place. Without `--apply` it only reports counts, including
 `unprovenConfiguredClientIds`: connections whose stored client ID equals a
 configured client's but which nothing ties to that client. It is idempotent.
 
