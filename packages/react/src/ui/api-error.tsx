@@ -107,6 +107,17 @@ const WORDED_FORBIDDEN_CODES: readonly string[] = [
 ];
 
 /**
+ * The server's sentence when a known rule stopped the request, or undefined.
+ * `userErrorText` already uses it; a page with its own text for a missing
+ * permission asks here first.
+ */
+export function ruleRefusalText(error: unknown): string | undefined {
+  if (apiErrorFacts(error).status !== 403) return undefined;
+  const sentence = serverRefusalText(error, WORDED_FORBIDDEN_CODES);
+  return !sentence || /[.!?]$/u.test(sentence) ? sentence : `${sentence}.`;
+}
+
+/**
  * What to do next, in one sentence. Pair it with a title that says what
  * happened ("Couldn't add the webhook").
  */
@@ -119,9 +130,8 @@ export function apiErrorAdvice(error: unknown): string {
       ? "Add a passkey to your account, then try again."
       : "Confirm it's you with your passkey, then try again.";
   }
-  const wordedRefusal =
-    status === 403 ? serverRefusalText(error, WORDED_FORBIDDEN_CODES) : undefined;
-  if (wordedRefusal) return /[.!?]$/u.test(wordedRefusal) ? wordedRefusal : `${wordedRefusal}.`;
+  const ruleRefusal = ruleRefusalText(error);
+  if (ruleRefusal) return ruleRefusal;
   if (isPermissionDenied(error)) {
     return "You don't have permission to do this. Ask an admin for access.";
   }

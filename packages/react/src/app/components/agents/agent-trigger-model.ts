@@ -57,7 +57,12 @@ import {
   type EventTriggersDraft,
 } from "../../../components/automations/event-trigger-model";
 import type { OpenGeniText } from "../../../messages/runtime";
-import { apiErrorFacts, serverRefusalText, userErrorText } from "../../../ui/api-error";
+import {
+  apiErrorFacts,
+  ruleRefusalText,
+  serverRefusalText,
+  userErrorText,
+} from "../../../ui/api-error";
 
 /**
  * What a run says when the person adds no note: the event (which every event
@@ -778,6 +783,9 @@ export function agentTriggerSaveError(
 ): string {
   const setup = serverRefusalText(error, ["agent_setup_incomplete"]);
   if (setup) return setup;
+  // A rule that stops everyone here is not about sharing with the workspace.
+  const rule = ruleRefusalText(error);
+  if (rule) return rule;
   // A workspace-run refusal says why in its own words.
   if (apiErrorFacts(error).status === 403 && visibility !== "private" && runAs !== "workspace")
     return AGENT_TRIGGER_SHARED_DENIED;
