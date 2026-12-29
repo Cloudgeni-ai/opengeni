@@ -67,6 +67,8 @@ const wakes: Array<{ sessionId: string; wakeRevision: number }> = [];
 let providerCalls = 0;
 /** Azure Live refuses starts with 429 while set; null leaves `Retry-After` out. */
 let azureRetryAfter: string | null | undefined;
+/** Azure Live refuses starts with this 400 error while set. */
+let azureBadRequest: Record<string, unknown> | undefined;
 let providerConfigReads = 0;
 const elevenLabsMints: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
 
@@ -140,6 +142,7 @@ beforeAll(async () => {
       }
       if (request.url === "https://voice.example.test/openai/v1/live/sessions") {
         expect(request.headers.get("api-key")).toBe("synthetic-azure-key");
+        if (azureBadRequest) return Response.json({ error: azureBadRequest }, { status: 400 });
         if (azureRetryAfter !== undefined) {
           return new Response("Requests to this deployment have exceeded its limit.", {
             status: 429,
@@ -762,6 +765,62 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
     });
     expect(replay.status).toBe(409);
     expect(await replay.text()).toContain("rotate with a new operation");
+  });
+
+  test("a start the provider refuses for what it says is not to be retried; a replacement is, for older SDKs", async () => {
+    const value = await fixture();
+    const base = `http://x/v1/workspaces/${value.workspaceId}/sessions/${value.sessionId}/realtime`;
+    const owner = {
+      browserInstanceId: `browser-${crypto.randomUUID()}`,
+      ownerKey: `owner-key-${crypto.randomUUID()}-${crypto.randomUUID()}`,
+    };
+    const post = (url: string, body: unknown) =>
+      app.request(url, { method: "POST", headers: value.headers, body: JSON.stringify(body) });
+    const started = (await (
+      await post(base, {
+        operationId: crypto.randomUUID(),
+        ...owner,
+        model: "opengeni-azure/gpt-live-1.2",
+      })
+    ).json()) as { mode: { id: string; version: number } };
+    azureBadRequest = {
+      message: "Instructions must not exceed 16384 tokens.",
+      param: "session.instructions",
+    };
+    try {
+      const negotiate = (rotate: boolean) =>
+        post(`${base}/webrtc`, {
+          realtimeId: started.mode.id,
+          operationId: crypto.randomUUID(),
+          ...owner,
+          expectedVersion: started.mode.version,
+          expectedConnectionEpoch: 1,
+          rotate,
+          sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+          version: "v3",
+        });
+      const refused = await negotiate(false);
+      expect(refused.status).toBe(422);
+      expect(await refused.json()).toEqual({
+        error: {
+          status: 422,
+          code: "validation_failed",
+          message:
+            "Voice calls don't work in this chat right now. Write here instead, or call from a new chat.",
+          retryable: false,
+          details: { reason: "invalid_request", providerStatus: 400 },
+        },
+      });
+      // Older SDKs keep the microphone on after a replacement that can't be
+      // retried, so they go on until they end the call by themselves.
+      const replacement = await negotiate(true);
+      expect(replacement.status).toBe(422);
+      expect(await replacement.json()).toMatchObject({
+        error: { retryable: true, details: { reason: "invalid_request", providerStatus: 400 } },
+      });
+    } finally {
+      azureBadRequest = undefined;
+    }
   });
 
   test.each([

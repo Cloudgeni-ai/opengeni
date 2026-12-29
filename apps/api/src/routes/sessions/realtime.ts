@@ -655,6 +655,12 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
       }
       if (!(error instanceof CodexRealtimeBrokerError)) throw error;
       const failure = codexRealtimeHttpFailure(error);
+      // Told that a replacement can't be retried, SDKs released before this
+      // refusal had its own reason stop, but keep the microphone on until the
+      // person hangs up. Retrying, they end the call by themselves after three
+      // minutes. Newer ones end it at once from `details.reason`.
+      const refusedReplacement =
+        parsed.rotate && error.reason === "invalid_request" && error.providerStatus !== null;
       deps.observability?.warn(
         "Realtime WebRTC negotiation rejected",
         codexRealtimeFailureLogAttributes(error),
@@ -665,7 +671,7 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
             status: failure.status,
             code: failure.code,
             message: error.message,
-            retryable: failure.retryable,
+            retryable: failure.retryable || refusedReplacement,
             details: {
               reason: error.reason,
               ...(error.providerStatus === null ? {} : { providerStatus: error.providerStatus }),

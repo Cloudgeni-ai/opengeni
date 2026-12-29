@@ -511,9 +511,12 @@ function validateRealtimeInput(input: CodexRealtimeCallInput): void {
 /**
  * Read only the identifier-shaped fields of a bounded JSON error body. The
  * body itself is never kept: free text could quote instructions or history.
+ * `onMessage` gets that free text to recognize a known reason in it; never log
+ * or return it.
  */
-async function readProviderErrorFields(
+export async function readProviderErrorFields(
   response: Response,
+  onMessage?: (message: string) => void,
 ): Promise<
   Pick<CodexRealtimeDiagnostics, "providerErrorCode" | "providerErrorType" | "providerErrorParam">
 > {
@@ -554,6 +557,7 @@ async function readProviderErrorFields(
     record.error && typeof record.error === "object"
       ? (record.error as Record<string, unknown>)
       : null;
+  if (typeof error?.message === "string") onMessage?.(error.message);
   const code = providerErrorToken(error?.code) ?? providerErrorToken(record.detail);
   const type = providerErrorToken(error?.type);
   const param = providerErrorToken(error?.param);
