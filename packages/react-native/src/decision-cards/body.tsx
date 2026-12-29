@@ -396,11 +396,14 @@ function Draft(props: { card: DecisionCard; draft: NonNullable<DecisionCard["dra
   const noted = own !== null && (own.edit.earlier !== null || own.edit.changed.length > 0);
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
+  const stacked = useWindowDimensions().fontScale >= ROWS_STACK_FROM;
   const text: TextStyle = { ...fontStyle(theme), fontSize: 14, lineHeight: 21, color: c.fg };
   const head = (label: string, value: string) => (
-    <View accessible style={{ flexDirection: "row", gap: 8 }}>
-      <Text style={{ ...text, minWidth: 52, color: c["fg-muted"] }}>{label}</Text>
-      <Text style={{ ...text, flex: 1 }}>{value}</Text>
+    <View accessible style={stacked ? null : { flexDirection: "row", gap: 8 }}>
+      <Text style={{ ...text, ...(stacked ? {} : { minWidth: 52 }), color: c["fg-muted"] }}>
+        {label}
+      </Text>
+      <Text style={{ ...text, ...(stacked ? {} : { flex: 1 }) }}>{value}</Text>
     </View>
   );
   const heads = !editing && (draft.to || draft.subject) && (
@@ -414,16 +417,22 @@ function Draft(props: { card: DecisionCard; draft: NonNullable<DecisionCard["dra
       {own || heads ? (
         <View
           style={{
-            flexDirection: "row",
+            // In large text the button has its own line, below what it changes.
+            ...(stacked ? {} : { flexDirection: "row", gap: 8 }),
             alignItems: "flex-start",
-            gap: 8,
-            paddingLeft: 14,
-            paddingRight: own ? 4 : 14,
+            paddingLeft: stacked ? 0 : 14,
+            paddingRight: stacked ? 0 : own ? 4 : 14,
             borderBottomWidth: 1,
             borderBottomColor: c.border,
           }}
         >
-          <View style={{ flex: 1, paddingVertical: 10 }}>
+          <View
+            style={
+              stacked
+                ? { gap: 12, paddingHorizontal: 14, paddingTop: 10, paddingBottom: own ? 0 : 10 }
+                : { flex: 1, paddingVertical: 10 }
+            }
+          >
             {heads || (
               <Text style={{ ...text, color: c["fg-muted"] }}>
                 {t(editing ? "decisionCards.draftEditing" : "toolActionReview.edit.body")}
@@ -442,6 +451,7 @@ function Draft(props: { card: DecisionCard; draft: NonNullable<DecisionCard["dra
                 alignItems: "center",
                 gap: 6,
                 marginVertical: -1,
+                ...(stacked ? { marginLeft: 4, paddingVertical: 8 } : {}),
                 paddingHorizontal: 10,
                 borderRadius: 10,
                 backgroundColor: pressed ? c["surface-2"] : "transparent",
