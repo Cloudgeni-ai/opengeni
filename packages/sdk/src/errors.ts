@@ -588,6 +588,12 @@ export const englishErrorMessages = {
   signIn: "Sign in to continue.",
   subscriptionsAppsOnly:
     "Connected subscriptions are only available in the Opengeni apps. Choose a credit-billed model for API use.",
+  personalWorkspacesOff:
+    "Personal workspaces are turned off in this organization. Start new chats and schedules in a shared workspace.",
+  approvalNeedsAccountOwner:
+    "Only the person whose own account runs this action can approve it. Ask them to approve it, or decline it.",
+  organizationCannotRunAgents:
+    "This organization can't run agents after a review. Request a review if you think this is a mistake.",
   noPermission: "You don’t have permission to do that.",
   itemUnavailable: "The requested item is unavailable.",
   apiCreditsRequired: "API usage uses credits, not your plan credit. Add credits to continue.",
@@ -690,7 +696,16 @@ function describeApiError(error: OpenGeniApiError): ErrorMessageDescription {
   if (error.status === 401) return { id: "signIn" };
   if (error.details?.code === "subscription_api_unavailable")
     return { id: "subscriptionsAppsOnly" };
-  if (error.status === 403) return { id: "noPermission" };
+  if (error.status === 403) {
+    // A rule stopped this, not a missing permission, and the server says which:
+    // keep its sentence. Any other 403 stays neutral, because its text can name
+    // internal permissions.
+    const code = error.details?.code;
+    if (code === "personal_workspaces_off") return { id: "personalWorkspacesOff" };
+    if (code === APPROVAL_REQUIRES_ACCOUNT_OWNER_CODE) return { id: "approvalNeedsAccountOwner" };
+    if (code === "account_denied") return { id: "organizationCannotRunAgents" };
+    return { id: "noPermission" };
+  }
   if (error.status === 404) return { id: "itemUnavailable" };
   if (error.details?.code === "api_credits_required") return { id: "apiCreditsRequired" };
   if (error.details?.code === "byok_paid_credit_required") {
