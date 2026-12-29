@@ -529,6 +529,10 @@ impl BrowserSidecarManager {
             if entry.file_name().to_str() != Some(scope_storage_key(&record.scope_id).as_str()) {
                 continue;
             }
+            // Before the lock, which stopping this agent needs too.
+            if let Ok(binary) = self.browserd().await {
+                self.finish_first_run(&binary).await;
+            }
             if self.update_drain.is_draining() {
                 break;
             }
@@ -906,7 +910,7 @@ impl BrowserControlBackend for BrowserSidecarManager {
         req: &v1::BrowserControlEnsureRequest,
     ) -> PlatformResult<BrowserControlEndpoint> {
         // First, as an agent without a controller answers.
-        self.browserd().await?;
+        let binary = self.browserd().await?;
         let scope_id =
             bounded_identifier(&req.scope_id, MAX_SCOPE_BYTES, "browser authority scope")?;
         let scope_generation = bounded_identifier(
@@ -918,6 +922,8 @@ impl BrowserControlBackend for BrowserSidecarManager {
         let allowed_origins = canonical_origins(&req.allowed_origins)?;
         let token_digest = blake3::hash(admin_token.as_bytes());
 
+        // Before the lock, which stopping this agent needs too.
+        self.finish_first_run(&binary).await;
         let mut sidecars = self.sidecars.lock().await;
         if let Some(existing) = sidecars.get_mut(scope_id) {
             let live = existing
