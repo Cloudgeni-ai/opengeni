@@ -95,6 +95,7 @@ pub fn canonical_hello() -> v1::Hello {
             github_gateway_proxy: false,
             app_managed_update: None,
             file_fetch: false,
+            file_send: false,
             exec: true,
             filesystem: true,
             git: true,
