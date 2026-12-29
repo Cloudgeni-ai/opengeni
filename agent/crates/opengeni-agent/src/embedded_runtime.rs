@@ -8,7 +8,9 @@
 //! The helpers are written out, or checked, when the first browser controller
 //! starts, not when the agent starts: a release embeds some 230 MB of them,
 //! and reading that back on every start delayed every agent by a second or
-//! more on a cold disk. Their names and digests come from `build.rs`, so the
+//! more on a cold disk. Windows alone gets a new version's helpers ready in the
+//! background, once (`BrowserSidecarManager::spawn_first_run_preparation`).
+//! Their names and digests come from `build.rs`, so the
 //! agent reads its own embedded copy only to write a helper out.
 
 use std::path::{Path, PathBuf};
@@ -81,6 +83,26 @@ fn generation_directory(config_dir: &Path) -> Option<PathBuf> {
                 .join(digests::GENERATION),
         )
     }
+}
+
+/// Whether this build's browserd was already written out under `config_dir`.
+/// Only looks for the file; [`materialize`] checks what it holds.
+pub fn is_written_out(config_dir: &Path) -> bool {
+    generation_directory(config_dir).is_some_and(|directory| {
+        directory
+            .join(companion_name(crate::browser_sidecar::BROWSERD_FILE))
+            .exists()
+    })
+}
+
+#[cfg(windows)]
+fn companion_name(stem: &str) -> String {
+    format!("{stem}.exe")
+}
+
+#[cfg(not(windows))]
+fn companion_name(stem: &str) -> String {
+    stem.to_string()
 }
 
 /// Materializes the release-contained runtime and returns its browserd path.
@@ -440,14 +462,4 @@ mod tests {
         std::fs::write(directory.join(name), b"changed SDK").expect("modify SDK");
         assert!(materialize(root.path()).is_err());
     }
-}
-
-#[cfg(all(opengeni_embedded_runtime, windows))]
-fn companion_name(stem: &str) -> String {
-    format!("{stem}.exe")
-}
-
-#[cfg(all(opengeni_embedded_runtime, not(windows)))]
-fn companion_name(stem: &str) -> String {
-    stem.to_string()
 }

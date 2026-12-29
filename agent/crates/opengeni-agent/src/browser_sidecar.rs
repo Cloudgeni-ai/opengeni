@@ -434,6 +434,74 @@ impl BrowserSidecarManager {
         });
     }
 
+    /// Windows only: gets a newly installed or updated agent's controller ready
+    /// in the background. Windows checks a new executable when it first runs,
+    /// which has held up the first browser for 14 to 29 seconds, after the
+    /// second or more it takes to write the helpers out. Once this version's
+    /// helpers exist, a start does nothing here, so it never reads them back.
+    pub fn spawn_first_run_preparation(self: &Arc<Self>) {
+        if !cfg!(windows) || !self.awaits_first_run() {
+            return;
+        }
+        let manager = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let Some(manager) = manager.upgrade() else {
+                return;
+            };
+            manager.prepare_first_run().await;
+        });
+    }
+
+    /// Whether the controller is embedded and was not yet written out.
+    fn awaits_first_run(&self) -> bool {
+        matches!(self.binary, BrowserdBinary::Embedded(_))
+            && !crate::embedded_runtime::is_written_out(&self.config_dir)
+    }
+
+    /// Writes the embedded controller out and runs it once, only to report its
+    /// version. A browser requested meanwhile waits for the same files, not
+    /// for this run. Returns whether it ran.
+    async fn prepare_first_run(&self) -> bool {
+        let Ok(binary) = self.browserd().await else {
+            return false;
+        };
+        let started = Instant::now();
+        // Windows checks the file inside the call that starts it, so this
+        // must not hold one of the runtime's own threads.
+        let run = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(binary)
+                .arg("--version")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+        })
+        .await;
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match run {
+            Ok(Ok(status)) if status.success() => {
+                tracing::info!(
+                    service = "opengeni-browserd",
+                    elapsed_ms,
+                    "browser controller is ready for its first browser"
+                );
+                true
+            }
+            Ok(Ok(status)) => {
+                tracing::warn!(service = "opengeni-browserd", %status, elapsed_ms, "browser controller's first run failed");
+                false
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(service = "opengeni-browserd", %error, elapsed_ms, "browser controller could not be run");
+                false
+            }
+            Err(error) => {
+                tracing::warn!(service = "opengeni-browserd", %error, "browser controller's first run did not finish");
+                false
+            }
+        }
+    }
+
     async fn resume_scopes_with_detached_browsers(&self) -> usize {
         let scopes = self.config_dir.join("browserd").join("scopes");
         let Ok(entries) = std::fs::read_dir(&scopes) else {

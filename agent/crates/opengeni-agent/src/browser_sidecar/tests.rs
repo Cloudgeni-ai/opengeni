@@ -895,6 +895,29 @@ async fn an_embedded_runtime_is_written_out_for_the_first_controller_not_at_star
     assert_eq!(manager.browserd().await.expect("again"), binary);
 }
 
+/// A new version is written out and run once in the background; once its
+/// files exist, a later start has nothing to do and reads nothing back.
+#[cfg(all(unix, opengeni_embedded_runtime))]
+#[tokio::test]
+async fn a_new_embedded_runtime_awaits_its_first_run_once() {
+    let config = tempfile::tempdir().expect("config root");
+    let manager = BrowserSidecarManager::discover(config.path()).expect("discover");
+    assert!(manager.awaits_first_run());
+    assert!(manager.prepare_first_run().await, "the controller ran");
+    assert!(!manager.awaits_first_run());
+    let restarted = BrowserSidecarManager::discover(config.path()).expect("discover again");
+    assert!(!restarted.awaits_first_run());
+}
+
+#[test]
+fn an_installed_controller_awaits_no_first_run() {
+    let directory = tempfile::tempdir().expect("config root");
+    let binary = directory.path().join("opengeni-browserd");
+    std::fs::write(&binary, b"#!/bin/sh\nexit 0\n").expect("controller");
+    let manager = BrowserSidecarManager::with_binary(directory.path(), &binary).expect("manager");
+    assert!(!manager.awaits_first_run());
+}
+
 /// A helper that fails its check leaves browser control answering as an
 /// agent without a controller does, for good, as when it was checked at
 /// start.

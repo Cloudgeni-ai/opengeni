@@ -948,6 +948,7 @@ fn attach_browser_controller(
             let manager = Arc::new(manager.with_update_drain(update_drain));
             manager.spawn_empty_controller_reaper();
             manager.spawn_detached_browser_sweep();
+            manager.spawn_first_run_preparation();
             (
                 platform.with_browser_control(manager.clone()),
                 Some(manager),
