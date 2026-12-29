@@ -1,13 +1,16 @@
 import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { eq } from "drizzle-orm";
 import {
   bootstrapWorkspace,
   clearedContextMarkerItem,
   createDb,
   createSession,
   readActiveSessionHistory,
+  withWorkspaceRls,
 } from "../src/index";
+import * as schema from "../src/schema";
 
 // session_history_items holds the model history once, in item_ordered: the
 // bytes the model is sent. It had a jsonb copy in a column called item until
@@ -248,6 +251,38 @@ describe("model history", () => {
     expect(items).toHaveLength(4);
     expect(JSON.stringify(items)).not.toMatch(/FIRST|SECOND/);
     expect(JSON.stringify(items.at(-1))).toContain("THIRD");
+  });
+
+  test("an update of another column leaves a row's large value where it is", async () => {
+    const fixture = await sessionFixture();
+    // Random, so that it is stored outside the row also when compressed.
+    const content = Buffer.from(crypto.getRandomValues(new Uint8Array(12_000))).toString("base64");
+    await insertStored(fixture, [JSON.stringify({ type: "message", role: "user", content })]);
+    // A connection of its own: once a transaction has set the scrub's marker,
+    // it reads as '' there and no longer as NULL.
+    const own = createDb(shared.appUrl, { max: 1 });
+    try {
+      const [table] = await shared.admin<{ large: string }[]>`
+        select reltoastrelid::regclass::text as large from pg_class
+        where oid = 'session_history_items'::regclass`;
+      const largeValues = async () =>
+        (await shared.admin.unsafe(`select distinct chunk_id::text as id from ${table!.large}`))
+          .map((row) => row.id as string)
+          .sort();
+      const before = await largeValues();
+      expect(before.length).toBeGreaterThan(0);
+      const updated = await withWorkspaceRls(own.db, fixture.workspaceId, (tx) =>
+        tx
+          .update(schema.sessionHistoryItems)
+          .set({ active: false })
+          .where(eq(schema.sessionHistoryItems.sessionId, fixture.sessionId))
+          .returning({ id: schema.sessionHistoryItems.id }),
+      );
+      expect(updated).toHaveLength(1);
+      expect(await largeValues()).toEqual(before);
+    } finally {
+      await own.close();
+    }
   });
 
   test("only reasoning and compaction rows can be marked as rejected provider data", async () => {

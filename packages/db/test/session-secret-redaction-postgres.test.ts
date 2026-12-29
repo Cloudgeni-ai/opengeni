@@ -784,7 +784,11 @@ describe("secret history scrub", () => {
 // marker edits. Every clause and setting they had before it must survive, so a
 // later in-place patch (as 0717 made to the scheduled-occurrence fence) is
 // never silently dropped.
-const SCRUB_MIGRATION = "1091_session_secret_redaction.sql";
+const SCRUB_MIGRATIONS = [
+  "1091_session_secret_redaction.sql",
+  // Replaced refuse_imported_archive_execution() again.
+  "2317_updates_keep_large_values.sql",
+];
 const SCRUB_REPLACED_GUARDS = [
   "fence_scheduled_occurrence_update()",
   "guard_imported_archive_identity()",
@@ -807,7 +811,7 @@ const SCRUB_REWORDED_GUARD_LINES: Record<string, Record<string, string>> = {
 };
 
 describe("guards the scrub migration replaces", () => {
-  // The schema just before the scrub migration: every shipped migration but it.
+  // The schema just before the scrub migration: every shipped migration but its own.
   let blank: BlankTestDatabase | null = null;
   let before: postgres.Sql | null = null;
   let migrations: string | null = null;
@@ -819,7 +823,7 @@ describe("guards the scrub migration replaces", () => {
     const shipped = new URL("../drizzle/", import.meta.url).pathname;
     migrations = await mkdtemp(join(tmpdir(), "scrub-guards-"));
     for (const file of await readdir(shipped)) {
-      if (file.endsWith(".sql") && file !== SCRUB_MIGRATION) {
+      if (file.endsWith(".sql") && !SCRUB_MIGRATIONS.includes(file)) {
         await symlink(join(shipped, file), join(migrations, file));
       }
     }
