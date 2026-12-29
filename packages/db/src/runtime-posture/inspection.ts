@@ -411,8 +411,9 @@ async function inspectRetiredSubscriptionObjects(
 
 /**
  * The contract names a routine by its signature as the caller's search_path
- * prints it. Built-in types print the same under any path, so only signatures
- * with a schema-qualified type have to be read again.
+ * prints it. Built-in types print the same unless that path puts a type of the
+ * same name before `pg_catalog`, so only signatures with a schema-qualified
+ * type are read again.
  */
 async function signaturesNamingOtherTypes(
   tx: Database,

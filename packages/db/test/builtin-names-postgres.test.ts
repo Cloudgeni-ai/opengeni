@@ -7,7 +7,10 @@ import {
 import { createDb, type Database } from "../src";
 import { withBuiltinNamesOnly } from "../src/builtin-names";
 import { provisionRoles } from "../src/provision-roles";
-import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import {
+  createRuntimeDatabaseCatalogPostureCache,
+  inspectRuntimeDatabasePosture,
+} from "../src/runtime-posture/inspection";
 
 // The startup inspection and role provisioning use PostgreSQL's built-in names
 // only, whatever search_path the connection has, and leave that path alone.
@@ -111,6 +114,51 @@ realTest(
       expect(await inspect()).toEqual(before);
     } finally {
       await admin.unsafe(`grant execute on function pg_catalog.concat(variadic "any") to public`);
+      await client.close();
+    }
+  },
+  60_000,
+);
+
+realTest(
+  "routine signatures and the cached report follow the caller's path",
+  async () => {
+    const { admin } = fixture;
+    const client = createDb(fixture.appUrl, { max: 1 });
+    const cache = createRuntimeDatabaseCatalogPostureCache();
+    const signatures = async (path: string): Promise<(string | undefined)[]> =>
+      await client.db.transaction(async (outer) => {
+        const tx = outer as unknown as Database;
+        await tx.execute(`set local search_path = ${path}`);
+        const posture = await inspectRuntimeDatabasePosture(
+          tx,
+          { rlsStrategy: "force", targetSchema },
+          cache,
+        );
+        return [posture.targetRoutines, posture.privateRoutines].map(
+          (routines) => routines.find(({ name }) => name.startsWith("signature_probe("))?.name,
+        );
+      });
+    await admin.unsafe(`
+      create type ${targetSchema}.signature_kind as enum ('one');
+      create function ${targetSchema}.signature_probe(${targetSchema}.signature_kind)
+        returns integer language sql as 'select 1';
+      create function opengeni_private.signature_probe(${targetSchema}.signature_kind)
+        returns integer language sql as 'select 1';
+    `);
+    try {
+      const short = "signature_probe(signature_kind)";
+      const qualified = `signature_probe(${targetSchema}.signature_kind)`;
+      // One cache for both paths: a report made for one is not reused for the other.
+      expect(await signatures(`${targetSchema}, public`)).toEqual([short, short]);
+      expect(await signatures("public")).toEqual([qualified, qualified]);
+      expect(await signatures(`${targetSchema}, public`)).toEqual([short, short]);
+    } finally {
+      await admin.unsafe(`
+        drop function opengeni_private.signature_probe(${targetSchema}.signature_kind);
+        drop function ${targetSchema}.signature_probe(${targetSchema}.signature_kind);
+        drop type ${targetSchema}.signature_kind;
+      `);
       await client.close();
     }
   },
