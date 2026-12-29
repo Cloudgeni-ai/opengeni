@@ -6,6 +6,7 @@ import {
   postRefusedRunComments,
   quotedAutomationName,
   refusedRunCause,
+  refusedRunAutomationName,
   refusedRunCommentBody,
   refusedRunCommentMarker,
   refusedRunPullRequests,
@@ -118,6 +119,33 @@ describe("refused pull request runs", () => {
       "couldn't run an automation on this pull request: it was refused before it started.",
     );
     expect(refusedRunCommentMarker("a-b <x>")).toBe("<!-- opengeni:automation-refused:abx -->");
+  });
+
+  test("a chat out of reach reads like a deleted one, without the automation's name", () => {
+    const base = {
+      status: "failed" as const,
+      sessionId: null,
+      error: "scheduled_target_chat_unavailable",
+      admissionDiagnostic: null,
+    };
+    const hidden = {
+      ...base,
+      admissionRefusal: {
+        version: 1,
+        reason: "scheduled_target_chat_unavailable",
+        retryable: false,
+      } as const,
+    };
+    const deleted = {
+      ...base,
+      error: "scheduled_target_session_unavailable",
+      admissionRefusal: null,
+    };
+    expect(refusedRunCause(hidden)).toBe(refusedRunCause(deleted));
+    const task = { name: " Falcon ", visibility: "workspace" } as const;
+    expect(refusedRunAutomationName(hidden, task)).toBeNull();
+    expect(refusedRunAutomationName(deleted, task)).toBe("Falcon");
+    expect(refusedRunAutomationName(deleted, { ...task, visibility: "private" })).toBeNull();
   });
 
   test("a name can't mention, link or forge a marker, and billing stays private", () => {

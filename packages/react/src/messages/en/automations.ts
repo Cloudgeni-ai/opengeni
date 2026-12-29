@@ -255,6 +255,8 @@ export const automationsMessages = {
     "The chat's tools or settings changed after the automation was set up.",
   "automations.run.error.chatEnded": "Its chat has ended, so the run couldn't start there.",
   "automations.run.error.chatGone": "The chat it runs in no longer exists.",
+  "automations.run.error.chatUnavailable":
+    "The chat it runs in, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time.",
   "automations.run.error.duplicateAgentRun":
     "Skipped because another automation of the same agent took this event.",
   "automations.run.error.ownerOnlyEvent":
