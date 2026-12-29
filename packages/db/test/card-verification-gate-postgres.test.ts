@@ -15,6 +15,7 @@ import {
   resetOrganizationSuspensionCache,
   resetSandboxPersonStandingCache,
   resolveSandboxComputeStanding,
+  sandboxCardTrialUsedUp,
   SandboxOrganizationBoxLimitError,
   withCreditDebitAttribution,
   type AcquireLeaseInput,
@@ -280,6 +281,25 @@ describe("card verification gate (real PostgreSQL)", () => {
       const refused = acquire(two, "direct", actor ? { subjectId: actor } : {});
       expect((await refusal(refused)).reason).toBe("card_required");
     }
+    // So an automation of this owner is not one that needs a card; another's is.
+    await admin`insert into usage_events
+      (account_id, workspace_id, event_type, quantity, unit, idempotency_key, occurred_at)
+      values (${two.accountId}, ${two.workspaceId}, 'sandbox.warm_seconds', 600, 'seconds',
+        ${crypto.randomUUID()}, now() - interval '2 days')`;
+    for (const [person, expected] of [
+      [subjectId, false],
+      [other, true],
+      [null, true],
+    ] as const) {
+      expect(
+        await sandboxCardTrialUsedUp(db, {
+          accountId: two.accountId,
+          subjectId: person,
+          limits: DEFAULT_SANDBOX_PLAN_LIMITS,
+          subscriptionPlansEnabled: true,
+        }),
+      ).toBe(expected);
+    }
     // Off, nobody needs a card, so none is inherited.
     await setGate(false);
     expect(await standingOf(two, subjectId)).toMatchObject({ cardInherited: false });
@@ -379,6 +399,89 @@ describe("card verification gate (real PostgreSQL)", () => {
     await card(org.accountId, `user:${crypto.randomUUID()}`);
     forgetCaches();
     expect((await acquire(org, "turn", { group: idle, limits })).role).not.toBe("spawner");
+  }, 120_000);
+
+  test("card trial used up: true only while a card is needed and the trial time is really used", async () => {
+    await setGate(true);
+    const usedUp = (
+      org: Org,
+      subjectId: string | null = null,
+      limits: SandboxPlanLimits = DEFAULT_SANDBOX_PLAN_LIMITS,
+    ) =>
+      // Its answers are current without the caches being reset here.
+      sandboxCardTrialUsedUp(db, {
+        accountId: org.accountId,
+        subjectId,
+        limits,
+        subscriptionPlansEnabled: true,
+      });
+    const use = (org: Org, seconds: number) => admin`insert into usage_events
+      (account_id, workspace_id, event_type, quantity, unit, idempotency_key, occurred_at)
+      values (${org.accountId}, ${org.workspaceId}, 'sandbox.warm_seconds', ${seconds}, 'seconds',
+        ${crypto.randomUUID()}, now() - interval '2 days')`;
+    const org = await organization({ plan: "free" });
+    expect(await usedUp(org)).toBe(false);
+    await use(org, 599);
+    expect(await usedUp(org)).toBe(false);
+    await use(org, 1);
+    expect(await usedUp(org)).toBe(true);
+    // No trial to use up.
+    expect(await usedUp(org, null, NO_TRIAL_LIMITS)).toBe(false);
+    // Its state can't be read: never true.
+    await expect(
+      sandboxCardTrialUsedUp(
+        { transaction: () => Promise.reject(new Error("connection lost")) } as unknown as Database,
+        {
+          accountId: org.accountId,
+          subjectId: null,
+          limits: DEFAULT_SANDBOX_PLAN_LIMITS,
+          subscriptionPlansEnabled: true,
+        },
+      ),
+    ).rejects.toThrow("connection lost");
+    // A signup hold asks for a card before the trial time is used.
+    await admin`select opengeni_private.set_promotion_enforcement(true, 'test', 'card trial used up test', true)`;
+    const held = await organization({ plan: "free" });
+    await admin`select opengeni_private.set_promotion_decision(${held.accountId}::uuid,
+      'verification_required', 'test', 'test', '{"reason":"test"}'::jsonb,
+      'service:promotion-detector', 0::bigint)`;
+    forgetCaches();
+    expect(
+      await resolveSandboxComputeStanding(db, {
+        accountId: held.accountId,
+        limits: DEFAULT_SANDBOX_PLAN_LIMITS,
+        subscriptionPlansEnabled: true,
+      }),
+    ).toMatchObject({ cardRequired: true, cardTrialSpent: true });
+    expect(await usedUp(held)).toBe(false);
+    await use(held, 600);
+    expect(await usedUp(held)).toBe(true);
+    await admin`select opengeni_private.set_promotion_enforcement(false, 'test', 'card trial used up test', true)`;
+    // Bought credit, then its own card, lift it at once.
+    const credited = await organization({ plan: "free" });
+    await use(credited, 600);
+    expect(await usedUp(credited)).toBe(true);
+    await admin`insert into credit_ledger_entries (account_id, type, amount_micros, idempotency_key)
+      values (${credited.accountId}::uuid, 'credit_topup', 5000000, ${crypto.randomUUID()})`;
+    expect(await usedUp(credited)).toBe(false);
+    await card(org.accountId, `user:${crypto.randomUUID()}`);
+    expect(await usedUp(org)).toBe(false);
+    // Organizations the card rule doesn't cover.
+    for (const exempt of [
+      await organization({ plan: "pro" }),
+      await organization({ plan: "enterprise" }),
+      await organization({ source: "host:embedded-product" }),
+    ]) {
+      await use(exempt, 6_000);
+      expect(await usedUp(exempt)).toBe(false);
+    }
+    // The rule switched off, as self-hosted setups have it.
+    const off = await organization({ plan: "free" });
+    await use(off, 600);
+    expect(await usedUp(off)).toBe(true);
+    await admin`insert into card_verification_gate_revisions (enabled, changed_by, reason)
+      values (false, 'test', 'card trial used up test')`;
+    expect(await usedUp(off)).toBe(false);
   }, 120_000);
 
   test("the audited setter switches the gate and validates its value", async () => {

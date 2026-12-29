@@ -237,7 +237,10 @@ export function runRowWords(
   const trigger = automationRunTriggerLabel(t, run.triggerType);
   const why =
     run.error && (run.status === "failed" || run.status === "skipped")
-      ? automationRunErrorText(t, run.error, { chatDeleted: run.sessionDeleted })
+      ? automationRunErrorText(t, run.error, {
+          chatDeleted: run.sessionDeleted,
+          retryable: run.admissionRefusal?.retryable,
+        })
       : null;
   return {
     title: when,

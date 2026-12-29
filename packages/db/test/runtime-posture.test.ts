@@ -4596,6 +4596,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "session_content_collections",
     "workspace_content_collections",
     "sandbox_archive_retirements",
+    "knowledge_search_windows",
     "modal_inventory_read_capabilities",
     "inbox_items",
     "organization_tenancy_inventory_capabilities",
@@ -4791,6 +4792,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_verifying_rig_changes_v1(uuid, integer)",
       "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
       "delete_published_file_v1(uuid, uuid, uuid)",
+      "prune_knowledge_search_windows_v1(integer)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4823,6 +4825,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_session_history_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "list_session_tool_call_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "delete_published_file_v1(uuid, uuid, uuid)",
+      "prune_knowledge_search_windows_v1(integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
@@ -4929,6 +4932,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "sandbox_archive_retirement_summary_v1(bigint, integer)",
       "due_auto_top_up_accounts_v1(boolean, uuid, integer)",
       "sync_decision_card_pushes_v1(uuid)",
+      "prune_knowledge_search_windows_v1(integer)",
     ]) {
       const posture = eventPosture(false);
       posture.privateRoutines = posture.privateRoutines.filter((entry) => entry.name !== name);
@@ -4949,6 +4953,15 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
         entry.name !== "sync_decision_card_pushes_v1(uuid)",
     );
     expect(eventViolations(beforeOutbox)).toEqual([]);
+    // Registered before any migration creates it or its window table.
+    const beforeSearchWindows = eventPosture(false);
+    beforeSearchWindows.privateTables = beforeSearchWindows.privateTables.filter(
+      (table) => table.name !== "knowledge_search_windows",
+    );
+    beforeSearchWindows.privateRoutines = beforeSearchWindows.privateRoutines.filter(
+      (entry) => entry.name !== "prune_knowledge_search_windows_v1(integer)",
+    );
+    expect(eventViolations(beforeSearchWindows)).toEqual([]);
     const beforeRecordings = eventPosture(false);
     beforeRecordings.tables = beforeRecordings.tables.filter(
       (table) => table.name !== "recordings",

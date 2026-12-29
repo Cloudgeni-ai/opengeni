@@ -50,7 +50,7 @@ import {
 import { DecisionActions, useDecisionFrame } from "./decision-card";
 import { DecisionRequestProvider, useDecisionPress, useTrackPresses } from "./decision-press";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
-import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
+import { toolActionTitleInWords, wordedToolActionReview } from "../tool-action-wording";
 import {
   settleToolReviewDraft,
   showToolReviewProblem,
@@ -99,7 +99,7 @@ export function approvalReviewTitle(
   t: OpenGeniText,
   review: Pick<ToolActionReview, "toolName" | "title">,
 ): string {
-  return toolActionTitle(t, review.toolName) ?? review.title;
+  return toolActionTitleInWords(t, review.toolName, review.title);
 }
 
 /** The title an approval's card shows before its review loads. */

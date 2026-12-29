@@ -196,6 +196,13 @@ describe("automation words", () => {
     expect(automationRunErrorText(t, "machine_enrollment_inactive")).toBe(
       automationRunErrorText(t, "scheduled_machine_unavailable"),
     );
+    // A skipped run that names no model has nothing to edit.
+    expect(automationRunErrorText(t, "scheduled_model_unavailable", { retryable: true })).toBe(
+      t("automations.run.error.noModelProvider"),
+    );
+    expect(automationRunErrorText(t, "scheduled_model_unavailable", { retryable: false })).toBe(
+      t("automations.run.error.modelUnavailable"),
+    );
     expect(automationRunErrorText(t, "model is not available: gpt-6-luna")).toBe(
       t("automations.run.error.modelUnavailable"),
     );

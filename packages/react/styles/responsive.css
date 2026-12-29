@@ -115,15 +115,6 @@
   display: inline;
 }
 
-/* These rows keep 2rem buttons on every screen: two lines fit, three don't. */
-[data-og-responsive-basis="container"] .og-realtime-busy-text {
-  max-height: 2.5em;
-}
-
-[data-og-responsive-basis="container"] .og-realtime-busy-reason {
-  white-space: nowrap;
-}
-
 [data-og-responsive-basis="container"] .og-realtime-model-trigger {
   display: inline-flex;
   width: 1.5rem;
@@ -261,30 +252,15 @@
     margin-left: auto;
   }
 
-  /* As on a small screen: a live call that says what is wrong keeps only the
-     microphone's mute, and a long "End call" keeps only its icon in any call. */
+  /* As on a small screen: a long "End call" keeps only its icon in any call. */
   [data-og-responsive-basis="container"]
     .og-composer-footer
-    .og-realtime-control[data-live-notice]
-    .og-realtime-mutes
-    > div
-    > :not(:first-child),
-  [data-og-responsive-basis="container"]
-    .og-composer-footer
-    .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"])
+    .og-realtime-control[data-long-end-label]
     .og-realtime-end-label {
     display: none;
   }
 
-  [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-notice-text {
-    -webkit-line-clamp: 3;
-  }
-
-  /* As on a small screen: mute and idle dictation make room for the words. */
-  [data-og-responsive-basis="container"]
-    .og-composer-footer
-    .og-realtime-control[data-reconnecting]
-    .og-realtime-mutes,
+  /* As on a small screen: idle dictation makes room for the words. */
   [data-og-responsive-basis="container"]
     .og-composer-footer[data-footer-realtime-busy]
     [data-transcription-status]:not(
@@ -299,7 +275,12 @@
     [data-realtime-attention]
     .og-realtime-failure-label {
     max-width: none;
-    -webkit-line-clamp: 3;
+  }
+
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-composer-actions:has(> .og-realtime-control > .og-realtime-failure) {
+    align-items: flex-end;
   }
 }
 
@@ -334,26 +315,13 @@
   }
 }
 
-/* In the narrowest composers (a 320px panel) the call capsule, dictation and
-   Send cannot all fit beside a labelled End call at touch size: End call
-   keeps its red hang-up icon and accessible name and drops the visible word.
-   From a 360px panel up the labelled pill fits. */
-@container og-composer (max-width: 20.999rem) {
-  [data-og-responsive-basis="container"] .og-realtime-end-label {
-    display: none;
-  }
-
-  /* As on the narrowest screens: the words take the room of the voice
-     menu's arrow, unless its menu is open, and for a refused camera the mutes'
-     too. */
+/* As on a phone: the voice menu's arrow waits until the words are gone, unless
+   its menu is open. */
+@container og-composer (max-width: 26.999rem) {
   [data-og-responsive-basis="container"]
     .og-composer-footer
     .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
-    .og-realtime-model-trigger,
-  [data-og-responsive-basis="container"]
-    .og-composer-footer
-    .og-realtime-control[data-live-notice="camera"]
-    .og-realtime-mutes {
+    .og-realtime-model-trigger {
     display: none;
   }
 
@@ -362,6 +330,26 @@
     .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
     .og-realtime-primary {
     border-radius: var(--og-radius-full);
+  }
+}
+
+/* As on a small screen: beside the model's name, a call that says what is wrong
+   keeps only the microphone's mute, and "End call" is its icon. */
+@container og-composer (max-width: 55.999rem) {
+  [data-og-responsive-basis="container"]
+    .og-realtime-control[data-live-notice]
+    :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
+    display: none;
+  }
+}
+
+/* In the narrowest composers (a 320px panel) the call capsule, dictation and
+   Send cannot all fit beside a labelled End call at touch size: End call
+   keeps its red hang-up icon and accessible name and drops the visible word.
+   From a 360px panel up the labelled pill fits. */
+@container og-composer (max-width: 20.999rem) {
+  [data-og-responsive-basis="container"] .og-realtime-end-label {
+    display: none;
   }
 }
 

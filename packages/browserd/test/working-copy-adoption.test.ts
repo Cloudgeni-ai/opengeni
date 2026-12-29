@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { directoryIdentityOf } from "../src/directory-identity";
 import {
   ADOPTION_IN_FLIGHT,
   WorkingCopyAdoptionError,
@@ -73,8 +74,8 @@ async function fixture(): Promise<{ root: string; paths: AdoptionPaths; outside:
 }
 
 async function identity(path: string) {
-  const metadata = await lstat(path);
-  return { device: metadata.dev, inode: metadata.ino };
+  const metadata = await lstat(path, { bigint: true });
+  return directoryIdentityOf(metadata);
 }
 
 async function adopt(

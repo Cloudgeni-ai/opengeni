@@ -218,7 +218,7 @@ test("an admission refusal is a terminal or skipped receipt, never accepted exec
       retryable: false,
     }),
   ).toMatchObject({ status: "failed", error: "scheduled_target_chat_unavailable" });
-  // So is a Slack bot that isn't connected (migration 2312).
+  // So is a Slack bot that isn't connected (migration 2314).
   expect(
     await db.recordScheduledTaskAdmissionRefusal(client.db, {
       ...base,

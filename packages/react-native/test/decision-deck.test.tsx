@@ -2233,6 +2233,35 @@ describe("the draft on a card, changed on a phone", () => {
     expect(topCard().textContent).toContain("Write something, or undo your changes.");
   });
 
+  test("the field's text reported once more, as iOS does after Done, leaves the reason", async () => {
+    await open("draft");
+    await tap("Edit");
+    await actRun(() => typed!(""));
+    await tap("Done");
+    await actRun(() => typed!(""));
+    expect(topCard().textContent).toContain("Write something, or undo your changes.");
+    await actRun(() => typed!("H"));
+    expect(topCard().textContent).not.toContain("Write something, or undo your changes.");
+  });
+
+  for (const [size, stands] of [
+    [1, "row"],
+    [1.3, "row"],
+    [1.35, null],
+    [3.12, null],
+  ] as const)
+    test(`at text size ${size} Edit stands ${stands ? "beside" : "below"} who it goes to`, async () => {
+      fontScale = size;
+      await open("draft");
+      fontScale = 1;
+      const edit = button("Edit")!;
+      expect(edit.parentElement!.getAttribute("data-direction")).toBe(stands);
+      const to = [...edit.parentElement!.querySelectorAll("*")].find(
+        (node) => node.children.length === 0 && node.textContent === "To",
+      )!;
+      expect(to.parentElement!.getAttribute("data-direction")).toBe(stands);
+    });
+
   test("the agent replaced the card first: it waits again and offers their version", async () => {
     await changeDraft("draft-changed");
     await tap(SEND);

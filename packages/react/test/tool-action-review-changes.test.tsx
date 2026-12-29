@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { ToolActionReview, ToolReviewDetailsPage } from "@opengeni/sdk";
 import { act } from "react";
+import { OpenGeniMessagesProvider } from "../src/messages/runtime";
 import { flush, registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 
 registerDom();
@@ -176,6 +177,37 @@ test("Details of a create or a delete is labelled New or Removes, with its value
     mounted = null;
     await current.unmount();
   }
+});
+
+test("where Details is in a long list reads in the host's language", async () => {
+  const page = {
+    ...sentPage,
+    items: Array.from({ length: 25 }, (_, index) => ({ label: `Field ${index}`, value: "x" })),
+    total: 1240,
+    nextOffset: 25,
+  };
+  const shown = async (messages: Record<string, string>, locale: string) => {
+    mounted = await renderComponent(
+      <OpenGeniMessagesProvider messages={messages} locale={locale}>
+        <ToolActionReviewDetails
+          review={review({ changes: undefined })}
+          load={async () => page}
+          onBack={() => {}}
+          manageFocus={false}
+        />
+      </OpenGeniMessagesProvider>,
+    );
+    await flush();
+    const text = mounted.container.querySelector("nav > span")?.textContent;
+    const current = mounted;
+    mounted = null;
+    await current.unmount();
+    return text?.replace(/[\u00a0\u202f]/gu, " ");
+  };
+  expect(await shown({}, "en-US")).toBe("1–25 of 1,240");
+  expect(await shown({ "toolActionReview.itemsOfTotal": "{from}–{to} av {total}" }, "nb-NO")).toBe(
+    "1–25 av 1 240",
+  );
 });
 
 test("Details names the fields it also sets and shows their sent values from the start", async () => {

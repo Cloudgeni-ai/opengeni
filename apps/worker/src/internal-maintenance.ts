@@ -23,9 +23,11 @@ import {
   decisionCardAssumptionsAvailable,
   type DueDecisionCard,
   knowledgeIndexDue,
+  knowledgeSearchWindowPruneAvailable,
   listAgentTaskSearches,
   listDueDecisionCards,
   maintainSubscriptionPlans,
+  pruneKnowledgeSearchWindows,
   sandboxIdleCheckpointDue,
   sandboxLeaseReaperDue,
   sandboxMaintenanceDue,
@@ -109,6 +111,8 @@ const DECISION_CARD_ASSUMPTIONS_PER_TICK = 100;
 /** How soon after a task or its chat has changed a search for who must hear of it starts. */
 export const AGENT_TASK_NEWS_PERIOD_MS = 1_000;
 const AGENT_TASK_SEARCHES_PER_TICK = 100;
+/** Expired Knowledge search windows are deleted within this long of expiring. */
+export const KNOWLEDGE_SEARCH_WINDOW_SWEEP_PERIOD_MS = 10 * 60_000;
 
 export const INTERNAL_MAINTENANCE_JOBS = [
   "session-workflow-wake-dispatcher",
@@ -129,6 +133,7 @@ export const INTERNAL_MAINTENANCE_JOBS = [
   "insights-activity-hours",
   "decision-card-assumptions",
   "agent-task-news",
+  "knowledge-search-window-sweep",
 ] as const;
 export type InternalMaintenanceJob = (typeof INTERNAL_MAINTENANCE_JOBS)[number];
 
@@ -428,6 +433,33 @@ export async function internalMaintenanceCadences(input: {
       hasWork: async () => true,
       start: async () => {
         await maintainActivityHours(db);
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("knowledge-search-window-sweep")) {
+    // Dormant until a release creates and grants the prune routine
+    // (DEFERRED_RUNTIME_PRIVATE_ROUTINES). Checked on every tick: a migration
+    // grants it, and a rolled-back release's role provisioning revokes it,
+    // while this process runs. Each change is reported once.
+    let available: boolean | undefined;
+    cadences.push({
+      job: "knowledge-search-window-sweep",
+      periodMs: KNOWLEDGE_SEARCH_WINDOW_SWEEP_PERIOD_MS,
+      hasWork: async () => {
+        const now = await knowledgeSearchWindowPruneAvailable(db);
+        if (now !== available) {
+          observability.info(
+            now
+              ? "Knowledge search window sweep is available"
+              : "Knowledge search window sweep is unavailable: its routine is not granted",
+          );
+          available = now;
+        }
+        return now;
+      },
+      start: async () => {
+        await pruneKnowledgeSearchWindows(db);
         return "started";
       },
     });

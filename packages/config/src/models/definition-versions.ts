@@ -1,6 +1,8 @@
 import { CODEX_PROVIDER_ID } from "@opengeni/codex/constants";
 import type { TurnExecutionPolicyV1 } from "@opengeni/contracts";
 import { createHash } from "node:crypto";
+import type { ModelPricingScheduleV1 } from "../billing/pricing-schemas";
+import { defaultModelPricing } from "../billing/reviewed-pricing";
 import type { Settings } from "../settings/schema";
 import {
   GPT63_ASTRA_SLUG,
@@ -62,6 +64,41 @@ function staticRequestMetadataForDigest(provider: ResolvedModelProvider): {
   };
 }
 
+/**
+ * The schedule a model's digest hashes. A changed built-in list price changes
+ * what later usage costs, not what an accepted turn runs, so the digest keeps
+ * the schedule it was first published with. Otherwise old and new processes
+ * would refuse each other's accepted turns during a rollout or rollback. Only
+ * the built-in schedule itself (the same object) is restated; an operator's
+ * own price is hashed as declared, whatever its numbers.
+ */
+function definitionPricing(pricing: ModelPricingScheduleV1): ModelPricingScheduleV1 {
+  return pricing === defaultModelPricing["gpt-5.6-sol"] ? GPT56_SOL_DEFINITION_PRICING : pricing;
+}
+
+/** GPT-5.6 Sol's built-in schedule until 2026-12-28. Never change it. */
+const GPT56_SOL_DEFINITION_PRICING: ModelPricingScheduleV1 = Object.freeze({
+  default: {
+    inputMicrosPerMillionTokens: 4_000_000,
+    cachedInputMicrosPerMillionTokens: 400_000,
+    cacheWriteMicrosPerMillionTokens: 5_000_000,
+    outputMicrosPerMillionTokens: 20_000_000,
+    marginBps: 500,
+  },
+  inputTokenTiers: [
+    {
+      minimumInputTokens: 272_001,
+      pricing: {
+        inputMicrosPerMillionTokens: 8_000_000,
+        cachedInputMicrosPerMillionTokens: 800_000,
+        cacheWriteMicrosPerMillionTokens: 10_000_000,
+        outputMicrosPerMillionTokens: 30_000_000,
+        marginBps: 500,
+      },
+    },
+  ],
+});
+
 export function definitionVersionFor(
   model: Omit<ConfiguredModel, "definitionVersion">,
   provider: ResolvedModelProvider,
@@ -107,7 +144,7 @@ export function definitionVersionFor(
     ...(model.hostedWebSearchContextSize === undefined
       ? {}
       : { hostedWebSearchContextSize: model.hostedWebSearchContextSize }),
-    pricing: model.pricing ?? null,
+    pricing: model.pricing ? definitionPricing(model.pricing) : null,
     // A live Claude profile is executable identity: it changes the request.
     // Only a model a live definition names carries one, so every compiled
     // model keeps its digest. Its compaction trigger stays outside, like the

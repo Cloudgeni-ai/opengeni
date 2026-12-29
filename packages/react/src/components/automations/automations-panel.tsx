@@ -1063,7 +1063,10 @@ function AutomationRuns({
                 : automationRunTriggerLabel(t, run.triggerType);
             const reason =
               (run.status === "failed" || run.status === "skipped") && run.error
-                ? automationRunErrorText(t, run.error, { chatDeleted: run.sessionDeleted })
+                ? automationRunErrorText(t, run.error, {
+                    chatDeleted: run.sessionDeleted,
+                    retryable: run.admissionRefusal?.retryable,
+                  })
                 : null;
             return (
               <li

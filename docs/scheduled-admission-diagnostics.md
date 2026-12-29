@@ -45,7 +45,9 @@ dropped occurrence. The run carries `admissionRefusal`
 | `rig_version_unavailable` | no | `failed` | The Sandbox Environment has no active version. |
 | `scheduled_target_chat_unavailable` | no | `failed` | The schedule's owner can't use the chat it runs in: it is another person's Only me chat, or its Sandbox Environment is gone or out of the owner's reach. The receipt doesn't say which, and names nothing about the chat (migration `2310_scheduled_target_chat_unavailable_refusal.sql`, rolling). |
 | `machine_enrollment_inactive` | yes | `skipped` | The machine's enrollment is not active right now. |
-| `scheduled_slack_authority_unavailable` | no | `failed` | The schedule's Slack bot was revoked, needs to be reconnected, or isn't available to the workspace. Reconnecting the same bot fixes it (migration `2312_scheduled_slack_authority_unavailable_refusal.sql`, rolling). |
+| `scheduled_slack_authority_unavailable` | no | `failed` | The schedule's Slack bot was revoked, needs to be reconnected, or isn't available to the workspace. Reconnecting the same bot fixes it (migration `2314_scheduled_slack_authority_unavailable_refusal.sql`, rolling). |
+| `scheduled_model_unavailable` | no | `failed` | The model the task or its chat names is not available. |
+| `scheduled_model_unavailable` | yes | `skipped` | The task names no model and no model provider is ready to use. |
 | `insufficient_credits`, `monthly_model_cost_limit`, `monthly_agent_run_limit` | yes | `skipped` | Billing admission refused this occurrence. |
 
 A terminal refusal repeats for every occurrence until the task or the resource
@@ -78,7 +80,8 @@ runs from before the last edit or resume do not count):
   account that can no longer be used (`admissionDiagnostic`), any non-retryable refusal above, a paused chat
   (`scheduled_session_paused`), a chat that ended or no longer exists
   (`session_cancelled` outside new-chat-per-run mode,
-  `scheduled_target_session_unavailable`), an unavailable model, an agent
+  `scheduled_target_session_unavailable`), an unavailable model that the task
+  or its chat names, an agent
   that was deleted or became Only me where the run isn't its owner's Only me
   chat (`scheduled_agent_unavailable`, on a fresh start or a recovered run),
   and an owner
@@ -95,6 +98,15 @@ runs from before the last edit or resume do not count):
   `scheduled_target_chat_unavailable` and
   `scheduled_slack_authority_unavailable` are the exceptions: the worker tells
   the owner as it records the run, and the schedule stays on.
+- When three runs in a row failed because the organization needs a verified
+  card (turn failure code `sandbox_card_required`, never the message text) and
+  the organization has used up its card-free sandbox time, the automation
+  pauses itself, whether a schedule or an event starts it. The one notice asks
+  for a card and then a resume. The used-up time is read when the automation
+  is about to pause; if it can't be read, or a card was verified meanwhile, the
+  automation stays on. A success or any other outcome starts the count again,
+  and so does a resume. Nothing resumes by itself, and events that arrive while
+  it is paused are not handled later.
 - When runs fail or are skipped for a reason that may clear by itself (a busy
   chat, a paused workspace, a retryable refusal, a failed turn), the owner is
   told once and the schedule keeps running. Only a schedule that runs at least

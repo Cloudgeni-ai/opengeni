@@ -136,6 +136,8 @@ export type TurnStreamAttemptDeps = {
   /** Eager owned-box platform setup, possibly already started by the worker. */
   eagerOwnedSandboxSetup?: EagerOwnedSandboxSetup;
   unavailableSandboxFilesNote: string | undefined;
+  /** The files that note names, which are left out of the available ones. */
+  unavailableSandboxFileIds: ReadonlySet<string>;
   runCredentialsNote: string | undefined;
   mcpAvailabilityNote: string | undefined;
   /** Turn-scoped note when the chat's attendance differs from how it started. */

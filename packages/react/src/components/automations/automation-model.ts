@@ -368,14 +368,18 @@ const REASON_CODE = /^[a-z][a-z0-9_]*$/;
  * the chat was still busy with earlier work." Runs record a reason code; a
  * code this version doesn't know reads as a plain "something went wrong", never
  * as the code. An error recorded as a sentence passes through. With
- * `chatDeleted` it doesn't send the reader to a chat that is gone.
+ * `chatDeleted` it doesn't send the reader to a chat that is gone. `retryable`
+ * is the run's `admissionRefusal.retryable`: a later run can start without a
+ * change to the automation.
  */
 export function automationRunErrorText(
   t: OpenGeniText,
   error: string,
-  options: { chatDeleted?: boolean | undefined } = {},
+  options: { chatDeleted?: boolean | undefined; retryable?: boolean | undefined } = {},
 ): string {
   const trimmed = error.trim();
+  if (options.retryable && trimmed === "scheduled_model_unavailable")
+    return t("automations.run.error.noModelProvider");
   const key = Object.hasOwn(RUN_ERROR_KEYS, trimmed) ? RUN_ERROR_KEYS[trimmed] : undefined;
   if (options.chatDeleted && key === "automations.run.error.turnFailed")
     return t("automations.run.error.turnFailedChatDeleted");

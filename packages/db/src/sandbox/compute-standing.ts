@@ -9,6 +9,7 @@ import { sql } from "drizzle-orm";
 import {
   readCardVerificationGate,
   readCardVerificationInTransaction,
+  resetCardVerificationGateCache,
   subjectVerifiedCardInTransaction,
 } from "../card-verification";
 import { type Database, rawRows, setSubjectRlsContext, withAccountRls } from "../database";
@@ -396,6 +397,48 @@ export async function resolveSandboxComputeStanding(
   result.personBoxSecondsToday =
     (person.ownsOrganization ? own.seconds : 0) + person.otherBoxSecondsToday;
   return result;
+}
+
+/**
+ * Whether work of `subjectId` in this organization is refused for want of a
+ * verified card with the card trial's box time really used, for a decision
+ * that must rest on the current state: this process's briefly cached answers
+ * are read again. An organization with trial time left answers false, also when
+ * a hold asks for its card earlier. A failed read answers false or throws,
+ * never true.
+ */
+export async function sandboxCardTrialUsedUp(
+  db: Database,
+  input: {
+    accountId: string;
+    subjectId: string | null;
+    limits: SandboxPlanLimits;
+    subscriptionPlansEnabled: boolean;
+  },
+): Promise<boolean> {
+  organizationPurchasedCreditCache.delete(input.accountId);
+  sandboxPersonStandingCache.delete(`${input.accountId}\u0000${input.subjectId}`);
+  resetCardVerificationGateCache();
+  let unread = false;
+  const standing = await resolveSandboxComputeStanding(db, {
+    accountId: input.accountId,
+    limits: input.limits,
+    actingSubjectId: input.subjectId,
+    subscriptionPlansEnabled: input.subscriptionPlansEnabled,
+    onFallback: () => {
+      unread = true;
+    },
+  });
+  if (unread || !standing.cardRequired || !standing.cardTrialSpent) return false;
+  const trialSeconds =
+    sandboxPlanLimitForStanding(input.limits, standing, {
+      subscriptionPlansEnabled: input.subscriptionPlansEnabled,
+    }).cardTrialBoxSeconds ?? 0;
+  if (trialSeconds <= 0) return false;
+  const used = await withAccountRls(db, input.accountId, (tx) =>
+    organizationBoxSecondsTotal(tx, input.accountId),
+  );
+  return used >= trialSeconds;
 }
 
 type SandboxPersonStanding = {

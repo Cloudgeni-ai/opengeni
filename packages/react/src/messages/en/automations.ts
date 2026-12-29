@@ -273,6 +273,7 @@ export const automationsMessages = {
     "Its model is no longer available. Edit the automation and choose another model.",
   "automations.run.error.monthlyCostLimit": "The monthly model cost limit was reached.",
   "automations.run.error.monthlyRunLimit": "The monthly run limit was reached.",
+  "automations.run.error.noModelProvider": "Skipped because no model provider is ready to use.",
   "automations.run.error.outOfCredits": "The workspace is out of credits.",
   "automations.run.error.replacedByNewerRun":
     "Replaced by a newer run while it was waiting to start.",

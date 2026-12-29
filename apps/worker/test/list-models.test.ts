@@ -4,6 +4,7 @@ import {
   applyModelCatalogDocument,
   configuredModels,
   DEFAULT_OPENROUTER_MODEL_ID,
+  OPENGENI_OPENROUTER_MODELS,
   withCodexCatalogProvider,
 } from "@opengeni/config";
 import { resolveWorkspaceModelSelection } from "@opengeni/core";
@@ -61,6 +62,7 @@ describe("list_models", () => {
   test("renders the current model and selectable picker order with cost and optional notes", () => {
     const settings = testSettings({
       openrouterApiKey: "openrouter-test-key",
+      resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
       modelCostPolicyJson: JSON.stringify({
         [DEFAULT_OPENROUTER_MODEL_ID]: "free",
         "gpt-5.6-luna": "credits",

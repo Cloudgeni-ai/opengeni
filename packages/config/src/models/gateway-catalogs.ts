@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { ModelPricingScheduleV1 } from "../billing/pricing-schemas";
 import { memoizedSettingsJson } from "../settings/json-cache";
 import type { Settings } from "../settings/schema";
+import { isBuiltinDirectOpenAi } from "./builtin-models";
 import { GatewayCatalogModel, OpenRouterCatalogModel, OpperCatalogModel } from "./catalog-document";
 import type { ConfiguredModel } from "./configured-model";
 import { codeModeManagedModels } from "./managed-models";
@@ -103,6 +104,57 @@ export function configuredOpenRouterCatalogModels(settings: Settings): OpenRoute
   const override = codeModeManagedModels(settings).openrouterModels;
   if (override) return override.map((model) => OpenRouterCatalogModel.parse(model));
   return [...OPENGENI_OPENROUTER_MODELS];
+}
+
+function deploymentListsOpenRouterModels(settings: Settings): boolean {
+  return (
+    settings.resolvedOpenRouterModelsJson !== undefined ||
+    codeModeManagedModels(settings).openrouterModels !== undefined
+  );
+}
+
+/**
+ * The models the deployment's own OpenRouter key serves: only those the
+ * operator lists. `OPENGENI_OPENROUTER_MODELS` remains the curated list of a
+ * workspace's own OpenRouter connection, and keeps older cost policies and
+ * notes that name its models valid.
+ */
+export function managedOpenRouterCatalogModels(settings: Settings): OpenRouterCatalogModel[] {
+  return deploymentListsOpenRouterModels(settings)
+    ? configuredOpenRouterCatalogModels(settings)
+    : [];
+}
+
+/** A deployment OpenRouter key whose operator never chose models for it. */
+export function openRouterKeyHasNoModelList(settings: Settings): boolean {
+  return settings.openrouterApiKey !== undefined && !deploymentListsOpenRouterModels(settings);
+}
+
+const REMOVED_OPENROUTER_MODEL_IDS: ReadonlySet<string> = new Set(
+  OPENGENI_OPENROUTER_MODELS.flatMap((model) => [
+    `${OPENROUTER_MODEL_ID_PREFIX}${model.upstreamModelId}`,
+    ...model.aliases,
+  ]),
+);
+
+/** Settings that still name the removed model are ignored instead of stopping the start. */
+export function namesRemovedOpenRouterModel(modelId: string): boolean {
+  return REMOVED_OPENROUTER_MODEL_IDS.has(modelId);
+}
+
+/**
+ * Whether an id names the model the deployment's OpenRouter key offered until
+ * it was removed. Such an id must not reach OpenAI or Azure instead. A custom
+ * OpenAI-compatible base URL without an OpenRouter key always served its own
+ * `openrouter/…` ids and still does.
+ */
+export function isRemovedOpenRouterModelId(settings: Settings, modelId: string): boolean {
+  return (
+    REMOVED_OPENROUTER_MODEL_IDS.has(modelId) &&
+    (settings.openrouterApiKey !== undefined ||
+      settings.openaiProvider === "azure" ||
+      isBuiltinDirectOpenAi(settings))
+  );
 }
 
 export function configuredOpenRouterUpstreamModelIds(settings: Settings): string[] {

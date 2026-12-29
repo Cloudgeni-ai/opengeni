@@ -121,16 +121,6 @@ describe("a spoken stop", () => {
     await live.controller.stop();
   });
 
-  test("is not looked for where the browser can't read how loud the voice is", async () => {
-    delete (globalThis as { AudioContext?: unknown }).AudioContext;
-    const live = await speaking();
-    live.session.hears("Stopp!");
-    await pass(1_000);
-    expect(live.spokenStop.checks).toEqual([]);
-    expect(live.hears(0)).toBe(true);
-    await live.controller.stop();
-  });
-
   test("is only looked for while the voice speaks, and in short sentences", async () => {
     const live = await speaking();
     live.session.hears("one two three four five six seven eight nine ten eleven stop");
@@ -261,6 +251,31 @@ describe("the voice is heard again", () => {
     expect(live.endings()).toEqual(["timeout"]);
     await live.controller.stop();
   });
+});
+
+test("time decides in React Native too, which has no `AudioContext`", async () => {
+  delete (globalThis as { AudioContext?: unknown }).AudioContext;
+  const live = await speaking();
+  live.session.hears("Stopp!");
+  await settle();
+  expect(live.hears(0)).toBe(false);
+  await pass(5_000);
+  expect(live.quiet()).toBe(true);
+  live.session.hears("When does the crane come?");
+  await pass(750);
+  expect(live.hears(0)).toBe(true);
+  live.session.says("On Friday.");
+  await pass(1_750);
+  live.session.hears("Stopp!");
+  await settle();
+  live.update("The offer is sent.", "speakable");
+  await pass(9_750);
+  expect(live.quiet()).toBe(true);
+  await pass(500);
+  expect(live.hears(0)).toBe(true);
+  expect(live.session.told("session.commentary.append")).toEqual(["The offer is sent."]);
+  expect(live.endings()).toEqual(["new_words", "answer"]);
+  await live.controller.stop();
 });
 
 describe.each([

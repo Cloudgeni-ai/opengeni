@@ -868,6 +868,11 @@ export function admissibleWorkspaceModel(
  */
 export type ResolvedSessionModel = Omit<DefaultModelSelection, "source"> & {
   source: DefaultModelSelection["source"] | "agent";
+  /**
+   * Nothing can run and the deployment default has no key: the model is only a
+   * hint, and work that runs without a person choosing a model is refused.
+   */
+  missingCredential?: true;
 };
 
 /**
@@ -979,7 +984,13 @@ export async function resolveDefaultSessionModel(
     selections,
     ...(context.billingOrigin ? { billingOrigin: context.billingOrigin } : {}),
   });
-  return agent ? withAgentReasoningEffort(resolved, { settings, selections, agent }) : resolved;
+  const missingCredential =
+    resolved.source === "deployment" &&
+    findSelection(selections, resolved.model)?.availability.reason === "missing_credential";
+  return {
+    ...(agent ? withAgentReasoningEffort(resolved, { settings, selections, agent }) : resolved),
+    ...(missingCredential ? { missingCredential } : {}),
+  };
 }
 
 /**

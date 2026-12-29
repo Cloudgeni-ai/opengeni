@@ -78,6 +78,7 @@ export {
   resolveOrganizationSuspension,
   readOrganizationBoxSecondsToday,
   resolveSandboxComputeStanding,
+  sandboxCardTrialUsedUp,
   resetSandboxPersonStandingCache,
 } from "./compute-standing";
 export { confirmDrainCold } from "./drain";
