@@ -218,9 +218,11 @@ pub(crate) fn client(patience: &Patience) -> PlatformResult<reqwest::Client> {
 }
 
 /// [`client`] for uploads. The read timeout would count from the start of a
-/// request, however much of its body still moves, so the upload keeps watch.
+/// request, however much of its body still moves, so the upload keeps watch. It
+/// follows no redirect: the answer from another page says nothing about the
+/// upload, and the signed headers are for this address only.
 pub(crate) fn upload_client(patience: &Patience) -> PlatformResult<reqwest::Client> {
-    build(builder(patience))
+    build(builder(patience).redirect(reqwest::redirect::Policy::none()))
 }
 
 fn builder(patience: &Patience) -> reqwest::ClientBuilder {

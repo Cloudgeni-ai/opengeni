@@ -258,13 +258,24 @@ impl FileSend {
                 }
             }
         };
-        // What stopped the reading, not the broken request it caused.
-        if let Some(error) = lock(source).failure.take() {
-            return Err(error.into());
-        }
+        let sent = {
+            let mut source = lock(source);
+            // What stopped the reading, not the broken request it caused.
+            if let Some(error) = source.failure.take() {
+                return Err(error.into());
+            }
+            source.bytes
+        };
         let response = answer.map_err(transfer::unreachable)?;
         if !response.status().is_success() {
             return Err(transfer::refused(response.status()));
+        }
+        // The rest was neither sent nor checked.
+        if sent != end {
+            return Err(Attempt::Retry(failure(
+                transfer::STORAGE_UNREACHABLE,
+                "storage answered before it had all of the content",
+            )));
         }
         Ok(())
     }

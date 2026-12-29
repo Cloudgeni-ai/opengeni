@@ -53,6 +53,9 @@ part of what the addresses are signed for:
   until that is known, so storage never has the whole of a changed file.
 - A broken part is sent again from its start. The same address then gets the same
   bytes, so storage ends up with one copy.
+- A part counts as sent only when storage accepts it after the agent has sent all
+  of it. An earlier answer is a failed attempt, and a redirect is a refusal: it is
+  never followed.
 - Parts that did arrive stay in storage after a failure or a cancellation.
   Whoever signed the addresses discards that upload, and makes the file available
   only after storage confirms its size.

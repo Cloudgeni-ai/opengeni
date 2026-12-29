@@ -27,6 +27,8 @@ enum Answer {
     BreakAfter(usize),
     /// Takes all of the body and breaks the connection instead of answering.
     DropAfterBody,
+    /// Accepts the upload once this much of the body has arrived.
+    AcceptAfter(usize),
     /// Takes this much of the body and then neither reads nor answers.
     StallAfter(usize),
 }
@@ -81,9 +83,15 @@ fn serve(mut stream: TcpStream, answer: Answer, log: &Mutex<Vec<Put>>, meanwhile
     let length = head
         .iter()
         .find_map(|header| header.strip_prefix("content-length: ")?.parse().ok())
-        .unwrap_or(usize::MAX);
+        .unwrap_or(if line.starts_with("GET") {
+            0
+        } else {
+            usize::MAX
+        });
     let limit = match answer {
-        Answer::BreakAfter(limit) | Answer::StallAfter(limit) => limit.min(length),
+        Answer::BreakAfter(limit) | Answer::AcceptAfter(limit) | Answer::StallAfter(limit) => {
+            limit.min(length)
+        }
         _ => length,
     };
     let mut body = Vec::new();
@@ -112,6 +120,11 @@ fn serve(mut stream: TcpStream, answer: Answer, log: &Mutex<Vec<Put>>, meanwhile
                 stream,
                 "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
             );
+        }
+        Answer::AcceptAfter(_) => {
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+            // Closing with content unread could take the answer back.
+            std::thread::sleep(Duration::from_secs(1));
         }
         Answer::StallAfter(_) => std::thread::sleep(Duration::from_secs(20)),
         Answer::BreakAfter(_) | Answer::DropAfterBody => {}
@@ -363,6 +376,51 @@ fn a_refused_address_ends_the_send_also_midway() {
     let result = rig.upload(&storage, &content, CHUNK);
     assert_eq!(code(result), transfer::ADDRESS_REFUSED);
     assert_eq!(storage.received().len(), 2);
+}
+
+#[test]
+fn an_answer_before_all_of_a_part_was_sent_does_not_count() {
+    // More than the connection's buffers hold, so the rest is still unread.
+    let content = content(48 * 1024 * 1024);
+    let rig = Rig::new(&content);
+    let early = &[Answer::AcceptAfter(CHUNK), Answer::Status("200 OK")];
+    let storage = Storage::new(early);
+    rig.upload(&storage, &content, usize::MAX).unwrap();
+    let received = storage.received();
+    assert_eq!(received.len(), 2);
+    assert!(received[1..].iter().all(|put| put.body == content));
+
+    let storage = Storage::new(&[Answer::AcceptAfter(CHUNK)]);
+    let result = rig.upload(&storage, &content, usize::MAX);
+    assert_eq!(code(result), transfer::STORAGE_UNREACHABLE);
+    assert_eq!(storage.received().len(), 3);
+
+    let mut changed = content.clone();
+    changed[content.len() / 2] ^= 1;
+    std::fs::write(&rig.path, changed).unwrap();
+    let result = rig.upload(&Storage::new(early), &content, usize::MAX);
+    assert_eq!(code(result), transfer::CHANGED);
+}
+
+#[test]
+fn a_redirect_is_refused_and_not_followed() {
+    let content = content(CHUNK);
+    let rig = Rig::new(&content);
+    for redirect in [
+        &[
+            Answer::Status("303 See Other\r\nlocation: /page"),
+            Answer::Status("200 OK"),
+        ],
+        &[
+            Answer::Status("307 Temporary Redirect\r\nlocation: /page"),
+            Answer::Status("200 OK"),
+        ],
+    ] {
+        let storage = Storage::new(redirect);
+        let result = rig.upload(&storage, &content, usize::MAX);
+        assert_eq!(code(result), transfer::ADDRESS_REFUSED);
+        assert_eq!(storage.received().len(), 1);
+    }
 }
 
 #[test]
