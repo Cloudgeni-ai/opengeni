@@ -73,8 +73,12 @@ function machine() {
       ...(state.file ? { entry: state.file } : {}),
     }),
   };
-  const service = () =>
-    new SandboxChannelAService({ session: session as never, workspaceRoot: ROOT });
+  const service = (signal?: AbortSignal) =>
+    new SandboxChannelAService({
+      session: session as never,
+      workspaceRoot: ROOT,
+      ...(signal ? { signal } : {}),
+    });
   return { state, jobs, starts, service };
 }
 
@@ -194,6 +198,48 @@ describe("files a machine uploads itself", () => {
     await expect(upload(box.service(), fingerprint)).rejects.toMatchObject({
       name: "WorkspaceTransferGoneError",
     });
+  });
+
+  test("a stopped request ends its upload on the machine, and a repeat uploads again", async () => {
+    const running: DirectTransferState = { kind: "running", transferredBytes: 3 };
+    const stopped = { name: "TurnSandboxCommandCancelledError" };
+    for (const during of ["digest", "upload"] as const) {
+      const box = machine();
+      const stop = new AbortController();
+      const service = box.service(stop.signal);
+      const work = async () => {
+        if (during === "digest") {
+          box.state.outcomes = [running];
+          return await digestOf(service);
+        }
+        const { fingerprint } = await digestOf(service);
+        box.state.outcomes = [running];
+        return await upload(service, fingerprint);
+      };
+      const ended = expect(work()).rejects.toMatchObject(stopped);
+      await Bun.sleep(80);
+      expect(kinds(box.starts).at(-1)).toBe(during);
+      stop.abort(new Error("stopped"));
+      await ended;
+      expect(box.jobs.get(box.starts.at(-1)!.opId)).toEqual({ kind: "cancelled" });
+
+      const { fingerprint } = await digestOf(box.service());
+      expect((await upload(box.service(), fingerprint)).state).toBe("completed");
+    }
+  });
+
+  test("a request that only stops waiting leaves its upload running", async () => {
+    const box = machine();
+    const { fingerprint } = await digestOf(box.service());
+    box.state.outcomes = [{ kind: "running", transferredBytes: 3 }];
+    const step = await box
+      .service(new AbortController().signal)
+      .beginWorkspaceFileExport(
+        { ...read, sizeBytes: SIZE, sha256: SHA, fingerprint, upload: signed as never },
+        { waitMs: 60 },
+      );
+    expect(step).toMatchObject({ state: "running", transferredBytes: 3 });
+    expect(box.jobs.get(box.starts.at(-1)!.opId)).toMatchObject({ kind: "running" });
   });
 
   test("a third file waits until one of the two before it is done", async () => {

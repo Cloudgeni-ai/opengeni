@@ -203,7 +203,11 @@ function reachable(error: unknown): boolean {
   return !(error instanceof SelfhostedControlError && error.retryable);
 }
 
-async function wait(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
+/** Wait, but no longer once `signal` aborts. */
+export async function waitUnlessAborted(
+  milliseconds: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
   if (signal?.aborted) return;
   await new Promise<void>((resolve) => {
     const done = () => {
@@ -217,11 +221,14 @@ async function wait(milliseconds: number, signal: AbortSignal | undefined): Prom
 }
 
 /** Stop a transfer and wait until the machine says it has ended. */
-async function stopTransfer(transfers: DirectFileTransfers, opId: string): Promise<void> {
+export async function stopDirectTransfer(
+  transfers: DirectFileTransfers,
+  opId: string,
+): Promise<void> {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const state = await transfers.cancelDirectFileTransfer(opId);
     if (state.kind !== "running") return;
-    await wait(POLL_FIRST_MS, undefined);
+    await waitUnlessAborted(POLL_FIRST_MS, undefined);
   }
 }
 
@@ -261,17 +268,17 @@ export async function fetchDirectly(
       } catch (error) {
         if (!started || reachable(error) || Date.now() - answeredAt > UNANSWERED_MS) {
           // The start may have arrived although its answer did not.
-          await stopTransfer(transfers, opId).catch(() => undefined);
+          await stopDirectTransfer(transfers, opId).catch(() => undefined);
           signal?.throwIfAborted();
           throw error;
         }
       }
       if (state.kind !== "running" && state.kind !== "unknown") break;
       if (signal?.aborted) {
-        await stopTransfer(transfers, opId);
+        await stopDirectTransfer(transfers, opId);
         signal.throwIfAborted();
       }
-      await wait(pause, signal);
+      await waitUnlessAborted(pause, signal);
     }
     if (state.kind === "completed") return state;
     signal?.throwIfAborted();

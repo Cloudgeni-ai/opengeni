@@ -4,8 +4,11 @@ import {
   type DirectFileTransfers,
   type DirectTransferRequest,
   type DirectTransferState,
+  stopDirectTransfer,
+  waitUnlessAborted,
 } from "../selfhosted/direct-transfer";
 import { resolveConnectedMachinePath } from "../selfhosted/workspace-path";
+import { TurnSandboxCommandCancelledError } from "../turn-tool-cancellation/types";
 import {
   ChannelAConflictError,
   ChannelANotFoundError,
@@ -101,7 +104,8 @@ export class ChannelADirectTransfers extends ChannelAFiles {
     await machine.cancelDirectFileTransfer(operationId(generation, "x"));
   }
 
-  /** Start or join a transfer and follow it to its end or `deadline`. */
+  /** Start or join a transfer and follow it to its end or `deadline`. Aborting
+   * `signal` stops it on the machine. */
   private async runDirect(
     machine: Machine,
     generation: Generation,
@@ -110,11 +114,18 @@ export class ChannelADirectTransfers extends ChannelAFiles {
     request: (renewal: number) => Promise<DirectTransferRequest>,
     renews: (state: DirectTransferState & { kind: "failed" }, renewal: number) => boolean = () =>
       false,
+    signal?: AbortSignal,
   ): Promise<DirectTransferState> {
     for (let renewal = 0; ; renewal += 1) {
       const opId = operationId(generation, renewalKind(kind, renewal));
       let state = await machine.queryDirectFileTransfer(opId);
       for (let pause = POLL_FIRST_MS; ; pause = Math.min(pause * 2, POLL_MAX_MS)) {
+        if (signal?.aborted && (state.kind === "running" || state.kind === "unknown")) {
+          // Closed first: a repeat then starts anew instead of joining this one.
+          await this.closeGeneration(machine, generation);
+          if (state.kind === "running") await stopDirectTransfer(machine, opId);
+          throw new TurnSandboxCommandCancelledError(signal.reason);
+        }
         this.extendDeadline?.(60_000 + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS);
         // Never started, or forgotten by a restarted agent.
         if (state.kind === "unknown") {
@@ -125,7 +136,7 @@ export class ChannelADirectTransfers extends ChannelAFiles {
         if (state.kind !== "running" && state.kind !== "unknown") break;
         const left = deadline - Date.now();
         if (left <= 0) return { ...state, kind: "running", transferredBytes: transferred(state) };
-        await new Promise((resolve) => setTimeout(resolve, Math.min(pause, left)));
+        await waitUnlessAborted(Math.min(pause, left), signal);
         state = await machine.queryDirectFileTransfer(opId);
       }
       if (state.kind === "failed" && renews(state, renewal)) continue;
@@ -150,8 +161,14 @@ export class ChannelADirectTransfers extends ChannelAFiles {
       machine,
       transferBase("export", transferKey, target, String(entry.size), String(entry.modifiedMs)),
     );
-    const state = await this.runDirect(machine, generation, "d", deadlineOf(waitMs), async () =>
-      this.sendRequest(target, shell),
+    const state = await this.runDirect(
+      machine,
+      generation,
+      "d",
+      deadlineOf(waitMs),
+      async () => this.sendRequest(target, shell),
+      undefined,
+      this.signal,
     );
     if (state.kind === "completed") {
       const { sizeBytes, sha256 } = state;
@@ -196,6 +213,9 @@ export class ChannelADirectTransfers extends ChannelAFiles {
       deadlineOf(waitMs),
       async () => this.sendRequest(target, shell, req),
       needsRenewal,
+      // Nobody makes an upload durable that its request no longer follows. A
+      // download is of use without its request, so that one goes on.
+      this.signal,
     );
     if (state.kind === "completed") {
       if (state.sizeBytes !== req.sizeBytes || state.sha256 !== req.sha256)
