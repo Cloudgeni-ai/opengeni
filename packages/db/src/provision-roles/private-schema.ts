@@ -63,7 +63,7 @@ export function privateRoutineGrants({ role, schema }: AppRoleTarget): string {
     IF to_regprocedure('opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)') IS NOT NULL THEN
       IF to_regclass(format('%I.schema_migrations', ${literal(schema)})) IS NOT NULL THEN
         SELECT EXISTS (SELECT 1 FROM ${identifier(schema)}.schema_migrations
-          WHERE name = '2316_insights_usage_charge_rollups_runtime_grant.sql') INTO spend_fold_granted;
+          WHERE name = '2317_insights_usage_charge_rollups_runtime_grant.sql') INTO spend_fold_granted;
       END IF;
       IF NOT spend_fold_granted THEN
         EXECUTE format('REVOKE EXECUTE ON FUNCTION opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean) FROM %I', ${literal(role)});

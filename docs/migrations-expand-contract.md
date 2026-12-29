@@ -442,7 +442,7 @@ per-workspace count. Both the pinned previous release (a7626732) and
 production already contain 1982.
 
 1972 withheld the Spend charge fold. The pinned release contains the day
-rollups (1977) and the additional Spend levels (2002). Migration 2316 first
+rollups (1977) and the additional Spend levels (2002). Migration 2317 first
 updates the owner-only charge backfill helper and the worker's handling of
 skipped scopes, then grants only the
 maintenance function to the configured application roles (default
@@ -472,21 +472,56 @@ pending changes alongside the rollups. Higher levels have their own readiness.
 
 Rolling back the binaries to the preceding release does **not** disable a
 granted fold. Never run an older provisioner to roll back: it can expose
-unrelated definers and remove required table privileges. Keep the guard, schema,
-queues and rollups intact. Through the authorized, reviewed SQL rollback
-path, revoke only EXECUTE on
-`opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)`
-from each configured application role. Verify effective access is gone and
-restart older workers that cached it. Monitor queue growth. Current FORCE
-provisioning can regrant access, so avoid it while the rollback is in effect.
+unrelated definers and remove required table privileges. Do not run pre-1972
+binaries against the granted routine. Keep the guard, schema, queues and
+rollups intact.
 
-With only that grant withheld, FORCE readiness stays healthy on the pinned
-`9153b7106c3f` binary; the new binary reports degraded readiness and fails
-strict posture. Scoped hosts must check effective access directly: scoped
-provisioning skips the application role. To resume, explicitly restore
-EXECUTE on that signature only to the same roles through reviewed SQL,
-including for scoped hosts. The ledger will not replay 2316. Verify posture
-and queue progress. Do not run pre-1972 binaries against the granted routine.
+**Emergency stop.** The fold reads an owner-only switch before anything else,
+so every worker version obeys it, also after a restart or a FORCE provisioning
+run. While it is off, the queues keep every change and Spend stays exact, but
+its reads get slower as the queue grows. Use it for short emergencies only.
+Run it as the fold's owner, outside a transaction, with `statement_timeout`
+off or at least 300 seconds:
+
+```sql
+CALL opengeni_insights_internal.set_spend_fold('paused', 'why');
+SELECT * FROM opengeni_insights_internal.spend_fold_status();
+CALL opengeni_insights_internal.set_spend_fold('active', 'why');
+```
+
+- A returned row confirms the change: no fold is still running. New calls do
+  nothing from the moment the CALL starts; it waits for the running ones.
+- `NOT CHANGED` means the previous state still applies. `NOT CONFIRMED` means
+  the switch was set, but an older transaction may still fold or someone else
+  changed it. After either, a lost connection or a database failover, check
+  the status before you repeat the CALL.
+- `needs_attention` in the status says when to act: paused for more than an
+  hour, a missing or changed guard, or more than 45,000 queued calls in one
+  workspace, about where its current-hour Spend reads reach their time limit.
+- If one workspace's reads get too slow during a pause,
+  `SELECT opengeni_insights_internal.read_spend_raw_while_paused('<account>', '<workspace>')`
+  makes it read raw charges. Resuming then backfills that workspace again.
+- Before resuming a large queue, end sessions in `pg_stat_activity` that have
+  been in a transaction for long: they keep folded rows from being cleaned up,
+  and each fold then rereads them. Then `VACUUM (ANALYZE)` the queues:
+  `insights_usage_charge_pending`, `insights_usage_charge_call_changes`,
+  `insights_usage_call_deltas` and `insights_usage_attr_changes` in
+  `opengeni_private`.
+- If the status says `NOT PROTECTED`, run
+  `SELECT opengeni_insights_internal.install_spend_fold_pause_guard()`. It
+  repairs the guard and leaves the switch as it is. If it reports code it does
+  not recognize, find out who added it. A later migration that replaces the
+  fold must call this function before it ends.
+- A host whose app connects as the owner can change the switch itself.
+
+If the guard itself cannot be trusted, revoke only EXECUTE on
+`opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)`
+from each configured application role, verify that access is gone and restart
+older workers that cached it. FORCE provisioning grants it again. The previous
+release stays ready without the grant; this one reports degraded readiness and
+fails strict posture. Scoped hosts must check access directly, because scoped
+provisioning skips the application role. To resume, grant EXECUTE on that
+signature to the same roles; the ledger will not replay 2317.
 
 1991 created the workspace content collector and its inventory withheld and
 2064 grants them; the same release stores tool catalog entries as references,

@@ -216,7 +216,7 @@ realTest(
     const missing =
       "runtime role lacks EXECUTE on private routine maintain_insights_usage_charge_rollups_v1(integer, boolean)";
     const source = await Bun.file(
-      new URL("../drizzle/2316_insights_usage_charge_rollups_runtime_grant.sql", import.meta.url),
+      new URL("../drizzle/2317_insights_usage_charge_rollups_runtime_grant.sql", import.meta.url),
     ).text();
     try {
       await database!.admin.unsafe(`REVOKE EXECUTE ON FUNCTION ${signature} FROM opengeni_app`);
