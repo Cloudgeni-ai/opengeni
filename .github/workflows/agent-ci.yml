@@ -33,7 +33,10 @@ on:
       - "packages/browserd/test/cua-linux*.e2e.test.ts"
       - "packages/browserd/test/cua-windows.e2e.test.ts"
       - "packages/browserd/test/fixtures/cua/**"
+      - "packages/browserd/src/directory-identity.ts"
       - "packages/browserd/src/sqlite-file.ts"
+      - "packages/browserd/src/working-runtime-journal.ts"
+      - "packages/browserd/test/directory-identity.test.ts"
       - "packages/browserd/test/sqlite-file.test.ts"
       - "packages/contracts/src/cua-desktop-tools*"
       - "packages/browserd/package.json"
@@ -144,6 +147,8 @@ jobs:
           } finally {
             Set-ItemProperty -Path $key -Name LongPathsEnabled -Value $previous
           }
+      - name: Record a browser launch on real Windows directories
+        run: bun test packages/browserd/test/directory-identity.test.ts
       - name: Stage the source-pinned Windows worker and transport
         run: bun packages/browserd/scripts/stage-cua-runtime.ts x64
       - name: Verify the source worker keeps the admitted Windows catalog unchanged

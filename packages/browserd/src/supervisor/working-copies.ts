@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import type { DirectoryIdentity } from "../directory-identity";
 import {
   type BrowserWorkingCopyAdoptionStatus,
   type BrowserWorkingCopyAuthorityInput,
@@ -221,7 +222,7 @@ export abstract class SupervisorWorkingCopies extends SupervisorTabs {
     }
     const sessionDirectory = join(this.rootDirectory, "sessions", input.browserSessionId);
     const profileDirectory = join(sessionDirectory, "profile");
-    let profile: { device: number; inode: number };
+    let profile: DirectoryIdentity;
     try {
       await assertDirectory(sessionDirectory);
       profile = await assertDirectory(profileDirectory);
