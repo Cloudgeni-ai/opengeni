@@ -4,6 +4,7 @@ import {
   type DirectFileTransfers,
   type DirectTransferRequest,
   type DirectTransferState,
+  directTransferFailureReason,
   stopDirectTransfer,
   waitUnlessAborted,
 } from "../selfhosted/direct-transfer";
@@ -387,7 +388,7 @@ function exportError(state: DirectTransferState, path: string, action: "read" | 
       );
     default:
       return new ChannelAUnavailableError(
-        `The file could not be ${action === "read" ? "read" : "uploaded"}: ${state.message}`,
+        `The file could not be ${action === "read" ? "read" : "uploaded"}: ${directTransferFailureReason(state)}`,
       );
   }
 }
@@ -405,6 +406,8 @@ function importError(state: DirectTransferState, path: string): Error {
     case "TRANSFER_CONTENT":
       return new ChannelAUnavailableError("Workspace file source failed integrity verification.");
     default:
-      return new ChannelAUnavailableError(`The file could not be saved: ${state.message}`);
+      return new ChannelAUnavailableError(
+        `The file could not be saved: ${directTransferFailureReason(state)}`,
+      );
   }
 }

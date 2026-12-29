@@ -35,6 +35,18 @@ export type DirectTransferCall = (
   op: NonNullable<ControlRequest["op"]>,
 ) => Promise<ControlResponse>;
 
+/** Why a transfer failed, for a person or a model. The machine's own words are
+ * about a single attempt, so they mislead once new addresses failed too. */
+export function directTransferFailureReason(
+  failed: Extract<DirectTransferState, { kind: "failed" }>,
+): string {
+  if (failed.code === "TRANSFER_STORAGE_UNREACHABLE")
+    return "the machine could not reach storage. Try again.";
+  if (failed.code === "TRANSFER_ADDRESS_REFUSED")
+    return `storage refused it${failed.httpStatus ? ` (status ${failed.httpStatus})` : ""}`;
+  return failed.message;
+}
+
 /** How often one request is sent before its missing answer is reported. Every
  * request here may be repeated: a start joins the job that has its ID. */
 const ATTEMPTS = 3;
@@ -285,7 +297,7 @@ export async function fetchDirectly(
     if (state.kind === "cancelled")
       throw new DirectTransferFailedError("CANCELLED", "The machine stopped the download.");
     if (!renew || renewals >= ADDRESS_RENEWALS || !needsNewAddresses(state, current.expiresAt))
-      throw new DirectTransferFailedError(state.code, state.message);
+      throw new DirectTransferFailedError(state.code, directTransferFailureReason(state));
     current = await renew();
   }
 }

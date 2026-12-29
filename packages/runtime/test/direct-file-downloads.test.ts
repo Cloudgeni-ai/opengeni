@@ -161,7 +161,7 @@ describe("files a machine downloads itself", () => {
       context,
     );
     expect(dead.starts).toHaveLength(4);
-    expect(failures).toMatchObject([{ fileId: "a", reason: "storage answered with status 403" }]);
+    expect(failures).toMatchObject([{ fileId: "a", reason: "storage refused it (status 403)" }]);
     expect(JSON.stringify([events, failures])).not.toContain("secret-");
   });
 

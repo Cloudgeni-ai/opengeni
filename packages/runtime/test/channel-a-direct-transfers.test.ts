@@ -179,9 +179,18 @@ describe("files a machine uploads itself", () => {
     const digest = await digestOf(dead.service());
     dead.state.outcomes = Array.from({ length: 9 }, () => refused);
     const error = await upload(dead.service(), digest.fingerprint).catch((caught) => caught);
-    expect(error.message).toBe("The file could not be uploaded: storage answered with status 403");
+    expect(error.message).toBe("The file could not be uploaded: storage refused it (status 403)");
     expect(Bun.inspect(error)).not.toContain(SECRET);
     expect(kinds(dead.starts).filter((kind) => kind === "upload")).toHaveLength(4);
+
+    const offline = machine();
+    const { fingerprint: read } = await digestOf(offline.service());
+    const unreachable = failed("TRANSFER_STORAGE_UNREACHABLE", "Broken pipe (os error 32)");
+    offline.state.outcomes = [unreachable, unreachable];
+    await expect(upload(offline.service(), read)).rejects.toThrow(
+      "The file could not be uploaded: the machine could not reach storage. Try again.",
+    );
+    expect(kinds(offline.starts).filter((kind) => kind === "upload")).toHaveLength(2);
   });
 
   test("an agent that restarted uploads again under the same identity", async () => {
