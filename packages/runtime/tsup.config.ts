@@ -27,7 +27,7 @@ export default defineConfig({
     "skill-library": "src/skill-library.ts",
     "mcp-list-repair": "src/mcp-list-repair.ts",
     "mcp-network": "src/mcp-network.ts",
-    "mcp-sent-credentials": "src/mcp/sent-credentials.ts",
+    "mcp/sent-credentials": "src/mcp/sent-credentials.ts",
     "calling-workspace": "src/calling-workspace.ts",
     "model-call": "src/model-call.ts",
     bedrock: "src/bedrock.ts",
