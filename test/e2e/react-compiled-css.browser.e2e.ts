@@ -424,20 +424,25 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
           return visible;
         })(),
         narrowCamera: read(300, "camera"),
-        wide: read(700, "camera", true),
+        besideModelName: read(700, "sound", true),
+        belowWide: read(880, "camera", true),
+        wide: read(900, "camera", true),
         ordinary: read(395, null),
         ordinaryLongEndLabel: read(395, null, true),
         ordinaryWideLongEndLabel: read(700, null, true),
       };
     });
     expect(shown).toEqual({
-      phone: ["mute-microphone", "end-call", "end-label", "arrow"],
-      longEndLabel: ["mute-microphone", "end-call", "arrow"],
-      camera: ["mute-microphone", "end-call", "arrow"],
+      phone: ["mute-microphone", "end-call"],
+      longEndLabel: ["mute-microphone", "end-call"],
+      camera: ["mute-microphone", "end-call"],
       narrow: ["mute-microphone", "end-call"],
       // The menu hangs from its arrow.
       narrowMenuOpen: ["mute-microphone", "end-call", "arrow"],
-      narrowCamera: ["end-call"],
+      narrowCamera: ["mute-microphone", "end-call"],
+      // The model's name takes the room there.
+      besideModelName: ["mute-microphone", "end-call", "arrow"],
+      belowWide: ["mute-microphone", "end-call", "arrow"],
       wide: ["mute-microphone", "mute-output", "end-call", "end-label", "arrow"],
       // A long "End call" keeps its icon in a call with nothing to say too.
       ordinary: ["mute-microphone", "mute-output", "end-call", "end-label", "arrow"],
