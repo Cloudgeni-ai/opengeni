@@ -7,12 +7,10 @@ import {
   withSessionActivitySavepoint,
   withWorkspaceSessionActivityRls,
 } from "../database";
-import { withLosslessContentWriteVersion } from "../lossless-json";
 import { SessionControlInvariantError } from "../session-control/errors";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
-import { transactionNow } from "../transaction-clock";
 import { sameSessionCausalAuthorityTx } from "./background-command-settlement";
-import { mapEvent } from "./event-rows";
+import { finishSessionInputWaitTx } from "./input-wait-finish";
 import { sessionInputWaitStateTx } from "./input-wait-state";
 import { addSessionSystemUpdateWithSourceMutation } from "./system-updates";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
@@ -215,44 +213,15 @@ async function settleSessionInputWaitInActivity(
             if (answeredNow?.turnId !== answered?.turnId) {
               throw new SessionInputWaitSettlementStaleError();
             }
-            const now = await transactionNow(tx);
-            const [event] = await tx
-              .insert(schema.sessionEvents)
-              .values(
-                withLosslessContentWriteVersion(
-                  {
-                    accountId: session.accountId,
-                    workspaceId: input.workspaceId,
-                    sessionId: input.sessionId,
-                    sequence: session.lastSequence + 1,
-                    type: "session.wait.finished",
-                    payload: {
-                      waitTurnId: input.waitTurnId,
-                      outcome: "timeout",
-                      deadlineAt,
-                      reason,
-                    },
-                    occurredAt: now,
-                  },
-                  "payload",
-                  "payloadCodecVersion",
-                ),
-              )
-              .returning();
-            if (!event) throw new Error("Failed to append session.wait.finished event");
-            await tx
-              .update(schema.sessions)
-              .set({
-                inputWaitTurnId: null,
-                inputWaitUntil: null,
-                inputWaitReason: null,
-                inputWaitSetAt: null,
-                updatedAt: now,
-              })
-              .where(eq(schema.sessions.id, input.sessionId));
+            const event = await finishSessionInputWaitTx(
+              tx,
+              session,
+              "timeout",
+              session.lastSequence + 1,
+            );
             return {
               lineage: { waitTurnId: input.waitTurnId, deadlineAt },
-              events: [mapEvent(event)],
+              events: [event],
             };
           },
         },
@@ -305,42 +274,8 @@ async function settleSessionInputWaitInActivity(
     if (state.disposition !== "superseded" || input.disposition !== "superseded") {
       return { action: "stale", events: [] } as const;
     }
-    const now = await transactionNow(tx);
-    const [event] = await tx
-      .insert(schema.sessionEvents)
-      .values(
-        withLosslessContentWriteVersion(
-          {
-            accountId: session.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            sequence: session.lastSequence + 1,
-            type: "session.wait.finished",
-            payload: {
-              waitTurnId: input.waitTurnId,
-              outcome: "input",
-              deadlineAt: session.inputWaitUntil?.toISOString() ?? null,
-              reason: session.inputWaitReason,
-            },
-            occurredAt: now,
-          },
-          "payload",
-          "payloadCodecVersion",
-        ),
-      )
-      .returning();
-    if (!event) throw new Error("Failed to append session.wait.finished event");
-    await tx
-      .update(schema.sessions)
-      .set({
-        inputWaitTurnId: null,
-        inputWaitUntil: null,
-        inputWaitReason: null,
-        inputWaitSetAt: null,
-        updatedAt: now,
-      })
-      .where(eq(schema.sessions.id, input.sessionId));
-    return { action: "superseded", events: [mapEvent(event)] } as const;
+    const event = await finishSessionInputWaitTx(tx, session, "input", session.lastSequence + 1);
+    return { action: "superseded", events: [event] } as const;
   });
 }
 

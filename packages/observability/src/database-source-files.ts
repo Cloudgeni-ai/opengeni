@@ -431,6 +431,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/sessions/human-input.ts",
   "packages/db/src/sessions/human-wait-expiry.ts",
   "packages/db/src/sessions/initial-start.ts",
+  "packages/db/src/sessions/input-wait-finish.ts",
   "packages/db/src/sessions/input-wait-settlement.ts",
   "packages/db/src/sessions/input-wait-state.ts",
   "packages/db/src/sessions/input-waits.ts",

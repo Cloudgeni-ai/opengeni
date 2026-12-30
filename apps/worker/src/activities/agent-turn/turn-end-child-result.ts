@@ -18,19 +18,20 @@ import { notifyParentOfChildIdle, type NotifyServices } from "../parent-wake";
  * the parent may be waiting on this result. This is
  * the session workflow's own idle settlement (`markSessionIdle`), taken when
  * the workflow's peek after the turn would find the session idle: no work, no
- * held or due wait, and no active goal. A wait a later turn superseded is
- * still cleared by the workflow after the turn, and that clearing moves the
- * episode key, so a child still holding any wait does not report early.
+ * held or due wait, and no active goal. A wait that this turn superseded (its
+ * command's result woke the child, say) is finished by that settlement, in the
+ * same transaction and before the episode key is read.
  * Returns the reported episode key, or null when nothing was reported (the
  * workflow then reports as before).
  */
 export async function reportChildResultAtTurnEnd(
   svc: NotifyServices,
-  input: { workspaceId: string; sessionId: string; attemptId: string },
+  input: { workspaceId: string; sessionId: string; turnId: string; attemptId: string },
 ): Promise<string | null> {
   const { db } = svc;
   const session = await sessionParentAndInputWait(db, input.workspaceId, input.sessionId);
-  if (!session.parentSessionId || session.inputWaitTurnId !== null) return null;
+  // A wait this turn declared itself is not over: only a later turn ends it.
+  if (!session.parentSessionId || session.inputWaitTurnId === input.turnId) return null;
   const peek = await peekSessionWork(db, input.workspaceId, input.sessionId, false, undefined, {
     attemptId: input.attemptId,
     writers: "settling",

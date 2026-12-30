@@ -198,6 +198,49 @@ async function turnAfterSupersededWait(options: { parent?: ParentTurn } = {}): P
   return second;
 }
 
+/** A child started a command, waited for it and was woken by its result, and the
+ * turn that result started has just answered. The old wait is still stored. */
+async function childWokenByCommand(options: { parent: ParentTurn; goal?: string }) {
+  const first = await runningTurn(options);
+  const finishCommand = await startBackgroundCommand(first);
+  await waitForInput(first);
+  await completeTurn(first);
+  await finishCommand();
+  const child = await claimNextTurn(first);
+  await completeTurn(child);
+  return { child, waitTurnId: first.turnId };
+}
+
+/** What the session workflow does after a turn, on this and earlier versions:
+ * settle a stored wait its peek finds, then settle the child idle. */
+async function workflowAfterTurn(child: Turn): Promise<void> {
+  const peek = await peekSessionWork(app.db, child.workspaceId, child.sessionId);
+  if (peek.kind === "input-wait") {
+    await settleSessionInputWait(app.db, {
+      accountId: child.accountId,
+      workspaceId: child.workspaceId,
+      sessionId: child.sessionId,
+      waitTurnId: peek.waitTurnId,
+      disposition: peek.disposition,
+    });
+  }
+  await markChildIdle(child);
+}
+
+async function waitFinishedEvents(child: Turn) {
+  return await fixture.admin<{ sequence: number; payload: Record<string, unknown> }[]>`
+    select sequence, payload from session_events
+    where session_id = ${child.sessionId} and type = 'session.wait.finished' order by sequence`;
+}
+
+/** Every result the parent was ever sent for this child, read or not. */
+async function reportsEverSent(parent: Turn, child: Turn): Promise<number> {
+  const [row] = await fixture.admin`select count(*)::int as n from session_system_updates
+    where session_id = ${parent.sessionId} and source_id = ${child.sessionId}
+      and kind = 'child_terminal_result'`;
+  return row!.n;
+}
+
 function attemptActor(turn: ParentTurn) {
   return {
     type: "agent_attempt" as const,
@@ -1221,6 +1264,28 @@ describe("the turn-end work does not hold back the next turn", () => {
     },
   );
 
+  test.each(["credential renewal", "credential cleanup"] as const)(
+    "a %s waiting on a silent sandbox does not hold the result of a child its command woke",
+    async (held) => {
+      const parent = await runningTurn();
+      const { child, waitTurnId } = await childWokenByCommand({ parent });
+      const finalizer = finalizeOnSilentSandbox(child, held);
+      await finalizer.reached;
+      try {
+        expect(await childResultsFor(parent, child)).toBe(1);
+      } finally {
+        finalizer.answer();
+        await finalizer.finished;
+      }
+      await workflowAfterTurn(child);
+      await workflowAfterTurn(child);
+      expect(await reportsEverSent(parent, child)).toBe(1);
+      expect(await waitFinishedEvents(child)).toMatchObject([
+        { payload: { waitTurnId, outcome: "input", reason: "Waiting for the worker" } },
+      ]);
+    },
+  );
+
   test("a cleanup that runs after the report removes only its own attempt's credentials", async () => {
     await withLocalBox(async (box) => {
       const parent = await runningTurn();
@@ -1655,6 +1720,7 @@ describe("the turn-end work does not hold back the next turn", () => {
         await reportChildResultAtTurnEnd(notifyServices(), {
           workspaceId: child.workspaceId,
           sessionId: child.sessionId,
+          turnId: child.turnId,
           attemptId: child.attemptId,
         }),
       ).toBeNull();
@@ -1662,36 +1728,125 @@ describe("the turn-end work does not hold back the next turn", () => {
     }
   });
 
-  test("a child woken from its wait reports once, through the workflow", async () => {
+  test.each([true, false])(
+    "a child its command woke finishes its wait, then reports once (finalizer finished: %p)",
+    async (finalizerFinished) => {
+      const parent = await runningTurn();
+      const { child, waitTurnId } = await childWokenByCommand({ parent });
+      const { workspaceId, sessionId, accountId } = child;
+      const svc = notifyServices();
+      const published: string[] = [];
+      svc.bus.publish = async (_workspaceId, publishedSessionId, events) => {
+        if (publishedSessionId === sessionId) published.push(...events.map((event) => event.type));
+      };
+      const episodeKey = await reportChildResultAtTurnEnd(svc, child);
+      const [finished, ...more] = await waitFinishedEvents(child);
+      expect(more).toEqual([]);
+      expect(finished!.payload).toMatchObject({ waitTurnId, outcome: "input" });
+      expect(episodeKey).toBe(String(finished!.sequence));
+      expect(published[0]).toBe("session.wait.finished");
+      expect(await childResultsFor(parent, child)).toBe(1);
+      expect(await reportChildResultAtTurnEnd(svc, child)).toBe(episodeKey);
+      await appendSessionEvents(app.db, workspaceId, sessionId, [
+        { type: "sandbox.box.snapshot", payload: { trigger: "turn-end" } },
+      ]);
+      if (finalizerFinished) {
+        await keepChildResultReportedOnce(svc, { ...child, episodeKey: episodeKey! });
+      }
+      expect((await peekSessionWork(app.db, workspaceId, sessionId)).kind).toBe("idle");
+      // An older worker that peeked before the report still settles the wait.
+      expect(
+        await settleSessionInputWait(app.db, {
+          accountId,
+          workspaceId,
+          sessionId,
+          waitTurnId,
+          disposition: "superseded",
+        }),
+      ).toEqual({ action: "stale", events: [] });
+      await workflowAfterTurn(child);
+      await workflowAfterTurn(child);
+      expect(await reportsEverSent(parent, child)).toBe(1);
+      expect(await waitFinishedEvents(child)).toHaveLength(1);
+    },
+  );
+
+  test("an idle settlement that finds a superseded wait finishes it before it reports", async () => {
     const parent = await runningTurn();
-    const child = await turnAfterSupersededWait({ parent });
-    const episodeKey = await reportChildResultAtTurnEnd(notifyServices(), {
-      workspaceId: child.workspaceId,
-      sessionId: child.sessionId,
-      attemptId: child.attemptId,
-    });
-    await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
-      { type: "sandbox.box.snapshot", payload: { trigger: "turn-end" } },
-    ]);
-    if (episodeKey !== null) {
-      await keepChildResultReportedOnce(
-        { db: app.db },
-        { workspaceId: child.workspaceId, sessionId: child.sessionId, episodeKey },
-      );
-    }
-    // The workflow then clears the superseded wait and settles the child idle.
-    const peek = await peekSessionWork(app.db, child.workspaceId, child.sessionId);
-    if (peek.kind !== "input-wait") throw new Error(`expected the superseded wait: ${peek.kind}`);
-    expect(peek.disposition).toBe("superseded");
-    await settleSessionInputWait(app.db, {
-      accountId: child.accountId,
-      workspaceId: child.workspaceId,
-      sessionId: child.sessionId,
-      waitTurnId: peek.waitTurnId,
-      disposition: peek.disposition,
-    });
+    const { child } = await childWokenByCommand({ parent });
     await markChildIdle(child);
-    expect(await childResultsFor(parent, child)).toBe(1);
-    expect(episodeKey).toBeNull();
+    await workflowAfterTurn(child);
+    expect(await reportsEverSent(parent, child)).toBe(1);
+    expect(await waitFinishedEvents(child)).toHaveLength(1);
+  });
+
+  test("the turn-end report and the workflow's own settlement meet without a second report", async () => {
+    for (let round = 0; round < 12; round += 1) {
+      const parent = await runningTurn();
+      const { child } = await childWokenByCommand({ parent });
+      await Promise.all([
+        reportChildResultAtTurnEnd(notifyServices(), child),
+        workflowAfterTurn(child),
+      ]);
+      await workflowAfterTurn(child);
+      expect(await reportsEverSent(parent, child)).toBe(1);
+      expect(await waitFinishedEvents(child)).toHaveLength(1);
+    }
+  });
+
+  test.each(["held", "due"] as const)(
+    "a %s wait that a person's turn did not end still holds the report",
+    async (wait) => {
+      const parent = await runningTurn();
+      const first = await runningTurn({ parent });
+      await waitForInput(first);
+      await completeTurn(first);
+      await queueMessage(first);
+      const child = await claimNextTurn(first);
+      await completeTurn(child);
+      if (wait === "due") {
+        await updateSession(child, { input_wait_until: new Date(Date.now() - 1000) });
+      }
+      expect(await reportChildResultAtTurnEnd(notifyServices(), child)).toBeNull();
+      await markChildIdle(child);
+      expect(await reportsEverSent(parent, child)).toBe(0);
+      expect(await waitFinishedEvents(child)).toEqual([]);
+    },
+  );
+
+  test("a child its command woke does not report early while it has more work", async () => {
+    const parent = await runningTurn();
+    const goalChild = await childWokenByCommand({ parent, goal: "Finish the audit" });
+    const queuedChild = await childWokenByCommand({ parent });
+    await queueMessage(queuedChild.child);
+    const noticeChild = await childWokenByCommand({ parent });
+    await addChildUpdate(noticeChild.child, "child_progress");
+    const resultChild = await childWokenByCommand({ parent });
+    await addChildUpdate(resultChild.child, "child_terminal_result");
+    for (const { child } of [goalChild, queuedChild, noticeChild, resultChild]) {
+      expect(await reportChildResultAtTurnEnd(notifyServices(), child)).toBeNull();
+      expect(await reportsEverSent(parent, child)).toBe(0);
+      expect(await waitFinishedEvents(child)).toEqual([]);
+    }
+  });
+
+  test("a failed early report leaves the superseded wait to the workflow", async () => {
+    const parent = await runningTurn();
+    const { child, waitTurnId } = await childWokenByCommand({ parent });
+    await fixture.admin`alter table session_system_updates add constraint test_no_delivery check (kind <> 'child_terminal_result') not valid`;
+    try {
+      await expect(reportChildResultAtTurnEnd(notifyServices(), child)).rejects.toThrow();
+    } finally {
+      await fixture.admin`alter table session_system_updates drop constraint test_no_delivery`;
+    }
+    expect(await waitFinishedEvents(child)).toEqual([]);
+    expect(await peekSessionWork(app.db, child.workspaceId, child.sessionId)).toMatchObject({
+      kind: "input-wait",
+      disposition: "superseded",
+      waitTurnId,
+    });
+    await workflowAfterTurn(child);
+    expect(await reportsEverSent(parent, child)).toBe(1);
+    expect(await waitFinishedEvents(child)).toHaveLength(1);
   });
 });
