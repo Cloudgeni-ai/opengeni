@@ -116,7 +116,8 @@ async function agentInsertsWaiting(count: number): Promise<void> {
   for (let attempt = 0; attempt < 800; attempt += 1) {
     const [waiting] = await shared!.admin<{ n: number }[]>`
       select count(*)::int as n from pg_stat_activity
-      where wait_event_type = 'Lock' and wait_event = 'advisory'
+      where datname = current_database()
+        and wait_event_type = 'Lock' and wait_event = 'advisory'
         and query like '%pg_advisory_xact_lock%'`;
     if (waiting!.n >= count) return;
     await Bun.sleep(25);

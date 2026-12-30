@@ -1417,7 +1417,8 @@ describe("refresh writers and request custody of both scopes", () => {
     let waited = false;
     for (let attempt = 0; attempt < 400 && !waited; attempt += 1) {
       const [row] = await shared.admin<{ waiting: number }[]>`
-        select count(*)::int as waiting from pg_locks where not granted`;
+        select count(*)::int as waiting from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`;
       waited = row!.waiting > 0;
       if (!waited) await Bun.sleep(25);
     }

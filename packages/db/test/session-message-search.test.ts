@@ -1,4 +1,3 @@
-// opengeni:test-bounds-tolerate-load: the bounds are bytes, pages, statements and index rows
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { acquireSearchTestDatabase } from "./session-message-search-fixture";

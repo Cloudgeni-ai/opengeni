@@ -1,4 +1,3 @@
-// opengeni:test-bounds-tolerate-load: a 60 s delay may be set 5 s late
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, DrizzleQueryError, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";

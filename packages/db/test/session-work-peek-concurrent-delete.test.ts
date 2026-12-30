@@ -77,7 +77,8 @@ for (const observer of [true, false]) {
       for (;;) {
         const [waiting] = await shared.admin`
           select count(*)::int as count from pg_locks
-          where locktype = 'advisory' and not granted`;
+          where locktype = 'advisory' and not granted
+            and pid in (select pid from pg_stat_activity where datname = current_database())`;
         if (waiting!.count > 0) break;
         if (Date.now() > deadline) throw new Error("peek never waited for workspace control");
         await Bun.sleep(20);

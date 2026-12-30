@@ -622,7 +622,8 @@ test("end-user display details: a burst of the same change waits on the row once
     (
       await shared.admin<{ waiting: number }[]>`
         select count(*)::int as waiting from pg_stat_activity
-        where wait_event_type = 'Lock' and query like '%organization_end_user_profiles%'`
+        where datname = current_database()
+          and wait_event_type = 'Lock' and query like '%organization_end_user_profiles%'`
     )[0]!.waiting;
   for (let attempt = 0; attempt < 40 && (await lockWaiters()) === 0; attempt++) await Bun.sleep(50);
   // Give any further requests of the burst time to queue up too.

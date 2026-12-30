@@ -72,8 +72,9 @@ turns it off (it is off under `CI`), and
 See the header of `packages/testing/src/shared-pg.ts`.
 
 `OPENGENI_TEST_PG_PORT` (61000 to 65535, default 61440) selects another shared
-Docker server, with its own container, lock and state. CI unit shards use it
-to run role-changing files beside the others.
+Docker server, with its own container, lock and state. It works with a direct
+`bun test`; the unit shard runner ignores a caller's value and sets the port
+itself, to run role-changing files beside the others.
 
 **When a test file runs alone.** Unit shards run files in parallel, except
 those `scripts/ci/run-unit-shard.ts` recognizes as sensitive. A file that reads
