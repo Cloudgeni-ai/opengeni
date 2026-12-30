@@ -171,9 +171,12 @@ describe.each([...ownerPostures])("an automation in a hidden chat, owner %s", (p
       await database.admin.begin(async (tx) => {
         await tx`set local session_replication_role = replica`;
         await tx`insert into scheduled_task_runs
-          (account_id, workspace_id, task_id, trigger_type, status, scheduled_at, fired_at)
-          values (${on.accountId}, ${on.workspaceId}, ${task.id}, 'schedule', 'failed',
-            '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`;
+          (account_id, workspace_id, task_id, trigger_type, status, scheduled_at, fired_at,
+            created_at)
+          select ${on.accountId}, ${on.workspaceId}, ${task.id}, 'schedule', 'failed',
+            at, at, at
+          from (values ('2026-01-01T03:04:05Z'::timestamptz), ('2026-01-02T03:04:05Z'),
+            ('2025-12-31T03:04:05Z')) fired(at)`;
       });
       const rows = await list(on, on.ann);
       expect(rows).toEqual([

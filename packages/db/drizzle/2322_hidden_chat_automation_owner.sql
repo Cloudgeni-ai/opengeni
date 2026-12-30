@@ -60,8 +60,9 @@ BEGIN
   BEGIN
     RETURN QUERY
       SELECT task.id, task.name, task.status, task.schedule, task.created_at,
-        (SELECT max(run.fired_at) FROM scheduled_task_runs run
-          WHERE run.workspace_id = task.workspace_id AND run.task_id = task.id)
+        (SELECT run.fired_at FROM scheduled_task_runs run
+          WHERE run.workspace_id = task.workspace_id AND run.task_id = task.id
+          ORDER BY run.created_at DESC LIMIT 1)
       FROM scheduled_tasks task
       JOIN sessions chat
         ON chat.id = task.reusable_session_id AND chat.workspace_id = task.workspace_id
