@@ -208,6 +208,8 @@ describe("a large GitHub delivery cut down to what is read", () => {
     const fill = "x".repeat(262_144 - 40);
     for (const [body, mentioned] of [
       [`${fill} @opengeni-agent review`, true],
+      // Two units each, in case GitHub counts characters.
+      [`${"🎉".repeat(65_000)} @opengeni-agent review`, true],
       [`${fill} \`@opengeni-agent review\``, false],
     ] as const) {
       const original = {

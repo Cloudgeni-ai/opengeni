@@ -854,33 +854,59 @@ describe("GitHub webhook reconciler", () => {
     expect(github.redeliverCalls).toEqual([large.id, recorded.id]);
   });
 
-  test("a delivery refused as too large isn't given up before the scan is done, nor by a pass that lost the App", async () => {
-    // Its attempts, newest first: a refusal, then a page further back a success.
-    const github = busyApp(2);
-    github.attempts[0]!.guid = "arrived";
-    github.add("arrived", 0, 413, true);
-    github.hooks.failList = (call) =>
-      call === 2 ? new DOMException("The operation timed out.", "TimeoutError") : null;
+  test("a delivery refused as too large isn't given up before the scan read every page", async () => {
+    const github = fakeGitHub();
     const log = recorder();
-    await expect(pass(github, [], { log })).rejects.toThrow("list_deliveries");
+    github.add("arrived", 30_000, 502);
+    expect(await pass(github, [], { log })).toMatchObject({ caughtUp: true, unsettled: 1 });
+    // It arrives, then a repeat of it is refused, with a page of others between.
+    github.add("arrived", 0, 200, true);
+    for (let index = 0; index < 100; index += 1) github.add(crypto.randomUUID(), 0, 200);
+    github.add("arrived", 0, 413, true);
+    // One page takes the pass's whole time for reading.
+    github.hooks.pageMs = 3 * MINUTE;
+    expect(await pass(github, [], { log })).toMatchObject({ caughtUp: false });
+    const states = await shared!.admin<{ settled: boolean; latest_status: number }[]>`
+      select settled, latest_status from github_webhook_redelivery_states
+      where app_id = ${github.port.appId} and guid = 'arrived'`;
+    expect([...states]).toEqual([{ settled: false, latest_status: 413 }]);
+    expect(log.givenUp()).toBe(0);
     expect(await pass(github, [], { log })).toMatchObject({ caughtUp: true, unsettled: 0 });
     expect(log.givenUp()).toBe(0);
+  });
 
-    const lost = fakeGitHub();
-    lost.add("large", 20 * MINUTE, 413, true);
-    lost.add("other", 10 * MINUTE, 502);
-    lost.hooks.redeliver = async () => {
+  test("a pass that lost the App gives up nothing refused as too large", async () => {
+    const github = fakeGitHub();
+    github.add("large", 21 * MINUTE, 502);
+    github.add("large", 20 * MINUTE, 413, true);
+    github.add("other", 10 * MINUTE, 502);
+    github.hooks.redeliver = async () => {
       await shared!.admin`update github_webhook_reconciliations
-        set claim_generation = claim_generation + 1 where app_id = ${lost.port.appId}`;
+        set claim_generation = claim_generation + 1 where app_id = ${github.port.appId}`;
       return null;
     };
-    lost.add("large", 21 * MINUTE, 502);
-    await pass(lost, [], { log });
+    const log = recorder();
+    await pass(github, [], { log });
+    expect(github.redeliverCalls.length).toBe(1);
     expect(log.givenUp()).toBe(0);
-    const [state] = await shared!.admin<{ settled: boolean }[]>`
-      select settled from github_webhook_redelivery_states
-      where app_id = ${lost.port.appId} and guid = 'large'`;
-    expect(state).toEqual({ settled: false });
+    const states = await shared!.admin<{ settled: boolean; latest_status: number }[]>`
+      select settled, latest_status from github_webhook_redelivery_states
+      where app_id = ${github.port.appId} and guid = 'large'`;
+    expect([...states]).toEqual([{ settled: false, latest_status: 413 }]);
+  });
+
+  test("a redelivery refused as too large whose first attempt was never read isn't given up", async () => {
+    const github = fakeGitHub();
+    const log = recorder();
+    expect(await pass(github, [], { log })).toMatchObject({ caughtUp: true });
+    // Someone repeats a delivery from before what the scans cover.
+    github.add("earlier", 0, 413, true);
+    expect(await pass(github, [], { log })).toMatchObject({ caughtUp: true });
+    expect(log.givenUp()).toBe(0);
+    const states = await shared!.admin<{ settled: boolean; awaiting: boolean }[]>`
+      select settled, awaiting_first_attempt as awaiting from github_webhook_redelivery_states
+      where app_id = ${github.port.appId} and guid = 'earlier'`;
+    expect([...states]).toEqual([{ settled: false, awaiting: true }]);
   });
 
   test("a delivery is not counted as given up by a pass that lost the App to another replica", async () => {

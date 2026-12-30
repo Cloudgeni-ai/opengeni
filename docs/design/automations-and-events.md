@@ -416,8 +416,8 @@ has.
     (`reduceGitHubPayload`; texts are cut at 262,144 characters, more than a comment can have). What is
     left is still a GitHub payload: it is what is processed, queued, stored
     and replayed, also by releases before this one, and `body_bytes` and
-    `body_sha256` describe it. If it is still over 1 MiB (thousands of
-    commits in a push), each workspace's delivery is stored without its
+    `body_sha256` describe it. If it is still over 1 MiB (many very
+    long commit messages), each workspace's delivery is stored without its
     body and can't be replayed, the same as for Gmail and MCP sources.
     The signature can only be checked over the whole body, so a body over
     1 MiB is read only when it carries a well-formed signature, and all of
