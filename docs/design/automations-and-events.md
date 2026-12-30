@@ -413,12 +413,13 @@ has.
     route takes 25 MiB; every other webhook route keeps 1 MiB
     (`EVENT_DELIVERY_BODY_MAX_BYTES`). A body over 1 MiB is cut down to the
     fields Opengeni reads as soon as it is verified, once for all workspaces
-    (`reduceGitHubPayload`; texts are cut at 262,144 characters, so a
-    comment is always kept whole). What is left is still a GitHub payload:
+    (`reduceGitHubPayload`; a `body` is cut at 262,144 characters, so a
+    comment is always kept whole, and any other text at 4,096). What is
+    left is still a GitHub payload:
     it is what is processed, queued, stored and replayed, also by releases
     before this one, and `body_bytes` and
-    `body_sha256` describe it. If it is still over 1 MiB (many very
-    long commit messages), each workspace's delivery is stored without its
+    `body_sha256` describe it. If it is still over 1 MiB (thousands of
+    labels), each workspace's delivery is stored without its
     body and can't be replayed, the same as for Gmail and MCP sources.
     The signature can only be checked over the whole body, so a body over
     1 MiB is read only when it carries a well-formed signature, and all of

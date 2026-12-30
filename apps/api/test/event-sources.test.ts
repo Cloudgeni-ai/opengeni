@@ -4249,8 +4249,8 @@ describe("GitHub event sources", () => {
       await f.bind(installationId, [655]);
       const { source } = await f.json(await f.addSource());
       const payload = JSON.parse(pullRequestOpened(installationId, 655));
-      payload.pull_request.labels = Array.from({ length: 40 }, (_, index) => ({
-        name: `${index}${"l".repeat(60_000)}`,
+      payload.pull_request.labels = Array.from({ length: 400 }, (_, index) => ({
+        name: `${index}${"l".repeat(4_000)}`,
       }));
       const response = await post(f, sized(signed(JSON.stringify(payload), "pull_request")));
       expect(response.status).toBe(200);

@@ -19,11 +19,17 @@ import { WebhookBodyError } from "./webhook-adapters";
 type Json = Record<string, unknown>;
 
 /**
- * Longest text kept, in UTF-16 units. A comment or description is limited to
- * 262,144 bytes at most, so it is never cut and a mention in it is always
- * seen. Commit messages have no such limit.
+ * Longest `body` (a comment, review, description or release's notes) kept, in
+ * UTF-16 units. GitHub limits a comment to 262,144 bytes at most, so it is
+ * never cut and a mention in it is always seen.
  */
-const TEXT_MAX_LENGTH = 262_144;
+const BODY_MAX_LENGTH = 262_144;
+
+/**
+ * Longest other text kept. Names, titles, refs and URLs are far shorter. Of a
+ * commit message, which can be megabytes, only the start is read.
+ */
+const TEXT_MAX_LENGTH = 4_096;
 
 /** What was read of one object or array: each key's value, or what was read of it. */
 type Touched = Map<string, unknown>;
@@ -31,10 +37,10 @@ type Touched = Map<string, unknown>;
 /** Stands for an array element nothing read. */
 const UNREAD_ELEMENT = 0;
 
-function cutText(value: string): string {
-  if (value.length <= TEXT_MAX_LENGTH) return value;
+function cutText(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
   // Never half of a surrogate pair at the cut.
-  return value.slice(0, TEXT_MAX_LENGTH).replace(/[\uD800-\uDBFF]$/u, "");
+  return value.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/u, "");
 }
 
 class Recorded {
@@ -54,7 +60,7 @@ class Recorded {
         if (seen !== undefined) return seen instanceof Recorded ? seen.view : seen;
         const kept =
           typeof value === "string"
-            ? cutText(value)
+            ? cutText(value, key === "body" ? BODY_MAX_LENGTH : TEXT_MAX_LENGTH)
             : value !== null && typeof value === "object"
               ? new Recorded(value)
               : value;

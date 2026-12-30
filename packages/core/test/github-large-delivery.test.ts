@@ -240,14 +240,24 @@ describe("a large GitHub delivery cut down to what is read", () => {
     });
   });
 
-  test("text without a limit of GitHub's is bounded, never cut inside a character", () => {
-    const reduced = reduceGitHubPayload(headersOf("push"), {
+  test("a push with very long commit messages reads the same and becomes small", () => {
+    const original = {
       ...common,
-      commits: [{ id: "a", message: `x${"🎉".repeat(500_000)}` }],
-    }) as { commits: Array<{ message: string }> };
-    const { message } = reduced.commits[0]!;
-    expect(message).toHaveLength(262_143);
-    expect(message.isWellFormed()).toBe(true);
+      ref: "refs/heads/main",
+      commits: Array.from({ length: 20 }, (_, index) => ({
+        id: `${index}`.padStart(40, "a"),
+        message: `x${"🎉".repeat(50_000)}`,
+        author: { name: "Ada" },
+      })),
+    };
+    const reduced = reduceGitHubPayload(headersOf("push"), original) as {
+      commits: Array<{ message: string }>;
+    };
+    expect(read("push", reduced)).toEqual(read("push", original));
+    expect(bodyOf(reduced).byteLength).toBeLessThan(200_000);
+    // Never cut inside a character.
+    expect(reduced.commits[0]!.message).toHaveLength(4_095);
+    expect(reduced.commits[0]!.message.isWellFormed()).toBe(true);
   });
 
   test("only a body over 1 MiB is reduced, and nothing is left of the original", () => {
