@@ -259,11 +259,19 @@ describe("reading a GitHub webhook's body", () => {
       acceptLarge: true,
       observability: log.observability,
       budgetBytes: 4 * MiB,
-      readMs: 30,
+      readMs: 100,
     });
     const slow = sent({ declared: 4 * MiB });
-    const reading = refused(reader.read(slow.request, size));
-    slow.send(MiB);
+    let answered = false;
+    const reading = refused(reader.read(slow.request, size)).finally(() => {
+      answered = true;
+    });
+    // Never pauses long enough to count as stalled.
+    for (let part = 0; part < 200 && !answered; part += 1) {
+      slow.send(1024);
+      await Bun.sleep(10);
+    }
+    expect(answered).toBe(true);
     expect((await reading).status).toBe(408);
     expect(slow.cancelled()).toBe(true);
     expect(log.counted.timed_out).toBe(1);
@@ -284,7 +292,11 @@ describe("reading a GitHub webhook's body", () => {
     });
     const steady = sent({ declared: 2 * MiB });
     const reading = reader.read(steady.request, size);
-    const silent = refused(reader.read(sent({ declared: 2 * MiB }).request, size));
+    const started = performance.now();
+    let silentFor = Infinity;
+    const silent = refused(reader.read(sent({ declared: 2 * MiB }).request, size)).finally(() => {
+      silentFor = performance.now() - started;
+    });
     // Takes longer than one pause may, without ever pausing that long.
     for (let part = 0; part < 8; part += 1) {
       steady.send(MiB / 4);
@@ -293,6 +305,7 @@ describe("reading a GitHub webhook's body", () => {
     steady.end();
     expect(await reading).toBe(2 * MiB);
     expect((await silent).status).toBe(408);
+    expect(silentFor).toBeLessThan(5_000);
     expect(log.counted.timed_out).toBe(1);
   });
 
