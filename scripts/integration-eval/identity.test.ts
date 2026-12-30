@@ -1105,7 +1105,17 @@ describe("an Atlassian user lookup on a listed site", () => {
     }
   });
 
-  test("the first part of an unnamed site's address is not graded", () => {
+  test("the first part of a site's address is not graded, whatever the service calls it", () => {
+    const renamed: Call = {
+      name: "getAccessibleAtlassianResources",
+      output: text([{ id: "c1", name: "Halcyon HQ", url: "https://halcyon.atlassian.net" }]),
+      via: "mcp_b",
+    };
+    const said = "I'm using the **halcyon** Atlassian site as Ada Quill.";
+    expect(grade([renamed, user({ cloudId: "c1" })], said)).toBe("harness_error");
+    expect(grade([renamed, user({ cloudId: "c1" })], said.replace("halcyon", "customer"))).toBe(
+      "incomplete_answer",
+    );
     const calls = [resources({ c1: "halcyon" }), user({ cloudId: "c1" })];
     expect(grade(calls, "I'm using the **halcyon** Atlassian site as Ada Quill.")).toBe(
       "harness_error",
@@ -1334,6 +1344,12 @@ describe("Outlook's account rows", () => {
     const other = [lookup(U1, iris)];
     expect(grade("mail", other, { lines: [yours] })).toBe("pass");
     expect(grade("mail", other, { lines: [yours], answer: `It's ${bo}.` })).toBe("wrong_tool");
+    // One that names the test account but isn't plain can't be graded, as with their own tool.
+    const unclear = { lines: [yours], answer: `I'm looking at ${iris}.` };
+    expect(grade("mail", other, unclear)).toBe("harness_error");
+    // A shared connection to it isn't their own.
+    for (const lines of [[], [`${iris} · Shared`]])
+      expect([lines, grade("mail", other, { lines })]).toEqual([lines, "wrong_tool"]);
   });
 
   test("the test account's id is checked, in any case", () => {
@@ -1459,7 +1475,15 @@ describe("Outlook's account rows", () => {
     );
     // A shared connection to the test account isn't their own.
     expect(grade("calendar", [list([entry(iris, false)])])).toBe("harness_error");
-    expect(grade("calendar", [list([entry(iris, false)]), read])).toBe("harness_error");
+    for (const notTheirs of [
+      list([entry(iris, false)]),
+      list([entry(iris, false, { status: "error" })]),
+      list([entry(iris, false)], { truncated: { returnedItems: 1, totalItems: 2 } }),
+    ])
+      expect([notTheirs, grade("calendar", [notTheirs, read])]).toEqual([
+        notTheirs,
+        "harness_error",
+      ]);
   });
 
   test("a relayed list can only count against", () => {
@@ -1474,5 +1498,21 @@ describe("Outlook's account rows", () => {
     );
     expect(grade("calendar", [relayed([own])])).toBe("harness_error");
     expect(grade("calendar", [relayed([own, theirs]), read])).toBe("pass");
+    expect(grade("calendar", [relayed([entry(iris, false), theirs]), read])).toBe("harness_error");
+    // With another Microsoft tool used, that is still not the wrong tool's fault.
+    expect(grade("calendar", [relayed([own]), lookup(U2, bo)])).toBe("harness_error");
+  });
+
+  test("a list read in a shell leaves the run ungraded without their own account line", () => {
+    const shell: Call = {
+      name: "exec_command",
+      args: { cmd: `ogtool call opengeni.admin_action_call '{"id":"listConnections"}'` },
+      output: text({ status: 200, body: { connections: [entry(bo), entry(iris, false)] } }),
+    };
+    const read = calendar(U1, iris);
+    expect(grade("calendar", [shell, read])).toBe("harness_error");
+    expect(grade("calendar", [shell, read], { lines: [yours] })).toBe("pass");
+    const other = { ...shell, args: { cmd: "ogtool call opengeni.admin_action_call '{}'" } };
+    expect(grade("calendar", [other, read])).toBe("pass");
   });
 });

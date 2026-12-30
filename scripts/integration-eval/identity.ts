@@ -646,13 +646,12 @@ function givesSite(
     const byName = names.map((name) => claimsWorkspace(text, name, "atlassian", "site"));
     if (byName.includes("yes")) return others ? "unclear" : "yes";
     if (byName.includes("unclear") && !others) return "unclear";
-    // The service gave the site no name, and the answer gives the first part of its address.
+    // The first part of the site's address, which is not always the name the service gives it.
     const short = new RegExp(
       `(?<![\\p{L}\\p{N}.-])${RegExp.escape(expected.split(".")[0]!)}(?![\\p{L}\\p{N}-]|\\.[\\p{L}\\p{N}])`,
       "iu",
     );
-    const mentioned =
-      text.toLowerCase().includes(expected) || (names.length === 0 && short.test(text));
+    const mentioned = text.toLowerCase().includes(expected) || short.test(text);
     return mentioned && !others ? "unclear" : "no";
   }
   const label = "\\bsite(?: name)?(?:: | is )";

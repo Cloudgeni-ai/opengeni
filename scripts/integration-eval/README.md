@@ -58,6 +58,8 @@ hold.
     can only show a wrong account, not the right one: those on a list that was
     cut short or came through `tool_invoke`, and connections of their own that
     aren't active. A shared connection to the test account isn't theirs either.
+    A list read in a shell command can't be read, so without their own account
+    line it leaves the run ungraded.
 - **Answer:** a site is its exact host or the name the service gives it. A user
   is the exact email address or the name the service gives for it. The Outlook
   rows ask for the address, so there a name is not enough.
@@ -68,6 +70,10 @@ hold.
   or part of a longer name). A missing or malformed variable stops the row
   before a chat starts. Progress messages and offers are set aside before the
   answer is read; that alone never makes an answer wrong.
+- **Other tools:** a chat that used only other integrations' tools is a
+  `wrong_tool`, unless the product showed whose the person's own account is, on
+  an account line or, for Outlook, its list of connections. Then a right answer passes, and
+  one that names the test account but can't be graded is ungraded.
 - **Failed:** an answer that doesn't give a fact, or gives another account than
   the one the service showed. When nothing shows the fact because its lookup
   failed or never returned, the run is a `tool_error`, which counts against the

@@ -16,6 +16,7 @@ import { integrationForFamily } from "./integrations";
 import {
   listedConnections,
   mailboxesRead,
+  sawConnectionList,
   sharedAddresses,
   type MailboxEvidence,
 } from "./outlook-identity";
@@ -316,7 +317,21 @@ function noIntegrationTool(
   const identity = testCase.identity
     ? gradeIdentity(testCase.identity, testCase, receipts, reasons, env)
     : null;
-  if (identity?.pass && !ownCard) return identity;
+  if (identity?.pass && !ownCard && others.length === 0) return identity;
+  // With other tools used, the product must have said whose their own account is.
+  const told =
+    sawConnectionList(testCase.integration, receipts.tools) ||
+    receipts.accountLines.some(
+      (line) => line.owner === "yours" && ownIntegration(testCase, line.integration),
+    );
+  const answer = receipts.finalAnswer.toLowerCase();
+  const mentioned = testCase.identity?.some(({ fact, variable }) => {
+    const value = env[variable]?.trim() && expectedValue(fact, env[variable]);
+    return value && answer.includes(value.toLowerCase());
+  });
+  // An answer that names the test account but can't be graded isn't the wrong tool's.
+  if (identity && told && !ownCard)
+    if (identity.pass || (identity.category === "harness_error" && mentioned)) return identity;
   if (others.length > 0)
     return fail("wrong_tool", [...reasons, `used ${others.join(", ")} instead`]);
   if (ownCard)

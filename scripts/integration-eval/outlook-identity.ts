@@ -180,13 +180,31 @@ function adminAction(tool: ToolReceipt): { args: unknown; relayed: boolean } | n
     : null;
 }
 
+/** A call for the list of connections. One in a shell command can't be read or told apart. */
+function connectionList(tool: ToolReceipt): "direct" | "relayed" | "shell" | null {
+  const args = parsed(tool.arguments);
+  if (inShell(tool))
+    return isRecord(args) &&
+      /\bcall\b[\s\S]*admin_action_call\b[\s\S]*\blistConnections\b/.test(String(args.cmd))
+      ? "shell"
+      : null;
+  const action = adminAction(tool);
+  if (!action || !isRecord(action.args) || action.args.id !== "listConnections") return null;
+  return action.relayed ? "relayed" : "direct";
+}
+
+/** Whether the chat got the product's own list of the Outlook connections, however it asked. */
+export const sawConnectionList = (integration: IntegrationId, tools: readonly ToolReceipt[]) =>
+  DEFINITIONS[integration] !== undefined &&
+  tools.some((tool) => connectionList(tool) && tool.completed && !tool.errored);
+
 /**
  * The Outlook accounts on the product's own list of connections, which has the
  * person's own and the shared ones. Some entries can only show that an account
  * is not the test one: those on a list that was cut short, which can leave out
  * another own account, or was relayed, and those of their own that may not work
- * or not serve Outlook. A shared connection to the test account isn't theirs,
- * so it can't be read as an answer.
+ * or not serve Outlook. A shared connection to the test account isn't theirs, on
+ * any list, so it can't be read as an answer. Nor can a list read in a shell.
  */
 export function listedConnections(
   integration: IntegrationId,
@@ -196,14 +214,14 @@ export function listedConnections(
   const definition = DEFINITIONS[integration];
   if (!definition) return [];
   return tools.flatMap((tool) => {
-    const action = adminAction(tool);
-    if (!action || !isRecord(action.args) || action.args.id !== "listConnections") return [];
-    if (!tool.completed || tool.errored) return [];
+    const how = connectionList(tool);
+    if (!how || !tool.completed || tool.errored) return [];
+    if (how === "shell") return [{ integration, account: "", owner: "shared" }];
     const replies = records(tool.output, (item) => item.status === 200 && isRecord(item.body));
     return replies.flatMap((reply) => {
       const { connections } = reply.body as Record<string, unknown>;
       const entries = Array.isArray(connections) ? connections.filter(isRecord) : [];
-      const partial = action.relayed || Boolean(reply.truncated);
+      const partial = how === "relayed" || Boolean(reply.truncated);
       return entries.flatMap((entry): AccountLine[] => {
         const details = isRecord(entry.metadata) ? entry.metadata : {};
         const serves = details.authorizedDefinitionIds;
@@ -218,7 +236,7 @@ export function listedConnections(
         const isExpected = account.toLowerCase() === expected;
         const certain = !partial && entry.status === "active" && Array.isArray(serves);
         if (entry.subjectId === null)
-          return certain
+          return certain || isExpected
             ? [{ integration, account: isExpected ? "" : account, owner: "shared" }]
             : [];
         return (certain && entry.subjectId !== undefined) || !isExpected
