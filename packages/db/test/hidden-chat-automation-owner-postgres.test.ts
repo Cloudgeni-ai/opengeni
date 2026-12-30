@@ -221,7 +221,8 @@ describe.each([...ownerPostures])("an automation in a hidden chat, owner %s", (p
           async (db) => {
             if (settings.person) await setSubjectRlsContext(db, settings.person);
             for (const [name, value] of Object.entries(settings))
-              if (name !== "person") await db.execute(sql`select set_config(${name}, ${value}, true)`);
+              if (name !== "person")
+                await db.execute(sql`select set_config(${name}, ${value}, true)`);
             const listed = (await db.execute(
               sql`select id from opengeni_private.hidden_chat_scheduled_tasks_v1(
                 ${account}::uuid, ${on.workspaceId}::uuid, 10)`,

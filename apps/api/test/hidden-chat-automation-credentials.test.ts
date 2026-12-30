@@ -71,7 +71,9 @@ test("the signed-in owner stops it; their personal key and connected agent can't
   await post("/v1/auth/sign-up/email", { name: "Ann Berg", email, password });
   await settleDeferredManagedAuthEmails();
   await shared.admin`update auth_users set email_verified = true where email = ${email}`;
-  const cookie = (await post("/v1/auth/sign-in/email", { email, password, rememberMe: true })).headers
+  const cookie = (
+    await post("/v1/auth/sign-in/email", { email, password, rememberMe: true })
+  ).headers
     .getSetCookie()
     .find((value) => value.includes("better-auth.session_token="))!
     .split(";", 1)[0]!;
@@ -85,9 +87,9 @@ test("the signed-in owner stops it; their personal key and connected agent can't
     name: "Acme Robotics",
     operationId: crypto.randomUUID(),
   });
-  const access = (await (
-    await app.request("/v1/access/me", { headers: { cookie } })
-  ).json()) as { accountGrants: Array<{ accountId: string }> };
+  const access = (await (await app.request("/v1/access/me", { headers: { cookie } })).json()) as {
+    accountGrants: Array<{ accountId: string }>;
+  };
   const accountId = access.accountGrants[0]!.accountId;
   const workspaceId = (await createWorkspace(client.db, { accountId, name: "Team" })).id;
   await shared.admin`

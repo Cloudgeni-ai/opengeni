@@ -902,9 +902,8 @@ test("the owner of an automation can stop it when its chat became Only me to som
     ["DELETE", ""],
   ] as const)
     expect(
-      (
-        await f.app.request(`${f.base}/${id}${suffix}`, { method, headers: f.owner.headers })
-      ).status,
+      (await f.app.request(`${f.base}/${id}${suffix}`, { method, headers: f.owner.headers }))
+        .status,
     ).toBe(404);
 
   // Exactly what they set and when it last ran: nothing of the chat or the runs.
