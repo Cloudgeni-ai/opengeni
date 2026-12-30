@@ -199,9 +199,11 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "canonical",
   },
-  "packages/db/src/sessions/input-wait-settlement.ts#settleSessionInputWaitInActivity": {
-    inserts: 2,
-    contract: "canonical",
+  // Its two callers hold the session lock: the wait's own settlement and the
+  // idle settlement.
+  "packages/db/src/sessions/input-wait-finish.ts#finishSessionInputWaitTx": {
+    inserts: 1,
+    contract: "owned_suffix",
   },
   "packages/db/src/sessions/background-command-settlement.ts#backgroundCommandTerminalMutation": {
     inserts: 3,
