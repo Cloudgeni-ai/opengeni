@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import postgres from "postgres";
 import { startTestServices, freePort } from "@opengeni/testing/compose";
+import { OBJECT_STORAGE_FIXTURE_BUCKET } from "@opengeni/testing/object-storage-fixture";
 import {
   startProcess,
   startE2eWorkerTopology,
@@ -24,7 +25,8 @@ const root = new URL("../..", import.meta.url).pathname;
  * One real API with control and turn workers, the in-process local sandbox and
  * a scripted model. Times how soon a session parked in `wait_for_input` starts
  * its next turn after its background command's result is settled (the sandbox
- * reaper observes the exit), and after a deadline.
+ * reaper observes the exit), and after a deadline. Object storage is real, so
+ * the turn-end workspace saves run as they do in a deployment.
  */
 async function withWaitStack(
   run: (stack: {
@@ -33,7 +35,7 @@ async function withWaitStack(
     databaseUrl: string;
   }) => Promise<void>,
 ): Promise<void> {
-  const services = await startTestServices({ temporal: true });
+  const services = await startTestServices({ temporal: true, objectStorage: true });
   const receiptDir = await mkdtemp(join(tmpdir(), "opengeni-background-wake-"));
   let api: StartedProcess | undefined;
   let workers: StartedE2eWorkerTopology | undefined;
@@ -62,6 +64,14 @@ async function withWaitStack(
       // The sandbox reaper settles a command that outlives its turn.
       OPENGENI_TEST_SANDBOX_REAPER: "1",
       OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS: "2000",
+      OPENGENI_OBJECT_STORAGE_ENDPOINT: services.objectStorageEndpoint!,
+      OPENGENI_OBJECT_STORAGE_SANDBOX_ENDPOINT: services.objectStorageSandboxEndpoint!,
+      OPENGENI_OBJECT_STORAGE_BUCKET: OBJECT_STORAGE_FIXTURE_BUCKET,
+      OPENGENI_OBJECT_STORAGE_REGION: "us-east-1",
+      OPENGENI_OBJECT_STORAGE_S3_PROVIDER: services.objectStorageS3Provider!,
+      OPENGENI_OBJECT_STORAGE_ACCESS_KEY_ID: services.objectStorageAccessKeyId!,
+      OPENGENI_OBJECT_STORAGE_SECRET_ACCESS_KEY: services.objectStorageSecretAccessKey!,
+      OPENGENI_OBJECT_STORAGE_FORCE_PATH_STYLE: "true",
       // Fields (status, error class and code) on every log line, for a failure's tail.
       OPENGENI_OBSERVABILITY_STRUCTURED_LOGS: "true",
     };
@@ -183,6 +193,49 @@ async function commandRows(databaseUrl: string, sessionId: string): Promise<stri
   }
 }
 
+/** Turn-end saves are best effort: a failed or skipped one only leaves a log line. */
+const FAILED_SAVE =
+  /workspace capture (?:failed|degraded|skipped)|workspace snapshot (?:failed|wait timed out|settlement failed)|workspace snapshot skipped \(no persist primitive\)|workspace capture gate release failed/;
+
+/** Every session's workspace revision and sandbox snapshot reached object storage. */
+async function expectWorkspacesSaved(
+  stack: { topology: StartedE2eWorkerTopology; databaseUrl: string },
+  sessionIds: string[],
+): Promise<void> {
+  const sql = postgres(stack.databaseUrl, { max: 1 });
+  let unsaved: Record<string, unknown>[] = [];
+  const failures = () =>
+    stack.topology
+      .logs()
+      .split("\n")
+      .filter((line) => FAILED_SAVE.test(line));
+  try {
+    await waitFor(
+      async () => {
+        const rows = await sql`
+          select s.id,
+            exists (
+              select 1 from session_events e
+              where e.session_id = s.id and e.type = 'workspace.revision.captured'
+            ) as captured,
+            exists (
+              select 1 from sandbox_leases l
+              where l.sandbox_group_id = s.sandbox_group_id
+                and l.resume_state -> 'workspaceArchiveRef' ->> 'key' is not null
+            ) as snapshot
+          from sessions s where s.id in ${sql(sessionIds)}`;
+        expect(rows).toHaveLength(sessionIds.length);
+        unsaved = rows.filter((row) => !row.captured || !row.snapshot);
+        return unsaved.length === 0 || failures().length > 0;
+      },
+      { timeoutMs: 60000, intervalMs: 500, describe: () => JSON.stringify(unsaved) },
+    );
+  } finally {
+    await sql.end();
+  }
+  expect(failures()).toEqual([]);
+}
+
 function trace(events: EventProjection[]): string {
   return events
     .map(
@@ -220,5 +273,6 @@ test("wait_for_input resumes promptly when its background command exits and at i
     expect(timeout.wakeMs).toBeGreaterThanOrEqual(-1_000);
     expect(timeout.wakeMs).toBeLessThan(15_000);
     for (const wake of concurrentWakes) expect(wake.wakeMs).toBeLessThan(4_000);
+    await expectWorkspacesSaved(stack, [single, deadline, ...concurrent]);
   });
 }, 600_000);

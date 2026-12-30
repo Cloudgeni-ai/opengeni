@@ -5,11 +5,27 @@ import { SessionEventType } from "@opengeni/contracts";
  * could never succeed (`failSessionWorkBeforeAttemptClaim`). */
 export const UPDATE_ADMISSION_REFUSED_REASON = "admission_refused";
 
+/** The idle result a child reports at `episode`, the sequence of its work. */
+export function childIdleResultDedupeKey(childSessionId: string, episode: number | string): string {
+  return `child-completion:${childSessionId}:${episode}`;
+}
+
+/** The first and last key an idle result of `child` can have. Keys that differ
+ * only in their digits sort alike in every collation. Compare the stored key
+ * with these as columns of a prior subquery: row security keeps a comparison
+ * that builds text from another table's column out of the unique index. */
+export function childIdleResultDedupeKeyRangeSql(child: SQL): { first: SQL; last: SQL } {
+  const prefix = sql`'child-completion:' || ${child} || ':'`;
+  return { first: sql`${prefix} || '0'`, last: sql`${prefix} || '9999999999'` };
+}
+
 /** Probe by type, not by walking every background output chunk since completion.
  * A notice only belongs to this episode if its numeric key reaches the latest
  * work boundary. A timestamp alone cannot establish that. A refused update is
  * such a boundary too: work the child was given and could not take on. Only
- * cancellations after the notice are read for it. */
+ * cancellations after the notice are read for it. Pause and Resume give the
+ * child no work, so they start no episode, unless the notice could not be
+ * sent: then Resume is another chance to tell the parent. */
 export function reportedChildIdleEpisodeSql(
   workspace: SQL,
   child: SQL,
@@ -33,12 +49,20 @@ export function reportedChildIdleEpisodeSql(
   );
   return sql`
     with notice as materialized (
-      select dedupe_key, lineage->>'duplicateOfIdleEpisode' as original
-      from session_system_update_outbox
-      where workspace_id = ${workspace} and source_session_id = ${child}
-        and target_session_id = ${parent} and kind = 'child_terminal_result'
-        and dedupe_key ~ '^child-completion:[0-9a-f-]{36}:[0-9]{1,10}$'
-      order by (substring(dedupe_key from '^child-completion:[0-9a-f-]{36}:([0-9]{1,10})$'))::bigint desc limit 1
+      select newest.dedupe_key, newest.original, newest.status = 'failed' or exists (
+          select 1 from session_system_update_outbox told
+          where told.workspace_id = ${workspace} and told.status = 'failed'
+            and told.dedupe_key = newest.told_key
+        ) as failed
+      from (
+        select dedupe_key, status, lineage->>'duplicateOfIdleEpisode' as original,
+          'child-completion:' || ${child}::text || ':' || (lineage->>'duplicateOfIdleEpisode') as told_key
+        from session_system_update_outbox
+        where workspace_id = ${workspace} and source_session_id = ${child}
+          and target_session_id = ${parent} and kind = 'child_terminal_result'
+          and dedupe_key ~ '^child-completion:[0-9a-f-]{36}:[0-9]{1,10}$'
+        order by (substring(dedupe_key from '^child-completion:[0-9a-f-]{36}:([0-9]{1,10})$'))::bigint desc limit 1
+      ) newest
     ), boundary as (
       select max(hit.sequence) as first from (values ${types}) as k(kind)
       cross join lateral (
@@ -50,6 +74,8 @@ export function reportedChildIdleEpisodeSql(
         order by type asc, sequence desc limit 1
       ) hit
       where hit.type = k.kind
+        and (k.kind not in ('session.control.paused', 'session.control.resumed')
+          or exists (select 1 from notice where failed))
     ), candidate as (
       select substring(dedupe_key from ('^child-completion:' || ${child}::text || ':([0-9]+)$'))::int as sequence,
         original from notice

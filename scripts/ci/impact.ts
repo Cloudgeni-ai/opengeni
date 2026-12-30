@@ -169,6 +169,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/runtime",
     "@opengeni/db",
     "@opengeni/events",
+    "@opengeni/storage",
     "@opengeni/testing",
   ],
   "test/integration/child-wait-boundary.integration.ts": [

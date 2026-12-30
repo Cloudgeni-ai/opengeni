@@ -58,6 +58,7 @@ import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
 import {
+  childIdleResultDedupeKey,
   childLifecycleEvidenceCandidatesSql,
   childRecentTurnOutcomesSql,
   endedOnRefusedUpdateSql,
@@ -416,7 +417,7 @@ export async function settleSessionIdleWithParentOutbox(
             : { toldWithGroup: false };
         const refused = ended?.refused === true && !finalAnswer;
         await enqueueChildLifecycleNoticeOutboxTx(tx as unknown as Database, workspaceId, session, {
-          dedupeKey: `child-completion:${session.id}:${episodeKey}`,
+          dedupeKey: childIdleResultDedupeKey(session.id, episodeKey),
           kind: "child_terminal_result",
           classification: refused ? "failure" : "success",
           summary: reported
@@ -493,7 +494,7 @@ export async function keepResultReportedTx(
   const event = await change();
   if (event && reported) {
     await enqueueChildLifecycleNoticeOutboxTx(tx, session.workspaceId, session, {
-      dedupeKey: `child-completion:${session.id}:${event.sequence}`,
+      dedupeKey: childIdleResultDedupeKey(session.id, event.sequence),
       kind: "child_terminal_result",
       classification: "success",
       summary: "The goal for its tasks changed without a turn.",

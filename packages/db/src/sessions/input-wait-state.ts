@@ -9,6 +9,7 @@ import * as schema from "../schema";
 import { UUID_TEXT_PATTERN_SQL } from "../column-values";
 import type { Database } from "../database";
 import { latestStartedSessionTurnQuery } from "../session-execution-policy";
+import { childIdleResultDedupeKeyRangeSql } from "../session-meaningful-events";
 import { sessionInputWaitFacts } from "../session-input-wait-reason";
 import { anyOf } from "../sql-arrays";
 import type { SessionRow } from "./row-types";
@@ -64,9 +65,10 @@ const SESSION_INPUT_WAIT_RETIRING_UPDATE_KINDS = (
  * parts leaves the wait held; reading a newer continuation of an answer read
  * before the wait still retires it. Turns are compared by `finished_at`, the
  * same order that picks the deciding turn. Only a turn that finished at or
- * after the declaring turn can outrank it, so the read check runs for those
- * alone: every wait reader evaluates this for each finished turn, and checking
- * the whole history would cost a scan of the session per earlier turn.
+ * after the declaring turn can outrank it, so only those count. Every wait reader
+ * evaluates this for each finished turn, so the turns that read an awaited part
+ * are worked out once per wait, from the results of the children those turns
+ * read: a check per turn would cost turns times superseded results.
  */
 export function sessionInputWaitDecidingTurnSql(
   turn: {
@@ -81,14 +83,82 @@ export function sessionInputWaitDecidingTurnSql(
 ): SQL {
   const consumedAnswersKey = CONSUMED_CHILD_ANSWERS_METADATA_KEY;
   const codemodeReadsKey = CODEMODE_CHILD_ANSWER_READS_METADATA_KEY;
+  const jsonArray = (value: SQL) =>
+    sql`case when jsonb_typeof(${value}) = 'array' then ${value} else '[]'::jsonb end`;
   const consumedAnswers = (metadata: SQLWrapper) =>
-    sql`jsonb_array_elements(case when jsonb_typeof(${metadata} -> ${consumedAnswersKey}) = 'array'
-      then ${metadata} -> ${consumedAnswersKey} else '[]'::jsonb end
-      || case when jsonb_typeof(${metadata} -> ${codemodeReadsKey}) = 'array'
-      then ${metadata} -> ${codemodeReadsKey} else '[]'::jsonb end)`;
-  // By its unique (workspace, id) key: the declaring turn is this session's.
+    sql`(${jsonArray(sql`${metadata} -> ${consumedAnswersKey}`)}
+      || ${jsonArray(sql`${metadata} -> ${codemodeReadsKey}`)})`;
+  const childIdleResultKeys = childIdleResultDedupeKeyRangeSql(sql`child_id`);
   const waitDeclaredAt = sql`(select declaring.finished_at from ${schema.sessionTurns} declaring
-    where declaring.workspace_id = ${turn.workspaceId} and declaring.id = ${waitTurnId})`;
+    where declaring.id = ${waitTurnId})`;
+  // Every turn since the declaration that read an awaited part. It names only
+  // the wait, never `turn`, so PostgreSQL computes it once per wait however many
+  // turns ask, and one grouping matches reads to results without a join whose
+  // cost could multiply them.
+  const awaitedReadTurns = sql`array(
+    with answer_reads as materialized (
+      select later.id as turn_id, later.workspace_id, later.session_id,
+        answer ->> 'childSessionId' as child_id, answer -> 'sequence' as part
+      from ${schema.sessionTurns} declaring
+      join ${schema.sessionTurns} later on later.workspace_id = declaring.workspace_id
+        and later.session_id = declaring.session_id
+        and later.finished_at >= declaring.finished_at
+      cross join lateral jsonb_array_elements(${consumedAnswers(sql`later.metadata`)}) answer
+      where declaring.id = ${waitTurnId}
+    ), result_reads as materialized (
+      select child_id, part, array_agg(turn_id) filter (where turn_id is not null) as turn_ids
+      from (
+        select turn_id, child_id, part, false as superseded from answer_reads
+        union all
+        select null, child.child_id, result_part.part, true
+        from (
+          select distinct workspace_id, session_id, child_id,
+            ${childIdleResultKeys.first} as first_key, ${childIdleResultKeys.last} as last_key
+          from answer_reads
+        ) child
+        cross join lateral (
+          select result.kind, result.state, result.payload
+          from ${schema.sessionSystemUpdates} result
+          where result.workspace_id = child.workspace_id
+            and result.session_id = child.session_id
+            and result.dedupe_key >= child.first_key and result.dedupe_key <= child.last_key
+          offset 0
+        ) result
+        cross join lateral (select result.payload -> 'finalAnswer' as answer offset 0) final
+        cross join lateral (
+          select final.answer -> 'sequence' as part
+          union all select continuation -> 'sequence'
+            from jsonb_array_elements(${jsonArray(sql`final.answer -> 'goalContinuations'`)}) continuation
+          union all select omitted
+            from jsonb_array_elements(${jsonArray(sql`final.answer -> 'omittedSequences'`)}) omitted
+        ) result_part
+        where result.state = 'superseded'
+          and result.kind = 'child_terminal_result'
+          and result.payload ->> 'childSessionId' = child.child_id
+      ) read_or_result
+      where child_id is not null and part is not null
+      group by child_id, part
+      having bool_or(superseded) and bool_or(turn_id is not null)
+    ), known_parts as (
+      select child_id, part, turn_ids from result_reads
+      union all
+      select answer ->> 'childSessionId', answer -> 'sequence', null
+      from ${schema.sessionTurns} declaring
+      join ${schema.sessionTurns} earlier on earlier.workspace_id = declaring.workspace_id
+        and earlier.session_id = declaring.session_id
+        and earlier.finished_at <= declaring.finished_at
+      cross join lateral jsonb_array_elements(${consumedAnswers(sql`earlier.metadata`)}) answer
+      join ${schema.sessionTurnAttempts} attempt on attempt.workspace_id = earlier.workspace_id
+        and attempt.id = case when answer ->> 'attemptId' ~ ${UUID_TEXT_PATTERN_SQL}
+          then (answer ->> 'attemptId')::uuid end
+        and attempt.session_id = earlier.session_id
+        and attempt.turn_id = earlier.id
+        and attempt.outcome = 'completed'
+      where declaring.id = ${waitTurnId} and exists (select 1 from result_reads)
+    )
+    select unnest(min(turn_ids)) from known_parts
+    group by child_id, part having bool_and(turn_ids is not null)
+  )`;
   return sql`(${turn.id} = ${waitTurnId} or ${turn.source} not in (${sql.join(
     SESSION_INPUT_WAIT_PERSON_TURN_SOURCES.map((source) => sql`${source}`),
     sql`, `,
@@ -103,41 +173,9 @@ export function sessionInputWaitDecidingTurnSql(
         sql`, `,
       )})
   ) or (
-    ${turn.finishedAt} >= ${waitDeclaredAt}
-    and exists (
-      select 1 from ${schema.sessionSystemUpdates} consumed_read
-      cross join lateral ${consumedAnswers(turn.metadata)} consumed_answer
-      where consumed_read.workspace_id = ${turn.workspaceId}
-        and consumed_read.session_id = ${turn.sessionId}
-        and consumed_read.state = 'superseded'
-        and consumed_read.kind = 'child_terminal_result'
-        and consumed_answer ->> 'childSessionId' = consumed_read.payload ->> 'childSessionId'
-        and (
-          consumed_answer -> 'sequence' = consumed_read.payload -> 'finalAnswer' -> 'sequence'
-          or consumed_read.payload -> 'finalAnswer' -> 'goalContinuations'
-            @> jsonb_build_array(jsonb_build_object('sequence', consumed_answer -> 'sequence'))
-          or consumed_read.payload -> 'finalAnswer' -> 'omittedSequences'
-            @> jsonb_build_array(consumed_answer -> 'sequence')
-        )
-        and not exists (
-          select 1 from ${schema.sessionTurns} earlier
-          cross join lateral ${consumedAnswers(sql`earlier.metadata`)} earlier_answer
-          where earlier.workspace_id = ${turn.workspaceId}
-            and earlier.session_id = ${turn.sessionId}
-            and earlier.finished_at <= ${waitDeclaredAt}
-            and earlier_answer ->> 'childSessionId' = consumed_answer ->> 'childSessionId'
-            and earlier_answer -> 'sequence' = consumed_answer -> 'sequence'
-            and exists (
-              select 1 from ${schema.sessionTurnAttempts} earlier_attempt
-              where earlier_attempt.workspace_id = earlier.workspace_id
-                and earlier_attempt.id = case when earlier_answer ->> 'attemptId' ~ ${UUID_TEXT_PATTERN_SQL}
-                  then (earlier_answer ->> 'attemptId')::uuid end
-                and earlier_attempt.session_id = earlier.session_id
-                and earlier_attempt.turn_id = earlier.id
-                and earlier_attempt.outcome = 'completed'
-            )
-        )
-    )
+    ${consumedAnswers(turn.metadata)} <> '[]'::jsonb
+    and ${turn.finishedAt} >= ${waitDeclaredAt}
+    and ${turn.id} = any(${awaitedReadTurns})
   ))`;
 }
 

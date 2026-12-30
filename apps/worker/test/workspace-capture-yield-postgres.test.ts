@@ -26,17 +26,21 @@ import {
   insertWorkspaceCapture,
   listOutstandingSessionSystemUpdates,
   markSessionSystemUpdateOutboxDeliveredInTransaction,
+  materializeGoalContinuation,
+  mutateSessionControlInTransaction,
   peekSessionWork,
   releaseLeaseHolder,
   settleConnectedMachineSessionBackgroundCommand,
   settleSessionIdleWithParentOutbox,
   sessionWorkPeekStartsTurn,
+  setSessionGoalStatusWithEvent,
   settleSessionInputWait,
   submitHumanPromptInTransaction,
   type Database,
   type TurnEndGoalContinuation,
   type TurnEndSettlingAttempt,
   waitForSessionInputWithEvent,
+  withWorkspaceSessionActivityRls,
   withWorkspaceSubjectSessionActivityRls,
 } from "@opengeni/db";
 import type { EventBus } from "@opengeni/events";
@@ -239,6 +243,48 @@ async function reportsEverSent(parent: Turn, child: Turn): Promise<number> {
     where session_id = ${parent.sessionId} and source_id = ${child.sessionId}
       and kind = 'child_terminal_result'`;
   return row!.n;
+}
+
+/** A person pauses the chat, or resumes it. */
+async function control(turn: Turn, action: "pause" | "resume"): Promise<void> {
+  await withWorkspaceSessionActivityRls(app.db, turn.workspaceId, (db) =>
+    db.transaction((tx) =>
+      mutateSessionControlInTransaction(tx as unknown as typeof db, {
+        accountId: turn.accountId,
+        workspaceId: turn.workspaceId,
+        sessionId: turn.sessionId,
+        actor: { type: "human", subjectId: turn.subjectId },
+        operationKey: crypto.randomUUID(),
+        action,
+      }),
+    ),
+  );
+}
+
+async function pauseAndResume(turn: Turn): Promise<void> {
+  await control(turn, "pause");
+  await control(turn, "resume");
+}
+
+async function setGoal(turn: Turn, status: "active" | "paused" | "completed"): Promise<void> {
+  const type = ({ active: "resumed", paused: "paused", completed: "completed" } as const)[status];
+  await setSessionGoalStatusWithEvent(app.db, turn.workspaceId, turn.sessionId, {
+    status,
+    event: { type: `goal.${type}`, actor: "api" } as Parameters<
+      typeof setSessionGoalStatusWithEvent
+    >[3]["event"],
+  });
+}
+
+/** The child settled idle, but its notice has not been sent to the parent. */
+async function settleUnsent(child: Turn): Promise<string> {
+  const settled = await settleSessionIdleWithParentOutbox(
+    app.db,
+    child.workspaceId,
+    child.sessionId,
+  );
+  if (settled.action !== "settled") throw new Error("child did not settle");
+  return `child-completion:${child.sessionId}:${settled.episodeKey}`;
 }
 
 function attemptActor(turn: ParentTurn) {
@@ -454,7 +500,7 @@ async function startBackgroundCommand(turn: Turn): Promise<() => Promise<void>> 
   };
 }
 
-async function queueMessage(turn: Turn): Promise<void> {
+async function queueMessage(turn: Turn, delivery: "send" | "steer" = "send"): Promise<void> {
   await withWorkspaceSubjectSessionActivityRls(app.db, turn.workspaceId, turn.subjectId, (db) =>
     db.transaction((tx) =>
       submitHumanPromptInTransaction(tx as unknown as typeof db, {
@@ -463,8 +509,8 @@ async function queueMessage(turn: Turn): Promise<void> {
         sessionId: turn.sessionId,
         subjectId: turn.subjectId,
         actor: { type: "human", subjectId: turn.subjectId },
-        operationKey: `send-${crypto.randomUUID()}`,
-        delivery: "send",
+        operationKey: `${delivery}-${crypto.randomUUID()}`,
+        delivery,
         text: "One more thing",
         resources: [],
         reasoningEffortFallback: "low",
@@ -1849,4 +1895,144 @@ describe("the turn-end work does not hold back the next turn", () => {
     expect(await reportsEverSent(parent, child)).toBe(1);
     expect(await waitFinishedEvents(child)).toHaveLength(1);
   });
+
+  test("Pause and Resume after a report do not report the same result again", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await completeTurn(child);
+    expect(await reportChildResultAtTurnEnd(notifyServices(), child)).not.toBeNull();
+    await workflowAfterTurn(child);
+    for (let round = 0; round < 2; round += 1) {
+      await pauseAndResume(child);
+      await workflowAfterTurn(child);
+      await workflowAfterTurn(child);
+      expect(await reportsEverSent(parent, child)).toBe(1);
+    }
+    // An older control worker computes the newest event's key and finds it told.
+    const [newest] = await fixture.admin<{ sequence: number }[]>`
+      select max(sequence)::int as sequence from session_events
+      where session_id = ${child.sessionId} and type <> 'session.status.changed'`;
+    const key = String(newest!.sequence);
+    expect(
+      await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
+        accountId: child.accountId,
+        workspaceId: child.workspaceId,
+        dedupeKey: `child-completion:${child.sessionId}:${key}`,
+      }),
+    ).toMatchObject({ status: "delivered" });
+    await notifyParentOfChildIdle(notifyServices(), child.workspaceId, child.sessionId, key);
+    expect(await reportsEverSent(parent, child)).toBe(1);
+  });
+
+  test.each(["message queued while paused", "message after Resume", "Steer", "child result"])(
+    "work after Pause and Resume reports once more: %s",
+    async (work) => {
+      const parent = await runningTurn();
+      const first = await runningTurn({ parent });
+      await completeTurn(first);
+      await workflowAfterTurn(first);
+      if (work === "message queued while paused") {
+        await control(first, "pause");
+        await queueMessage(first);
+        await control(first, "resume");
+      } else {
+        await pauseAndResume(first);
+        await workflowAfterTurn(first);
+        if (work === "child result") await addChildUpdate(first, "child_terminal_result");
+        else await queueMessage(first, work === "Steer" ? "steer" : "send");
+      }
+      const child = await claimNextTurn(first);
+      expect(await reportsEverSent(parent, child)).toBe(1);
+      await completeTurn(child);
+      expect(await reportChildResultAtTurnEnd(notifyServices(), child)).not.toBeNull();
+      await workflowAfterTurn(child);
+      await pauseAndResume(child);
+      await workflowAfterTurn(child);
+      expect(await reportsEverSent(parent, child)).toBe(2);
+    },
+  );
+
+  test("a goal continued after Pause and Resume reports once more", async () => {
+    const parent = await runningTurn();
+    const first = await runningTurn({ parent, goal: "Finish the audit" });
+    await setGoal(first, "paused");
+    await completeTurn(first);
+    await workflowAfterTurn(first);
+    await pauseAndResume(first);
+    await workflowAfterTurn(first);
+    expect(await reportsEverSent(parent, first)).toBe(1);
+    await setGoal(first, "active");
+    const continued = await materializeGoalContinuation(app.db, {
+      accountId: first.accountId,
+      workspaceId: first.workspaceId,
+      sessionId: first.sessionId,
+      workflowId: `session-${first.sessionId}`,
+      defaultMaxAutoContinuations: null,
+      budgetBlocked: null,
+      policy: {
+        model: "test-model",
+        reasoningEffort: "low",
+        latencyMode: "standard",
+        tools: [],
+        sandboxBackend: "none",
+      },
+      prompt: (goal) => `continue ${goal.text}`,
+    });
+    expect(continued.action).toBe("continue");
+    const child = await claimNextTurn(first);
+    await setGoal(child, "completed");
+    await completeTurn(child);
+    await workflowAfterTurn(child);
+    await pauseAndResume(child);
+    await workflowAfterTurn(child);
+    expect(await reportsEverSent(parent, child)).toBe(2);
+  });
+
+  test("a result the child finished under Pause is reported after Resume", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await completeTurn(child);
+    await control(child, "pause");
+    expect(await reportChildResultAtTurnEnd(notifyServices(), child)).toBeNull();
+    await workflowAfterTurn(child);
+    expect(await reportsEverSent(parent, child)).toBe(0);
+    await control(child, "resume");
+    await workflowAfterTurn(child);
+    await workflowAfterTurn(child);
+    expect(await reportsEverSent(parent, child)).toBe(1);
+  });
+
+  test("a report still waiting to be sent goes out once after Pause and Resume", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await completeTurn(child);
+    await settleUnsent(child);
+    await pauseAndResume(child);
+    await workflowAfterTurn(child);
+    await workflowAfterTurn(child);
+    expect(await reportsEverSent(parent, child)).toBe(1);
+  });
+
+  test.each([false, true])(
+    "a report that could not be sent is sent again after Pause and Resume (receipt written: %p)",
+    async (receipt) => {
+      const parent = await runningTurn();
+      const child = await runningTurn({ parent });
+      await completeTurn(child);
+      const dedupeKey = await settleUnsent(child);
+      if (receipt) {
+        await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+          { type: "workspace.revision.captured", payload: { revision: 0 } },
+        ]);
+        expect(await settleUnsent(child)).toBe(dedupeKey);
+      }
+      const failed = await fixture.admin`update session_system_update_outbox
+        set status = 'failed' where dedupe_key = ${dedupeKey} returning id`;
+      expect(failed).toHaveLength(1);
+      await pauseAndResume(child);
+      await workflowAfterTurn(child);
+      await workflowAfterTurn(child);
+      expect(await reportsEverSent(parent, child)).toBe(1);
+    },
+  );
 });
