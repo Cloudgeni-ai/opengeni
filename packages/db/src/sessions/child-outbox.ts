@@ -58,6 +58,7 @@ import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
 import {
+  DELIVERED_AS_LINEAGE_KEY,
   childIdleResultDedupeKey,
   childLifecycleEvidenceCandidatesSql,
   childRecentTurnOutcomesSql,
@@ -505,6 +506,12 @@ export async function keepResultReportedTx(
   return event;
 }
 
+/** The lineage of a delivered row whose key moves. The parent's own update keeps
+ * the first key, so that is how to find it, however often the row moves. */
+function lineageOfMovedNoticeSql(): SQL {
+  return sql`jsonb_build_object(${DELIVERED_AS_LINEAGE_KEY}::text, dedupe_key) || lineage`;
+}
+
 // The session event fence is held. Keep the legacy newest-non-status key
 // visible to old control workers even if this turn worker never runs again.
 // A delivered compatibility receipt can move too: its lineage still points
@@ -520,7 +527,8 @@ export async function advanceChildIdleEpisodeTx(
     sql`${session.id}::uuid`,
   );
   await tx.execute(sql`
-    update session_system_update_outbox set dedupe_key = ${prefix + sequence}
+    update session_system_update_outbox
+    set dedupe_key = ${prefix + sequence}, lineage = ${lineageOfMovedNoticeSql()}
     where workspace_id = ${session.workspaceId} and source_session_id = ${session.id}
       and status = 'delivered'
       and dedupe_key = (
@@ -572,7 +580,7 @@ export async function moveChildIdleResultToCurrentEpisode(
       const to = `child-completion:${sessionId}:${currentKey}`;
       const moved = await tx
         .update(schema.sessionSystemUpdateOutbox)
-        .set({ dedupeKey: to })
+        .set({ dedupeKey: to, lineage: lineageOfMovedNoticeSql() })
         .where(
           and(
             eq(schema.sessionSystemUpdateOutbox.workspaceId, workspaceId),

@@ -2065,4 +2065,70 @@ describe("the turn-end work does not hold back the next turn", () => {
       }
     },
   );
+
+  test.each([
+    ["finalizer", false],
+    ["finalizer", true],
+    ["capture", false],
+    ["capture", true],
+  ] as const)(
+    "a failed report whose key moved at turn end is sent again after Resume (moved by %s, receipt written: %p)",
+    async (movedBy, receipt) => {
+      const parent = await runningTurn();
+      const child = await runningTurn({ parent });
+      await completeTurn(child);
+      const early = await reportChildResultAtTurnEnd(notifyServices(), child);
+      expect(early).not.toBeNull();
+      const rename = async (revision: number) => {
+        if (movedBy === "capture") {
+          await fixture.admin`insert into sandbox_leases ${fixture.admin({
+            id: crypto.randomUUID(),
+            account_id: child.accountId,
+            workspace_id: child.workspaceId,
+            sandbox_group_id: child.sandboxGroupId,
+            backend: "docker",
+            expires_at: new Date(Date.now() + 60_000),
+          })} on conflict do nothing`;
+          await insertWorkspaceCapture(app.db, {
+            ...child,
+            expectedEpoch: 0,
+            revision,
+            manifestKey: `manifest-${revision}`,
+            blobKeys: [],
+            sizeBytes: 0,
+            stats: {},
+          });
+        } else {
+          await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+            { type: "workspace.revision.captured", payload: { revision } },
+          ]);
+          await keepChildResultReportedOnce(notifyServices(), { ...child, episodeKey: early! });
+        }
+      };
+      // Twice: the second move must not forget the key the parent knows.
+      await rename(0);
+      await rename(1);
+      const [moved] = await fixture.admin`select dedupe_key from session_system_update_outbox
+        where source_session_id = ${child.sessionId}`;
+      expect(moved!.dedupe_key).not.toBe(`child-completion:${child.sessionId}:${early}`);
+      if (receipt) {
+        await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+          { type: "session.title_set", payload: { title: "Edit" } },
+        ]);
+      }
+      await workflowAfterTurn(child);
+      const failed = await fixture.admin`update session_system_updates
+        set state = 'failed' where session_id = ${parent.sessionId}
+          and source_id = ${child.sessionId} and state = 'pending' returning id`;
+      expect(failed).toHaveLength(1);
+      await workflowAfterTurn(child);
+      expect(await reportsEverSent(parent, child)).toBe(1);
+      for (let round = 0; round < 2; round++) {
+        await pauseAndResume(child);
+        await workflowAfterTurn(child);
+        await workflowAfterTurn(child);
+        expect(await reportsEverSent(parent, child)).toBe(2);
+      }
+    },
+  );
 });

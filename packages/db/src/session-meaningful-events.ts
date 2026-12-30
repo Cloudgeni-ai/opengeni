@@ -10,6 +10,9 @@ export function childIdleResultDedupeKey(childSessionId: string, episode: number
   return `child-completion:${childSessionId}:${episode}`;
 }
 
+/** Where an outbox row whose key moved keeps the key the parent received it by. */
+export const DELIVERED_AS_LINEAGE_KEY = "deliveredAsDedupeKey";
+
 /** The first and last key an idle result of `child` can have. Keys that differ
  * only in their digits sort alike in every collation. Compare the stored key
  * with these as columns of a prior subquery: row security keeps a comparison
@@ -48,26 +51,30 @@ export function reportedChildIdleEpisodeSql(
     sql`, `,
   );
   return sql`
-    with notice as materialized (
-      select newest.dedupe_key, newest.original, newest.status = 'failed' or exists (
-          select 1 from session_system_update_outbox told
-          where told.workspace_id = ${workspace} and told.status = 'failed'
-            and told.dedupe_key = newest.told_key
-        ) or exists (
+    with newest as materialized (
+      select dedupe_key, status, lineage->>'duplicateOfIdleEpisode' as original,
+        'child-completion:' || ${child}::text || ':' || (lineage->>'duplicateOfIdleEpisode') as told_key,
+        lineage->>${sql.raw(`'${DELIVERED_AS_LINEAGE_KEY}'`)} as delivered_as
+      from session_system_update_outbox
+      where workspace_id = ${workspace} and source_session_id = ${child}
+        and target_session_id = ${parent} and kind = 'child_terminal_result'
+        and dedupe_key ~ '^child-completion:[0-9a-f-]{36}:[0-9]{1,10}$'
+      order by (substring(dedupe_key from '^child-completion:[0-9a-f-]{36}:([0-9]{1,10})$'))::bigint desc limit 1
+    ), told as materialized (
+      select status, lineage->>${sql.raw(`'${DELIVERED_AS_LINEAGE_KEY}'`)} as delivered_as
+      from session_system_update_outbox
+      where workspace_id = ${workspace} and dedupe_key = (select told_key from newest)
+    ), notice as materialized (
+      select newest.dedupe_key, newest.original, newest.status = 'failed'
+        or exists (select 1 from told where told.status = 'failed')
+        or exists (
           select 1 from session_system_updates received
           where received.workspace_id = ${workspace} and received.session_id = ${parent}
-            and received.dedupe_key in (newest.dedupe_key, newest.told_key)
+            and received.dedupe_key in (newest.dedupe_key, newest.delivered_as, newest.told_key,
+              (select delivered_as from told))
             and received.state = 'failed'
         ) as failed
-      from (
-        select dedupe_key, status, lineage->>'duplicateOfIdleEpisode' as original,
-          'child-completion:' || ${child}::text || ':' || (lineage->>'duplicateOfIdleEpisode') as told_key
-        from session_system_update_outbox
-        where workspace_id = ${workspace} and source_session_id = ${child}
-          and target_session_id = ${parent} and kind = 'child_terminal_result'
-          and dedupe_key ~ '^child-completion:[0-9a-f-]{36}:[0-9]{1,10}$'
-        order by (substring(dedupe_key from '^child-completion:[0-9a-f-]{36}:([0-9]{1,10})$'))::bigint desc limit 1
-      ) newest
+      from newest
     ), boundary as (
       select max(hit.sequence) as first from (values ${types}) as k(kind)
       cross join lateral (
