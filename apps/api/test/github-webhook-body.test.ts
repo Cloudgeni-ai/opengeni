@@ -262,18 +262,14 @@ describe("reading a GitHub webhook's body", () => {
       readMs: 100,
     });
     const slow = sent({ declared: 4 * MiB });
-    let answered = false;
-    const reading = refused(reader.read(slow.request, size)).finally(() => {
-      answered = true;
-    });
+    const reading = refused(reader.read(slow.request, size));
     // Never pauses long enough to count as stalled.
-    for (let part = 0; part < 200 && !answered; part += 1) {
+    for (let part = 0; part < 200 && !slow.cancelled(); part += 1) {
       slow.send(1024);
       await Bun.sleep(10);
     }
-    expect(answered).toBe(true);
-    expect((await reading).status).toBe(408);
     expect(slow.cancelled()).toBe(true);
+    expect((await reading).status).toBe(408);
     expect(log.counted.timed_out).toBe(1);
     const next = sent({ declared: 4 * MiB });
     const after = reader.read(next.request, size);
