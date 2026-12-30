@@ -318,6 +318,15 @@ and examples are in [Registry configuration](#registry-configuration). In
 database catalog mode the host JSON still owns transport and credentials; the
 singleton owns membership.
 
+#### Local developer trial: Claude Code and Cursor Local
+
+The [local chat trial](../scripts/local-engines/README.md) registers a standalone
+loopback provider in a single-user local stack only. With both environment and
+access mode set to `local`, the worker sends the `local-engines` API-key chat
+provider at `http://127.0.0.1:<port>/v1` a per-workspace, per-session digest as
+`prompt_cache_key`. It is a conversation identifier, not a credential. No
+provider is installed by default. Do not register this in a hosted environment.
+
 #### LiteLLM or another private gateway
 
 A registry provider's `baseUrl` can be a private address: an in-cluster

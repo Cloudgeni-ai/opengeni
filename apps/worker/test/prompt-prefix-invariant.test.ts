@@ -675,6 +675,37 @@ async function runTransition(wire: Wire, transition: Transition) {
   return prefixBreaks(chat.requests[transitioned - 1]!, chat.requests[transitioned]!, transition);
 }
 
+test("local chat engine: warm turns only append the new input to the native conversation", async () => {
+  const { Session, requestSchema } = await import("../../../scripts/local-engines/protocol");
+  const chat = prefixChat(WIRES.find((w) => w.name === "chat-completions")!);
+  await chat.turn(INITIAL_STATE, MESSAGE);
+  await chat.turn(INITIAL_STATE, { kind: "message", text: "Second request" });
+  const inputs: string[] = [];
+  const session = new Session(
+    () => ({
+      send: async (text) => {
+        inputs.push(text);
+        return { text: `reply ${inputs.length}` };
+      },
+      close() {},
+    }),
+    "",
+  );
+  try {
+    for (const request of chat.requests) {
+      const { messages, tools } = requestSchema.parse(request.body);
+      while (messages[0]?.role === "system" || messages[0]?.role === "developer") messages.shift();
+      if (inputs.length) expect(session.follows(messages)).toBe(true);
+      await session.step(messages, tools, new AbortController().signal);
+    }
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]).toContain("Second request");
+    expect(inputs[1]).not.toContain("What is the status?");
+  } finally {
+    session.close();
+  }
+});
+
 // Responses wires send the system prompt as the conversation's first item.
 function systemPrompt(request: CapturedRequest) {
   return request.prefix.system === "null" ? request.prefix.items[0]! : request.prefix.system;

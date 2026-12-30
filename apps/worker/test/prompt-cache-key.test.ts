@@ -36,6 +36,41 @@ function key(
   });
 }
 
+test("only the loopback local trial gets a workspace and session bound chat key", () => {
+  const settings = {
+    environment: "local",
+    productAccessMode: "local",
+    openaiPromptCacheKeyScope: "workspace",
+  } as const;
+  const provider = {
+    id: "local-engines",
+    kind: "api-key",
+    api: "chat",
+    builtin: false,
+    baseUrl: "http://127.0.0.1:4021/v1",
+  } as const;
+  const trial = { settings, resolvedModel: { provider } };
+  const a = key(trial);
+  expect(a).toMatch(/^[a-f0-9]{64}$/u);
+  expect(key(trial)).toBe(a);
+  expect(key({ ...trial, sessionId: SESSION_B })).not.toBe(a);
+  expect(key({ ...trial, workspaceId: WORKSPACE_B })).not.toBe(a);
+  expect(key({ ...trial, settings: { ...settings, environment: "production" } })).toBeUndefined();
+  expect(
+    key({ ...trial, settings: { ...settings, productAccessMode: "managed" } }),
+  ).toBeUndefined();
+  for (const change of [
+    { id: "other" },
+    { kind: "anonymous" as const },
+    { baseUrl: "http://127.0.0.1:4021@external.test/v1" },
+    { api: "responses" as const },
+  ]) {
+    expect(
+      key({ settings, resolvedModel: { provider: { ...provider, ...change } } }),
+    ).toBeUndefined();
+  }
+});
+
 describe("promptCacheKeySeparatesAccountingOnly", () => {
   test("covers GPT-5.6 and every later family, with or without a suffix", () => {
     for (const id of [

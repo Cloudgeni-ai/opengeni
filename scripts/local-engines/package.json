@@ -1,0 +1,10 @@
+{
+  "name": "opengeni-local-engine-trial",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cursor/sdk": "1.7.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  }
+}
