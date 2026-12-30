@@ -140,14 +140,15 @@ export const isConfigured =
     if (typeof value !== "string" && typeof value !== "number")
       return shapeProblem(`is ${clip(value)}, not an id`);
     const normal = (text: string) => text.trim().toLowerCase();
-    const given = normal(String(value));
-    if (aliases.some((alias) => normal(alias) === given)) return null;
+    // Quoted as given: some services' ids differ by letter case alone.
+    const given = String(value).trim();
+    if (aliases.some((alias) => normal(alias) === normal(given))) return null;
     const configured = ctx.env[name];
     // Another name is wrong whatever the test id is.
-    if (!configured && aliases.length > 0 && !looksLikeId(String(value).trim()))
+    if (!configured && aliases.length > 0 && !looksLikeId(given))
       return unexpected(`is "${clip(given)}", not ${aliases.join(" or ")}`);
     if (!configured) return setup(`is "${clip(given)}"; set ${name} to check it`);
-    return normal(configured) === given
+    return normal(configured) === normal(given)
       ? null
       : unexpected(`is "${clip(given)}", not the test ${name}`);
   };
@@ -251,7 +252,7 @@ const READ_VERBS = new Set(
   "get list search read fetch find describe retrieve view show lookup query".split(" "),
 );
 const CHANGE_VERBS =
-  /^(?:add|apply|approve|archive|assign|cancel|clear|clone|close|create|delete|deploy|disable|disconnect|drop|duplicate|edit|enable|execute|grant|import|insert|install|invite|merge|move|pause|patch|post|publish|purge|put|refund|reject|remove|rename|replace|reply|reset|resolve|restore|revoke|rotate|run|save|send|set|share|stop|submit|switch|sync|transfer|trigger|truncate|uninstall|update|upload|upsert|wipe|write)$/;
+  /^(?:add|apply|approve|archive|assign|cancel|clear|clone|close|create|delete|deploy|disable|disconnect|drop|duplicate|edit|enable|execute|finalize|grant|import|insert|install|invite|merge|move|pause|patch|post|publish|purge|put|refund|reject|remove|rename|replace|reply|reset|resolve|restore|revoke|rotate|run|save|send|set|setup|share|stop|submit|switch|sync|transfer|trigger|truncate|uninstall|update|upload|upsert|wipe|write)$/;
 const CREATE_VERBS = /^(?:add|create|save|upload)$/;
 
 const nameWords = (name: string) =>
@@ -260,18 +261,29 @@ const nameWords = (name: string) =>
     .toLowerCase()
     .split(/[^a-z0-9]+/);
 
+/** The words that say a change. "list_setup_intents" reads: after a read verb these two are nouns. */
+function changeWords(words: string[]): string[] {
+  const read = words.findIndex((word) => READ_VERBS.has(word));
+  return words.filter(
+    (word, index) =>
+      CHANGE_VERBS.test(word) &&
+      !(/^(?:finalize|setup)$/.test(word) && read !== -1 && read < index),
+  );
+}
+
 /** The tool's name says it only reads. Decides wording, never an approval. */
 export function readsByName(name: string): boolean {
   const words = nameWords(name);
-  return (
-    words.some((word) => READ_VERBS.has(word)) && !words.some((word) => CHANGE_VERBS.test(word))
-  );
+  return words.some((word) => READ_VERBS.has(word)) && changeWords(words).length === 0;
 }
+
+/** The tool's name says it changes something. */
+export const changesByName = (name: string): boolean => changeWords(nameWords(name)).length > 0;
 
 /** The tool's name says it adds something and does nothing else. */
 function createsByName(name: string): boolean {
   const words = nameWords(name);
-  const changes = words.filter((word) => CHANGE_VERBS.test(word));
+  const changes = changeWords(words);
   return (
     changes.length > 0 &&
     changes.every((word) => CREATE_VERBS.test(word)) &&

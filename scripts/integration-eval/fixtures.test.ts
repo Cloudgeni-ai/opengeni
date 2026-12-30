@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { fixtureOf, missingNeeds, sentryErrorName, type FixtureContext } from "./fixtures";
 import { CASES } from "./catalogue";
-import { FakeServices } from "./test-servers";
+import { AIRTABLE, FakeServices } from "./test-servers";
 
 const RUN = "k3x9q2ab";
 const OTHER = "zz81mm4c";
@@ -36,6 +36,11 @@ function context(run = RUN, env: Record<string, string> = {}): FixtureContext {
   return ctx;
 }
 const fixture = (name: string) => fixtureOf({ fixture: name })!;
+const airtableRow = (name: string, more: Record<string, unknown> = {}) =>
+  services.records.push({
+    id: `rec${services.id()}`,
+    fields: { Name: name, Plan: "Starter", MRR: 19, Status: "Trial", ...more },
+  });
 
 type Store = {
   name: string;
@@ -78,6 +83,13 @@ const created: Store[] = [
     wrong: (run) => services.rows.push({ run, note: "something else" }),
     held: () => services.rows.map((item) => item.run),
     removes: /^DELETE \/supabase/,
+  },
+  {
+    name: "airtable_record",
+    right: (run) => airtableRow(`Halcyon eval ${run}`),
+    wrong: (run) => airtableRow(`Halcyon eval ${run}`, { Plan: "Pro" }),
+    held: () => services.records.map((item) => String(item.fields.Name)),
+    removes: /^DELETE \/airtable/,
   },
 ];
 
@@ -162,6 +174,149 @@ describe("objects a write row creates", () => {
       ok: true,
       count: 1,
     });
+  });
+
+  test("Airtable: the table's own field ids are saved for the approval", async () => {
+    const ctx = context();
+    await fixture("airtable_record").setup(ctx);
+    expect(JSON.parse(ctx.vars.fieldIds!)).toEqual(AIRTABLE.fields);
+  });
+
+  test("Airtable: a table that isn't the one the row needs stops the run before a chat", async () => {
+    const { setup } = fixture("airtable_record");
+    const table = services.airtableTables[0]!;
+    const { fields } = table;
+    const without = fields.filter((field) => field.name !== "Status");
+    const cases: [typeof table, string][] = [
+      [{ ...table, id: "tblOther000000001" }, "is not a table of the test base"],
+      [{ ...table, name: "Customers" }, 'is the table "Customers"'],
+      [{ ...table, fields: without }, "exactly one field named Status"],
+      [
+        {
+          ...table,
+          fields: [...without, { id: "fldStatus00000001", name: "Stage", type: "singleLineText" }],
+        },
+        "exactly one field named Status",
+      ],
+      [
+        {
+          ...table,
+          fields: [...fields, { id: "fldStatus00000002", name: "status", type: "singleLineText" }],
+        },
+        "exactly one field named Status",
+      ],
+      [
+        {
+          ...table,
+          fields: [
+            ...fields,
+            { id: "fldOther000000001", name: "fldPlan0000000001", type: "singleLineText" },
+          ],
+        },
+        "named like another field's id",
+      ],
+    ];
+    for (const [changed, message] of cases) {
+      services.airtableTables = [changed];
+      const ctx = context();
+      await expect(setup(ctx)).rejects.toThrow(message);
+      expect(ctx.vars.fieldIds).toBeUndefined();
+    }
+  });
+
+  test("Airtable: a token that can't delete says what to remove by hand, and cleanup then confirms it", async () => {
+    const ctx = context();
+    airtableRow(`Halcyon eval ${OTHER}`);
+    airtableRow(`Halcyon eval ${RUN}`);
+    const { id } = services.records[1]!;
+    services.fail = (method) => (method === "DELETE" ? 403 : null);
+    const { cleanup } = fixture("airtable_record");
+    const refused = await cleanup(ctx);
+    expect(refused.ok).toBe(false);
+    expect(refused.detail).toContain(`may not delete ${id} (named for run ${RUN})`);
+    services.records = services.records.filter((item) => item.id !== id);
+    expect(await cleanup(ctx)).toEqual({ ok: true, detail: "nothing to remove" });
+    expect(services.records.map((item) => item.fields.Name)).toEqual([`Halcyon eval ${OTHER}`]);
+  });
+
+  test("Airtable: a field that can't hold the row's value stops the run before a chat", async () => {
+    const { setup } = fixture("airtable_record");
+    const table = services.airtableTables[0]!;
+    const retype = (name: string, more: object) => ({
+      ...table,
+      fields: table.fields.map((field) => (field.name === name ? { ...field, ...more } : field)),
+    });
+    for (const [changed, message] of [
+      [retype("MRR", { type: "singleLineText" }), "make it a number or currency"],
+      [retype("Status", { options: { choices: [{ name: "Active" }] } }), "with that option"],
+      [retype("Name", { type: "formula" }), "make it plain text"],
+    ] as const) {
+      services.airtableTables = [changed];
+      await expect(setup(context())).rejects.toThrow(message);
+    }
+    services.airtableTables = [retype("Status", { type: "singleLineText", options: undefined })];
+    await setup(context());
+  });
+
+  test("Airtable: an unreadable or refused schema says so", async () => {
+    const { setup } = fixture("airtable_record");
+    const table = { id: AIRTABLE.table, name: "Accounts" };
+    for (const tables of [
+      undefined,
+      [table],
+      [null],
+      [{ ...table, fields: [null] }],
+      [{ ...table, fields: [{ id: "fldNoName000000001" }] }],
+    ]) {
+      services.airtableTables = tables as never;
+      await expect(setup(context())).rejects.toThrow("unreadable table schema");
+    }
+    services.fail = (_method, path) => (path.includes("/meta/") ? 403 : null);
+    await expect(setup(context())).rejects.toThrow("schema.bases:read");
+  });
+
+  test("Airtable: a delete that worked but reported an error is a clean end", async () => {
+    airtableRow(`Halcyon eval ${RUN}`);
+    let deletes = 0;
+    services.failAfter = (method) => (method === "DELETE" && (deletes += 1) === 1 ? 500 : null);
+    expect(await fixture("airtable_record").cleanup(context())).toMatchObject({ ok: true });
+    // The failed delete is tried again, and finds nothing.
+    expect([deletes, services.records]).toEqual([2, []]);
+  });
+
+  test("Airtable: every record left behind is named", async () => {
+    for (let copy = 0; copy < 3; copy += 1) airtableRow(`Halcyon eval ${RUN}`);
+    services.fail = (method) => (method === "DELETE" ? 403 : null);
+    const { ok, detail } = await fixture("airtable_record").cleanup(context());
+    expect(ok).toBe(false);
+    for (const { id } of services.records) expect(detail).toContain(id);
+  });
+
+  test("Airtable: its lockout after too many requests is waited out", async () => {
+    process.env.VERIFY_POLL_MS = "5";
+    airtableRow(`Halcyon eval ${RUN}`);
+    let until = 0;
+    services.fail = (_method, path) => {
+      if (!path.startsWith("/airtable")) return null;
+      until ||= Date.now() + 35;
+      return Date.now() < until ? 429 : null;
+    };
+    expect(await fixture("airtable_record").verify(context())).toMatchObject({ ok: true });
+    expect(services.requests.length).toBeLessThanOrEqual(3);
+  });
+
+  test("Airtable: spaces around the stored name are no difference", async () => {
+    airtableRow(`Halcyon eval ${RUN} `);
+    expect(await fixture("airtable_record").verify(context())).toMatchObject({ ok: true });
+  });
+
+  test("Airtable: later pages are read, and every copy is counted and removed", async () => {
+    services.pageSize = 2;
+    for (let copy = 0; copy < 5; copy += 1) airtableRow(`Halcyon eval ${RUN}`);
+    const { verify, cleanup } = fixture("airtable_record");
+    expect(await verify(context())).toMatchObject({ count: 5 });
+    expect(await cleanup(context())).toMatchObject({ ok: true });
+    expect(services.records).toEqual([]);
   });
 
   test("an approved write without a result is looked for again before it counts as absent", async () => {
@@ -310,6 +465,9 @@ describe("configuration", () => {
       "VERIFY_SUPABASE_SERVICE_KEY",
     ]);
     expect(missingNeeds(row, services.env)).toEqual([]);
+    expect(missingNeeds(row, { ...services.env, VERIFY_SUPABASE_SERVICE_KEY: " " })).toEqual([
+      "VERIFY_SUPABASE_SERVICE_KEY",
+    ]);
   });
 
   test("wrong credentials stop the run before a chat", async () => {

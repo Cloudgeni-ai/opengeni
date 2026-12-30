@@ -11,6 +11,7 @@
  *   VERIFY_POSTHOG_API_KEY, VERIFY_POSTHOG_PROJECT_ID
  *   VERIFY_CLOUDFLARE_API_TOKEN, VERIFY_CLOUDFLARE_ACCOUNT_ID
  *   VERIFY_SUPABASE_PROJECT_REF, VERIFY_SUPABASE_SERVICE_KEY
+ *   VERIFY_AIRTABLE_TOKEN, VERIFY_AIRTABLE_BASE_ID, VERIFY_AIRTABLE_TABLE_ID
  *   VERIFY_SENTRY_DSN, VERIFY_SENTRY_TOKEN, VERIFY_SENTRY_ORG
  *
  * `VERIFY_<SERVICE>_API_URL` points a service somewhere else (another region,
@@ -88,19 +89,49 @@ export const clock = (at: Date) =>
   `${new Date(at.getTime() + 59_999).toISOString().slice(11, 16)} UTC`;
 
 /**
+ * Spaces out the requests to a service that locks everyone out for a while
+ * once it gets too many. Shared by every run of this process.
+ */
+class Pace {
+  private next = 0;
+  constructor(
+    private readonly spacing: () => number,
+    private readonly lockout: () => number,
+  ) {}
+
+  async turn(): Promise<void> {
+    const now = Date.now();
+    const at = Math.max(now, this.next);
+    this.next = at + this.spacing();
+    if (at > now) await sleep(at - now);
+  }
+
+  lockedOut(): void {
+    this.next = Math.max(this.next, Date.now() + this.lockout());
+  }
+}
+
+/**
  * One service request. Everything but a create repeats safely, so those retry
  * on a rate limit, a server error or a network failure.
  */
 async function request<T>(
   url: URL,
-  init: { method?: string; headers: Record<string, string>; body?: string; once?: boolean },
+  init: {
+    method?: string;
+    headers: Record<string, string>;
+    body?: string;
+    once?: boolean;
+    pace?: Pace;
+  },
 ): Promise<T> {
-  const { once, ...rest } = init;
+  const { once, pace, ...rest } = init;
   const what = `${rest.method ?? "GET"} ${url.host}${url.pathname}`;
   let last: unknown;
   let unknownSend = false;
   for (let attempt = 0; attempt < (once ? 1 : 4); attempt += 1) {
     if (attempt > 0) await sleep(pollMs() * attempt);
+    await pace?.turn();
     try {
       const response = await fetch(url, {
         ...rest,
@@ -114,7 +145,8 @@ async function request<T>(
         `${what} -> ${response.status} ${raw.slice(0, 200)}`,
         unknownSend,
       );
-      if (response.status !== 429 && response.status < 500) break;
+      if (response.status === 429) pace?.lockedOut();
+      else if (response.status < 500) break;
       if (response.status >= 500) unknownSend = true;
     } catch (error) {
       last = new Error(`${what} failed: ${message(error)}`);
@@ -461,6 +493,157 @@ const supabaseNote = tagged({
   },
 });
 
+// ── Airtable ───────────────────────────────────────────────────────────────
+
+/** The record the write row asks for. */
+export const AIRTABLE_RECORD = {
+  Name: "Halcyon eval {RUN}",
+  Plan: "Starter",
+  MRR: 19,
+  Status: "Trial",
+};
+const AIRTABLE_TABLE = "Accounts";
+
+/**
+ * Airtable allows five requests a second on a base, then refuses all of them
+ * for 30 seconds: with the usual 4-second poll, four a second and a 32-second wait.
+ */
+const airtablePace = new Pace(
+  () => pollMs() / 16,
+  () => pollMs() * 8,
+);
+
+const airtable = <T>(ctx: FixtureContext, path: string, method = "GET") =>
+  request<T>(new URL(`${base(ctx.env, "AIRTABLE", "https://api.airtable.com")}/v0${path}`), {
+    method,
+    headers: { authorization: `Bearer ${ctx.env.VERIFY_AIRTABLE_TOKEN}` },
+    pace: airtablePace,
+  });
+
+const airtableBase = (ctx: FixtureContext) => part(ctx.env.VERIFY_AIRTABLE_BASE_ID?.trim());
+const airtableRecords = (ctx: FixtureContext) =>
+  `/${airtableBase(ctx)}/${part(ctx.env.VERIFY_AIRTABLE_TABLE_ID?.trim())}`;
+
+type AirtableField = {
+  id: string;
+  name: string;
+  type?: string;
+  options?: { choices?: { name: string }[] };
+};
+type AirtableTable = { id: string; name: string; fields: AirtableField[] };
+
+/** Whether the field can hold the row's value as it is, so the check can compare it. */
+function holds({ type, options }: AirtableField, value: string | number): boolean {
+  if (typeof value === "number") return type === "number" || type === "currency";
+  if (type === "singleSelect") return !!options?.choices?.some((item) => item.name === value);
+  return type === "singleLineText" || type === "multilineText";
+}
+
+/** The test table's fields by id, once it is sure that the row's four are among them. */
+async function airtableFieldIds(ctx: FixtureContext): Promise<Record<string, string>> {
+  let body: { tables?: AirtableTable[] } | null;
+  try {
+    body = await airtable(ctx, `/meta/bases/${airtableBase(ctx)}/tables`);
+  } catch (error) {
+    if (!(error instanceof ServiceFailure && error.status === 403)) throw error;
+    throw new Error(
+      `VERIFY_AIRTABLE_TOKEN may not read the test base's tables; it needs the scope ` +
+        `schema.bases:read and access to the base (${error.message})`,
+      { cause: error },
+    );
+  }
+  const tables = body?.tables;
+  const readable = (field: { id?: unknown; name?: unknown } | null) =>
+    typeof field?.id === "string" && typeof field.name === "string";
+  if (
+    !Array.isArray(tables) ||
+    !tables.every((item) => Array.isArray(item?.fields) && item.fields.every(readable))
+  )
+    throw new Error("Airtable returned an unreadable table schema");
+  const table = tables.find((item) => item.id === ctx.env.VERIFY_AIRTABLE_TABLE_ID?.trim());
+  if (!table) throw new Error("VERIFY_AIRTABLE_TABLE_ID is not a table of the test base");
+  if (table.name !== AIRTABLE_TABLE)
+    throw new Error(`VERIFY_AIRTABLE_TABLE_ID is the table "${table.name}", not ${AIRTABLE_TABLE}`);
+  const ids = new Set(table.fields.map((field) => field.id));
+  const clash = table.fields.find((field) => ids.has(field.name));
+  if (clash) throw new Error(`the Airtable field ${clash.id} is named like another field's id`);
+  for (const [name, value] of Object.entries(AIRTABLE_RECORD)) {
+    const same = table.fields.filter((field) => field.name.toLowerCase() === name.toLowerCase());
+    if (same.length !== 1 || same[0]!.name !== name)
+      throw new Error(`the Airtable table needs exactly one field named ${name}`);
+    if (!holds(same[0]!, value))
+      throw new Error(
+        `the Airtable field ${name} (${same[0]!.type}) can't hold ${JSON.stringify(value)}; ` +
+          (typeof value === "number"
+            ? "make it a number or currency"
+            : "make it plain text or a single select with that option"),
+      );
+  }
+  return Object.fromEntries(table.fields.map((field) => [field.id, field.name]));
+}
+
+async function findAirtable(ctx: FixtureContext): Promise<Found[]> {
+  type Listed = { records: { id: string; fields: Record<string, unknown> }[]; offset?: string };
+  const found: Found[] = [];
+  const filter = part(`FIND("${ctx.run}", {Name})`);
+  let offset = "";
+  for (let page = 0; page === 0 || offset; page += 1) {
+    if (page >= 50) throw new Error("Airtable lists more than 50 pages of records");
+    const body: Listed = await airtable(
+      ctx,
+      `${airtableRecords(ctx)}?filterByFormula=${filter}${offset ? `&offset=${part(offset)}` : ""}`,
+    );
+    for (const { id, fields } of body.records) {
+      const name = String(fields.Name ?? "");
+      if (!name.includes(ctx.run)) continue;
+      found.push({
+        id,
+        label: name,
+        own: name.startsWith(title(ctx)),
+        problems: Object.entries(AIRTABLE_RECORD).flatMap(([field, value]) => {
+          const wanted = typeof value === "string" ? value.replaceAll("{RUN}", ctx.run) : value;
+          const stored = fields[field];
+          // Spaces around a name are no difference to the approval either.
+          return (typeof stored === "string" ? stored.trim() : stored) === wanted
+            ? []
+            : [`${field} is ${JSON.stringify(fields[field]) ?? "empty"}`];
+        }),
+      });
+    }
+    offset = body.offset ?? "";
+  }
+  return found;
+}
+
+const airtableListed = tagged({
+  needs: ["VERIFY_AIRTABLE_TOKEN", "VERIFY_AIRTABLE_BASE_ID", "VERIFY_AIRTABLE_TABLE_ID"],
+  what: "Airtable record",
+  find: findAirtable,
+  remove: async (id, ctx) => {
+    try {
+      await removing(airtable(ctx, `${airtableRecords(ctx)}/${part(id)}`, "DELETE"));
+    } catch (error) {
+      if (!(error instanceof ServiceFailure && error.status === 403)) throw error;
+      // Airtable also answers 403 for a record that is already gone.
+      const left = (await findAirtable(ctx)).filter((item) => item.own).map((item) => item.id);
+      if (!left.includes(id)) return;
+      throw new Error(
+        `VERIFY_AIRTABLE_TOKEN may not delete ${left.join(", ")} (named for run ${ctx.run}); ` +
+          `delete by hand in ${AIRTABLE_TABLE}, then run cleanup again to confirm`,
+        { cause: error },
+      );
+    }
+  },
+});
+
+const airtableRecord: Fixture = {
+  ...airtableListed,
+  setup: async (ctx) => {
+    ctx.save("fieldIds", JSON.stringify(await airtableFieldIds(ctx)));
+    await airtableListed.setup(ctx);
+  },
+};
+
 // ── Sentry ─────────────────────────────────────────────────────────────────
 
 type SentryIssue = {
@@ -622,6 +805,7 @@ const FIXTURES: Record<string, Fixture> = {
   posthog_annotation: posthogAnnotation,
   cloudflare_namespace: cloudflareNamespace,
   supabase_note: supabaseNote,
+  airtable_record: airtableRecord,
   sentry_issue: sentryIssue,
 };
 
@@ -637,6 +821,7 @@ export function missingNeeds(testCase: EvalCase, env: PolicyEnv = process.env): 
   const names = new Set([
     ...(fixtureOf(testCase)?.needs ?? []),
     ...(testCase.allow ?? []).flatMap((rule) => rule.needs ?? []),
+    ...(testCase.identity ? [testCase.identity.variable] : []),
   ]);
-  return [...names].filter((name) => !env[name]);
+  return [...names].filter((name) => !env[name]?.trim());
 }

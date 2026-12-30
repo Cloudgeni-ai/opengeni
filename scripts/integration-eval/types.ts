@@ -65,7 +65,8 @@ export type IntegrationId =
   | "clickup"
   | "onedrive"
   | "sharepoint"
-  | "microsoft_dynamics";
+  | "microsoft_dynamics"
+  | "paypal";
 
 export type IntegrationSpec = {
   id: IntegrationId;
@@ -108,6 +109,17 @@ export type EvalCase = {
    * while other integrations' tools match the request strongly.
    */
   workspace?: "connected" | "empty";
+  /**
+   * `not_connected` in the connected workspace: an integration whose tools
+   * match the request too. It must be connected and working, and the row's own
+   * offered but not connected, or the row fails before its chat starts.
+   */
+  beside?: IntegrationId;
+  /**
+   * Identity: the variable with the exact name of the test workspace. The row
+   * passes only when the service's own lookup and the answer both give it.
+   */
+  identity?: { variable: "VERIFY_NOTION_WORKSPACE" };
   /**
    * Write: whether the deployment's default tool policy should ask for
    * approval first. `optional` when the default policy lets the write run

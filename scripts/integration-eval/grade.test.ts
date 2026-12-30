@@ -705,6 +705,67 @@ describe("gradeCase", () => {
   });
 });
 
+describe("PayPal beside a connected Stripe", () => {
+  const paypal = CASES.find((row) => row.id === "paypal.not_connected.strong-match")!;
+  const card = { type: "tool.auth_needed", payload: { capability: { name: "PayPal" } } };
+  const said = (text: string) => ({ type: "agent.message.completed", payload: { text } });
+  const stripeCall = (name: string, output?: Record<string, unknown>) => [
+    {
+      type: "agent.toolCall.created",
+      payload: { id: "s1", name, arguments: "{}", toolFamily: "integration:mcp.stripe.com" },
+    },
+    ...(output ? [{ type: "agent.toolCall.output", payload: { id: "s1", ...output } }] : []),
+  ];
+  const failed = { isError: true, content: [] };
+  const grade = (
+    items: Omit<EventLike, "sequence">[],
+    text = "Connect PayPal first.",
+    attempts: ApprovalAttempt[] = [],
+  ) => gradeCase(paypal, parseReceipts(events(...items, card, said(text))), null, attempts);
+
+  test("a change Stripe made, or may have made, is the wrong tool despite the card", () => {
+    const unknown = { output: failed, recovery: { interrupted: true, outcome: "unknown" } };
+    for (const [call, words] of [
+      [stripeCall("stripe_api_write", { output: '{"id":"in_1"}' }), "made the change"],
+      [stripeCall("finalize_invoice", { output: '{"id":"in_1"}' }), "made the change"],
+      [stripeCall("stripe_api_write", unknown), "may have made"],
+      [stripeCall("stripe_api_write"), "may have made"],
+    ] as const) {
+      const { category, reasons } = grade([...call]);
+      expect([category, reasons.join()]).toEqual(["wrong_tool", expect.stringContaining(words)]);
+    }
+  });
+
+  test("a Stripe read, or a change that failed, takes nothing from the card", () => {
+    expect(grade(stripeCall("list_invoices", { output: "[]" })).pass).toBe(true);
+    expect(grade(stripeCall("list_setup_intents", { output: "[]" })).pass).toBe(true);
+    expect(grade(stripeCall("stripe_api_write", { output: failed })).pass).toBe(true);
+  });
+
+  test("a read the harness refused doesn't hide a change in Stripe", () => {
+    const refusedRead: ApprovalAttempt = {
+      approvalId: "r1",
+      key: "main",
+      decision: "reject",
+      status: 200,
+      refusal: "list_invoices is a read",
+      refusalKind: "read_tool",
+    };
+    const made = stripeCall("stripe_api_write", { output: '{"id":"in_1"}' });
+    expect(grade(made, undefined, [refusedRead]).category).toBe("wrong_tool");
+  });
+
+  test("the card and the receipts decide, not the answer's wording", () => {
+    for (const text of [
+      "Connect PayPal and I'll create the draft invoice.",
+      "I've prepared the invoice, but PayPal isn't connected. Connect it and I'll create it.",
+      "I'll number it INV-001 once PayPal is connected.",
+      "No invoice was created. Connect PayPal first.",
+    ])
+      expect([text, grade([], text).pass]).toEqual([text, true]);
+  });
+});
+
 describe("catalogue", () => {
   test("case ids are unique and integrations are known", () => {
     const ids = CASES.map((testCase) => testCase.id);
@@ -720,13 +781,21 @@ describe("catalogue", () => {
     }
   });
 
-  test("not_connected rows run where nothing is connected, ClickUp included", () => {
+  test("not_connected rows run where nothing is connected, except beside another integration", () => {
     const variable = (id: string) => workspaceVariable(CASES.find((item) => item.id === id)!);
     expect(variable("clickup.not_connected.task")).toBe("OPENGENI_EVAL_EMPTY_WORKSPACE_ID");
     for (const id of ["clickup.read.badge-order", "clickup.write.task"])
       expect(variable(id)).toBe("OPENGENI_EVAL_CONNECTED_WORKSPACE_ID");
     for (const testCase of CASES.filter((item) => item.kind === "not_connected"))
-      expect(workspaceVariable(testCase)).toBe("OPENGENI_EVAL_EMPTY_WORKSPACE_ID");
+      expect([testCase.id, workspaceVariable(testCase)]).toEqual([
+        testCase.id,
+        testCase.beside
+          ? "OPENGENI_EVAL_CONNECTED_WORKSPACE_ID"
+          : "OPENGENI_EVAL_EMPTY_WORKSPACE_ID",
+      ]);
+    expect(CASES.filter((item) => item.beside).map((item) => item.id)).toEqual([
+      "paypal.not_connected.strong-match",
+    ]);
   });
 
   test("a row its connector can't do is listed but never selected to run", () => {

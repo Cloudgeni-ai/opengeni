@@ -13,7 +13,6 @@
  *   VERIFY_SLACK_TOKEN, VERIFY_SLACK_CHANNEL_ID
  *   VERIFY_GITHUB_TOKEN, VERIFY_GITHUB_REPO (owner/name)
  *   VERIFY_HUBSPOT_TOKEN
- *   VERIFY_AIRTABLE_TOKEN, VERIFY_AIRTABLE_BASE_ID
  *   VERIFY_GRAPH_TENANT_ID, VERIFY_GRAPH_CLIENT_ID, VERIFY_GRAPH_CLIENT_SECRET (a read-only
  *     app in the Microsoft 365 test tenant), VERIFY_GRAPH_USER (the connected test user),
  *     VERIFY_GRAPH_RECIPIENT (the test mailbox that receives sends),
@@ -544,21 +543,6 @@ const VERIFIERS: Record<string, Verifier> = {
       const contact = contacts[0];
       return contact ? { detail: `contact ${contact.id}`, count: contacts.length } : null;
     }, "HubSpot contact");
-  },
-
-  airtable_record_exists: async (run, env) => {
-    const gap = need(env, "VERIFY_AIRTABLE_TOKEN", "VERIFY_AIRTABLE_BASE_ID");
-    if (gap) return skipped(gap);
-    return poll(async () => {
-      const formula = encodeURIComponent(`FIND("${run}", {Name})`);
-      const body = (await json(
-        `https://api.airtable.com/v0/${env.VERIFY_AIRTABLE_BASE_ID}/Accounts?filterByFormula=${formula}`,
-        { headers: { authorization: `Bearer ${env.VERIFY_AIRTABLE_TOKEN}` } },
-      )) as { records?: { id: string }[] };
-      const rows = body.records ?? [];
-      const row = rows[0];
-      return row ? { detail: `record ${row.id}`, count: rows.length } : null;
-    }, "Airtable record");
   },
 };
 

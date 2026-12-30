@@ -159,8 +159,8 @@ function resultsDirectory(flags: Map<string, string>): string {
 
 /**
  * The shared test workspaces of the production "Opengeni Integration Tests"
- * org: "All integrations" has every integration connected with test
- * accounts; "Nothing connected" has none, for the not_connected and
+ * org: "All integrations" has every integration but PayPal connected with
+ * test accounts; "Nothing connected" has none, for the not_connected and
  * Connect-card rows.
  */
 export const DEFAULT_EVAL_WORKSPACES = {
@@ -509,8 +509,10 @@ async function runLocked(flags: Map<string, string>, outDir: string, limit: numb
         console.log(
           `[${finished}/${total}] ${verdict} ${record.caseId} ${record.model}@${record.effort} #${record.repeat} ${record.chatUrl ?? record.error ?? ""}`,
         );
-        if (record.cleanup && !record.cleanup.ok)
+        if (record.cleanup && !record.cleanup.ok) {
           console.warn(`cleanup of ${record.runId} failed: ${record.cleanup.detail}`);
+          process.exitCode = 1;
+        }
       }
     }),
   );

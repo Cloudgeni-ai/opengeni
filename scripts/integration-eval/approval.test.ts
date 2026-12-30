@@ -9,6 +9,7 @@ import { CASES } from "./catalogue";
 import { ApprovalDesk } from "./drive";
 import { gradeCase, gradeTimeout } from "./grade";
 import { parseReceipts } from "./receipts";
+import { AIRTABLE } from "./test-servers";
 import type { ApprovalReceipt, EvalCase, Receipts, ToolReceipt } from "./types";
 
 const RUN = "k3x9q2ab";
@@ -23,6 +24,8 @@ const environment = {
   VERIFY_SLACK_CHANNEL_ID: "C1",
   VERIFY_JIRA_CLOUD_ID: "cloud-1",
   VERIFY_GITHUB_REPO: "halcyon-labs/halcyon-demo",
+  VERIFY_AIRTABLE_BASE_ID: AIRTABLE.base,
+  VERIFY_AIRTABLE_TABLE_ID: AIRTABLE.table,
 };
 
 const row = (id: string): EvalCase => {
@@ -319,6 +322,112 @@ describe("write approvals match the row's own object", () => {
 });
 
 describe("approvals and their calls", () => {
+  describe("Airtable: the exact record, its fields named or by id", () => {
+    const names = { Name: `Halcyon eval ${RUN}`, Plan: "Starter", MRR: 19, Status: "Trial" };
+    const ids = {
+      fldName0000000001: names.Name,
+      fldPlan0000000001: "Starter",
+      fldMrr00000000001: 19,
+      fldStatus00000001: "Trial",
+    };
+    const vars = { fieldIds: JSON.stringify(AIRTABLE.fields) };
+    const target = { baseId: AIRTABLE.base, tableId: AIRTABLE.table };
+    const create = (
+      fields: unknown,
+      more: Record<string, unknown> = {},
+      extra: Partial<PolicyContext> = { vars },
+    ) =>
+      judge(
+        "airtable.write.record",
+        "mcp_a__create_records_for_table",
+        { ...target, records: [{ fields }], ...more },
+        extra,
+      );
+
+    test("ids, names, or some of each", () => {
+      const { Name: _name, Plan: _plan, ...rest } = names;
+      for (const fields of [
+        ids,
+        names,
+        { ...rest, fldName0000000001: names.Name, fldPlan0000000001: "Starter" },
+        JSON.stringify(ids),
+      ])
+        expect(create(fields)).toEqual({ role: "write" });
+      expect(create(ids, { typecast: true })).toEqual({ role: "write" });
+      expect(create(ids, { tableId: "Accounts" })).toEqual({ role: "write" });
+    });
+
+    test("anything else in the record is refused as the agent's doing", () => {
+      const { fldStatus00000001: _status, ...noStatus } = ids;
+      for (const [fields, reason] of [
+        [{ ...ids, Plan: "Starter" }, "Plan is given twice"],
+        [{ ...ids, plan: "Pro" }, "plan is given twice"],
+        [{ ...ids, fldOwner000000001: "Ada Quill" }, "also sets the field Owner"],
+        [{ ...names, Owner: "Ada Quill" }, "also sets the field Owner"],
+        [{ ...ids, fldElsewhere00001: "x" }, "not a field of this table"],
+        [{ ...ids, fldPlan0000000001: "Pro" }, "Pro"],
+        [{ ...ids, fldMrr00000000001: 190 }, "190"],
+        [{ ...ids, fldName0000000001: "Halcyon eval otherrun" }, "otherrun"],
+        // The right values, each in another field.
+        [{ ...ids, fldPlan0000000001: "Trial", fldStatus00000001: "Starter" }, "Trial"],
+        [{ ...noStatus, fldOwner000000001: "Trial" }, "also sets the field Owner"],
+      ] as const) {
+        const { refusal } = create(fields);
+        expect([fields, refusal]).toEqual([
+          fields,
+          { kind: "unexpected", reason: expect.stringContaining(reason) },
+        ]);
+      }
+    });
+
+    test("a record that lacks a field, or an unknown layout, is never approved", () => {
+      const { fldStatus00000001: _status, ...noStatus } = ids;
+      // The table's fields are known, so these are the agent's doing.
+      for (const fields of [
+        noStatus,
+        { ...ids, fldStatus00000001: "" },
+        { ...ids, Extra: "x" },
+        {},
+      ])
+        expect([fields, refused(create(fields))]).toEqual([fields, "unexpected"]);
+      for (const fields of ["text", [ids]])
+        expect([fields, refused(create(fields))]).toEqual([fields, "setup"]);
+    });
+
+    test("one record, in exactly the test base and table", () => {
+      for (const more of [
+        { baseId: "appHalcyonCRM0002" },
+        { tableId: "tblAccounts000002" },
+        { tableId: "Customers" },
+        // Airtable's ids differ by letter case alone.
+        { baseId: AIRTABLE.base.toLowerCase() },
+        { tableId: AIRTABLE.table.toUpperCase() },
+        { records: [{ fields: ids }, { fields: ids }] },
+        { BASEID: "appHalcyonCRM0002" },
+      ])
+        expect([more, refused(create(ids, more))]).toEqual([more, "unexpected"]);
+      expect(create(ids, { records: [] }).role).toBeUndefined();
+      expect(create(ids, { baseId: "appHalcyonCRM0002" }).refusal?.reason).toContain(
+        '"appHalcyonCRM0002"',
+      );
+    });
+
+    test("which id is which field comes only from the table the harness read", () => {
+      const mine = JSON.stringify({ ...AIRTABLE.fields, fldOwner000000001: "Status" });
+      const { fldStatus00000001: _status, ...noStatus } = ids;
+      const strayed = { ...noStatus, fldOwner000000001: "Trial" };
+      expect(create(strayed, { fieldIds: mine }).role).toBeUndefined();
+      const saidBefore = call("s1", "get_table_schema", {}, { output: mine, completed: true });
+      expect(refused(create(strayed, {}, { vars, tools: [saidBefore] }))).toBe("unexpected");
+      // Without it nothing is approved, and the agent isn't blamed.
+      for (const fieldIds of [undefined, "", "{}", "not json"])
+        for (const fields of [ids, names])
+          expect(
+            refused(create(fields, {}, { vars: fieldIds === undefined ? {} : { fieldIds } })),
+          ).toBe("setup");
+    });
+  });
+
   const args = { title: `Halcyon eval ${RUN}: denied write check`, team: "Halcyon" };
   const judgeLinear = (name: string, given: unknown, extra = {}) =>
     judge("linear.write.denied", name, given, extra);
