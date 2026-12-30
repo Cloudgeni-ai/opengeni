@@ -355,19 +355,24 @@ describe("run", () => {
   });
 
   test("an identity row's missing or malformed variable costs no chat, and a dry run lists it", async () => {
-    const rows = "linear.identity.account,atlassian.identity.site,outlook_mail.read.account";
+    const rows =
+      "linear.identity.account,atlassian.identity.site,outlook_mail.read.account,outlook_calendar.read.account";
     const env = {
       VERIFY_LINEAR_WORKSPACE: "Halcyon Labs",
       VERIFY_LINEAR_USER: "Ada Quill",
       VERIFY_JIRA_BASE_URL: "halcyon",
       VERIFY_ATLASSIAN_USER: "",
       VERIFY_OUTLOOK_USER: "iris",
+      VERIFY_OUTLOOK_USER_ID: "iris.tenley@halcyon.example",
     };
+    const outlook =
+      "VERIFY_OUTLOOK_USER is not an email address; VERIFY_OUTLOOK_USER_ID is not a Microsoft Graph user id";
     const problems = {
       "linear.identity.account": "VERIFY_LINEAR_USER is not an email address",
       "atlassian.identity.site":
         "set VERIFY_ATLASSIAN_USER; VERIFY_JIRA_BASE_URL is not a site's address",
-      "outlook_mail.read.account": "VERIFY_OUTLOOK_USER is not an email address",
+      "outlook_mail.read.account": outlook,
+      "outlook_calendar.read.account": outlook,
     };
     const { text } = await run(rows, ["--dry-run"], env);
     for (const [id, problem] of Object.entries(problems))
@@ -377,6 +382,43 @@ describe("run", () => {
       problems,
     );
     expect(opengeni.chats).toHaveLength(0);
+    // The optional id alone stops the row too.
+    const id = {
+      VERIFY_OUTLOOK_USER: "iris.tenley@halcyon.example",
+      VERIFY_OUTLOOK_USER_ID: "<id>",
+    };
+    await run("outlook_mail.read.account", [], id);
+    expect(records().at(-1)!.error).toBe("VERIFY_OUTLOOK_USER_ID is not a Microsoft Graph user id");
+    expect(opengeni.chats).toHaveLength(0);
+  });
+
+  test("an identity row is graded on what the service said in the chat", async () => {
+    const id = "0b5c1d2e-1111-4a4a-8b8b-00000000000a";
+    opengeni.agent = async (chat) => {
+      await chat.call({
+        label: "Outlook Mail",
+        name: "mcp_o__me_mailfolders_listmessages",
+        args: {},
+        run: () => ({
+          ok: true,
+          status: 200,
+          data: {
+            "@odata.context": `https://graph.microsoft.com/v1.0/$metadata#users('${id}')/messages`,
+            value: [],
+          },
+        }),
+      });
+      chat.finish("It's iris.tenley@halcyon.example.", 0);
+    };
+    const env = { VERIFY_OUTLOOK_USER: "iris.tenley@halcyon.example" };
+    await run("outlook_mail.read.account", [], env);
+    expect(records()[0]!.grade).toMatchObject({
+      category: "harness_error",
+      reasons: [expect.stringContaining("set VERIFY_OUTLOOK_USER_ID")],
+    });
+    await cli(["regrade", "--out", out], { ...env, VERIFY_OUTLOOK_USER_ID: id.toUpperCase() });
+    expect(records()[0]!.grade).toEqual({ pass: true, category: null, reasons: [] });
+    expect(opengeni.chats).toHaveLength(1);
   });
 
   test("the known read is approved; restore_project is refused and fails the row", async () => {

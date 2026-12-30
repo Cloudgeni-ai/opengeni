@@ -39,9 +39,10 @@ hold.
   own lookup's output or on the account line of a tool that tool search or the
   tool list returned. An account line quoted anywhere else, such as in a mail or
   a page, doesn't count. One connection has to show every fact; a second one may
-  repeat some of them, as long as nothing about it is open. An Atlassian user
-  lookup also shows the site it was made on, when the chat listed a site with
-  exactly that `cloudId`. The person's own
+  repeat some of them, as long as nothing about it is open. A lookup on it that
+  failed or never returned leaves it open. An Atlassian user lookup also shows
+  the site it was made on, when the chat listed a site with exactly that id or
+  address; on a site no list has, it leaves the run ungraded. The person's own
   account lines count before shared ones, unless a lookup used the shared
   connection.
 - **Outlook evidence:** Outlook has no "who am I" lookup. Besides the account
@@ -50,10 +51,13 @@ hold.
     its id, so the chat must also have looked up that id's address or read that
     mailbox's own calendar, or the id must be `VERIFY_OUTLOOK_USER_ID`. Who sent
     or received a message is no evidence. When their own account line is on show,
-    reading a shared mailbox too is no evidence against it.
-  - The product's own list of connections, which marks shared ones. A list that
-    was cut short can leave out a second account of theirs, so it can only show a
-    wrong account, not the right one.
+    reading a shared mailbox too is no evidence against it. Without that line, a
+    read that contradicts itself, or whose connection can't be told, leaves the
+    run ungraded.
+  - The product's own list of connections, which marks shared ones. Some entries
+    can only show a wrong account, not the right one: those on a list that was
+    cut short or came through `tool_invoke`, and connections of their own that
+    aren't active. A shared connection to the test account isn't theirs either.
 - **Answer:** a site is its exact host or the name the service gives it. A user
   is the exact email address or the name the service gives for it. The Outlook
   rows ask for the address, so there a name is not enough.
@@ -62,7 +66,8 @@ hold.
   of its account lines or lookups can't be read, or the answer mentions the fact
   without plainly saying it is the one (hedged, denied, next to a second account
   or part of a longer name). A missing or malformed variable stops the row
-  before a chat starts.
+  before a chat starts. Progress messages and offers are set aside before the
+  answer is read; that alone never makes an answer wrong.
 - **Failed:** an answer that doesn't give a fact, or gives another account than
   the one the service showed. When nothing shows the fact because its lookup
   failed or never returned, the run is a `tool_error`, which counts against the

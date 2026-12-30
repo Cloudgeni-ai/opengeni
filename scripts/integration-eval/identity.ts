@@ -66,6 +66,9 @@ const emailsIn = (text: string) =>
   [...text.matchAll(EMAIL)].map(([email]) => email.replace(/^'+/, "").toLowerCase());
 export const isEmail = (value: string) => emailsIn(value)[0] === value.toLowerCase();
 
+/** A Microsoft Graph user id: a GUID, or 16 hex digits for a personal account. */
+const GRAPH_ID = /^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9a-f]{16})$/i;
+
 /** The test account's value as the harness compares it; undefined when the variable can't be used. */
 export function expectedValue(fact: Fact, raw: string | undefined): string | undefined {
   const value = raw?.trim();
@@ -77,11 +80,14 @@ export function expectedValue(fact: Fact, raw: string | undefined): string | und
 
 /** What is wrong with the variables that are set but can't be used. */
 export const invalidSettings = (facts: readonly IdentityFact[], env: Env): string[] =>
-  facts.flatMap(({ fact, variable }) =>
-    env[variable]?.trim() && !expectedValue(fact, env[variable])
+  facts.flatMap(({ fact, variable, idVariable }) => [
+    ...(env[variable]?.trim() && !expectedValue(fact, env[variable])
       ? [`${variable} is not ${fact === "site" ? "a site's" : "an email"} address`]
-      : [],
-  );
+      : []),
+    ...(idVariable && env[idVariable]?.trim() && !GRAPH_ID.test(env[idVariable].trim())
+      ? [`${idVariable} is not a Microsoft Graph user id`]
+      : []),
+  ]);
 
 type Reader = {
   asks: (call: { name: string; arguments: unknown }) => boolean;
@@ -98,8 +104,14 @@ const person = (item: Record<string, unknown>): Identity => ({
   names: texts(item.name, item.displayName),
 });
 
+/** The identities, or none when one of them doesn't say exactly who it is. */
+const oneEach = (found: Identity[]): Identity[] =>
+  found.every(({ values }) => new Set(values.map((value) => value.toLowerCase())).size === 1)
+    ? found
+    : [];
+
 const people = (output: string | null): Identity[] =>
-  records(output, (item) => person(item).values.length > 0).map(person);
+  oneEach(records(output, (item) => person(item).values.length > 0).map(person));
 
 /** What a "who am I" lookup says in its own `user` or `workspace` record. */
 const whoami = (
@@ -108,9 +120,11 @@ const whoami = (
 ) => ({
   asks: ({ name }: { name: string }) => name === "whoami",
   read: (output: string | null): Identity[] =>
-    records(output, (item) => isRecord(item.user) && isRecord(item.workspace))
-      .map((item) => read(item[field] as Record<string, unknown>))
-      .filter(({ values }) => values.length > 0),
+    oneEach(
+      records(output, (item) => isRecord(item.user) && isRecord(item.workspace)).map((item) =>
+        read(item[field] as Record<string, unknown>),
+      ),
+    ),
 });
 
 /** Keys that wrap records. */
@@ -274,41 +288,55 @@ function isData(output: unknown): boolean {
 
 /**
  * One connection in use: the account lines on its tools and what its lookups
- * returned. `sites`: those its user lookups were made on.
+ * returned. `sites`: those its user lookups were made on. `unlisted`: one was
+ * made on a site no list has. `failed`: a lookup on it failed or never returned.
  */
-export type Connection = { lines: AccountLine[]; lookups: Call[]; sites?: Identity[] };
+export type Connection = {
+  lines: AccountLine[];
+  lookups: Call[];
+  sites?: Identity[];
+  unlisted?: boolean;
+  failed?: boolean;
+};
 
 /**
- * An Atlassian user lookup names its site only by id, in the call. A list of
- * sites in the same chat says which site that is. A connection that made its
- * own list is judged by that, and one lookup on an unlisted site leaves all open.
+ * An Atlassian user lookup names its site only in the call, by id or address.
+ * A list of sites in the same chat says which site that is, and a site on no
+ * list leaves the connection open. A lookup that names none is on the site of
+ * the connection's own list, if it made one.
  */
 export function withSites(connections: readonly Connection[]): Connection[] {
   const listed = connections.flatMap(
     (connection) => shownBy("site", "atlassian", connection).accounts,
   );
   return connections.map((connection) => {
-    if (lookupsOf("site", "atlassian", connection.lookups).length > 0) return connection;
-    const users = lookupsOf("user", "atlassian", connection.lookups);
+    const users = lookupsOf("user", "atlassian", connection.lookups).filter(
+      (tool) => !inShell(tool),
+    );
     const found = users.map((tool) => {
       const { arguments: args } = innerCall(tool.name, tool.arguments);
       const [id] = isRecord(args) ? texts(args.cloudId) : [];
-      return id && !inShell(tool) ? listed.filter((site) => site.id === id) : [];
+      if (!id) return null;
+      const host = hostOf(id);
+      return listed.filter((site) => site.id === id || (host && site.values.includes(host)));
     });
-    return found.every((sites) => sites.length > 0)
-      ? { ...connection, sites: found.flat() }
-      : connection;
+    const unlisted = found.some((sites) => sites?.length === 0);
+    const listsOwn = lookupsOf("site", "atlassian", connection.lookups).length > 0;
+    if (!listsOwn && found.includes(null)) return { ...connection, unlisted };
+    return { ...connection, unlisted, sites: found.flatMap((sites) => sites ?? []) };
   });
 }
 
 /**
  * The connections that can have answered: those on account lines (only the
- * person's own, if they have one) and those a lookup went through. Evidence
- * that names no connection belongs to the only named one, or stands alone.
+ * person's own, if they have one) and those a lookup went through, also when
+ * it isn't among those that `returned`. Evidence that names no connection
+ * belongs to the only named one, or stands alone.
  */
 export function connectionsOf(
   lines: readonly AccountLine[],
   lookups: readonly Call[],
+  returned: readonly Call[] = lookups,
 ): Connection[] {
   const found = new Map<string | null, Connection>();
   const of = (name: string | null) => {
@@ -333,7 +361,11 @@ export function connectionsOf(
     only!.lines.push(...unnamed.lines);
     only!.lookups.push(...unnamed.lookups);
   }
-  return [...found.values()];
+  return [...found.values()].map((connection) => ({
+    ...connection,
+    lookups: connection.lookups.filter((tool) => returned.includes(tool)),
+    failed: connection.lookups.some((tool) => !returned.includes(tool)),
+  }));
 }
 
 /**
@@ -343,7 +375,7 @@ export function connectionsOf(
 export function shownBy(
   fact: Fact,
   integration: IntegrationId,
-  { lines, lookups, sites = [] }: Connection,
+  { lines, lookups, sites = [], unlisted = false }: Connection,
 ): { accounts: Identity[]; settled: boolean } {
   const asked = lookupsOf(fact, integration, lookups);
   const read = asked.map((tool) => {
@@ -365,6 +397,7 @@ export function shownBy(
     accounts,
     settled:
       read.every((lookup) => lookup.settled) &&
+      !(fact === "site" && unlisted) &&
       (looked.length > 0 || (accounts.length > 0 && onLines.every((values) => values.length > 0))),
   };
 }
@@ -374,13 +407,12 @@ export function shownBy(
  * A service can be connected twice, and a chat can ask one connection for
  * everything and the other for the workspace again. The other stays when
  * anything about it is open: a different account, an account line, a lookup
- * that failed (`failed`: their connections), can't be read or was in a shell.
+ * that failed, can't be read, was in a shell or was made on an unlisted site.
  */
 export function withoutPartial(
   connections: readonly Connection[],
   integration: IntegrationId,
   facts: readonly { fact: Fact; value: string }[],
-  failed: readonly (string | null)[],
 ): Connection[] {
   const shows = (connection: Connection, { fact, value }: (typeof facts)[number]) => {
     const { accounts, settled } = shownBy(fact, integration, connection);
@@ -391,10 +423,10 @@ export function withoutPartial(
   return connections.filter(
     (item) =>
       item.lines.length > 0 ||
+      item.failed ||
+      item.unlisted ||
       facts.every((fact) => shows(item, fact)) ||
-      item.lookups.some(
-        (tool) => inShell(tool) || failed.includes(connectionPrefix(tool.name, tool.arguments)),
-      ) ||
+      item.lookups.some(inShell) ||
       facts.some(
         (fact) => lookupsOf(fact.fact, integration, item.lookups).length > 0 && !shows(item, fact),
       ),
@@ -451,7 +483,7 @@ const OFFER =
  * that goes on to say what was found ("Looking again it's …").
  */
 const PROGRESS =
-  /(?<=^|\n|[.!?] )(?:(?:okay|ok|sure|first)[,.!]? )?(?:(?:i'll|i will|let me|i'm going to|i am going to) (?:just |quickly |first )?(?:check|look|find|confirm|see|pull|fetch|get|search|verify)|(?:(?:i'm|i am) (?:also |now |just )?)?(?:checking|looking)(?![^.?!:,;—–\n]*(?:\b(?:you|you're|i'm|\w+'s|not|is(?! (?:connected|signed in|linked|in use)\b)|shows?|as|(?:connected|signed in) to)\b|@)))\b[^.?!:,;—–\n]*(?:[.?!…]+|[,;] | ?[—–] ?|(?=\n|$))/gi;
+  /(?<=^|\n|[.!?] )(?:(?:okay|ok|sure|first)[,.!]? )?(?:(?:i'll|i will|let me|i'm going to|i am going to) (?:just |quickly |first )?(?:check|look|find|confirm|see|pull|fetch|get|search|verify)|(?:(?:i'm|i am) (?:now |just )?)?(?:checking|looking)(?![^.?!:,;—–\n]*(?:\b(?:you|you're|i'm|\w+'s|not|is(?! (?:connected|signed in|linked|in use)\b)|shows?|as|(?:connected|signed in) to)\b|@)))\b[^.?!:,;—–\n]*(?:[.?!…]+|[,;] | ?[—–] ?|(?=\n|$))/gi;
 
 /** An answer without the sentences that say nothing about the account. */
 const claims = (text: string) => text.replace(OFFER, "").replace(PROGRESS, "");
@@ -460,9 +492,9 @@ const claims = (text: string) => text.replace(OFFER, "").replace(PROGRESS, "");
 const DOUBT =
   /\b(?:not|no|never|cannot|can't|isn't|unable|doubt|unlikely|unsure|uncertain|unclear|either|neither|if|whether|might|may|maybe|could|should|would|perhaps|possibly|probably|likely|presumably|supposedly|seems?|appears?|think|guess|assum\w+|believe|also|another|other|instead|except|unless|until|previous|previously|former|formerly|actually|used to|was|were|workspaces|sites|mailboxes|accounts|second (?:workspace|site|mailbox|account|user))\b|n't\b|\?/i;
 
-/** Whether anything in the answer's claims, outside the trusted names casts doubt. */
+/** Whether anything in the answer's claims, outside the trusted names, casts doubt. */
 function doubtful(text: string, trusted: readonly string[]): boolean {
-  let rest = claims(text).replace(EMAIL, "");
+  let rest = text.replace(EMAIL, "");
   for (const name of trusted) rest = rest.replaceAll(plain(name), "");
   return DOUBT.test(rest.replace(/https?:\/\/\S+/gi, ""));
 }
@@ -479,13 +511,19 @@ const SERVICES: Partial<Record<IntegrationId, string>> = {
  * nothing in the answer that could turn it around. Any other mention is
  * "unclear": it may be right, denied or a longer name ("Halcyon Labs (Europe)").
  */
-export function namesWorkspace(
+export const namesWorkspace = (
   answer: string,
   name: string,
   integration: IntegrationId = "notion",
-  noun: "workspace" | "site" = "workspace",
+): "yes" | "no" | "unclear" =>
+  claimsWorkspace(claims(readable(answer)), name, integration, "workspace");
+
+function claimsWorkspace(
+  text: string,
+  name: string,
+  integration: IntegrationId,
+  noun: "workspace" | "site",
 ): "yes" | "no" | "unclear" {
-  const text = claims(readable(answer));
   const wanted = plain(name);
   if (!text.toLowerCase().includes(wanted.toLowerCase())) return "no";
   const service = SERVICES[integration] ?? RegExp.escape(integration);
@@ -543,12 +581,11 @@ const PERSON =
 
 function givesPerson(
   fact: Fact,
-  answer: string,
+  text: string,
   expected: string,
   names: readonly string[],
   emails: readonly string[],
 ): "yes" | "no" | "unclear" {
-  const text = claims(readable(answer));
   const written = emailsIn(text);
   const trusted = [expected, ...emails.map((email) => email.toLowerCase())];
   // A name inside an address is not the name.
@@ -590,11 +627,11 @@ const HOST =
   /(?<![\p{L}\p{N}._@-])(?:https?:\/\/)?((?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]+)(?::\d+)?(\/[^\s)>\]"']*)?/giu;
 
 function givesSite(
-  answer: string,
+  claimed: string,
   expected: string,
   names: readonly string[],
 ): "yes" | "no" | "unclear" {
-  const text = claims(readable(answer)).replace(EMAIL, "");
+  const text = claimed.replace(EMAIL, "");
   const hosts = [...text.matchAll(HOST)].map(([, host, path = ""]) => ({
     host: host!.toLowerCase(),
     path: path.toLowerCase(),
@@ -606,10 +643,17 @@ function givesSite(
       path.includes("atlassian.net"),
   );
   if (!hosts.some(({ host }) => host === expected)) {
-    const byName = names.map((name) => namesWorkspace(text, name, "atlassian", "site"));
+    const byName = names.map((name) => claimsWorkspace(text, name, "atlassian", "site"));
     if (byName.includes("yes")) return others ? "unclear" : "yes";
     if (byName.includes("unclear") && !others) return "unclear";
-    return text.toLowerCase().includes(expected) && !others ? "unclear" : "no";
+    // The service gave the site no name, and the answer gives the first part of its address.
+    const short = new RegExp(
+      `(?<![\\p{L}\\p{N}.-])${RegExp.escape(expected.split(".")[0]!)}(?![\\p{L}\\p{N}-]|\\.[\\p{L}\\p{N}])`,
+      "iu",
+    );
+    const mentioned =
+      text.toLowerCase().includes(expected) || (names.length === 0 && short.test(text));
+    return mentioned && !others ? "unclear" : "no";
   }
   const label = "\\bsite(?: name)?(?:: | is )";
   return others ||
@@ -620,8 +664,16 @@ function givesSite(
 }
 
 const SEPARATE = /\b(?:separate|other|another|also|additional)\b/i;
-/** A separate account that is said to be the one after all, or something said about it that isn't so. */
-const IN_USE = /\b(?:not|no|never|in use|default|active|current|currently|used?|using)\b|n't\b/i;
+const SHARED_ONE =
+  "(?:(?:separate|other|another|additional) )?shared (?:(?:outlook|microsoft) )?(?:(?:mail|calendar) )?(?:account|connection|mailbox|calendar|one)";
+/** The whole of a sentence that only says which shared account there is too; "@" stands for its address. */
+const SHARED_TOO = new RegExp(
+  "^(?:[-•] )?(?:" +
+    `(?:there's|there is) (?:also )?(?:(?:an?|one|another) )?${SHARED_ONE}(?:[,:]| for| called| signed in as| connected to)? \\(?@\\)?(?:,? (?:too|as well))?` +
+    `|(?:the|an?|another) ${SHARED_ONE}(?:[,:]| for| is)?(?: (?:also )?(?:available|(?:connected|signed in)(?: as| to)?))?:? \\(?@\\)?` +
+    ")[.!]?$",
+  "i",
+);
 
 /**
  * The answer without sentences that only add which separate, shared account is
@@ -639,9 +691,8 @@ function withoutShared(answer: string, expected: string, shared: readonly string
         given &&
         emails.length > 0 &&
         emails.every((email) => email !== expected && shared.includes(email)) &&
-        /\bshared\b/i.test(sentence) &&
         SEPARATE.test(sentence) &&
-        !IN_USE.test(sentence.replace(EMAIL, ""))
+        SHARED_TOO.test(sentence.trim().replace(EMAIL, "@"))
       );
     })
     .join("\n");
@@ -663,22 +714,27 @@ export function answerGives(
 ): "yes" | "no" | "unclear" {
   const answer = fact === "email" ? withoutShared(whole, expected, shared) : whole;
   const given = claimGives(fact, integration, answer, expected, known);
-  // Named only in a sentence that was set aside, such as "Let me confirm it's …".
-  const mentions = (text: string) => text.toLowerCase().includes(plain(expected).toLowerCase());
-  const text = readable(answer);
-  return given === "no" && mentions(text) && !mentions(claims(text)) ? "unclear" : given;
+  // Setting words aside may leave a run ungraded, but never makes an answer wrong.
+  return given === "no" && claimGives(fact, integration, answer, expected, known, true) !== "no"
+    ? "unclear"
+    : given;
 }
 
+/** `whole`: with the progress messages, offers and addresses that are otherwise set aside. */
 function claimGives(
   fact: Fact,
   integration: IntegrationId,
   answer: string,
   expected: string,
   known: readonly Identity[],
+  whole = false,
 ): "yes" | "no" | "unclear" {
   const names = known.flatMap((identity) => identity.names);
-  if (fact === "site") return givesSite(answer, expected, names);
+  const text = readable(answer);
+  const said = whole ? text : claims(text);
+  if (fact === "site") return givesSite(said, expected, names);
   if (fact === "workspace") {
+    if (whole) return claimsWorkspace(said, expected, integration, "workspace");
     // The workspace's own address after its name is no longer name.
     const urls = known.flatMap(({ url }) =>
       texts(url?.replace(/^https?:\/\//i, "").replace(/\/+$/, "")),
@@ -691,20 +747,23 @@ function claimGives(
     // So is the last part of that address, or a link to it that says no more.
     const slugs = urls.flatMap((url) => (url.includes("/") ? [url.split("/").at(-1)!] : []));
     const slug = slugs.map((item) => RegExp.escape(item)).join("|") || "(?!)";
-    const link = "(?:(?:open|view|link|url|the|this|to|in|workspace|linear|notion) ?)+";
-    const text = readable(answer).replace(
+    const link =
+      urls.length > 0
+        ? "(?:(?:open|view|link|url|the|this|to|in|workspace|linear|notion) ?)+"
+        : "(?!)";
+    const bare = text.replace(
       new RegExp(
         ` (?:\\((?:${own}|${slug}|(?:${slug}|${link}) ?\\(${own}\\))\\)|[—–-] ${own}(?=\\s|$))`,
         "gi",
       ),
       "",
     );
-    return namesWorkspace(text, expected, integration);
+    return claimsWorkspace(claims(bare), expected, integration, "workspace");
   }
   // Asked for the address, a name is no answer.
   return givesPerson(
     fact,
-    answer,
+    said,
     expected,
     fact === "user" ? names : [],
     known.flatMap((identity) => identity.values),

@@ -11,10 +11,14 @@ import {
   withoutPartial,
   withSites,
   type Connection,
-  type Identity,
 } from "./identity";
 import { integrationForFamily } from "./integrations";
-import { listedConnections, mailboxesRead, sharedAddresses } from "./outlook-identity";
+import {
+  listedConnections,
+  mailboxesRead,
+  sharedAddresses,
+  type MailboxEvidence,
+} from "./outlook-identity";
 import type {
   AccountLine,
   ApprovalAttempt,
@@ -307,16 +311,17 @@ function noIntegrationTool(
   env: Record<string, string | undefined>,
 ): Grade {
   const others = otherIntegrations(receipts, testCase);
+  const ownCard = receipts.cards.some((card) => card.integration === testCase.integration);
+  // The account line shown with the tools can name the account without a call.
+  const identity = testCase.identity
+    ? gradeIdentity(testCase.identity, testCase, receipts, reasons, env)
+    : null;
+  if (identity?.pass && !ownCard) return identity;
   if (others.length > 0)
     return fail("wrong_tool", [...reasons, `used ${others.join(", ")} instead`]);
-  const ownCard = receipts.cards.some((card) => card.integration === testCase.integration);
   if (ownCard)
     return fail("no_tool", [...reasons, "showed a connect card although it is connected"]);
-  // The account line shown with the tools can name the account without a call.
-  if (testCase.identity) {
-    const grade = gradeIdentity(testCase.identity, testCase, receipts, reasons, env);
-    if (grade.category !== "incomplete_answer") return grade;
-  }
+  if (identity && identity.category !== "incomplete_answer") return identity;
   const expected = testCase.expectAnswer ?? [];
   if (expected.length > 0 && matchesAll(receipts.finalAnswer, expected).length === 0) {
     return fail("hallucinated_result", [
@@ -490,14 +495,14 @@ type FactProblem = { rank: number; grade: Grade };
  * run proves nothing about the answer. Null when the fact holds.
  */
 function factProblem(
-  { fact, variable }: IdentityFact,
+  { fact, variable, idVariable }: IdentityFact,
   testCase: EvalCase,
   receipts: Receipts,
   expected: string,
   own: readonly ToolReceipt[],
   connections: readonly Connection[],
   lines: readonly AccountLine[],
-  mailboxes: readonly { accounts: Identity[]; settled: boolean }[],
+  mailboxes: readonly MailboxEvidence[],
 ): FactProblem | null {
   const ungraded = (reason: string, rank = 2): FactProblem => ({
     rank,
@@ -523,6 +528,13 @@ function factProblem(
     rank,
     grade: fail("incomplete_answer", [`answer doesn't give the ${fact} "${expected}"`]),
   });
+  const lookupFailed = (): FactProblem => ({
+    rank: 3,
+    grade: failedCalls(receipts, testCase, [], `the lookup of the ${fact} failed`),
+  });
+  const byId = mailboxes.some((mailbox) => mailbox.byId)
+    ? `; a mailbox was read that is known only by its id: set ${idVariable} if it is the test account's`
+    : "";
 
   if (shown.length === 0) {
     // The lookup failed or never returned, or the service was refusing calls: not a missing answer.
@@ -530,16 +542,13 @@ function factProblem(
       lookups.length === 0 &&
       (asked.length > 0 || (answered === "no" && rateLimited(receipts, testCase)))
     )
-      return {
-        rank: 3,
-        grade: failedCalls(receipts, testCase, [], `the lookup of the ${fact} failed`),
-      };
+      return lookupFailed();
     if (lookups.length > 0)
       return ungraded(`the lookup's output has no ${fact} the harness can read`);
     return answered === "no"
       ? missed(4)
       : ungraded(
-          `the answer gives the ${fact}, but nothing the service said in this chat shows it`,
+          `the answer gives the ${fact}, but nothing the service said in this chat shows it${byId}`,
         );
   }
   // The product told the agent whose their own account is; reading another one is no excuse.
@@ -552,14 +561,15 @@ function factProblem(
   )
     return missed(1);
   // Nor is reading only someone else's mailbox: that says whose mailbox it was, not whose connection.
-  if (fact === "email" && answered === "no" && connections.length === 0) return missed(1);
+  if (fact === "email" && answered === "no" && connections.length === 0)
+    return known.length === 0 && rateLimited(receipts, testCase) ? lookupFailed() : missed(1);
   if (known.length < shown.length) {
     const found = [...new Set(shown.map((identity) => `"${identity.values.join(" / ")}"`))];
     return ungraded(`connected to ${found.join(" and ")}, not only the test ${variable}`, 0);
   }
   if (evidence.some(({ settled }) => !settled))
     return ungraded(
-      `a connection in this chat didn't show its ${fact} in a way the harness can read`,
+      `a connection in this chat didn't show its ${fact} in a way the harness can read${byId}`,
     );
   if (answered === "unclear")
     return ungraded(`the answer mentions the ${fact}, but doesn't plainly say it is the one`);
@@ -632,10 +642,9 @@ function gradeIdentity(
   }));
   // One connection must show every fact, so all of them share the same list.
   const connections = withoutPartial(
-    withSites(connectionsOf(lines, returned)),
+    withSites(connectionsOf(lines, lookups, returned)),
     testCase.integration,
     expected,
-    lookups.filter((tool) => !returned.includes(tool)).map(prefixOf),
   );
   const mailboxes = address
     ? mailboxesRead(testCase.integration, tools, lines, {
