@@ -409,6 +409,26 @@ has.
     queued, late, processed, retried, dead) and
     `opengeni_github_webhook_intake_deliveries{state}` (waiting, dead;
     counted up to 10,000).
+  - **Large deliveries.** GitHub sends payloads of up to 25 MB, so this
+    route takes 25 MiB; every other webhook route keeps 1 MiB
+    (`EVENT_DELIVERY_BODY_MAX_BYTES`). A body over 1 MiB is cut down to the
+    fields Opengeni reads as soon as it is verified, once for all workspaces
+    (`reduceGitHubPayload`; texts are cut at 65,536 characters). What is
+    left is still a GitHub payload: it is what is processed, queued, stored
+    and replayed, also by releases before this one, and `body_bytes` and
+    `body_sha256` describe it. If it is still over 1 MiB (thousands of
+    commits in a push), each workspace's delivery is stored without its
+    body and can't be replayed, the same as for Gmail and MCP sources.
+    The signature can only be checked over the whole body, so a body over
+    1 MiB is read only when it carries a well-formed signature, and all of
+    them share 32 MiB per replica until they are verified and cut down.
+    Others wait up to 5 s without being read, then get a 503, and one that
+    takes over 10 s to arrive gets a 408; missed deliveries (below) asks
+    for both again. Refusals before verification are counted in
+    `opengeni_github_webhook_refused_total{reason}` (`too_large`,
+    `unsigned`, `busy`, `timed_out`) and logged with their size
+    (`originalBytes`). A proxy in front of the API has to let 25 MiB
+    through (the chart's ingress does).
   - **Missed deliveries are asked for again.** GitHub does not retry a
     failed webhook by itself; it keeps every delivery attempt of an App for
     three days and redelivers one on request, with its original
@@ -417,7 +437,8 @@ has.
     attempts, newest first, back to a little before the newest attempt its
     last finished scan covered, and asks again for each delivery none of
     whose attempts succeeded and whose latest one got no answer, a 408, a
-    429 or a 5xx; a receiver's refusal (another 4xx) is not repeated. A busy App
+    429 or a 5xx; a receiver's refusal (another 4xx) is not repeated, and one
+    that refuses a redelivery as too large (413) gives the delivery up. A busy App
     records tens of thousands of attempts a day, so the first scan can be
     hundreds of pages: each page is saved as it is read (the scan position,
     and per failed or redelivered delivery what its attempts say, in
@@ -459,7 +480,8 @@ has.
     recorded it, it is settled quietly. Otherwise the give-up is counted in
     `opengeni_github_webhook_redelivery_given_up_total{reason}` (`refused`,
     `gone`, `expired` for one GitHub stopped keeping before a redelivery
-    got through, `attempt_id_unusable`) and logged with the delivery id
+    got through, `attempt_id_unusable`, `too_large` for one whose redelivery
+    was refused with a 413) and logged with the delivery id
     (`correlationId`) and event (`eventType`). A failed redelivery that someone
     else asked for waits until the scan reads the delivery's first
     attempt, so one whose first attempt succeeded is not repeated (on the

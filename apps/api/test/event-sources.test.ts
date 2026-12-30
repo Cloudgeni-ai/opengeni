@@ -3305,7 +3305,11 @@ describe("GitHub event sources", () => {
       github: { webhookSecret, appSlug: "opengeni-agent", api: app.api },
       ...rest,
     });
-    const bind = async (installationId: number, repositoryIds: number[]) => {
+    const bind = async (
+      installationId: number,
+      repositoryIds: number[],
+      deployment = f.settings,
+    ) => {
       const checkedAt = new Date();
       await bindAuthorizedGitHubInstallationRepositories(db.db, {
         accountId: f.workspace.accountId,
@@ -3322,11 +3326,11 @@ describe("GitHub event sources", () => {
         authorityExpiresAt: new Date(checkedAt.getTime() + 5 * 60_000),
         authorityNonce: `github-events-${crypto.randomUUID()}`,
         repositoryIds,
-        eventRouteSecret: eventRouteSecret(f.settings),
+        eventRouteSecret: eventRouteSecret(deployment),
       });
     };
-    const addSource = async () =>
-      await f.app.request(f.sources, {
+    const addSource = async (target = f.app) =>
+      await target.request(f.sources, {
         method: "POST",
         headers: f.owner.headers,
         body: JSON.stringify({ kind: "github" }),
@@ -4085,6 +4089,212 @@ describe("GitHub event sources", () => {
     }
     await settleGitHubInstallationRepositorySyncs();
     expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([641, 642]);
+  });
+
+  describe("deliveries over 1 MiB", () => {
+    const GITHUB_MAX_BYTES = 25 * 1024 * 1024;
+
+    /** A pull request delivery of exactly `bytes`, nearly all of it a field nothing reads. */
+    function largePullRequest(installationId: number, repositoryId: number, bytes: number): string {
+      const payload = JSON.parse(pullRequestOpened(installationId, repositoryId));
+      const padded = (length: number) =>
+        JSON.stringify({ ...payload, enterprise: { description: "x".repeat(length) } });
+      return padded(bytes - padded(0).length);
+    }
+
+    const post = async (f: Awaited<ReturnType<typeof githubFixture>>, request: RequestInit) =>
+      await f.app.request("/v1/webhooks/github", request);
+    /** As GitHub sends it: with its size. */
+    const sized = (request: ReturnType<typeof signed>) => ({
+      ...request,
+      headers: {
+        ...request.headers,
+        "content-length": String(Buffer.byteLength(request.body)),
+      },
+    });
+    const stored = async (workspaceId: string) =>
+      await shared.admin<
+        {
+          id: string;
+          status: string;
+          body: string | null;
+          body_bytes: number;
+          dedupe_key: string;
+          duplicate_count: number;
+        }[]
+      >`select id, status, convert_from(body, 'UTF8') as body, body_bytes, dedupe_key, duplicate_count
+        from event_deliveries where workspace_id = ${workspaceId} order by received_at`;
+
+    test("are recorded for every workspace without what isn't read, once, and replay", async () => {
+      const github = fakeGitHubApp(["pull_request"]);
+      const f = await githubFixture(github);
+      const installationId = installation();
+      await f.bind(installationId, [651]);
+      const { source } = await f.json(await f.addSource());
+      const second = await githubFixture(github);
+      await second.bind(installationId, [651], f.settings);
+      expect((await second.addSource(f.app)).status).toBe(201);
+
+      const id = crypto.randomUUID();
+      const request = sized(
+        signed(largePullRequest(installationId, 651, 1_500_000), "pull_request", id),
+      );
+      const response = await post(f, request);
+      expect(response.status).toBe(200);
+      expect(await f.json(response)).toEqual({ deliveries: 2 });
+      // GitHub sending it again, or without its size, records nothing new.
+      expect((await post(f, signed(request.body, "pull_request", id))).status).toBe(200);
+      for (const workspace of [f.workspace, second.workspace]) {
+        const [row, ...others] = await stored(workspace.id);
+        expect(others).toEqual([]);
+        expect(row).toMatchObject({
+          status: "accepted",
+          dedupe_key: `github:${id}`,
+          duplicate_count: 1,
+        });
+        expect(row!.body_bytes).toBeLessThan(2_000);
+        expect(JSON.parse(row!.body!)).toMatchObject({
+          action: "opened",
+          installation: { id: installationId },
+          pull_request: { number: 7, title: "Add retries" },
+        });
+      }
+
+      const [row] = await stored(f.workspace.id);
+      const replay = await f.app.request(`${f.sources}/${source.id}/deliveries/${row!.id}/replay`, {
+        method: "POST",
+        headers: f.service,
+      });
+      expect(replay.status).toBe(201);
+      const { events } = await f.json(
+        await f.app.request(`${f.sources}/${source.id}/events`, { headers: f.service }),
+      );
+      expect(events).toHaveLength(2);
+      const read = ({ type, summary, data }: Record<string, unknown>) => ({ type, summary, data });
+      expect(read(events[1])).toMatchObject({
+        type: "pull_request.opened",
+        summary: "Pull request opened: acme/api#7 Add retries",
+      });
+      expect(read(events[0])).toEqual(read(events[1]));
+    });
+
+    test("are taken up to GitHub's cap, and only with a signature that fits", async () => {
+      const f = await githubFixture(fakeGitHubApp(["pull_request"]));
+      const installationId = installation();
+      await f.bind(installationId, [652]);
+      expect((await f.addSource()).status).toBe(201);
+      const cap = largePullRequest(installationId, 652, GITHUB_MAX_BYTES);
+      expect((await post(f, sized(signed(cap, "pull_request")))).status).toBe(200);
+      expect(await stored(f.workspace.id)).toHaveLength(1);
+
+      const over = await post(f, sized(signed(`${cap} `, "pull_request")));
+      expect(over.status).toBe(413);
+      const body = largePullRequest(installationId, 652, 1_500_000);
+      const forged = await post(f, sized(signed(body, "pull_request", undefined, "not-it")));
+      expect(forged.status).toBe(401);
+      const { "x-hub-signature-256": _, ...unsigned } = sized(signed(body, "pull_request")).headers;
+      expect((await post(f, { method: "POST", headers: unsigned, body })).status).toBe(413);
+      expect(await stored(f.workspace.id)).toHaveLength(1);
+    });
+
+    test("are kept reduced when a burst is recorded in the background", async () => {
+      const f = await githubFixture(fakeGitHubApp(["pull_request"]), {
+        intake: { inlineConcurrency: 0, idlePollMs: 60_000 },
+      });
+      const installationId = installation();
+      await f.bind(installationId, [653]);
+      expect((await f.addSource()).status).toBe(201);
+      const id = crypto.randomUUID();
+      const body = largePullRequest(installationId, 653, 1_500_000);
+      expect((await post(f, sized(signed(body, "pull_request", id)))).status).toBe(202);
+      const [kept] = await shared.admin<{ bytes: number }[]>`
+        select octet_length(body) as bytes from github_webhook_intake where delivery_id = ${id}`;
+      expect(kept!.bytes).toBeLessThan(2_000);
+      const stop = f.intake!.start({ onVerified: async () => undefined });
+      try {
+        await waitFor(async () => (await stored(f.workspace.id)).length === 1);
+      } finally {
+        await stop();
+      }
+      expect((await stored(f.workspace.id))[0]).toMatchObject({
+        status: "accepted",
+        dedupe_key: `github:${id}`,
+        body_bytes: kept!.bytes,
+      });
+    });
+
+    test("without a delivery id are told apart by the whole body", async () => {
+      const f = await githubFixture(fakeGitHubApp(["pull_request"]));
+      const installationId = installation();
+      await f.bind(installationId, [654]);
+      expect((await f.addSource()).status).toBe(201);
+      const send = async (bytes: number) => {
+        const { "x-github-delivery": _, ...headers } = signed(
+          largePullRequest(installationId, 654, bytes),
+          "pull_request",
+        ).headers;
+        const body = largePullRequest(installationId, 654, bytes);
+        expect((await post(f, { method: "POST", headers, body })).status).toBe(200);
+      };
+      // They differ only in what isn't read.
+      await send(1_500_000);
+      await send(1_500_000);
+      await send(1_500_001);
+      expect((await stored(f.workspace.id)).map((row) => row.duplicate_count)).toEqual([1, 0]);
+    });
+
+    test("that stay large when reduced are recorded without a body to replay", async () => {
+      const f = await githubFixture(fakeGitHubApp(["pull_request"]));
+      const installationId = installation();
+      await f.bind(installationId, [655]);
+      const { source } = await f.json(await f.addSource());
+      const payload = JSON.parse(pullRequestOpened(installationId, 655));
+      payload.pull_request.labels = Array.from({ length: 40 }, (_, index) => ({
+        name: `${index}${"l".repeat(60_000)}`,
+      }));
+      const response = await post(f, sized(signed(JSON.stringify(payload), "pull_request")));
+      expect(response.status).toBe(200);
+      const [row] = await stored(f.workspace.id);
+      expect(row).toMatchObject({ status: "accepted", body: null });
+      expect(row!.body_bytes).toBeGreaterThan(1024 * 1024);
+      const replay = await f.app.request(`${f.sources}/${source.id}/deliveries/${row!.id}/replay`, {
+        method: "POST",
+        headers: f.service,
+      });
+      expect(replay.status).toBe(409);
+    });
+
+    test("that remove repositories from the installation still remove them", async () => {
+      const f = await githubFixture(fakeGitHubApp([]));
+      const installationId = installation();
+      await f.bind(installationId, [656, 657, 658]);
+      const body = JSON.stringify({
+        action: "removed",
+        installation: { id: installationId },
+        repository_selection: "selected",
+        repositories_removed: [
+          { id: 657, full_name: "x".repeat(1_500_000) },
+          { id: 658, full_name: "acme/repo-658" },
+        ],
+      });
+      expect((await post(f, sized(signed(body, "installation_repositories")))).status).toBe(200);
+      expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([656]);
+      await settleGitHubInstallationRepositorySyncs();
+    });
+
+    test("are still refused by other webhook routes", async () => {
+      const f = await fixture({ enabled: true });
+      const { source, signingSecret } = await f.json(
+        await f.app.request(f.sources, {
+          method: "POST",
+          headers: f.owner.headers,
+          body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Orders" }),
+        }),
+      );
+      const body = JSON.stringify({ type: "order.created", note: "x".repeat(1_500_000) });
+      const response = await f.deliver(source.webhookUrl, signingSecret, body);
+      expect(response.status).toBe(413);
+    });
   });
 
   test("an event that removes a repository still reaches the workspace's GitHub source", async () => {

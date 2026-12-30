@@ -620,7 +620,7 @@ describe("GitHub webhook reconciler", () => {
     expect(log.givenUp()).toBe(0);
     // Every reason's series exists from the first pass, once per observer.
     expect(log.registered).toEqual(
-      ["refused", "gone", "expired", "attempt_id_unusable"].map(
+      ["refused", "gone", "expired", "attempt_id_unusable", "too_large"].map(
         (reason) => `${GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER}{reason=${reason}}`,
       ),
     );
@@ -798,6 +798,89 @@ describe("GitHub webhook reconciler", () => {
         eventType: "pull_request",
       },
     });
+  });
+
+  test("a redelivery refused as too large is given up once, not left unsettled", async () => {
+    const github = fakeGitHub();
+    const large = github.add("large", 10 * MINUTE, 502);
+    const recorded = github.add("recorded", 9 * MINUTE, 502);
+    github.hooks.redeliveryStatus = () => 413;
+    const log = recorder();
+    const checked: GitHubWebhookDeliveryToCheck[] = [];
+    const deliveryRecorded = async (delivery: GitHubWebhookDeliveryToCheck) => {
+      checked.push(delivery);
+      return delivery.deliveryId === "recorded";
+    };
+    expect(await pass(github, [], { log, deliveryRecorded })).toMatchObject({
+      redelivered: 2,
+      unsettled: 2,
+    });
+    expect(log.givenUp()).toBe(0);
+    github.advance(5 * MINUTE);
+    expect(await pass(github, [], { log, deliveryRecorded })).toMatchObject({
+      redelivered: 0,
+      unsettled: 0,
+    });
+    expect(checked.map((delivery) => delivery.deliveryId).sort()).toEqual(["large", "recorded"]);
+    expect(checked.find((delivery) => delivery.deliveryId === "large")).toEqual({
+      deliveryId: "large",
+      installationId: DETAILS.installationId,
+      repositoryId: DETAILS.repositoryId,
+      firstAt: large.deliveredAt,
+    });
+    expect(log.counters).toEqual([
+      {
+        name: GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER,
+        labels: { reason: "too_large" },
+        amount: 1,
+      },
+    ]);
+    expect(log.warns).toEqual([
+      {
+        message: "A redelivered webhook delivery was refused as too large; giving it up",
+        attributes: {
+          op: "github_webhook_redelivery",
+          reason: "too_large",
+          correlationId: "large",
+          eventType: "pull_request",
+        },
+      },
+    ]);
+    // Neither asked for nor counted again, not even once GitHub forgets it.
+    github.advance(74 * HOUR);
+    github.attempts.splice(0);
+    await pass(github, [], { log, deliveryRecorded });
+    expect(log.givenUp()).toBe(1);
+    expect(github.redeliverCalls).toEqual([large.id, recorded.id]);
+  });
+
+  test("a delivery refused as too large isn't given up before the scan is done, nor by a pass that lost the App", async () => {
+    // Its attempts, newest first: a refusal, then a page further back a success.
+    const github = busyApp(2);
+    github.attempts[0]!.guid = "arrived";
+    github.add("arrived", 0, 413, true);
+    github.hooks.failList = (call) =>
+      call === 2 ? new DOMException("The operation timed out.", "TimeoutError") : null;
+    const log = recorder();
+    await expect(pass(github, [], { log })).rejects.toThrow("list_deliveries");
+    expect(await pass(github, [], { log })).toMatchObject({ caughtUp: true, unsettled: 0 });
+    expect(log.givenUp()).toBe(0);
+
+    const lost = fakeGitHub();
+    lost.add("large", 20 * MINUTE, 413, true);
+    lost.add("other", 10 * MINUTE, 502);
+    lost.hooks.redeliver = async () => {
+      await shared!.admin`update github_webhook_reconciliations
+        set claim_generation = claim_generation + 1 where app_id = ${lost.port.appId}`;
+      return null;
+    };
+    lost.add("large", 21 * MINUTE, 502);
+    await pass(lost, [], { log });
+    expect(log.givenUp()).toBe(0);
+    const [state] = await shared!.admin<{ settled: boolean }[]>`
+      select settled from github_webhook_redelivery_states
+      where app_id = ${lost.port.appId} and guid = 'large'`;
+    expect(state).toEqual({ settled: false });
   });
 
   test("a delivery is not counted as given up by a pass that lost the App to another replica", async () => {

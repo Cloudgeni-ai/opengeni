@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
-import type { EventTypeDescriptor } from "@opengeni/contracts";
+import { EVENT_DELIVERY_BODY_MAX_BYTES, type EventTypeDescriptor } from "@opengeni/contracts";
 import {
   areGitHubRepositoriesAllowedForWorkspace,
   createEventSource,
@@ -26,6 +26,7 @@ import {
   parseGitHubPayload,
   verifyGitHubWebhook,
 } from "./github-events";
+import { reduceGitHubPayload } from "./github-large-delivery";
 import { eventMatchesTrigger } from "./matching";
 import { WebhookBodyError } from "./webhook-adapters";
 import { inboundWebhookBaseUrl } from "./webhook-url";
@@ -187,6 +188,11 @@ export type GitHubWebhookIntakeResult =
 export type VerifiedGitHubDelivery = {
   /** The `X-GitHub-Event` header, such as `installation_repositories`. */
   event: string;
+  /**
+   * GitHub's payload. Of a delivery over EVENT_DELIVERY_BODY_MAX_BYTES, only
+   * the fields Opengeni reads (reduceGitHubPayload); act on another field and
+   * it has to be read there too.
+   */
   payload: Record<string, unknown>;
   installationId: number | null;
   receivedAt: Date;
@@ -230,7 +236,14 @@ export type AcceptedGitHubWebhook = {
   /** The `X-GitHub-Delivery` header; null when GitHub sent none. */
   deliveryId: string | null;
   headers: Headers;
+  /**
+   * The raw body, or, when that was over EVENT_DELIVERY_BODY_MAX_BYTES, the
+   * reduced payload (reduceGitHubPayload) that is processed, kept and replayed
+   * in its place.
+   */
   body: Uint8Array;
+  /** The raw body's digest, when it was reduced and has no delivery id to be told apart by. */
+  rawBodySha256?: string;
 };
 
 /**
@@ -273,9 +286,18 @@ export function restoreGitHubWebhook(input: {
 }):
   | { outcome: "unreadable"; reason: string }
   | { outcome: "accepted"; webhook: AcceptedGitHubWebhook } {
+  const deliveryId = input.headers.get("x-github-delivery")?.trim() || null;
+  let { body } = input;
   let payload: Record<string, unknown>;
+  let rawBodySha256: string | undefined;
   try {
-    payload = parseGitHubPayload(input.body);
+    payload = parseGitHubPayload(body);
+    if (body.byteLength > EVENT_DELIVERY_BODY_MAX_BYTES) {
+      if (!deliveryId) rawBodySha256 = sha256Hex(body);
+      body = new TextEncoder().encode(JSON.stringify(reduceGitHubPayload(input.headers, payload)));
+      // Read back, so nothing kept holds on to the large payload.
+      payload = parseGitHubPayload(body);
+    }
   } catch (error) {
     if (error instanceof WebhookBodyError) return { outcome: "unreadable", reason: error.message };
     throw error;
@@ -289,9 +311,10 @@ export function restoreGitHubWebhook(input: {
         installationId: githubDeliveryInstallationId(payload),
         receivedAt: input.receivedAt,
       },
-      deliveryId: input.headers.get("x-github-delivery")?.trim() || null,
+      deliveryId,
       headers: input.headers,
-      body: input.body,
+      body,
+      ...(rawBodySha256 ? { rawBodySha256 } : {}),
     },
   };
 }
@@ -338,7 +361,13 @@ export async function recordGitHubWebhook(input: {
  * stored it already skip it then by its delivery id.
  */
 async function deliverToGitHubEventSources(
-  input: { db: Database; settings: Settings; headers: Headers; body: Uint8Array },
+  input: {
+    db: Database;
+    settings: Settings;
+    headers: Headers;
+    body: Uint8Array;
+    rawBodySha256?: string;
+  },
   routeSecret: Uint8Array,
   payload: Record<string, unknown>,
   installationId: number | null,
@@ -357,7 +386,9 @@ async function deliverToGitHubEventSources(
         installationId,
         repositoryId,
         bodySha256,
-        githubDeliveryId,
+        dedupe: githubDeliveryId
+          ? { dedupeKey: `github:${githubDeliveryId}` }
+          : bodyDigestDedupe(input.rawBodySha256 ?? bodySha256),
         receivedAt,
       });
     } catch (error) {
@@ -380,11 +411,11 @@ async function deliverToGitHubEventSource(
     installationId: number;
     repositoryId: number;
     bodySha256: string;
-    githubDeliveryId: string | undefined;
+    dedupe: { dedupeKey: string; dedupeWindowMs?: number };
     receivedAt: Date;
   },
 ): Promise<number> {
-  const { installationId, repositoryId, bodySha256, githubDeliveryId, receivedAt } = delivery;
+  const { installationId, repositoryId, bodySha256, dedupe, receivedAt } = delivery;
   const source = await routedGitHubEventSource(input.db, route, installationId, repositoryId);
   if (!source) return 0;
   const outcome = readDelivery({
@@ -400,10 +431,10 @@ async function deliverToGitHubEventSource(
     workspaceId: source.workspaceId,
     sourceId: source.id,
     ...outcome,
-    ...(githubDeliveryId
-      ? { dedupeKey: `github:${githubDeliveryId}` }
-      : bodyDigestDedupe(bodySha256)),
-    body: input.body,
+    ...dedupe,
+    // Even reduced, a delivery can be too large to keep per workspace; without
+    // its body it can't be replayed (the same as for Gmail and MCP sources).
+    body: input.body.byteLength > EVENT_DELIVERY_BODY_MAX_BYTES ? null : input.body,
     bodyBytes: input.body.byteLength,
     bodySha256,
     headers: retainedSourceHeaders(source, input.headers),

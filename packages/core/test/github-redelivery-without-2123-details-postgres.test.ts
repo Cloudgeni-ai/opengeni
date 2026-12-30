@@ -3,6 +3,7 @@ import {
   claimGitHubWebhookReconciliation,
   createDb,
   finishGitHubWebhookReconciliation,
+  settleTooLargeGitHubWebhookDeliveries,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -218,6 +219,40 @@ test("finishing a pass forgets and counts expired deliveries on a database witho
       join github_webhook_reconciliations reconciliation using (app_id)
       where state.app_id = ${appId}`;
     expect(rows).toEqual([{ guid: "kept", lease_until: null }]);
+  } finally {
+    await handle.close();
+  }
+});
+
+test("deliveries refused as too large are settled on a database without migration 2123", async () => {
+  await shared!.admin.unsafe(`alter table github_webhook_redelivery_states
+    drop column if exists event,
+    drop column if exists installation_id,
+    drop column if exists repository_id`);
+  const appId = `app-${crypto.randomUUID().slice(0, 8)}`;
+  const handle = createDb(shared!.appUrl);
+  try {
+    const claim = (await claimGitHubWebhookReconciliation(handle.db, appId, 60_000))!;
+    await shared!.admin`insert into github_webhook_redelivery_states
+      (app_id, guid, first_at, latest_attempt_id, latest_at, latest_status, settled, awaiting_first_attempt)
+      values
+        (${appId}, 'older', now() - interval '3 hours', 1, now() - interval '3 hours', 413, false, false),
+        (${appId}, 'newer', now() - interval '2 hours', 2, now() - interval '2 hours', 413, false, false),
+        (${appId}, 'settled', now() - interval '4 hours', 3, now() - interval '4 hours', 413, true, false),
+        (${appId}, 'awaiting', now() - interval '4 hours', 4, now() - interval '4 hours', 413, false, true),
+        (${appId}, 'failed', now() - interval '4 hours', 5, now() - interval '4 hours', 502, false, false)`;
+    const settle = async (generation: number) =>
+      await settleTooLargeGitHubWebhookDeliveries(handle.db, appId, generation, 1);
+    expect(await settle(claim.generation + 1)).toEqual([]);
+    const unknown = {
+      event: null,
+      firstAt: expect.any(Date),
+      installationId: null,
+      repositoryId: null,
+    };
+    expect(await settle(claim.generation)).toEqual([{ guid: "older", ...unknown }]);
+    expect(await settle(claim.generation)).toEqual([{ guid: "newer", ...unknown }]);
+    expect(await settle(claim.generation)).toEqual([]);
   } finally {
     await handle.close();
   }

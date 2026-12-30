@@ -13,12 +13,10 @@ import {
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
 import {
-  acceptGitHubWebhook,
   githubWebhooksReachSources,
   recordGitHubWebhook,
   restoreGitHubWebhook,
   type AcceptedGitHubWebhook,
-  type GitHubWebhookIntakeResult,
   type VerifiedGitHubDelivery,
 } from "./github-source";
 import { GITHUB_DELIVERY_RETENTION_MS } from "./github-redelivery";
@@ -26,7 +24,7 @@ import { GITHUB_DELIVERY_RETENTION_MS } from "./github-redelivery";
 /**
  * Fast acknowledgement for the deployment's GitHub App webhooks.
  *
- * A verified delivery is recorded while GitHub waits, as before, by up to
+ * An accepted delivery (acceptGitHubWebhook) is recorded while GitHub waits, as before, by up to
  * `inlineConcurrency` requests at a time per replica and for up to
  * `inlineBudgetMs` each. Beyond that the delivery is kept in
  * github_webhook_intake (one row per X-GitHub-Delivery) and answered 202,
@@ -45,10 +43,9 @@ export type GitHubWebhookIntake = {
   receive(input: {
     /** The shared pool, as for any request. */
     db: Database;
-    headers: Headers;
-    body: Uint8Array;
+    webhook: AcceptedGitHubWebhook;
     onVerified: (delivery: VerifiedGitHubDelivery) => Promise<void>;
-  }): Promise<GitHubWebhookIntakeResult | { outcome: "queued" }>;
+  }): Promise<{ outcome: "received"; deliveries: number } | { outcome: "queued" }>;
   /** Run the processor until the returned stop resolves. */
   start(input: {
     onVerified: (delivery: VerifiedGitHubDelivery) => Promise<void>;
@@ -160,14 +157,7 @@ export function createGitHubWebhookIntake(
   };
 
   const receive: GitHubWebhookIntake["receive"] = async (input) => {
-    const accepted = acceptGitHubWebhook({
-      settings,
-      headers: input.headers,
-      body: input.body,
-      onVerified: true,
-    });
-    if (accepted.outcome !== "accepted") return accepted;
-    const { webhook } = accepted;
+    const { webhook } = input;
     const record = () =>
       recordGitHubWebhook({ db: input.db, settings, webhook, onVerified: input.onVerified });
     const queueable =
