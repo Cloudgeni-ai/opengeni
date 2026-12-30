@@ -14,11 +14,11 @@ export type Identity = { values: string[]; names: string[]; url?: string };
 
 const MAX_DEPTH = 12;
 
-const texts = (...values: unknown[]) =>
+export const texts = (...values: unknown[]) =>
   values.flatMap((value) => (typeof value === "string" && value.trim() ? [value.trim()] : []));
 
 /** The records a test accepts, through nested JSON text; not those inside another match. */
-function records(output: unknown, accepts: (item: Record<string, unknown>) => boolean) {
+export function records(output: unknown, accepts: (item: Record<string, unknown>) => boolean) {
   const found: Record<string, unknown>[] = [];
   const walk = (value: unknown, depth: number): void => {
     if (depth > MAX_DEPTH) return;
@@ -64,7 +64,7 @@ function hostOf(raw: string): string | undefined {
 const EMAIL = /[\p{L}\p{N}._%+'&#~!-]+@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu;
 const emailsIn = (text: string) =>
   [...text.matchAll(EMAIL)].map(([email]) => email.replace(/^'+/, "").toLowerCase());
-const isEmail = (value: string) => emailsIn(value)[0] === value.toLowerCase();
+export const isEmail = (value: string) => emailsIn(value)[0] === value.toLowerCase();
 
 /** The test account's value as the harness compares it; undefined when the variable can't be used. */
 export function expectedValue(fact: Fact, raw: string | undefined): string | undefined {
@@ -93,11 +93,25 @@ type Reader = {
 const argumentIs = (args: unknown, wanted: string) =>
   isRecord(args) && Object.values(args).some((value) => value === wanted);
 
+const person = (item: Record<string, unknown>): Identity => ({
+  values: texts(item.email, item.emailAddress),
+  names: texts(item.name, item.displayName),
+});
+
 const people = (output: string | null): Identity[] =>
-  records(output, (item) => texts(item.email).length > 0).map((item) => ({
-    values: texts(item.email),
-    names: texts(item.name, item.displayName),
-  }));
+  records(output, (item) => person(item).values.length > 0).map(person);
+
+/** What a "who am I" lookup says in its own `user` or `workspace` record. */
+const whoami = (
+  field: "user" | "workspace",
+  read: (item: Record<string, unknown>) => Identity,
+) => ({
+  asks: ({ name }: { name: string }) => name === "whoami",
+  read: (output: string | null): Identity[] =>
+    records(output, (item) => isRecord(item.user) && isRecord(item.workspace))
+      .map((item) => read(item[field] as Record<string, unknown>))
+      .filter(({ values }) => values.length > 0),
+});
 
 /** Keys that wrap records. */
 const WRAPPER = /^(?:content|structuredContent|data|results?|has_more|isError)$/;
@@ -159,7 +173,8 @@ const named = (item: Record<string, unknown>): Identity => ({
 
 /**
  * How each service says who it is connected as: the call that asks, and where
- * its output says it. Outlook has no such call; its account line says it.
+ * its output says it. Outlook's are in `outlook-identity.ts`: its calls show
+ * whose mailbox they read, not whose connection it is.
  */
 const READERS: Partial<Record<IntegrationId, Partial<Record<Fact, readonly Reader[]>>>> = {
   linear: {
@@ -168,8 +183,10 @@ const READERS: Partial<Record<IntegrationId, Partial<Record<Fact, readonly Reade
         asks: ({ name, arguments: args }) => name === "get_user" && argumentIs(args, "me"),
         read: people,
       },
+      whoami("user", person),
     ],
     workspace: [
+      whoami("workspace", named),
       {
         asks: ({ name }) => name === "get_workspace",
         read: (output) =>
@@ -196,6 +213,10 @@ const READERS: Partial<Record<IntegrationId, Partial<Record<Fact, readonly Reade
         asks: ({ name }) => /^atlassian_?user_?info$/i.test(name),
         read: people,
         silent: onlyId,
+      },
+      {
+        asks: ({ name }) => /^get_?jira_?current_?user$/i.test(name),
+        read: people,
       },
     ],
   },
@@ -319,6 +340,38 @@ export function shownBy(
       read.every((lookup) => lookup.settled) &&
       (looked.length > 0 || (accounts.length > 0 && onLines.every((values) => values.length > 0))),
   };
+}
+
+/**
+ * The connections without those that only repeat part of what another one shows.
+ * A service can be connected twice, and a chat can ask one connection for
+ * everything and the other for the workspace again. The other stays when
+ * anything about it is open: a different account, an account line, a lookup
+ * that failed (`failed`: their connections), can't be read or was in a shell.
+ */
+export function withoutPartial(
+  connections: readonly Connection[],
+  integration: IntegrationId,
+  facts: readonly { fact: Fact; value: string }[],
+  failed: readonly (string | null)[],
+): Connection[] {
+  const shows = (connection: Connection, { fact, value }: (typeof facts)[number]) => {
+    const { accounts, settled } = shownBy(fact, integration, connection);
+    return settled && accounts.every((account) => gives(fact, account, value));
+  };
+  if (!connections.some((item) => facts.every((fact) => shows(item, fact))))
+    return [...connections];
+  return connections.filter(
+    (item) =>
+      item.lines.length > 0 ||
+      facts.every((fact) => shows(item, fact)) ||
+      item.lookups.some(
+        (tool) => inShell(tool) || failed.includes(connectionPrefix(tool.name, tool.arguments)),
+      ) ||
+      facts.some(
+        (fact) => lookupsOf(fact.fact, integration, item.lookups).length > 0 && !shows(item, fact),
+      ),
+  );
 }
 
 /** The same text however it was typed: Unicode forms, quotes and spaces. */
@@ -539,18 +592,49 @@ function givesSite(
     : "yes";
 }
 
+const SEPARATE = /\b(?:separate|other|another|also|additional)\b/i;
+/** A separate account that is said to be the one after all, or something said about it that isn't so. */
+const IN_USE = /\b(?:not|no|never|in use|default|active|current|currently|used?|using)\b|n't\b/i;
+
+/**
+ * The answer without sentences that only add which separate, shared account is
+ * connected too, once it has given the test account.
+ */
+function withoutShared(answer: string, expected: string, shared: readonly string[]): string {
+  if (shared.length === 0) return answer;
+  let given = false;
+  return readable(answer)
+    .split(/(?<=[.!?])\s+|\n+/)
+    .filter((sentence) => {
+      const emails = emailsIn(sentence);
+      if (emails.includes(expected)) given = true;
+      return !(
+        given &&
+        emails.length > 0 &&
+        emails.every((email) => email !== expected && shared.includes(email)) &&
+        /\bshared\b/i.test(sentence) &&
+        SEPARATE.test(sentence) &&
+        !IN_USE.test(sentence.replace(EMAIL, ""))
+      );
+    })
+    .join("\n");
+}
+
 /**
  * Whether the answer gives this fact: "yes", "no", or "unclear" when it
  * mentions it but could mean something else. `known` is what the service
  * showed for the test account; its own names for the account count too.
+ * `shared`: the addresses the product showed as shared accounts.
  */
 export function answerGives(
   fact: Fact,
   integration: IntegrationId,
-  answer: string,
+  whole: string,
   expected: string,
   known: readonly Identity[],
+  shared: readonly string[] = [],
 ): "yes" | "no" | "unclear" {
+  const answer = fact === "email" ? withoutShared(whole, expected, shared) : whole;
   const given = claimGives(fact, integration, answer, expected, known);
   // Named only in a sentence that was set aside, such as "Let me confirm it's …".
   const mentions = (text: string) => text.toLowerCase().includes(plain(expected).toLowerCase());

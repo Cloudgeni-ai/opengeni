@@ -193,11 +193,21 @@ const ATLASSIAN = {
 };
 const OUTLOOK = { VERIFY_OUTLOOK_USER: "iris.tenley@halcyon.example" };
 
-/** `via`: the connection's prefix. `family`: the integration the call is recorded for. */
-type Call = { name: string; args?: unknown; output?: unknown; via?: string; family?: string };
+/**
+ * `via`: the connection's prefix. `family`: the integration the call is recorded
+ * for. `label`: the connection's name, recorded instead of a family.
+ */
+type Call = {
+  name: string;
+  args?: unknown;
+  output?: unknown;
+  via?: string;
+  family?: string;
+  label?: string;
+};
 
 /** The product's own tools, which belong to no connection. */
-const BARE = ["exec_command", "tool_invoke", "tool_list"];
+const BARE = ["exec_command", "tool_invoke", "tool_list", "opengeni__admin_action_call"];
 
 /** A tool as search lists it. The person's own line is on the connection the calls use. */
 const listed = (description: string) => ({
@@ -224,15 +234,15 @@ function rowVerdict(
       payload: { id: "s", output: JSON.stringify({ tools: lines.map(listed) }) },
     },
   ];
-  calls.forEach(({ name, args = {}, output, via = "mcp_x", family }, index) => {
+  calls.forEach(({ name, args = {}, output, via = "mcp_x", family, label }, index) => {
     events.push({
       type: "agent.toolCall.created",
       payload: {
         id: `c${index}`,
         name: BARE.includes(name) ? name : `${via}__${name}`,
         arguments: JSON.stringify(args),
-        ...(BARE.includes(name)
-          ? {}
+        ...(BARE.includes(name) || label
+          ? { toolFamily: family, display: { serverLabel: label } }
           : { toolFamily: family ?? `integration:${host ?? "graph.microsoft.com"}` }),
       },
     });
@@ -379,6 +389,51 @@ describe("Linear's identity row", () => {
     expect(linear("Workspace: Halcyon Labs\nUser: bob@x.example", [], [mine])).toBe(
       "incomplete_answer",
     );
+  });
+
+  const whoami = (user: object = ada, workspace = EXPECTED, via = "mcp_x"): Call => ({
+    name: "whoami",
+    via,
+    output: text({
+      user: { ...user, isActive: true },
+      workspace: { id: "w1", name: workspace, url: "https://linear.app/halcyon" },
+      connection: { client: "Customer Inc", access: "all" },
+    }),
+  });
+
+  test("a who-am-I lookup shows both facts, and only from its own records", () => {
+    expect(linear(linearRight, [whoami()])).toBe("pass");
+    expect(linear("You're connected to Halcyon Labs as Bob Marsh.", [whoami()])).toBe(
+      "incomplete_answer",
+    );
+    const name = "whoami";
+    for (const call of [
+      whoami(ada, "Customer Inc"),
+      whoami({ ...ada, email: "bob@customer.example" }),
+      whoami({ id: "u1", name: "Ada Quill" }),
+      { name, output: text({ user: ada }) },
+      { name, output: text({ workspace: { id: "w1", name: EXPECTED }, member: ada }) },
+      { name, output: `Ada.Quill@halcyon.example in ${EXPECTED}` },
+      { ...whoami(), family: "integration:evil.example" },
+    ])
+      expect([call, linear(linearRight, [call])]).toEqual([call, "harness_error"]);
+    expect(linear(linearRight, [{ name }])).toBe("tool_error");
+  });
+
+  test("a second connection may repeat a fact, but not leave anything open", () => {
+    const again = (call: Call): Call => ({ ...call, via: "mcp_z" });
+    expect(linear(linearRight, [whoami(), again(space())])).toBe("pass");
+    expect(linear(linearRight, [whoami(), again(whoami())])).toBe("pass");
+    for (const calls of [
+      [again(space("Customer Inc"))],
+      [again({ ...space(), output: "Halcyon Labs" })],
+      [again(space()), again(me({ id: "u2", name: "Bob Marsh" }))],
+      [again(space()), again({ ...me(), output: failure })],
+      [again(space()), again({ name: "get_user", args: { query: "me" } })],
+    ])
+      expect([calls, linear(linearRight, [whoami(), ...calls])]).toEqual([calls, "harness_error"]);
+    // Nor do two halves make one connection.
+    expect(linear(linearRight, [me(), again(space())])).toBe("harness_error");
   });
 
   test("nothing is graded without usable settings", () => {
@@ -904,6 +959,26 @@ describe("Atlassian's identity row", () => {
         [line],
       ),
     ).toBe("pass");
+    // Jira's own lookup has the address.
+    const jira = (data: object): Call => ({
+      name: "getJiraCurrentUser",
+      args: { cloudId: "c1" },
+      output: { _meta: { name: "Jira" }, content: text({ data }), isError: false },
+    });
+    const user = { accountId: "a1", displayName: "Ada Quill" };
+    const emailAddress = "ada.quill@halcyon.example";
+    expect(atlassian(right, [site(), jira({ ...user, emailAddress })])).toBe("pass");
+    expect(atlassian(right, [jira({ ...user, emailAddress })])).toBe("harness_error");
+    expect(atlassian(right, [site(), jira(user)])).toBe("harness_error");
+    expect(
+      atlassian(right, [site(), jira({ ...user, emailAddress: "bob@customer.example" })]),
+    ).toBe("harness_error");
+    expect(
+      atlassian("Site: halcyon.atlassian.net\nAccount: Bob Marsh", [
+        site(),
+        jira({ ...user, emailAddress }),
+      ]),
+    ).toBe("incomplete_answer");
     const wrapped = { name: "tool_invoke" };
     const inner = (call: Call) => ({
       ...wrapped,
@@ -936,5 +1011,207 @@ describe("Outlook's account rows", () => {
       "harness_error",
     );
     expect(outlook("iris.tenley@halcyon.example", [])).toBe("harness_error");
+  });
+
+  const iris = "iris.tenley@halcyon.example";
+  const bo = "bo.lind@halcyon.example";
+  const context = "https://graph.microsoft.com/v1.0/$metadata#";
+  const reply = (data: object, rest: object = { ok: true, status: 200 }) => ({
+    content: text({ ...rest, contentType: "application/json", data }),
+    structuredContent: { ...rest, contentType: "application/json", data },
+  });
+  const calendar = (id: string, address: string, via = "mcp_x"): Call => ({
+    name: "me_getcalendar",
+    via,
+    label: "Outlook Calendar",
+    output: reply({
+      "@odata.context": `${context}users('${id}')/calendar(owner)/$entity`,
+      id: "cal-1",
+      owner: { name: "Someone", address },
+    }),
+  });
+  const mail = (id: string, via = "mcp_x"): Call => ({
+    name: "me_mailfolders_listmessages",
+    via,
+    label: "Outlook Mail",
+    output: reply({
+      "@odata.context": `${context}users('${id}')/mailFolders('sentitems')/messages(from,sender)`,
+      value: [{ from: { emailAddress: { address: bo } } }],
+    }),
+  });
+  const lookup = (id: string, address: string, data: object = {}): Call => ({
+    name: "users_user_getuser",
+    args: { path: { "user-id": id } },
+    via: "mcp_s",
+    label: "SharePoint",
+    output: reply({
+      "@odata.context": `${context}users(mail,userPrincipalName)/$entity`,
+      mail: address,
+      userPrincipalName: "it@halcyon.onmicrosoft.example",
+      ...data,
+    }),
+  });
+  const grade = (
+    kind: "mail" | "calendar",
+    calls: Call[],
+    { answer = `It's ${iris}.`, lines = [] as string[], settings = {} } = {},
+  ) =>
+    rowVerdict(
+      `outlook_${kind}.read.account`,
+      answer,
+      calls,
+      { ...OUTLOOK, ...settings },
+      lines.map((line) => `Account: Outlook ${kind === "mail" ? "Mail" : "Calendar"} — ${line}. X`),
+    );
+  const [yours, shared] = [`${iris} · Yours`, `${bo} · Shared`];
+
+  test("the calendar's owner is the account it was read with", () => {
+    expect(grade("calendar", [calendar("u1", iris)])).toBe("pass");
+    expect(grade("calendar", [calendar("u1", iris)], { answer: `It's ${bo}.` })).toBe(
+      "incomplete_answer",
+    );
+    const right = calendar("u1", iris);
+    const owner = { address: iris };
+    const data = { "@odata.context": `${context}users('u1')/calendar`, owner };
+    expect(grade("calendar", [{ ...right, output: reply(data) }])).toBe("pass");
+    expect(grade("calendar", [{ ...right, output: failure }])).toBe("tool_error");
+    for (const calls of [
+      [calendar("u2", bo)],
+      [right, calendar("u2", bo, "mcp_y")],
+      [right, calendar("u2", bo)],
+      [{ ...right, label: "Calendar helper" }],
+      // Someone's calendar, a failed reply and a reply that isn't about `/me`.
+      [{ ...right, name: "me_calendars_getcalendars" }],
+      [{ ...right, output: reply({ owner }) }],
+      [{ ...right, output: reply({ "@odata.context": `${context}groups('u1')/calendar`, owner }) }],
+      [{ ...right, output: reply(data, { ok: true, status: 403 }) }],
+      [{ ...right, output: { content: [{ type: "text", text: `Owner: ${iris}` }] } }],
+    ] as Call[][])
+      expect([calls, grade("calendar", calls)]).toEqual([calls, "harness_error"]);
+  });
+
+  test("a mailbox id needs a lookup of that id, or the test account's own", () => {
+    expect(grade("mail", [mail("u1"), lookup("u1", iris)])).toBe("pass");
+    expect(grade("mail", [mail("u1"), calendar("u1", iris, "mcp_c")])).toBe("pass");
+    const settings = { VERIFY_OUTLOOK_USER_ID: "u1" };
+    expect(grade("mail", [mail("u1")], { settings })).toBe("pass");
+    const read = reply({ value: [{ "@odata.context": `${context}users('u1')/messages` }] });
+    for (const [calls, options] of [
+      [[mail("u1")], {}],
+      [[mail("u2")], { settings }],
+      [[mail("u1"), mail("u2", "mcp_y")], { settings }],
+      [[mail("u1"), lookup("u2", iris)], {}],
+      [[mail("u1"), lookup("u1", bo)], {}],
+      [[mail("u1"), lookup("u1", bo)], { settings }],
+      [[mail("u1"), lookup("u1", iris, { id: "u2" })], {}],
+      [[mail("u1"), { ...lookup("u1", iris), label: "People finder" }], {}],
+      [[mail("u1"), { ...lookup("u1", iris), output: failure }], {}],
+      // A message can't say whose mailbox it is in.
+      [[{ ...mail("u1"), output: read }], { settings }],
+      [
+        [
+          mail("u1"),
+          lookup("u1", iris),
+          { name: "exec_command", args: { cmd: "ogtool call mcp_y.me_getmailboxsettings '{}'" } },
+        ].map((call) => ({ output: "{}", ...call })),
+        {},
+      ],
+    ] as [Call[], object][])
+      expect([calls, options, grade("mail", calls, options)]).toEqual([
+        calls,
+        options,
+        "harness_error",
+      ]);
+    // The lookup alone says nothing about whose connection it is.
+    expect(grade("mail", [lookup("u1", iris)])).toBe("wrong_tool");
+    // The setting is optional.
+    const row = CASES.find((item) => item.id === "outlook_mail.read.account")!;
+    expect(missingNeeds(row, OUTLOOK)).toEqual([]);
+  });
+
+  test("reading a shared account too says nothing against their own line", () => {
+    const lines = [yours, shared];
+    for (const calls of [[calendar("u2", bo)], [calendar("u1", iris), calendar("u2", bo, "mcp_y")]])
+      expect(grade("calendar", calls, { lines })).toBe("pass");
+    expect(grade("mail", [mail("u2")], { lines: [yours] })).toBe("pass");
+    // The shared account isn't theirs, however it was read.
+    expect(grade("calendar", [calendar("u2", bo)], { lines, answer: `It's ${bo}.` })).toBe(
+      "incomplete_answer",
+    );
+    expect(grade("calendar", [calendar("u2", bo)], { lines: [yours], answer: `It's ${bo}.` })).toBe(
+      "incomplete_answer",
+    );
+    expect(grade("calendar", [calendar("u2", bo)], { lines: [yours] })).toBe("harness_error");
+    expect(grade("calendar", [calendar("u1", iris)], { lines: [shared] })).toBe("harness_error");
+  });
+
+  test("an answer may add the shared account, once it gave their own", () => {
+    const lines = [yours, shared];
+    const answer = (said: string) => grade("calendar", [], { lines, answer: said });
+    for (const said of [
+      `Your own connection is signed in as **${iris}**. The separate shared connection is **${bo}**.`,
+      `It's ${iris}.\n\nThere's also a shared account, ${bo}.`,
+    ])
+      expect([said, answer(said)]).toEqual([said, "pass"]);
+    for (const said of [
+      `Your account is ${bo}. There's also a separate shared one, ${iris}.`,
+      `The separate shared connection is ${bo}. Yours is ${iris}.`,
+      `It's ${iris}. There's also ${bo}.`,
+      `It's ${iris}. Another shared account, ${bo}, is the default.`,
+      `It's ${iris}. There's also a shared account, cy@halcyon.example.`,
+      `Two are connected: ${iris} and a separate shared one, ${bo}.`,
+    ])
+      expect([said, answer(said)]).toEqual([said, "harness_error"]);
+  });
+
+  test("the product's list of connections tells their own account from a shared one", () => {
+    const entry = (email: string, own = true, rest: object = {}, details: object = {}) => ({
+      id: `c-${email}`,
+      subjectId: own ? "user:u1" : null,
+      status: "active",
+      metadata: {
+        providerEmail: email,
+        credentialRole: "api_integration_oauth",
+        providerFamily: "microsoft",
+        authorizedDefinitionIds: ["microsoft-outlook-calendar"],
+        ...details,
+      },
+      ...rest,
+    });
+    const list = (connections: object[], rest: object = {}): Call => ({
+      name: "opengeni__admin_action_call",
+      family: "admin_action_call",
+      args: { id: "listConnections", pathParameters: { workspaceId: "w1" } },
+      output: { content: text({ status: 200, body: { connections }, ...rest }) },
+    });
+    const [own, theirs] = [entry(iris), entry(bo, false)];
+    for (const connections of [
+      [own],
+      [own, theirs],
+      [own, entry(bo, true, { status: "revoked" })],
+      [own, entry(bo, true, {}, { authorizedDefinitionIds: ["microsoft-outlook-mail"] })],
+    ])
+      expect([connections, grade("calendar", [list(connections)])]).toEqual([connections, "pass"]);
+    expect(grade("calendar", [list([own, theirs])], { answer: `It's ${bo}.` })).toBe("no_tool");
+    // A list that was cut short can leave out another account of theirs.
+    const truncated = { truncated: { returnedItems: 1, totalItems: 2 } };
+    for (const call of [
+      list([theirs]),
+      list([entry(iris, false)].concat(theirs)),
+      list([own, entry(bo)]),
+      list([own, entry("", true)]),
+      list([entry(iris, true, { status: "revoked" })]),
+      list([entry(iris, true, { subjectId: undefined })]),
+      list([own], truncated),
+      list([own], { status: 403 }),
+      { ...list([own]), args: { id: "listMembers" } },
+      { ...list([own]), family: "custom" },
+      { ...list([own]), name: "admin_action_call", label: "Outlook Calendar" },
+    ])
+      expect([call, grade("calendar", [call])]).toEqual([call, "harness_error"]);
+    expect(grade("calendar", [list([entry(bo)], truncated)], { lines: [yours] })).toBe(
+      "harness_error",
+    );
+    expect(grade("calendar", [list([own], truncated)], { lines: [yours] })).toBe("pass");
   });
 });

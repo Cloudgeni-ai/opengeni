@@ -93,6 +93,8 @@ export type IntegrationSpec = {
 export type IdentityFact = {
   fact: "workspace" | "site" | "user" | "email";
   variable: string;
+  /** An optional variable with the account's own id, for a service whose calls show only that. */
+  idVariable?: string;
 };
 
 export type EvalCase = {

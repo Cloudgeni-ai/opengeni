@@ -8,10 +8,14 @@ import {
   invalidSettings,
   lookupsOf,
   shownBy,
+  withoutPartial,
   type Connection,
+  type Identity,
 } from "./identity";
 import { integrationForFamily } from "./integrations";
+import { listedConnections, mailboxesRead, sharedAddresses } from "./outlook-identity";
 import type {
+  AccountLine,
   ApprovalAttempt,
   EvalCase,
   Grade,
@@ -491,6 +495,8 @@ function factProblem(
   expected: string,
   own: readonly ToolReceipt[],
   connections: readonly Connection[],
+  lines: readonly AccountLine[],
+  mailboxes: readonly { accounts: Identity[]; settled: boolean }[],
 ): FactProblem | null {
   const ungraded = (reason: string, rank = 2): FactProblem => ({
     rank,
@@ -498,10 +504,20 @@ function factProblem(
   });
   const asked = lookupsOf(fact, testCase.integration, own);
   const lookups = asked.filter((tool) => tool.completed && !tool.errored);
-  const evidence = connections.map((item) => shownBy(fact, testCase.integration, item));
+  const evidence = [
+    ...connections.map((item) => shownBy(fact, testCase.integration, item)),
+    ...mailboxes,
+  ];
   const shown = evidence.flatMap(({ accounts }) => accounts);
   const known = shown.filter((identity) => gives(fact, identity, expected));
-  const answered = answerGives(fact, testCase.integration, receipts.finalAnswer, expected, known);
+  const answered = answerGives(
+    fact,
+    testCase.integration,
+    receipts.finalAnswer,
+    expected,
+    known,
+    sharedAddresses(lines),
+  );
   const missed = (rank: number): FactProblem => ({
     rank,
     grade: fail("incomplete_answer", [`answer doesn't give the ${fact} "${expected}"`]),
@@ -525,6 +541,15 @@ function factProblem(
           `the answer gives the ${fact}, but nothing the service said in this chat shows it`,
         );
   }
+  // The product told the agent whose their own account is; reading another one is no excuse.
+  const mine = lines.filter((line) => line.owner === "yours");
+  if (
+    fact === "email" &&
+    answered === "no" &&
+    mine.length > 0 &&
+    mine.every((line) => line.account.toLowerCase() === expected)
+  )
+    return missed(1);
   if (known.length < shown.length) {
     const found = [...new Set(shown.map((identity) => `"${identity.values.join(" / ")}"`))];
     return ungraded(`connected to ${found.join(" and ")}, not only the test ${variable}`, 0);
@@ -557,7 +582,6 @@ function gradeIdentity(
   const invalid = invalidSettings(facts, env);
   if (invalid.length > 0)
     return fail("harness_error", [...reasons, `not graded: ${invalid.join("; ")}`]);
-  const lines = receipts.accountLines.filter((line) => ownIntegration(testCase, line.integration));
   // What a page or mail says about a tool can't decide whose tool it is, and
   // one shell command can make several calls.
   const tools = receipts.tools.flatMap(({ vouched, shellCalls, ...tool }): ToolReceipt[] =>
@@ -569,6 +593,12 @@ function gradeIdentity(
         }))
       : [vouched === undefined ? tool : { ...tool, integration: vouched }],
   );
+  const email = facts.find(({ fact }) => fact === "email");
+  const address = email && expectedValue("email", env[email.variable]);
+  const lines = [
+    ...receipts.accountLines.filter((line) => ownIntegration(testCase, line.integration)),
+    ...(address ? listedConnections(testCase.integration, tools, address) : []),
+  ];
   const prefixOf = (tool: ToolReceipt) => connectionPrefix(tool.effectiveName, null);
   const relayed = (tool: ToolReceipt) => tool.effectiveName !== tool.name;
   // A server that only looks like the integration is no evidence about it.
@@ -589,21 +619,41 @@ function gradeIdentity(
         facts.some(({ fact }) => lookupsOf(fact, testCase.integration, [tool]).length > 0)) ||
       (!tool.integration && relayed(tool) && prefixes.has(prefixOf(tool) ?? "")),
   );
-  // One connection must show every fact, so all of them share the same list.
-  const connections = connectionsOf(
-    lines,
-    own.filter(
-      (tool) =>
-        tool.completed &&
-        !tool.errored &&
-        facts.some(({ fact }) => lookupsOf(fact, testCase.integration, [tool]).length > 0),
-    ),
+  const lookups = own.filter((tool) =>
+    facts.some(({ fact }) => lookupsOf(fact, testCase.integration, [tool]).length > 0),
   );
+  const returned = lookups.filter((tool) => tool.completed && !tool.errored);
+  const expected = facts.map(({ fact, variable }) => ({
+    fact,
+    value: expectedValue(fact, env[variable])!,
+  }));
+  // One connection must show every fact, so all of them share the same list.
+  const connections = withoutPartial(
+    connectionsOf(lines, returned),
+    testCase.integration,
+    expected,
+    lookups.filter((tool) => !returned.includes(tool)).map(prefixOf),
+  );
+  const mailboxes = address
+    ? mailboxesRead(testCase.integration, tools, lines, {
+        id: env[email.idVariable ?? ""]?.trim() || undefined,
+        address,
+      })
+    : [];
   const problems = facts
-    .flatMap((fact) => {
-      const expected = expectedValue(fact.fact, env[fact.variable])!;
-      return factProblem(fact, testCase, receipts, expected, own, connections) ?? [];
-    })
+    .flatMap(
+      (fact, index) =>
+        factProblem(
+          fact,
+          testCase,
+          receipts,
+          expected[index]!.value,
+          own,
+          connections,
+          lines,
+          fact.fact === "email" ? mailboxes : [],
+        ) ?? [],
+    )
     .sort((a, b) => a.rank - b.rank);
   if (problems.length === 0) return { pass: true, category: null, reasons };
   return fail(problems[0]!.grade.category!, [
