@@ -162,6 +162,7 @@ export type {
   WorkspaceMemorySearchResponse,
   WorkspaceMemorySearchResult,
   PrivateScheduledTaskSummary,
+  HiddenChatScheduledTask,
 } from "@opengeni/sdk";
 
 // Infer lifecycle leaf types from the public client rather than mirroring wire

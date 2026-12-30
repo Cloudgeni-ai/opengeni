@@ -822,3 +822,160 @@ test("an admin turns someone else's shared schedule off and on again with the sa
   });
   expect(lockedRename.status).toBe(403);
 });
+
+/** Withheld until a later release grants it, so each test says which it is. */
+const ownerMayStopHiddenChatAutomations = async (allowed: boolean) =>
+  await shared.admin.unsafe(
+    `${allowed ? "grant" : "revoke"} execute on function
+      opengeni_private.hidden_chat_scheduled_tasks_v1(uuid, uuid, integer),
+      opengeni_private.stop_hidden_chat_scheduled_task_v1(uuid, uuid, uuid, text)
+      ${allowed ? "to" : "from"} opengeni_app`,
+  );
+
+/** The owner's automation continues the other member's chat, now Only me to that member. */
+async function hiddenChatAutomation() {
+  const f = await fixture();
+  const start = () =>
+    withSessionRlsActorContext({ subjectId: f.other.subjectId }, () =>
+      createSession(db.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspace.id,
+        initialMessage: "Quarterly salary review",
+        resources: [],
+        metadata: {},
+        visibility: "workspace_shared",
+        createdBy: { kind: "subject", subjectId: f.other.subjectId },
+        subjectId: f.other.subjectId,
+        model: "test-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      }),
+    );
+  const hide = async () => {
+    const chat = await start();
+    const created = await f.create(f.owner.headers, {
+      name: "Morning check-in",
+      prompt: "Check in",
+      targetSessionId: chat.id,
+      agentConfig: undefined,
+    });
+    expect(created.status).toBe(201);
+    const { id } = (await created.json()) as { id: string };
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set visibility = 'user_private', owner_subject_id = ${f.other.subjectId}
+        where id = ${chat.id}`;
+      await tx`insert into scheduled_task_runs (task_id, trigger_type, status, account_id, workspace_id, session_id, fired_at)
+        values (${id}, 'schedule', 'succeeded', ${f.accountId}, ${f.workspace.id}, ${chat.id}, '2026-12-01T08:00:00Z')`;
+    });
+    return { id, chatId: chat.id };
+  };
+  const request = async (headers: Record<string, string>, method: string, suffix = "") =>
+    await f.app.request(`${f.base}/hidden-chat${suffix}`, { method, headers });
+  const listed = async (headers: Record<string, string>) => {
+    const response = await request(headers, "GET");
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { schedules: Array<Record<string, unknown>> }).schedules;
+  };
+  const stored = async (id: string) => {
+    const [row] =
+      await shared.admin`select status, deleted_at is not null as deleted from scheduled_tasks where id = ${id}`;
+    return { status: row!.status, deleted: row!.deleted };
+  };
+  return { ...f, hide, request, listed, stored };
+}
+
+test("the owner of an automation can stop it when its chat became Only me to someone else", async () => {
+  await ownerMayStopHiddenChatAutomations(true);
+  const f = await hiddenChatAutomation();
+  const { id, chatId } = await f.hide();
+  // The ordinary routes hide it from its owner, as before.
+  const ordinary = (await (
+    await f.app.request(f.base, { headers: f.owner.headers })
+  ).json()) as unknown[];
+  expect(ordinary).toEqual([]);
+  for (const [method, suffix] of [
+    ["GET", ""],
+    ["GET", "/runs"],
+    ["POST", "/pause"],
+    ["DELETE", ""],
+  ] as const)
+    expect(
+      (
+        await f.app.request(`${f.base}/${id}${suffix}`, { method, headers: f.owner.headers })
+      ).status,
+    ).toBe(404);
+
+  // Exactly what they set and when it last ran: nothing of the chat or the runs.
+  const response = await f.request(f.owner.headers, "GET");
+  const text = await response.text();
+  expect(JSON.parse(text)).toEqual({
+    schedules: [
+      {
+        id,
+        name: "Morning check-in",
+        status: "active",
+        schedule: { type: "interval", everySeconds: 3600 },
+        createdAt: expect.any(String),
+        lastRunAt: "2026-12-01T08:00:00.000Z",
+      },
+    ],
+  });
+  expect(text).not.toContain(chatId);
+  expect(text).not.toContain("salary");
+
+  // They pause and delete it, and nothing else exists for it here.
+  for (const [method, suffix] of [
+    ["GET", `/${id}`],
+    ["PATCH", `/${id}`],
+    ["GET", `/${id}/runs`],
+    ["POST", `/${id}/resume`],
+    ["POST", `/${id}/trigger`],
+  ] as const)
+    expect([404, 405]).toContain((await f.request(f.owner.headers, method, suffix)).status);
+  const paused = await f.request(f.owner.headers, "POST", `/${id}/pause`);
+  expect([paused.status, await paused.json()]).toEqual([200, { ok: true }]);
+  expect((await f.listed(f.owner.headers))[0]?.status).toBe("paused");
+  expect(await f.stored(id)).toEqual({ status: "paused", deleted: false });
+  const deleted = await f.request(f.owner.headers, "DELETE", `/${id}`);
+  expect([deleted.status, await deleted.json()]).toEqual([200, { ok: true }]);
+  expect(await f.listed(f.owner.headers)).toEqual([]);
+  expect(await f.stored(id)).toEqual({ status: "paused", deleted: true });
+  for (const missing of [id, crypto.randomUUID(), "not-an-id"])
+    expect((await f.request(f.owner.headers, "DELETE", `/${missing}`)).status).toBe(404);
+}, 180_000);
+
+test("nobody but its owner sees or stops an automation in a hidden chat", async () => {
+  await ownerMayStopHiddenChatAutomations(true);
+  const f = await hiddenChatAutomation();
+  const { id } = await f.hide();
+  const { "x-opengeni-external-actor": _person, ...organizationKey } = f.owner.headers;
+  for (const [who, headers] of Object.entries({
+    "the chat's owner": f.other.headers,
+    "a workspace admin": f.admin.headers,
+    "an organization key": organizationKey,
+  })) {
+    // They may use automations here, so it is this one they can't reach.
+    expect([who, (await f.app.request(f.base, { headers })).status]).toEqual([who, 200]);
+    expect([who, await f.listed(headers)]).toEqual([who, []]);
+    for (const [method, suffix] of [
+      ["POST", `/${id}/pause`],
+      ["DELETE", `/${id}`],
+    ] as const)
+      expect([who, (await f.request(headers, method, suffix)).status]).toEqual([who, 404]);
+  }
+  expect(await f.stored(id)).toEqual({ status: "active", deleted: false });
+  // It is still there for its owner.
+  expect((await f.listed(f.owner.headers)).map((row) => row.id)).toEqual([id]);
+}, 180_000);
+
+test("until a later release turns it on, an automation in a hidden chat stays hidden from its owner", async () => {
+  await ownerMayStopHiddenChatAutomations(false);
+  const f = await hiddenChatAutomation();
+  const { id } = await f.hide();
+  expect(await f.listed(f.owner.headers)).toEqual([]);
+  expect((await f.request(f.owner.headers, "POST", `/${id}/pause`)).status).toBe(404);
+  expect((await f.request(f.owner.headers, "DELETE", `/${id}`)).status).toBe(404);
+  expect(await f.stored(id)).toEqual({ status: "active", deleted: false });
+}, 180_000);
