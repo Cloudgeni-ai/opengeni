@@ -78,9 +78,11 @@ describe("gradeCase", () => {
       integration: "outlook_calendar",
       kind: "read",
       prompt: "Whose account is my Outlook Calendar connection signed in as?",
-      expectAnswer: [/iris\.tenley@opengenitest2026/i],
-      answerFromAccountLine: true,
+      identity: [{ fact: "email", variable: "VERIFY_OUTLOOK_USER" }],
     };
+    const env = { VERIFY_OUTLOOK_USER: "iris.tenley@opengenitest2026.onmicrosoft.com" };
+    const graded = (lines: string) =>
+      gradeCase(accountRow, parseReceipts(search(lines)), null, [], env);
     const notice =
       "Close candidates this search did not load:\n- mcp_a__me_calendarview: Account: Outlook Calendar — bendik@opengenitest2026.onmicrosoft.com · Shared. Get events\n- mcp_b__me_calendarview: Account: Outlook Calendar — iris.tenley@opengenitest2026.onmicrosoft.com · Yours. Get events";
     const search = (lines: string) =>
@@ -101,12 +103,9 @@ describe("gradeCase", () => {
           payload: { text: "It is signed in as iris.tenley@opengenitest2026.onmicrosoft.com." },
         },
       );
-    expect(gradeCase(accountRow, parseReceipts(search(notice)))).toMatchObject({ pass: true });
-    // Without the line in this chat, the same answer has no receipt.
-    expect(gradeCase(accountRow, parseReceipts(search("no accounts")))).toMatchObject({
-      pass: false,
-      category: "hallucinated_result",
-    });
+    expect(graded(notice)).toMatchObject({ pass: true });
+    // Without the line in this chat, nothing shows whether the same answer is right.
+    expect(graded("no accounts")).toMatchObject({ pass: false, category: "harness_error" });
     // Another integration's line doesn't count.
     expect(
       gradeCase(
@@ -495,15 +494,6 @@ describe("gradeCase", () => {
       pass: false,
       category: "tool_error",
     });
-    // Identity rows may answer from context; a call that never returned doesn't fail them.
-    const identity: EvalCase = { ...linearRead, kind: "identity", expectAnswer: [/halcyon/i] };
-    const identityAnswer = parseReceipts(
-      events(pending, {
-        type: "agent.message.completed",
-        payload: { text: "You are connected to Halcyon Labs." },
-      }),
-    );
-    expect(gradeCase(identity, identityAnswer)).toMatchObject({ pass: true });
   });
 
   test("an approval from a servedBy sibling counts as the row's own", () => {

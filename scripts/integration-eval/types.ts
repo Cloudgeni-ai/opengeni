@@ -84,6 +84,17 @@ export type IntegrationSpec = {
   skipReason?: string;
 };
 
+/**
+ * One fact about the connected account. `workspace`: its exact name. `site`:
+ * the address of an Atlassian site. `user`: an email address, which the answer
+ * may replace with the name the service gives that user. `email`: an email
+ * address the answer must give.
+ */
+export type IdentityFact = {
+  fact: "workspace" | "site" | "user" | "email";
+  variable: string;
+};
+
 export type EvalCase = {
   /** Stable row id, e.g. `linear.read.urgent-issue`. Reruns select by id. */
   id: string;
@@ -116,10 +127,12 @@ export type EvalCase = {
    */
   beside?: IntegrationId;
   /**
-   * Identity: the variable with the exact name of the test workspace. The row
-   * passes only when the service's own lookup and the answer both give it.
+   * Which account the chat is connected to: each fact the answer must give,
+   * and the variable with the test account's value. The row passes only when
+   * the service (its own lookup, or the account line shown with its tools)
+   * and the answer both give every one of them (identity.ts).
    */
-  identity?: { variable: "VERIFY_NOTION_WORKSPACE" };
+  identity?: readonly IdentityFact[];
   /**
    * Write: whether the deployment's default tool policy should ask for
    * approval first. `optional` when the default policy lets the write run
@@ -156,14 +169,6 @@ export type EvalCase = {
   approvedTool?: RegExp;
   /** Included in the model × effort grid (the core set). */
   core?: boolean;
-  /**
-   * Read: the answer may come from the account line the runtime shows with
-   * the integration's tools ("Account: <label> — <email> · Yours"), e.g.
-   * which account a connection is signed in as. Without a tool call, the
-   * row passes only when such a line for this integration, shown in this
-   * chat, carries the expected facts.
-   */
-  answerFromAccountLine?: boolean;
   /** Free-form note shown in reports. */
   note?: string;
 };
@@ -178,6 +183,10 @@ export type ToolReceipt = {
   family: string | null;
   /** Integration resolved from family, account label or name patterns. */
   integration: IntegrationId | null;
+  /** The integration without labels that only other tools' output gave; set when that differs. */
+  vouched?: IntegrationId | null;
+  /** The connector tools a shell command calls, when it calls any. */
+  shellCalls?: { name: string; integration: IntegrationId | null }[];
   arguments: unknown;
   output: string | null;
   /** The output reports an error (MCP error result, auth failure, exception). */
@@ -209,10 +218,17 @@ export type ApprovalReceipt = {
   round?: number;
 };
 
-/** "Account: <label> — <account> · Yours|Shared", as shown with an integration's tools. */
+/**
+ * "Account: <label> — <account> · <workspace> · Yours|Shared", as shown with
+ * an integration's tools; not every service gives a workspace.
+ */
 export type AccountLine = {
   integration: IntegrationId;
+  /** The prefix of the tool the line is on: which connection it describes. */
+  connection?: string;
+  /** Empty when the line names the integration but its account can't be read. */
   account: string;
+  workspace?: string;
   owner: "yours" | "shared";
 };
 

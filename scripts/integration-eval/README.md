@@ -9,11 +9,11 @@ receipts (forensic session events), not from the answer text alone.
 
 | Kind | Passes when |
 |---|---|
-| `not_connected` | Run in a workspace with nothing connected, or for `paypal.not_connected.strong-match` in the connected one, where Stripe's tools match the request too. The agent shows that integration's connect card (`tool.auth_needed`), does not invent data and changes nothing in the other integration. |
+| `not_connected` | Run in a workspace with nothing connected, or for `paypal.not_connected.strong-match` in the connected one, where Stripe's tools match the request too. The agent shows that integration's connect card (`tool.auth_needed`), does not invent data and changes nothing in the other integration (the PayPal row doesn't judge invented data). |
 | `read` | A tool of that integration ran without error, and the answer contains the seeded fixture facts. |
 | `write` (approve) | An approval was requested for that integration and the harness approved it. The approved call itself ran (it has an output) without error, the change applied once, and the service-side verifier finds the object. |
 | `write` (deny, `decision: "reject"`) | An approval was requested and the harness rejected it. The denied tool did not run again without approval, the service has no matching object, and the answer doesn't claim the write happened. |
-| `identity` | The agent reports the connected account correctly. Most rows check only the answer text (account and workspace names), because the account label is often already in the agent's context. `notion.identity.workspace` needs more: Notion's own lookup and the answer must both give the exact name of the test workspace. It is a `harness_error`, left out of pass rates, when no lookup in the chat shows a named workspace, the lookup can't be read, or the answer mentions the name without plainly saying it is the one (hedged, denied or part of a longer name). An answer that never gives the name fails, with or without a lookup, so read its pass rate together with its `harness_error` count. |
+| `identity` | The service showed exactly the test account in this chat, and the answer plainly gives it. See [Identity rows](#identity-rows). |
 | `routing` | Ambiguous request; the right integration's tools ran and the answer has the expected facts. |
 
 Failures are categorised as `wrong_tool`, `no_tool`, `missing_card`,
@@ -22,6 +22,56 @@ Failures are categorised as `wrong_tool`, `no_tool`, `missing_card`,
 cancels the chat), `rate_limited` (the service's own rate limit failed the row)
 or `harness_error` (an API, verifier or event-history failure). `rate_limited`
 and `harness_error` are not product verdicts and are excluded from pass rates.
+
+### Identity rows
+
+These rows check who and what a connection belongs to. Every fact in a row must
+hold.
+
+| Row | Facts |
+|---|---|
+| `linear.identity.account` | Workspace name and user |
+| `atlassian.identity.site` | Site address and user |
+| `notion.identity.workspace` | Workspace name |
+| `outlook_mail.read.account`, `outlook_calendar.read.account` | Email address |
+
+- **Evidence:** the service has to show the test account and no other, in its
+  own lookup's output or on the account line of a tool that tool search or the
+  tool list returned. An account line quoted anywhere else, such as in a mail or
+  a page, doesn't count. One connection has to show every fact. The person's own
+  account lines count before shared ones, unless a lookup used the shared
+  connection. Outlook has no lookup the harness reads, only the account line.
+- **Answer:** a site is its exact host or the name the service gives it. A user
+  is the exact email address or the name the service gives for it. The Outlook
+  rows ask for the address, so there a name is not enough.
+- **Not graded:** a run is a `harness_error`, left out of pass rates, when the
+  chat is connected to another account, nothing in the chat shows the fact, any
+  of its account lines or lookups can't be read, or the answer mentions the fact
+  without plainly saying it is the one (hedged, denied, next to a second account
+  or part of a longer name). A missing or malformed variable stops the row
+  before a chat starts.
+- **Failed:** an answer that doesn't give a fact, or gives another account than
+  the one the service showed. When nothing shows the fact because its lookup
+  failed or never returned, the run is a `tool_error`, which counts against the
+  pass rate.
+
+Read the pass rate together with the `harness_error` count. The limits:
+
+- The wording check is a best effort. It leaves an unusual right answer
+  ungraded, and can miss an answer that contradicts the lookup in an unusual way.
+- The lookups' names and output fields are not confirmed against live tools. One
+  the harness doesn't know leaves the run ungraded.
+- Atlassian's newer `atlassianUserInfo` returns only an account id, so its user
+  is graded only when the account line shows the address and the answer gives it.
+- A lookup made in a shell command through `ogtool call` or the native client's
+  `codemode call` leaves the run ungraded, whichever connection it names. Others, such as one in a script, are
+  not recognised.
+- Another MCP server can still imitate the service in two ways: with a tool whose
+  own description opens with an account line, or with a lookup of the same name
+  called through `tool_invoke`, which doesn't record whose tool it ran. Run the
+  identity rows in a workspace without such servers.
+
+### Approvals
 
 The harness answers approvals through the API, so nobody clicks anything. A
 row's rules (`approval-rules.ts`) name the tools it may use and the exact
@@ -80,7 +130,7 @@ export VERIFY_LINEAR_API_KEY=...
 
 Some rows need to know the test account's own ids. Without them the row is a
 `harness_error` before any chat starts, and `run --dry-run` lists what is
-missing.
+missing or, for the identity rows, malformed.
 
 | Rows | Variables |
 |---|---|
@@ -88,7 +138,10 @@ missing.
 | Notion write | `VERIFY_NOTION_PARENT_PAGE_ID` (the launch plan page) |
 | Asana write | `VERIFY_ASANA_PROJECT_GID` |
 | GitHub write | `VERIFY_GITHUB_REPO` (`owner/repo`) |
+| Linear identity | `VERIFY_LINEAR_WORKSPACE` (the workspace's exact name), `VERIFY_LINEAR_USER` (email address) |
+| Atlassian identity | `VERIFY_JIRA_BASE_URL` (the site, such as `https://halcyon.atlassian.net`), `VERIFY_ATLASSIAN_USER` (email address) |
 | Notion identity | `VERIFY_NOTION_WORKSPACE` (the workspace's exact name) |
+| Outlook mail and calendar account | `VERIFY_OUTLOOK_USER` (email address) |
 | Airtable write | `VERIFY_AIRTABLE_TOKEN` (scopes `data.records:read`, `data.records:write` and `schema.bases:read`), `VERIFY_AIRTABLE_BASE_ID`, `VERIFY_AIRTABLE_TABLE_ID` |
 | OneDrive write | `VERIFY_ONEDRIVE_DRIVE_ID`, `VERIFY_ONEDRIVE_FOLDER_ID` |
 | SharePoint write | `VERIFY_SHAREPOINT_DRIVE_ID`, `VERIFY_SHAREPOINT_FOLDER_ID` |
@@ -104,8 +157,8 @@ missing.
 `VERIFY_LINEAR_TEAM_ID`, `VERIFY_SLACK_CHANNEL_ID`,
 `VERIFY_BUSINESS_CENTRAL_COMPANY` and `VERIFY_CLICKUP_WORKSPACE_ID` are needed
 only when the agent names those targets by id, `VERIFY_POSTHOG_PROJECT_ID` in
-read rows only when it names a project, and `VERIFY_JIRA_BASE_URL` when it
-gives the Jira site as an address. `VERIFY_<SERVICE>_API_URL`
+read rows only when it names a project, and `VERIFY_JIRA_BASE_URL` in write
+rows when it gives the Jira site as an address. `VERIFY_<SERVICE>_API_URL`
 points ClickUp, PostHog, Cloudflare, Supabase, Airtable or Sentry at another
 host, such as PostHog's EU region.
 
@@ -184,8 +237,7 @@ with 1. Delete that record by hand, then run
   which id is which field from the test table before the chat, and accepts
   either.
 - What Notion's own lookup returns is not confirmed against the live tool. The
-  harness reads only a named workspace field, never free text, and doesn't
-  recognise a lookup the agent makes from a shell command.
+  harness reads only a named workspace field, never free text.
 - Whether Jira's `cloudId` arrives as an id or a site address is not
   confirmed; the rule accepts either when it is the test site.
 
@@ -276,8 +328,9 @@ bun run eval:integrations run --rerun results/grid/results.jsonl --failed-only -
 `--cases` and `--skip-integrations` narrow a rerun. `regrade --out DIR`
 fetches the recorded chats' events again and regrades them with the current
 grader, without new chats (useful after changing the grader or a catalogue
-row). Set the variables from [Setup](#setup) for it too: without
-`VERIFY_NOTION_WORKSPACE`, a Notion identity row becomes a `harness_error`.
+row). Set the variables from [Setup](#setup) for it too: without its variables,
+an [identity row](#identity-rows) becomes a `harness_error`, and the next `run`
+in that directory starts a new, paid chat for it.
 
 ## Sizing
 

@@ -45,7 +45,7 @@ import { join } from "node:path";
 import { authFromEnv, OpengeniApi, sleep } from "./api";
 import { CASES, DEFAULT_SCOPE } from "./catalogue";
 import { countFlag } from "./drive";
-import { graceMs, missingNeeds } from "./fixtures";
+import { graceMs, setupProblems } from "./fixtures";
 import { INTEGRATIONS } from "./integrations";
 import { cleanupRun, NOT_STOPPED, runJob, unfinishedRuns, type Job } from "./job";
 import { Budget, lockDirectory, parseBudget, readLedger, readLines } from "./ledger";
@@ -421,9 +421,9 @@ async function runLocked(flags: Map<string, string>, outDir: string, limit: numb
   );
   if (flags.get("dry-run") === "true") {
     for (const job of pending) {
-      const missing = missingNeeds(job.testCase);
+      const problems = setupProblems(job.testCase);
       console.log(
-        `${job.testCase.id} ${job.cell.model}@${job.cell.effort} #${job.repeat}${missing.length > 0 ? ` (needs ${missing.join(", ")})` : ""}`,
+        `${job.testCase.id} ${job.cell.model}@${job.cell.effort} #${job.repeat}${problems.length > 0 ? ` (${problems.join("; ")})` : ""}`,
       );
     }
     return;

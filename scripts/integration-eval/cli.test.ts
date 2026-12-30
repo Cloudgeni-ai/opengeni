@@ -354,6 +354,31 @@ describe("run", () => {
     expect(opengeni.chats).toHaveLength(0);
   });
 
+  test("an identity row's missing or malformed variable costs no chat, and a dry run lists it", async () => {
+    const rows = "linear.identity.account,atlassian.identity.site,outlook_mail.read.account";
+    const env = {
+      VERIFY_LINEAR_WORKSPACE: "Halcyon Labs",
+      VERIFY_LINEAR_USER: "Ada Quill",
+      VERIFY_JIRA_BASE_URL: "halcyon",
+      VERIFY_ATLASSIAN_USER: "",
+      VERIFY_OUTLOOK_USER: "iris",
+    };
+    const problems = {
+      "linear.identity.account": "VERIFY_LINEAR_USER is not an email address",
+      "atlassian.identity.site":
+        "set VERIFY_ATLASSIAN_USER; VERIFY_JIRA_BASE_URL is not a site's address",
+      "outlook_mail.read.account": "VERIFY_OUTLOOK_USER is not an email address",
+    };
+    const { text } = await run(rows, ["--dry-run"], env);
+    for (const [id, problem] of Object.entries(problems))
+      expect(text).toContain(`${id} ${MODEL}@medium #1 (${problem})`);
+    await run(rows, [], env);
+    expect(Object.fromEntries(records().map((item) => [item.caseId, item.error]))).toEqual(
+      problems,
+    );
+    expect(opengeni.chats).toHaveLength(0);
+  });
+
   test("the known read is approved; restore_project is refused and fails the row", async () => {
     let restored = false;
     opengeni.agent = async (chat) => {

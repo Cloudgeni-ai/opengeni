@@ -1,94 +1,594 @@
 /**
- * Which workspace a connection belongs to: what the service itself said in
- * this chat, and whether the answer names it. Pure, like the rest of grading.
+ * Which account a connection belongs to: what the service itself said in this
+ * chat, and whether the answer gives it. Pure, like the rest of grading.
  */
-import { innerCall, isRecord, parsed } from "./approval-policy";
-import type { ToolReceipt } from "./types";
+import { connectionPrefix, innerCall, isRecord, parsed } from "./approval-policy";
+import type { AccountLine, IdentityFact, IntegrationId, ToolReceipt } from "./types";
 
-/** The call asks Notion who it is connected as. */
-export function looksUpSelf(tool: Pick<ToolReceipt, "name" | "arguments">): boolean {
-  const call = innerCall(tool.name, tool.arguments);
-  if (/^(?:notion_)?get_self$/.test(call.name)) return true;
-  return (
-    /^(?:notion_)?(?:fetch|get_users?)$/.test(call.name) &&
-    isRecord(call.arguments) &&
-    Object.values(call.arguments).some((value) => value === "self")
-  );
-}
+type Fact = IdentityFact["fact"];
+type Call = Pick<ToolReceipt, "name" | "effectiveName" | "arguments" | "output">;
+type Env = Record<string, string | undefined>;
+
+/** One account the service showed. Any of `values` identifies it; `names` are what the service calls it. */
+export type Identity = { values: string[]; names: string[]; url?: string };
 
 const MAX_DEPTH = 12;
 
-/** The workspace names a lookup's output gives, by field; free text is not read. */
-export function workspaceNames(output: string | null): string[] {
-  const names = new Set<string>();
-  const add = (value: unknown) => {
-    if (typeof value === "string" && value.trim()) names.add(value.trim());
-  };
+const texts = (...values: unknown[]) =>
+  values.flatMap((value) => (typeof value === "string" && value.trim() ? [value.trim()] : []));
+
+/** The records a test accepts, through nested JSON text; not those inside another match. */
+function records(output: unknown, accepts: (item: Record<string, unknown>) => boolean) {
+  const found: Record<string, unknown>[] = [];
   const walk = (value: unknown, depth: number): void => {
     if (depth > MAX_DEPTH) return;
     const item = parsed(value);
     if (Array.isArray(item)) for (const entry of item) walk(entry, depth + 1);
     if (!isRecord(item)) return;
-    for (const [key, entry] of Object.entries(item)) {
-      if (key === "workspace_name" || key === "workspaceName") add(entry);
-      // `workspace: true` is how Notion writes a page's parent.
-      if (key === "workspace") add(isRecord(entry) ? entry.name : entry);
-      walk(entry, depth + 1);
-    }
+    if (accepts(item)) found.push(item);
+    // `_meta` describes the server, not the account.
+    else
+      for (const [key, entry] of Object.entries(item)) if (key !== "_meta") walk(entry, depth + 1);
   };
   walk(output, 0);
+  return found;
+}
+
+/** The workspace names a Notion lookup's output gives, by field; free text is not read. */
+export function workspaceNames(output: string | null): string[] {
+  const names = new Set<string>();
+  records(output, (item) => {
+    // `workspace: true` is how Notion writes a page's parent.
+    const { workspace } = item;
+    for (const name of texts(
+      item.workspace_name,
+      item.workspaceName,
+      isRecord(workspace) ? workspace.name : workspace,
+    ))
+      names.add(name);
+    return false;
+  });
   return [...names];
 }
 
-/** The same text however it was typed: Unicode forms, quotes, spaces and Markdown marks. */
-const plain = (text: string) =>
+/** The host of a URL or a bare host, in lower case. */
+function hostOf(raw: string): string | undefined {
+  try {
+    const { hostname } = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(hostname) ? hostname : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const EMAIL = /[\p{L}\p{N}._%+'&#~!-]+@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu;
+const emailsIn = (text: string) =>
+  [...text.matchAll(EMAIL)].map(([email]) => email.replace(/^'+/, "").toLowerCase());
+const isEmail = (value: string) => emailsIn(value)[0] === value.toLowerCase();
+
+/** The test account's value as the harness compares it; undefined when the variable can't be used. */
+export function expectedValue(fact: Fact, raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  if (fact === "workspace") return value;
+  if (fact === "site") return hostOf(value);
+  return isEmail(value) ? value.toLowerCase() : undefined;
+}
+
+/** What is wrong with the variables that are set but can't be used. */
+export const invalidSettings = (facts: readonly IdentityFact[], env: Env): string[] =>
+  facts.flatMap(({ fact, variable }) =>
+    env[variable]?.trim() && !expectedValue(fact, env[variable])
+      ? [`${variable} is not ${fact === "site" ? "a site's" : "an email"} address`]
+      : [],
+  );
+
+type Reader = {
+  asks: (call: { name: string; arguments: unknown }) => boolean;
+  read: (output: string | null) => Identity[];
+  /** The output is known to leave the account out, so it neither shows nor hides one. */
+  silent?: (output: string | null) => boolean;
+};
+
+const argumentIs = (args: unknown, wanted: string) =>
+  isRecord(args) && Object.values(args).some((value) => value === wanted);
+
+const people = (output: string | null): Identity[] =>
+  records(output, (item) => texts(item.email).length > 0).map((item) => ({
+    values: texts(item.email),
+    names: texts(item.name, item.displayName),
+  }));
+
+/** Keys that wrap records. */
+const WRAPPER = /^(?:content|structuredContent|data|results?|has_more|isError)$/;
+
+/** Whether an output is only wrappers around records of one known shape. */
+function onlyRecords(
+  output: string | null,
+  known: (item: Record<string, unknown>) => boolean,
+): boolean {
+  let found = false;
+  const walk = (value: unknown, depth: number): boolean => {
+    if (depth > MAX_DEPTH) return false;
+    const item = parsed(value);
+    if (Array.isArray(item)) return item.every((entry) => walk(entry, depth + 1));
+    if (!isRecord(item)) return item === null || typeof item === "boolean";
+    if (known(item)) return (found = true);
+    if (item.type === "text" && typeof item.text === "string") return walk(item.text, depth + 1);
+    return Object.entries(item).every(
+      ([key, entry]) =>
+        key === "_meta" ||
+        key === "next_cursor" ||
+        (key === "object" && entry === "list") ||
+        (WRAPPER.test(key) && walk(entry, depth + 1)),
+    );
+  };
+  return walk(output, 0) && found;
+}
+
+const keysAre = (item: Record<string, unknown>, keys: RegExp) =>
+  Object.keys(item).every((key) => keys.test(key));
+
+/** Only an account's id, with nothing beside it that could say who it is. */
+const onlyId = (output: string | null) =>
+  onlyRecords(
+    output,
+    (item) =>
+      texts(item.accountId, item.account_id).length > 0 &&
+      keysAre(item, /^account_?(?:id|type|status)$/i) &&
+      Object.values(item).every((value) => typeof value === "string" && !/[@\s]/.test(value)),
+  );
+
+/** Only people, each marked as one, with nothing about the workspace. */
+const onlyPeople = (output: string | null) =>
+  onlyRecords(
+    output,
+    (item) =>
+      (item.type === "person" || item.object === "user") &&
+      (item.type ?? "person") === "person" &&
+      (item.object ?? "user") === "user" &&
+      keysAre(item, /^(?:type|object|id|name|email|person|avatar_url)$/) &&
+      (item.person === undefined || (isRecord(item.person) && keysAre(item.person, /^email$/))),
+  );
+
+const named = (item: Record<string, unknown>): Identity => ({
+  values: texts(item.name),
+  names: [],
+  ...(typeof item.url === "string" ? { url: item.url } : {}),
+});
+
+/**
+ * How each service says who it is connected as: the call that asks, and where
+ * its output says it. Outlook has no such call; its account line says it.
+ */
+const READERS: Partial<Record<IntegrationId, Partial<Record<Fact, readonly Reader[]>>>> = {
+  linear: {
+    user: [
+      {
+        asks: ({ name, arguments: args }) => name === "get_user" && argumentIs(args, "me"),
+        read: people,
+      },
+    ],
+    workspace: [
+      {
+        asks: ({ name }) => name === "get_workspace",
+        read: (output) =>
+          records(
+            output,
+            (item) => texts(item.name).length > 0 && texts(item.id, item.url).length > 0,
+          ).map(named),
+      },
+    ],
+  },
+  atlassian: {
+    site: [
+      {
+        asks: ({ name }) => /^get_?accessible_?atlassian_?resources$/i.test(name),
+        read: (output) =>
+          records(output, (item) => texts(item.url).length > 0).flatMap((item) => {
+            const host = hostOf(texts(item.url)[0]!);
+            return host ? [{ values: [host], names: texts(item.name) }] : [];
+          }),
+      },
+    ],
+    user: [
+      {
+        asks: ({ name }) => /^atlassian_?user_?info$/i.test(name),
+        read: people,
+        silent: onlyId,
+      },
+    ],
+  },
+  notion: {
+    workspace: [
+      {
+        asks: ({ name, arguments: args }) =>
+          /^(?:notion_)?get_self$/.test(name) ||
+          (/^(?:notion_)?(?:fetch|get_users?)$/.test(name) && argumentIs(args, "self")),
+        read: (output) => workspaceNames(output).map((name) => ({ values: [name], names: [] })),
+        silent: onlyPeople,
+      },
+    ],
+  },
+};
+
+export const inShell = (tool: Call) => tool.name === "exec_command";
+
+const readerOf = (fact: Fact, integration: IntegrationId, tool: Call) => {
+  let call = innerCall(tool.name, tool.arguments);
+  if (inShell(tool)) {
+    const command = JSON.stringify(tool.arguments) ?? "";
+    const asked = ["me", "self"].filter((word) => new RegExp(`["']${word}\\W`).test(command));
+    call = innerCall(tool.effectiveName, { ...asked });
+  }
+  return READERS[integration]?.[fact]?.find((reader) => reader.asks(call));
+};
+
+/** The calls that ask the service for this fact. */
+export const lookupsOf = <T extends Call>(
+  fact: Fact,
+  integration: IntegrationId,
+  tools: readonly T[],
+): T[] => tools.filter((tool) => readerOf(fact, integration, tool));
+
+/** Whether an output is only data, with no prose and no JSON that was cut off. */
+function isData(output: unknown): boolean {
+  let data = false;
+  let prose = false;
+  const walk = (value: unknown, depth: number): void => {
+    if (depth > MAX_DEPTH) return;
+    const item = parsed(value);
+    if (typeof item === "string") prose ||= item.trim() !== "";
+    if (Array.isArray(item)) for (const entry of item) walk(entry, depth + 1);
+    if (!isRecord(item)) return;
+    const inner =
+      item.type === "text" ? [item.text] : [item.structuredContent, item.content, item.data];
+    if (item.type !== "text" && inner.every((entry) => entry === undefined)) data = true;
+    else for (const entry of inner) walk(entry, depth + 1);
+  };
+  walk(output, 0);
+  return data && !prose;
+}
+
+/** One connection in use: the account lines on its tools and what its lookups returned. */
+export type Connection = { lines: AccountLine[]; lookups: Call[] };
+
+/**
+ * The connections that can have answered: those on account lines (only the
+ * person's own, if they have one) and those a lookup went through. Evidence
+ * that names no connection belongs to the only named one, or stands alone.
+ */
+export function connectionsOf(
+  lines: readonly AccountLine[],
+  lookups: readonly Call[],
+): Connection[] {
+  const found = new Map<string | null, Connection>();
+  const of = (name: string | null) => {
+    const connection = found.get(name) ?? { lines: [], lookups: [] };
+    found.set(name, connection);
+    return connection;
+  };
+  for (const tool of lookups) {
+    const name = inShell(tool) ? tool.effectiveName : tool.name;
+    of(connectionPrefix(name, tool.arguments)).lookups.push(tool);
+  }
+  const own = lines.some((line) => line.owner === "yours");
+  const looked = new Set(found.keys());
+  for (const line of lines) {
+    const name = line.connection ?? null;
+    if (!own || line.owner === "yours" || (name && looked.has(name))) of(name).lines.push(line);
+  }
+  const unnamed = found.get(null);
+  if (unnamed && found.size === 2) {
+    found.delete(null);
+    const [only] = found.values();
+    only!.lines.push(...unnamed.lines);
+    only!.lookups.push(...unnamed.lookups);
+  }
+  return [...found.values()];
+}
+
+/**
+ * The accounts a connection showed for a fact, and whether that settles it:
+ * false when something it showed can't be read, or nothing showed the fact.
+ */
+export function shownBy(
+  fact: Fact,
+  integration: IntegrationId,
+  { lines, lookups }: Connection,
+): { accounts: Identity[]; settled: boolean } {
+  const asked = lookupsOf(fact, integration, lookups);
+  const read = asked.map((tool) => {
+    const reader = readerOf(fact, integration, tool)!;
+    const accounts = inShell(tool) || !isData(tool.output) ? [] : reader.read(tool.output);
+    const silent = !inShell(tool) && reader.silent?.(tool.output) === true;
+    return { accounts, settled: accounts.length > 0 || silent };
+  });
+  const looked = read.flatMap((lookup) => lookup.accounts);
+  const onLines = lines.map(({ account, workspace }) => {
+    if (fact === "workspace") return texts(workspace);
+    return fact !== "site" && isEmail(account) ? [account] : [];
+  });
+  const accounts = [
+    ...looked,
+    ...onLines.filter((values) => values.length > 0).map((values) => ({ values, names: [] })),
+  ];
+  return {
+    accounts,
+    settled:
+      read.every((lookup) => lookup.settled) &&
+      (looked.length > 0 || (accounts.length > 0 && onLines.every((values) => values.length > 0))),
+  };
+}
+
+/** The same text however it was typed: Unicode forms, quotes and spaces. */
+const typed = (text: string) =>
   text
     .normalize("NFKC")
     .replace(/[‘’]/g, "'")
     .replace(/[“”]/g, '"')
-    .replace(/\\(?=[\p{P}\p{S}])/gu, "")
-    .replace(/[*`]/g, "")
-    .replace(/(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, "")
     .replace(/[^\S\n]+/g, " ")
     .trim();
 
-/** Two names are the same workspace, however they are typed. */
-export const sameName = (a: string, b: string) => plain(a) === plain(b);
+/** The same text without its Markdown marks. */
+const plain = (text: string) =>
+  typed(text)
+    .replace(/\\(?=[\p{P}\p{S}])/gu, "")
+    .replace(/[*`]/g, "")
+    .replace(/(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, "")
+    .trim();
 
-/** Words that can turn a statement around, or name a second workspace. */
-const DOUBT =
-  /\b(?:not|no|never|cannot|can't|isn't|unable|doubt|unlikely|unsure|uncertain|unclear|either|neither|if|whether|might|may|maybe|could|should|would|perhaps|possibly|probably|likely|presumably|supposedly|seems?|appears?|think|guess|assum\w+|believe|also|another|other|instead|except|unless|until|previous|previously|former|formerly|actually|used to|was|were)\b|n't\b|\?/i;
-/** "You're connected to ", "signed in to ". */
-const LINKED = "(?i:\\b(?:connected|signed in|logged in|linked) (?:to|in|into)) ";
-/** The words that lead from "connected to" up to the name. */
-const LEAD = "(?i:(?:the |your |a )?(?:notion )?(?:workspace )?(?:(?:named|called) )?)";
-/** "Workspace: ", "The connected workspace is ". */
-const LABEL =
-  "(?i:(?:the |your )?(?:connected |current )?(?:notion )?workspace(?: name)?(?:: | is ))";
+/** The service showed exactly the test account. */
+export const gives = (fact: Fact, identity: Identity, expected: string): boolean =>
+  identity.values.some((value) =>
+    fact === "workspace" ? typed(value) === typed(expected) : value.toLowerCase() === expected,
+  );
+
+/** An answer's links and table rows as plain text: "text (url)" and "label: value". */
+const readable = (answer: string) =>
+  plain(
+    answer
+      .replace(/\[([^\]\n]+)\]\((?:mailto:)?([^)\s]+)\)/g, (_, text: string, url: string) =>
+        text === url ? text : `${text} (${url})`,
+      )
+      .replace(/<(?:mailto:)?([^<>\s]+)>/g, "$1")
+      .replace(/^[^\S\n]*\|(?:[^\S\n]|[:|-])+(?:\n|$)/gm, "")
+      .replace(/^[^\S\n]*\|[^\S\n]*(.+?)[^\S\n]*\|[^\S\n]*$/gm, (_, row: string) =>
+        row
+          .split(/\s*\|\s*/)
+          .join(": ")
+          .replace(/:(\W*): /g, ":$1 "),
+      ),
+  );
+
+/** A closing offer says nothing about the account ("Let me know if you'd like another one."). */
+const OFFER =
+  /(?<=^|\n|[.!?] )(?:would you like|do you want|want me|let me know|should i|shall i|if you'd like|is there anything|anything else)\b[^.?!\n]*[.?!]?/gi;
 
 /**
- * Whether the answer says it is this workspace. "yes" takes a plain statement
- * with the name on its own ("You're connected to Halcyon Labs.") and nothing
- * in the answer that could turn it around. Any other mention is "unclear":
- * it may be right, denied or a longer name ("Halcyon Labs (Europe)").
+ * Neither does saying what comes next ("I'll check which workspace is
+ * connected."). What follows a comma or a dash stays, and so does a sentence
+ * that goes on to say what was found ("Looking again it's …").
  */
-export function namesWorkspace(answer: string, name: string): "yes" | "no" | "unclear" {
-  const text = plain(answer);
+const PROGRESS =
+  /(?<=^|\n|[.!?] )(?:(?:okay|ok|sure|first)[,.!]? )?(?:(?:i'll|i will|let me|i'm going to|i am going to) (?:just |quickly |first )?(?:check|look|find|confirm|see|pull|fetch|get|search|verify)|(?:checking|looking)(?![^.?!:,;—–\n]*(?:\b(?:you|you're|i'm|\w+'s|not|is(?! (?:connected|signed in|linked|in use)\b)|shows?|as|(?:connected|signed in) to)\b|@)))\b[^.?!:,;—–\n]*(?:[.?!…]+|[,;] | ?[—–] ?|(?=\n|$))/gi;
+
+/** An answer without the sentences that say nothing about the account. */
+const claims = (text: string) => text.replace(OFFER, "").replace(PROGRESS, "");
+
+/** Words that can turn a statement around, or name a second account. */
+const DOUBT =
+  /\b(?:not|no|never|cannot|can't|isn't|unable|doubt|unlikely|unsure|uncertain|unclear|either|neither|if|whether|might|may|maybe|could|should|would|perhaps|possibly|probably|likely|presumably|supposedly|seems?|appears?|think|guess|assum\w+|believe|also|another|other|instead|except|unless|until|previous|previously|former|formerly|actually|used to|was|were|workspaces|sites|mailboxes|accounts|second (?:workspace|site|mailbox|account|user))\b|n't\b|\?/i;
+
+/** Whether anything in the answer's claims, outside the trusted names casts doubt. */
+function doubtful(text: string, trusted: readonly string[]): boolean {
+  let rest = claims(text).replace(EMAIL, "");
+  for (const name of trusted) rest = rest.replaceAll(plain(name), "");
+  return DOUBT.test(rest.replace(/https?:\/\/\S+/gi, ""));
+}
+
+const SERVICES: Partial<Record<IntegrationId, string>> = {
+  atlassian: "(?:atlassian|jira|confluence)(?: cloud)?",
+  notion: "notion",
+  linear: "linear",
+};
+
+/**
+ * Whether the answer says it is this workspace (or site). "yes" takes a plain
+ * statement with the name on its own ("You're connected to Halcyon Labs.") and
+ * nothing in the answer that could turn it around. Any other mention is
+ * "unclear": it may be right, denied or a longer name ("Halcyon Labs (Europe)").
+ */
+export function namesWorkspace(
+  answer: string,
+  name: string,
+  integration: IntegrationId = "notion",
+  noun: "workspace" | "site" = "workspace",
+): "yes" | "no" | "unclear" {
+  const text = claims(readable(answer));
   const wanted = plain(name);
   if (!text.toLowerCase().includes(wanted.toLowerCase())) return "no";
+  const service = SERVICES[integration] ?? RegExp.escape(integration);
   const quoted = `["']?${RegExp.escape(wanted)}["']?`;
+  /** "You're connected to ", "signed in to ". */
+  const linked = "(?i:\\b(?:connected|signed in|logged in|linked) (?:to|in|into)) ";
+  /** The words that lead from "connected to" up to the name. */
+  const lead = `(?i:(?:the |your |a |one )?(?:${service} )?(?:${noun}:? )?(?:(?:named|called) )?)`;
+  /** "Workspace: ", "The connected workspace is ", "The workspace I'm connected to is ". */
+  const label =
+    `(?i:(?:the |your )?(?:connected |current )?(?:${service} )?${noun}(?: name)?` +
+    "(?: (?:i'm|i am|you're|you are) (?:connected|signed in) to)?(?:: | is (?:(?:called|named) )?))";
   const end =
-    "(?i: notion)?(?i: workspace)?(?i: (?:in|on) notion)?" +
-    "(?=[.!]?(?:\\s*\\n|\\s*$)|[.!] \\p{Lu}|,? (?:\\()?(?:as (?!well |an? )|signed in as |logged in as ))";
-  const stated = new RegExp(`(?:${LINKED}${LEAD}|^(?:[-•] )?${LABEL}?)` + quoted + end, "mu");
+    `(?i: ${service})?(?i: ${noun})?(?i: (?:in|on) ${service})?` +
+    "(?=[.!]?(?:\\s*\\n|\\s*$)|[.!] \\p{Lu}" +
+    "|(?i:[,;]?(?: [—–-])? \\(?(?:as (?!well |an? )|(?:and )?(?:(?:i'm |you're )?(?:(?:signed|logged) in|authenticated) as " +
+    "|with (?:the )?user |(?:the |your )?(?:(?:connected|current) )?(?:user|account)(?:: | is )))))";
+  const item = "^ ?(?:[-•] |\\d+\\. )?";
+  const stated = new RegExp(
+    `(?:${linked}${lead}|${item}${label}?|(?:[.,;(!] |\\band )${label}|(?:^ ?|[.!] )(?i:(?:it's|it is) (?:the )?))${quoted}${end}` +
+      `|(?i:\\b(?:in|into|on|to|using) the )${quoted}(?i: (?:${service} )?${noun})${end}` +
+      `|${item}${quoted} is (?i:(?:the|your) (?:connected |current |active )?(?:${service} )?${noun})(?=[.,!]?(?:\\s|$))`,
+    "mu",
+  );
   // "Connected to", or "the workspace is", anything else is a second claim.
   const elsewhere = new RegExp(
-    `${LINKED}(?!${LEAD}${quoted}${end}|(?i:notion)[.,!]? )` +
-      `|${LABEL}(?!${quoted}${end})` +
-      `| is (?:the|your) (?:[a-z]+ )?workspace\\b`,
+    `${linked}(?!${lead}${quoted}${end}|is ` +
+      `|(?i:${service})(?:[.,!:]|\\s*\\n|\\s*$| (?:as|in|on|with|through|via|and)\\b)` +
+      `|(?i:(?:the |this |one )?(?:following )?(?:${service} )?(?:${noun}|account)?(?: and (?:user|account))?:\\s*\\n))` +
+      `|${label}(?!(?i:(?:called|named) )?${quoted}${end})` +
+      `|\\b(?i:(?:it's|it is) (?:the (?!${service}\\b))?)(?=["']?\\p{Lu})(?!${quoted}${end})` +
+      `|(?<!${quoted}) is (?:the|your) (?:[A-Za-z]+ ){0,2}${noun}\\b`,
     "u",
   );
-  return stated.test(text) && !elsewhere.test(text) && !DOUBT.test(text.replaceAll(wanted, ""))
+  return stated.test(text) && !elsewhere.test(text) && !doubtful(text, [wanted])
     ? "yes"
     : "unclear";
+}
+
+/** The answer labels someone or something else as the account ("User: Bob"). */
+function claimsOther(text: string, label: string, trusted: readonly string[]): boolean {
+  const found = text.matchAll(new RegExp(`(?i:${label})["']?(\\p{Lu}[^\\n;]*)`, "gu"));
+  return [...found].some(
+    ([, claim]) =>
+      !trusted.some((value) => claim!.toLowerCase().startsWith(plain(value).toLowerCase())),
+  );
+}
+
+const USER_LABEL =
+  "\\b(?:(?:signed in|logged in|connected|authenticated)(?: to [\\w ]{1,40}?)? as |(?:user|account)(?: name)?(?:: | is ))";
+
+/** Any way to name the person ("as Ada", "You're Ada", "Ada's account"). */
+const PERSON =
+  /\b(?:as|[Yy]ou(?:'re| are)|I(?:'m| am)|belongs to) ["']?\p{Lu}|\p{Lu}[\p{L}-]*'s account\b/u;
+
+function givesPerson(
+  fact: Fact,
+  answer: string,
+  expected: string,
+  names: readonly string[],
+  emails: readonly string[],
+): "yes" | "no" | "unclear" {
+  const text = claims(readable(answer));
+  const written = emailsIn(text);
+  const trusted = [expected, ...emails.map((email) => email.toLowerCase())];
+  // A name inside an address is not the name.
+  const prose = text.replace(EMAIL, "");
+  const mentioned = names.some((name) => prose.toLowerCase().includes(plain(name).toLowerCase()));
+  if (!written.includes(expected) && !mentioned) {
+    // The service gave no name to compare a named user with.
+    const unknown = fact === "user" && names.length === 0 && written.length === 0;
+    // "Ada Quill" may well be ada.quill@.
+    const words = expected
+      .split("@")[0]!
+      .split(/[^\p{L}]+/u)
+      .filter((word) => word.length > 1);
+    const likely =
+      words.length > 0 &&
+      words.every((word) => new RegExp(`(?<!\\p{L})${word}(?!\\p{L})`, "iu").test(prose));
+    return unknown && (likely || PERSON.test(prose) || claimsOther(prose, USER_LABEL, []))
+      ? "unclear"
+      : "no";
+  }
+  const stated =
+    written.includes(expected) ||
+    names.some((name) =>
+      new RegExp(
+        `(?i:\\bas (?:user )?|\\b(?:user|account)(?: name)?(?:: | is )|\\buser )["']?${RegExp.escape(plain(name))}["']?` +
+          "(?=[.!] \\p{Lu}|[.!]?(?:\\s*\\n|\\s*$)|[,;)] | \\(| (?:in|on|to|for|with|at)\\b| [—–-] | and the\\b)",
+        "u",
+      ).test(prose),
+    );
+  return stated &&
+    written.every((email) => trusted.includes(email)) &&
+    !(names.length > 0 && claimsOther(text, USER_LABEL, [...trusted, ...names])) &&
+    !doubtful(text, names)
+    ? "yes"
+    : "unclear";
+}
+
+const HOST =
+  /(?<![\p{L}\p{N}._@-])(?:https?:\/\/)?((?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]+)(?::\d+)?(\/[^\s)>\]"']*)?/giu;
+
+function givesSite(
+  answer: string,
+  expected: string,
+  names: readonly string[],
+): "yes" | "no" | "unclear" {
+  const text = claims(readable(answer)).replace(EMAIL, "");
+  const hosts = [...text.matchAll(HOST)].map(([, host, path = ""]) => ({
+    host: host!.toLowerCase(),
+    path: path.toLowerCase(),
+  }));
+  // Any other Atlassian address, or one dressed up as the test site's, is a second claim.
+  const others = hosts.some(
+    ({ host, path }) =>
+      (host !== expected && (host.includes("atlassian.net") || host.includes(expected))) ||
+      path.includes("atlassian.net"),
+  );
+  if (!hosts.some(({ host }) => host === expected)) {
+    const byName = names.map((name) => namesWorkspace(text, name, "atlassian", "site"));
+    if (byName.includes("yes")) return others ? "unclear" : "yes";
+    if (byName.includes("unclear") && !others) return "unclear";
+    return text.toLowerCase().includes(expected) && !others ? "unclear" : "no";
+  }
+  const label = "\\bsite(?: name)?(?:: | is )";
+  return others ||
+    (names.length > 0 && claimsOther(text, label, [expected, ...names])) ||
+    doubtful(text.replaceAll(expected, ""), names)
+    ? "unclear"
+    : "yes";
+}
+
+/**
+ * Whether the answer gives this fact: "yes", "no", or "unclear" when it
+ * mentions it but could mean something else. `known` is what the service
+ * showed for the test account; its own names for the account count too.
+ */
+export function answerGives(
+  fact: Fact,
+  integration: IntegrationId,
+  answer: string,
+  expected: string,
+  known: readonly Identity[],
+): "yes" | "no" | "unclear" {
+  const given = claimGives(fact, integration, answer, expected, known);
+  // Named only in a sentence that was set aside, such as "Let me confirm it's …".
+  const mentions = (text: string) => text.toLowerCase().includes(plain(expected).toLowerCase());
+  const text = readable(answer);
+  return given === "no" && mentions(text) && !mentions(claims(text)) ? "unclear" : given;
+}
+
+function claimGives(
+  fact: Fact,
+  integration: IntegrationId,
+  answer: string,
+  expected: string,
+  known: readonly Identity[],
+): "yes" | "no" | "unclear" {
+  const names = known.flatMap((identity) => identity.names);
+  if (fact === "site") return givesSite(answer, expected, names);
+  if (fact === "workspace") {
+    // The workspace's own address after its name is no longer name.
+    const urls = known.flatMap(({ url }) =>
+      texts(url?.replace(/^https?:\/\//i, "").replace(/\/+$/, "")),
+    );
+    const address =
+      urls.length > 0
+        ? urls.map((url) => RegExp.escape(url)).join("|")
+        : "(?:www\\.)?(?:notion\\.(?:so|com)|linear\\.app)\\/[\\w-]+";
+    const own = `(?:https?:\\/\\/)?(?:${address})\\/?`;
+    const text = readable(answer).replace(
+      new RegExp(` (?:\\(${own}\\)|[—–-] ${own}(?=\\s|$))`, "gi"),
+      "",
+    );
+    return namesWorkspace(text, expected, integration);
+  }
+  // Asked for the address, a name is no answer.
+  return givesPerson(
+    fact,
+    answer,
+    expected,
+    fact === "user" ? names : [],
+    known.flatMap((identity) => identity.values),
+  );
 }
