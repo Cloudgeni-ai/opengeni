@@ -1018,6 +1018,26 @@ same index), so the 4-million column extrapolates from them.
   large documents makes each autovacuum of `knowledge_entry_vectors` a full pass over
   10 GB. Tune that table's autovacuum to run less often on large tables
   (`autovacuum_vacuum_scale_factor`), not more.
+- **Space after a large removal.** PostgreSQL reuses the space of deleted chunks for
+  new ones but does not return it to disk, so the table stays at its peak size after
+  a large corpus is removed (an organization leaves, or every chunk is embedded again
+  with a new model). Ordinary editing does not cause this. Measured on staging on
+  2026-12-30: after the large-corpus benchmark rows had been deleted,
+  `knowledge_entry_vectors` still took 57 GB (51 GB of it TOAST) for 24,319 live
+  chunks, with no dead rows left after 34 autovacuum runs. The HNSW index does not
+  shrink after deletes either. The operator steps after such a removal:
+  - With little live data left, `VACUUM (FULL, ANALYZE)` on the table. On staging it
+    took 18 s and left 371 MB. It holds an exclusive lock on the table for the whole
+    rewrite and rebuilds every index on it, the HNSW index included, so its duration
+    follows the live data and the index build time, not the empty space. Set a
+    `lock_timeout` so it does not queue behind a long transaction.
+  - With a large live table, an online rewrite (`pg_repack`) and
+    `REINDEX INDEX CONCURRENTLY` for the HNSW index, with the same
+    `maintenance_work_mem` as its first build. Not tried here. `pg_repack` copies
+    rows with ordinary SQL, so on this FORCE-RLS table it must run as a role that
+    bypasses row security, or it would copy no rows; prove it on a copy first.
+  - Load tests go in their own database, dropped afterwards. Dropping a database
+    returns its space at once; deleting test rows from the shared table does not.
 
 ### Self-hosted deployments
 
