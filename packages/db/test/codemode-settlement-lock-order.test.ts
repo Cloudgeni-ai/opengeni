@@ -252,6 +252,7 @@ async function waitForBlockedSettlement(operationId: string): Promise<void> {
         l.relation::regclass::text as relation
       from pg_locks l join pg_stat_activity a on a.pid = l.pid
       where not l.granted and a.pid <> pg_backend_pid()
+        and a.datname = current_database()
     `)) as unknown as Array<Record<string, unknown>>;
     consecutive = rows.length > 0 ? consecutive + 1 : 0;
     if (consecutive >= 3) {
