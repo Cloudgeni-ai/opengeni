@@ -2119,7 +2119,12 @@ async fn an_expired_machine_that_keeps_sending_ends_at_the_limit() {
 
 /// Whether the relay has ended the viewer's connection before `by` (unix seconds).
 async fn ended_before(viewer: &mut Viewer, by: u64) -> bool {
-    let left = Duration::from_secs(by.saturating_sub(in_seconds(0)));
+    // To the fraction of a second: counting whole seconds would wait until up to a
+    // second after `by`, which is when the relay ends a connection that expires then.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let left = Duration::from_secs(by).saturating_sub(now);
     tokio::time::timeout(left, viewer.recv_frame()).await == Ok(None)
 }
 
