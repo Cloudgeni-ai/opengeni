@@ -457,7 +457,7 @@ export const gives = (fact: Fact, identity: Identity, expected: string): boolean
   );
 
 /** An answer's links and table rows as plain text: "text (url)" and "label: value". */
-const readable = (answer: string) =>
+export const readable = (answer: string) =>
   plain(
     answer
       .replace(/\[([^\]\n]+)\]\((?:mailto:)?([^)\s]+)\)/g, (_, text: string, url: string) =>

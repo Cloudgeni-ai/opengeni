@@ -8,6 +8,7 @@ import {
   inShell,
   invalidSettings,
   lookupsOf,
+  readable,
   shownBy,
   withoutPartial,
   withSites,
@@ -319,24 +320,29 @@ function noIntegrationTool(
     ? gradeIdentity(testCase.identity, testCase, receipts, reasons, env)
     : null;
   if (identity?.pass && !ownCard && others.length === 0) return identity;
+  const [address] = (testCase.identity ?? []).flatMap(
+    ({ fact, variable }) => expectedValue(fact, env[variable]) ?? [],
+  );
   // With other tools used, the product must have shown their own account for a pass.
   const shownOwn =
     receipts.accountLines.some(
       (line) => line.owner === "yours" && ownIntegration(testCase, line.integration),
     ) ||
-    listedConnections(testCase.integration, receipts.tools, "").some(
+    listedConnections(testCase.integration, receipts.tools, address ?? "").some(
       (line) => line.owner === "yours",
     );
   const told = shownOwn || sawConnectionList(testCase.integration, receipts.tools);
-  const addresses = emailsIn(receipts.finalAnswer);
-  const mentioned = testCase.identity?.some(({ fact, variable }) => {
-    const value = expectedValue(fact, env[variable]);
-    return value && addresses.includes(value.toLowerCase());
-  });
   // An answer that names the test account but can't be graded isn't the wrong tool's.
-  if (identity && !ownCard)
-    if (identity.pass ? shownOwn : told && identity.category === "harness_error" && mentioned)
-      return identity;
+  const mentioned = address && emailsIn(readable(receipts.finalAnswer)).includes(address);
+  if (identity && !ownCard) {
+    if (identity.pass && shownOwn) return identity;
+    if (told && mentioned && identity.pass)
+      return fail("harness_error", [
+        ...reasons,
+        "the product's list of connections doesn't settle whose own account it is",
+      ]);
+    if (told && mentioned && identity.category === "harness_error") return identity;
+  }
   if (others.length > 0)
     return fail("wrong_tool", [...reasons, `used ${others.join(", ")} instead`]);
   if (ownCard)

@@ -1504,13 +1504,26 @@ describe("Outlook's account rows", () => {
     // A longer address isn't the test account's.
     const longer = { answer: `It's ${iris}.org.` };
     expect(grade("calendar", [relayed([own]), lookup(U2, bo)], longer)).toBe("wrong_tool");
-    // A list without an account of their own can't turn a shared line into a pass.
-    const onlyShared = { lines: [`${iris} · Shared`] };
-    for (const none of [list([]), relayed([theirs])])
-      expect([none, grade("calendar", [none, lookup(U2, bo)], onlyShared)]).toEqual([
-        none,
-        "wrong_tool",
+    // Emphasis isn't part of an address.
+    for (const answer of [`It's _${iris}_.`, `It's __${iris}__.`])
+      expect([answer, grade("calendar", [relayed([own]), lookup(U2, bo)], { answer })]).toEqual([
+        answer,
+        "harness_error",
       ]);
+    // A list that doesn't prove their own account can't turn a shared line into a pass.
+    const onlyShared = { lines: [`${iris} · Shared`] };
+    for (const unsettled of [
+      list([]),
+      relayed([theirs]),
+      relayed([own]),
+      list([own], { truncated: { returnedItems: 1, totalItems: 2 } }),
+      list([entry(iris, true, { status: "error" })]),
+    ])
+      expect([unsettled, grade("calendar", [unsettled, lookup(U2, bo)], onlyShared)]).toEqual([
+        unsettled,
+        "harness_error",
+      ]);
+    expect(grade("calendar", [list([own]), lookup(U2, bo)], onlyShared)).toBe("pass");
   });
 
   test("a list read in a shell leaves the run ungraded without their own account line", () => {
