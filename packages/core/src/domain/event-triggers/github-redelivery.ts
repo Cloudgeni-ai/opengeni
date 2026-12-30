@@ -552,7 +552,9 @@ async function reportExpired(
 
 /**
  * Give up the deliveries whose latest attempt the receiver refused as too
- * large: another redelivery would be refused the same way.
+ * large: this release would refuse another one the same way. An older
+ * replica still takes only 1 MiB, so one it refused while a rolling update
+ * lasts is given up too, as it always was, but counted.
  */
 async function giveUpTooLarge(
   deps: GitHubWebhookReconcilerDeps,

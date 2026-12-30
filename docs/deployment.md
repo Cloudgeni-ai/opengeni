@@ -49,8 +49,11 @@ Webhook senders and the GitHub App are given addresses under
 network, publish just `POST /v1/webhooks/events/*` and `POST /v1/webhooks/github`
 at a public address and set `OPENGENI_WEBHOOK_BASE_URL` to it (for example
 `https://hooks.example.com`); webhook URLs, the GitHub App's webhook and MCP
-Events callbacks then use that address. Without a public https address, MCP
-event sources poll instead of receiving webhooks.
+Events callbacks then use that address. GitHub sends the App payloads of up to
+25 MB, so a proxy in front of the API has to accept bodies of 25 MiB on
+`/v1/webhooks/github` (nginx takes 1 MB unless `client_max_body_size` is set);
+Opengeni can't count or recover what a proxy refuses. Without a public https
+address, MCP event sources poll instead of receiving webhooks.
 
 GitHub event sources also need the platform GitHub App's webhook secret,
 `OPENGENI_GITHUB_WEBHOOK_SECRET`, and a public webhook address. The
