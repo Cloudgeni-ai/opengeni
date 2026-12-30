@@ -4498,6 +4498,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
   const deferredTables = [
     "scheduled_task_event_settings",
     "scheduled_task_event_inbox",
+    "temporal_schedule_cleanup_outbox",
     "event_deliveries",
     "inbound_events",
     "recording_transcript_versions",
