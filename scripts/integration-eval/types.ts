@@ -220,6 +220,9 @@ export type ApprovalReceipt = {
  */
 export type AccountLine = {
   integration: IntegrationId;
+  /** The prefix of the tool the line is on: which connection it describes. */
+  connection?: string;
+  /** Empty when the line names the integration but its account can't be read. */
   account: string;
   workspace?: string;
   owner: "yours" | "shared";

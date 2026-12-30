@@ -1,5 +1,15 @@
-import { changesByName, innerCall, readsByName } from "./approval-policy";
-import { answerGives, expectedValue, gives, identities, lookupsOf } from "./identity";
+import { changesByName, connectionPrefix, innerCall, readsByName } from "./approval-policy";
+import {
+  answerGives,
+  connectionsOf,
+  expectedValue,
+  gives,
+  invalidSettings,
+  lookupsOf,
+  shownBy,
+  type Connection,
+} from "./identity";
+import { integrationForFamily } from "./integrations";
 import type {
   ApprovalAttempt,
   EvalCase,
@@ -477,19 +487,18 @@ function factProblem(
   { fact, variable }: IdentityFact,
   testCase: EvalCase,
   receipts: Receipts,
-  env: Record<string, string | undefined>,
+  expected: string,
+  own: readonly ToolReceipt[],
+  connections: readonly Connection[],
 ): FactProblem | null {
   const ungraded = (reason: string, rank = 2): FactProblem => ({
     rank,
     grade: fail("harness_error", [`not graded: ${reason}`]),
   });
-  const expected = expectedValue(fact, env[variable]);
-  if (!expected)
-    return ungraded(`${variable} is not ${fact === "site" ? "a site's" : "an email"} address`, 0);
-  const lines = receipts.accountLines.filter((line) => ownIntegration(testCase, line.integration));
-  const asked = lookupsOf(fact, testCase.integration, integrationTools(receipts, testCase));
+  const asked = lookupsOf(fact, testCase.integration, own);
   const lookups = asked.filter((tool) => tool.completed && !tool.errored);
-  const shown = identities(fact, testCase.integration, lines, lookups);
+  const evidence = connections.map((item) => shownBy(fact, testCase.integration, item));
+  const shown = evidence.flatMap(({ accounts }) => accounts);
   const known = shown.filter((identity) => gives(fact, identity, expected));
   const answered = answerGives(fact, testCase.integration, receipts.finalAnswer, expected, known);
   const missed = (rank: number): FactProblem => ({
@@ -519,6 +528,10 @@ function factProblem(
     const found = [...new Set(shown.map((identity) => `"${identity.values.join(" / ")}"`))];
     return ungraded(`connected to ${found.join(" and ")}, not only the test ${variable}`, 0);
   }
+  if (evidence.some(({ settled }) => !settled))
+    return ungraded(
+      `a connection in this chat didn't show its ${fact} in a way the harness can read`,
+    );
   if (answered === "unclear")
     return ungraded(`the answer mentions the ${fact}, but doesn't plainly say it is the one`);
   return answered === "yes" ? null : missed(1);
@@ -540,8 +553,39 @@ function gradeIdentity(
       ...reasons,
       `not graded: set ${missing.map(({ variable }) => variable).join(", ")}`,
     ]);
+  const invalid = invalidSettings(facts, env);
+  if (invalid.length > 0)
+    return fail("harness_error", [...reasons, `not graded: ${invalid.join("; ")}`]);
+  const lines = receipts.accountLines.filter((line) => ownIntegration(testCase, line.integration));
+  const prefixOf = (tool: ToolReceipt) => connectionPrefix(tool.effectiveName, null);
+  const relayed = (tool: ToolReceipt) => tool.effectiveName !== tool.name;
+  // A server that only looks like the integration is no evidence about it.
+  const attributed = integrationTools(receipts, testCase).filter(
+    (tool) =>
+      relayed(tool) || !tool.family || ownIntegration(testCase, integrationForFamily(tool.family)),
+  );
+  // A relayed call may be known only by the connection it went through.
+  const prefixes = new Set([...lines.map((line) => line.connection), ...attributed.map(prefixOf)]);
+  const own = receipts.tools.filter(
+    (tool) =>
+      attributed.includes(tool) ||
+      (!tool.integration && relayed(tool) && prefixes.has(prefixOf(tool) ?? "")),
+  );
+  // One connection must show every fact, so all of them share the same list.
+  const connections = connectionsOf(
+    lines,
+    own.filter(
+      (tool) =>
+        tool.completed &&
+        !tool.errored &&
+        facts.some(({ fact }) => lookupsOf(fact, testCase.integration, [tool]).length > 0),
+    ),
+  );
   const problems = facts
-    .flatMap((fact) => factProblem(fact, testCase, receipts, env) ?? [])
+    .flatMap((fact) => {
+      const expected = expectedValue(fact.fact, env[fact.variable])!;
+      return factProblem(fact, testCase, receipts, expected, own, connections) ?? [];
+    })
     .sort((a, b) => a.rank - b.rank);
   if (problems.length === 0) return { pass: true, category: null, reasons };
   return fail(problems[0]!.grade.category!, [

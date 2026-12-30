@@ -36,18 +36,24 @@ hold.
 | `outlook_mail.read.account`, `outlook_calendar.read.account` | Email address |
 
 - **Evidence:** the service has to show the test account and no other, in its
-  own lookup's output or on the account line that comes with its tools. The
-  person's own account lines count before shared ones.
+  own lookup's output or on the account line of a tool that tool search or the
+  tool list returned. An account line quoted anywhere else, such as in a mail or
+  a page, doesn't count. One connection has to show every fact. The person's own
+  account lines count before shared ones, unless a lookup used the shared
+  connection. Outlook has no lookup the harness reads, only the account line.
 - **Answer:** a site is its exact host or the name the service gives it. A user
   is the exact email address or the name the service gives for it. The Outlook
   rows ask for the address, so there a name is not enough.
-- **Not graded:** a run is a `harness_error`, left out of pass rates, when a
-  variable is missing or unusable, the chat is connected to another account,
-  nothing in the chat shows the fact, the lookup can't be read, or the answer
-  mentions the fact without plainly saying it is the one (hedged, denied, next
-  to a second account or part of a longer name).
+- **Not graded:** a run is a `harness_error`, left out of pass rates, when the
+  chat is connected to another account, nothing in the chat shows the fact, any
+  of its account lines or lookups can't be read, or the answer mentions the fact
+  without plainly saying it is the one (hedged, denied, next to a second account
+  or part of a longer name). A missing or malformed variable stops the row
+  before a chat starts.
 - **Failed:** an answer that doesn't give a fact, or gives another account than
-  the one the service showed.
+  the one the service showed. When nothing shows the fact because its lookup
+  failed or never returned, the run is a `tool_error`, which counts against the
+  pass rate.
 
 Read the pass rate together with the `harness_error` count. The limits:
 
@@ -57,7 +63,8 @@ Read the pass rate together with the `harness_error` count. The limits:
   the harness doesn't know leaves the run ungraded.
 - Atlassian's newer `atlassianUserInfo` returns only an account id, so its user
   is graded only when the account line shows the address and the answer gives it.
-- A lookup made through a shell command is not recognised.
+- A lookup made through `ogtool` in a shell command leaves the run ungraded, and
+  other shell lookups are not recognised.
 
 ### Approvals
 
@@ -118,7 +125,7 @@ export VERIFY_LINEAR_API_KEY=...
 
 Some rows need to know the test account's own ids. Without them the row is a
 `harness_error` before any chat starts, and `run --dry-run` lists what is
-missing.
+missing or, for the identity rows, malformed.
 
 | Rows | Variables |
 |---|---|
@@ -318,7 +325,8 @@ bun run eval:integrations run --rerun results/grid/results.jsonl --failed-only -
 fetches the recorded chats' events again and regrades them with the current
 grader, without new chats (useful after changing the grader or a catalogue
 row). Set the variables from [Setup](#setup) for it too: without its variables,
-an [identity row](#identity-rows) becomes a `harness_error`.
+an [identity row](#identity-rows) becomes a `harness_error`, and the next `run`
+in that directory starts a new, paid chat for it.
 
 ## Sizing
 

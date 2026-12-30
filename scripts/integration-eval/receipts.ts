@@ -1,3 +1,4 @@
+import { connectionPrefix } from "./approval-policy";
 import {
   integrationForFamily,
   integrationForLabel,
@@ -140,31 +141,52 @@ function accountLabelsFromOutputs(outputs: readonly string[]): Map<string, Integ
 
 const OGTOOL_CALL = /\bogtool\s+call\s+([A-Za-z0-9_.:/-]+)/;
 
-/** The account, then its workspace and when it was connected where those are given, then who may use it. */
-const ACCOUNT_LINE =
-  /Account: ([^—·\n"\\]+?) — ([^·\n"\\]+?)((?: · [^·\n"\\]+?)*) · (Yours|Shared)\b/g;
+/**
+ * A tool description that opens with an account line, as discovery shows it: a
+ * JSON tool entry (at any depth of escaping) or a "- name: description" notice.
+ */
+const DESCRIBED =
+  /(?:"name\\*"\s*:\s*\\*"([^"\\]+)\\*"\s*,\s*\\*"description\\*"\s*:\s*\\*"|(?:^|\n|\\n)- ([^\s:]+): )Account: ([^\n"\\]+)/g;
 
-/** Account lines in discovery text (tool search results, close-candidate notices, tool lists). */
-export function accountLinesFrom(texts: readonly string[]): AccountLine[] {
-  const lines: AccountLine[] = [];
-  const seen = new Set<string>();
-  for (const value of texts) {
-    for (const match of value.matchAll(ACCOUNT_LINE)) {
-      const integration = integrationForLabel(match[1]);
-      const account = match[2];
-      if (!integration || !account) continue;
-      const workspace = match[3]!
-        .split(" · ")
-        .find((part) => part.trim() && !/^Connected [A-Z][a-z]{2} \d/.test(part));
-      const owner = match[4] === "Yours" ? "yours" : "shared";
-      const key = JSON.stringify([integration, account, workspace, owner]);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      lines.push({ integration, account, ...(workspace ? { workspace } : {}), owner });
+/** The account, then its workspace and more where given, then who may use it. */
+const ACCOUNT_LINE = /^([^—·]+?) — ([^·]+?)((?: · [^·]+?)*?) · (Yours|Shared)\b/;
+
+/**
+ * The account lines on the tools that discovery listed. A line that can't be
+ * read is kept without an account, unless its connection has a readable one.
+ */
+export function accountLinesFrom(discovered: readonly string[]): AccountLine[] {
+  const lines = new Map<string, AccountLine>();
+  for (const value of discovered) {
+    for (const [, listed, noted, shown = ""] of value.matchAll(DESCRIBED)) {
+      const integration = integrationForLabel(shown.split(" — ")[0]);
+      if (!integration) continue;
+      const connection = connectionPrefix((listed ?? noted)!, undefined);
+      const [, , account = "", rest = "", owner] = ACCOUNT_LINE.exec(shown) ?? [];
+      // "Connected Oct 25" and what follows it only tell equal accounts apart.
+      const workspace = rest.split(/ · Connected [A-Z][a-z]{2} \d/)[0]!.split(" · ")[1];
+      const line: AccountLine = {
+        integration,
+        ...(connection ? { connection } : {}),
+        account,
+        ...(workspace ? { workspace } : {}),
+        owner: owner === "Shared" ? "shared" : "yours",
+      };
+      lines.set(JSON.stringify(line), line);
     }
   }
-  return lines;
+  const all = [...lines.values()];
+  return all.filter(
+    (line) =>
+      line.account || !all.some((other) => other.account && other.connection === line.connection),
+  );
 }
+
+/** Calls whose output lists tools. Any other output can quote an account line it was sent. */
+const isDiscovery = (payload: Record<string, unknown>) =>
+  payload.name === "tool_search" ||
+  payload.name === "tool_list" ||
+  payload.toolFamily === "tool_search";
 
 /**
  * The MCP server's own name from a tool result (`_meta` serverInfo), such as
@@ -343,10 +365,13 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
   const labelled = accountLabelsFromOutputs(outputTexts);
   // Discovery results can reach the model in the call itself (native tool
   // search returns them with the call), not only in the output event.
-  const accountLines = accountLinesFrom([
-    ...outputTexts,
-    ...[...created.values()].map(({ payload }) => text(record(payload.raw).providerData) ?? ""),
-  ]);
+  const accountLines = accountLinesFrom(
+    [...created].flatMap(([id, { payload }]) =>
+      isDiscovery(payload)
+        ? [text(outputs.get(id)?.output) ?? "", text(record(payload.raw).providerData) ?? ""]
+        : [],
+    ),
+  );
 
   const tools: ToolReceipt[] = [];
   for (const [callId, { event, payload }] of created) {

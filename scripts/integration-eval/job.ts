@@ -17,7 +17,7 @@ import {
 } from "./drive";
 import {
   fixtureOf,
-  missingNeeds,
+  setupProblems,
   type Cleanup,
   type Fixture,
   type FixtureContext,
@@ -201,9 +201,9 @@ export async function runJob(ctx: JobContext, job: Job): Promise<RunRecord> {
     return record;
   };
 
-  const missing = missingNeeds(testCase);
-  if (missing.length > 0) {
-    record.error = `set ${missing.join(", ")}`;
+  const problems = setupProblems(testCase);
+  if (problems.length > 0) {
+    record.error = problems.join("; ");
     record.grade.reasons = [record.error];
     return finish();
   }

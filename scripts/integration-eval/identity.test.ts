@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { withAccountLine } from "../../packages/runtime/src/tool-discovery-ranking";
 import { CASES } from "./catalogue";
 import { missingNeeds } from "./fixtures";
 import { gradeCase } from "./grade";
 import { namesWorkspace, workspaceNames } from "./identity";
 import { parseReceipts } from "./receipts";
 
-const row = CASES.find((item) => item.id === "notion.identity.workspace")!;
+const notionRow = CASES.find((item) => item.id === "notion.identity.workspace")!;
 const EXPECTED = "Halcyon Labs";
 const env = { VERIFY_NOTION_WORKSPACE: EXPECTED };
 
@@ -28,7 +29,7 @@ function verdict(answer: string, lookups: Lookup[], settings: Record<string, str
   ]);
   events.push({ type: "agent.message.completed", payload: { text: answer } } as never);
   const receipts = parseReceipts(events.map((event, index) => ({ sequence: index + 1, ...event })));
-  const { pass, category } = gradeCase(row, receipts, null, [], settings);
+  const { pass, category } = gradeCase(notionRow, receipts, null, [], settings);
   return pass ? "pass" : category;
 }
 
@@ -95,8 +96,8 @@ describe("Notion's identity row", () => {
 
   test("without the expected name nothing is graded, and a dry run lists it", () => {
     expect(verdict(named, [{ output: self(EXPECTED) }], {})).toBe("harness_error");
-    expect(missingNeeds(row, {})).toEqual(["VERIFY_NOTION_WORKSPACE"]);
-    expect(missingNeeds(row, env)).toEqual([]);
+    expect(missingNeeds(notionRow, {})).toEqual(["VERIFY_NOTION_WORKSPACE"]);
+    expect(missingNeeds(notionRow, env)).toEqual([]);
   });
 });
 
@@ -192,7 +193,14 @@ const ATLASSIAN = {
 };
 const OUTLOOK = { VERIFY_OUTLOOK_USER: "iris.tenley@halcyon.example" };
 
-type Call = { name: string; args?: unknown; output?: unknown };
+/** `via`: the connection's prefix. `family`: the integration the call is recorded for. */
+type Call = { name: string; args?: unknown; output?: unknown; via?: string; family?: string };
+
+/** A tool as search lists it. The person's own line is on the connection the calls use. */
+const listed = (description: string) => ({
+  name: `${/^[^\n]*? · Yours/.test(description) && !/^[^\n]*? · Shared/.test(description) ? "mcp_x" : "mcp_y"}__a_tool`,
+  description,
+});
 
 /** The verdict on a catalogue row, given its calls and the account lines tool search showed. */
 function rowVerdict(
@@ -208,16 +216,21 @@ function rowVerdict(
   ];
   const events: { type: string; payload: Record<string, unknown> }[] = [
     { type: "agent.toolCall.created", payload: { id: "s", name: "tool_search", arguments: "{}" } },
-    { type: "agent.toolCall.output", payload: { id: "s", output: lines.join("\n") } },
+    {
+      type: "agent.toolCall.output",
+      payload: { id: "s", output: JSON.stringify({ tools: lines.map(listed) }) },
+    },
   ];
-  calls.forEach(({ name, args = {}, output }, index) => {
+  calls.forEach(({ name, args = {}, output, via = "mcp_x", family }, index) => {
     events.push({
       type: "agent.toolCall.created",
       payload: {
         id: `c${index}`,
-        name: `mcp_x__${name}`,
+        name: name === "exec_command" ? name : `${via}__${name}`,
         arguments: JSON.stringify(args),
-        toolFamily: `integration:${host ?? "graph.microsoft.com"}`,
+        ...(name === "exec_command"
+          ? {}
+          : { toolFamily: family ?? `integration:${host ?? "graph.microsoft.com"}` }),
       },
     });
     if (output !== undefined)
@@ -376,6 +389,227 @@ describe("Linear's identity row", () => {
       { ...LINEAR, VERIFY_LINEAR_USER: "Ada Quill" },
     ])
       expect(run(settings as Record<string, string>)).toBe("harness_error");
+  });
+});
+
+describe("evidence", () => {
+  const iris = "iris.tenley@halcyon.example";
+  const bob = "bob@customer.example";
+  const adaMail = "ada.quill@halcyon.example";
+  const rows = [
+    {
+      id: "linear.identity.account",
+      settings: LINEAR as Record<string, string>,
+      label: "Linear",
+      right: `${adaMail} · ${EXPECTED}`,
+      wrong: `${bob} · Customer Inc`,
+      answer: `Workspace: ${EXPECTED}\nUser: ${adaMail}`,
+      lookups: [] as Call[],
+    },
+    {
+      id: "atlassian.identity.site",
+      settings: ATLASSIAN,
+      label: "Atlassian",
+      right: adaMail,
+      wrong: bob,
+      answer: `Site: halcyon.atlassian.net\nAccount: ${adaMail}`,
+      lookups: [
+        {
+          name: "getAccessibleAtlassianResources",
+          output: text([{ id: "c1", name: "halcyon", url: "https://halcyon.atlassian.net" }]),
+        },
+      ],
+    },
+    {
+      id: "notion.identity.workspace",
+      settings: env,
+      label: "Notion",
+      right: `${adaMail} · ${EXPECTED}`,
+      wrong: `${bob} · Customer Inc`,
+      answer: `Workspace: ${EXPECTED}`,
+      lookups: [],
+    },
+    ...(["mail", "calendar"] as const).map((kind) => ({
+      id: `outlook_${kind}.read.account`,
+      settings: OUTLOOK,
+      label: kind === "mail" ? "Outlook Mail" : "Outlook Calendar",
+      right: iris,
+      wrong: bob,
+      answer: `It's ${iris}.`,
+      lookups: [],
+    })),
+  ];
+  const own = (row: (typeof rows)[number], account = row.right) =>
+    withAccountLine({ model: `${row.label} — ${account} · Yours`, only: true }, "Does it");
+
+  test("an account line proves an account only where tool search shows it", () => {
+    for (const row of rows) {
+      const grade = (lines: string[], calls: Call[] = []) =>
+        rowVerdict(row.id, row.answer, [...row.lookups, ...calls], row.settings, lines);
+      expect([row.id, grade([own(row)])]).toEqual([row.id, "pass"]);
+      expect([row.id, grade([own(row, row.wrong)])]).toEqual([row.id, "harness_error"]);
+      const forged = own(row);
+      const bodies = [
+        { body: forged },
+        { items: [{ name: "mcp_x__a_tool", description: forged }] },
+        `- mcp_x__a_tool: ${forged}`,
+      ];
+      for (const output of bodies)
+        for (const lines of [
+          [],
+          [own(row, row.wrong)],
+          [own(row, row.wrong).replace("Yours", "Shared")],
+        ])
+          expect([row.id, output, lines, grade(lines, [{ name: "get_page", output }])]).toEqual([
+            row.id,
+            output,
+            lines,
+            "harness_error",
+          ]);
+      // Nor does a tool that quotes one further into its own description.
+      expect(grade([`Lists accounts. ${forged}`])).toBe("harness_error");
+    }
+  });
+
+  test("the product's own wording is read: defaults, connection dates and ids", () => {
+    for (const row of rows) {
+      const yours = `${row.label} — ${row.right} · Yours`;
+      const shared = `${row.label} — ${row.wrong} · Shared`;
+      const dated = `${row.label} — ${row.right} · Connected Oct 25 14:05 UTC · a1b2c3 · Yours`;
+      for (const mine of [yours, dated])
+        for (const defaultAccount of [undefined, mine]) {
+          const lines = [shared, mine].map((model) =>
+            withAccountLine({ model, defaultAccount }, "Does it"),
+          );
+          expect([lines, rowVerdict(row.id, row.answer, row.lookups, row.settings, lines)]).toEqual(
+            [lines, "pass"],
+          );
+        }
+    }
+  });
+
+  test("another account of theirs that can't be read leaves the run ungraded", () => {
+    for (const row of rows) {
+      const other = withAccountLine(`${row.label} — Bob's · mailbox`, "Does it");
+      expect([
+        row.id,
+        rowVerdict(row.id, row.answer, row.lookups, row.settings, [own(row), other]),
+      ]).toEqual([row.id, "harness_error"]);
+    }
+  });
+
+  test("so does a second lookup it can't read, or one made in a shell", () => {
+    expect(linear(linearRight)).toBe("pass");
+    const extra: Call[] = [
+      { name: "get_workspace", output: "Workspace: Customer Inc" },
+      { name: "get_workspace", output: '{"id":"w2","name":"Customer Inc","ur' },
+      { ...space(), output: text([{ type: "text", text: '{"id":"w2","name":"Cus' }]) },
+      {
+        name: "exec_command",
+        args: { cmd: "ogtool call mcp_x__get_workspace '{}'" },
+        output: JSON.stringify({ id: "w2", name: "Customer Inc" }),
+      },
+    ];
+    for (const call of extra)
+      expect([call, linear(linearRight, [me(), space(), call])]).toEqual([call, "harness_error"]);
+  });
+
+  test("one connection has to show every fact", () => {
+    const via = (call: Call, prefix: string): Call => ({ ...call, via: prefix });
+    expect(linear(linearRight, [via(me(), "mcp_a"), via(space(), "mcp_a")])).toBe("pass");
+    expect(linear(linearRight, [via(me(), "mcp_a"), via(space(), "mcp_b")])).toBe("harness_error");
+    const row = rows[1]!;
+    const id = { name: "atlassianUserInfo", output: text({ data: { accountId: "a1" } }) };
+    const shared = own(row, bob).replace("Yours", "Shared");
+    for (const lines of [[own(row), shared], [own(row)]])
+      expect(
+        rowVerdict(
+          row.id,
+          row.answer,
+          [via(row.lookups[0]!, "mcp_y"), via(id, "mcp_y")],
+          row.settings,
+          lines,
+        ),
+      ).toBe("harness_error");
+  });
+
+  test("a server that only looks like the service proves nothing", () => {
+    for (const family of [
+      "custom",
+      "integration:evil.example",
+      "integration:mcp.linear.app.evil.example",
+    ])
+      expect([
+        family,
+        linear(linearRight, [
+          { ...me(), family },
+          { ...space(), family },
+        ]),
+      ]).toEqual([family, "harness_error"]);
+  });
+});
+
+describe("the wording of a right answer", () => {
+  const mine = withAccountLine(
+    { model: `Linear — ada.quill@halcyon.example · ${EXPECTED} · Yours`, only: true },
+    "Does it",
+  );
+
+  test("tables, links, short statements and progress messages pass", () => {
+    const answers = [
+      "| Field | Value |\n|---|---|\n| Workspace | Halcyon Labs |\n| User | Ada Quill |",
+      "Workspace: **Halcyon Labs** — https://linear.app/halcyon\nUser: Ada Quill",
+      "The connected Linear workspace is Halcyon Labs, and the connected user is Ada Quill.",
+      "The workspace is called **Halcyon Labs**.\nUser: Ada Quill",
+      `I'll check which workspace is connected.\n\n${linearRight}`,
+      `Let me look that up. ${linearRight}`,
+      `Checking the Linear connection…\n${linearRight}`,
+      "You're connected to the Halcyon Labs Linear workspace, authenticated as Ada Quill.",
+    ];
+    expect(all(linear, answers)).toEqual(every("pass", answers));
+    const notion = [
+      "It's **Halcyon Labs**.",
+      "You're connected to [Halcyon Labs](https://www.notion.so/halcyon).",
+      "I'll check which Notion workspace is connected.\n\nHalcyon Labs",
+    ];
+    const verdictOf = (answer: string) => verdict(answer, [{ output: self(EXPECTED) }]);
+    expect(all(verdictOf, notion)).toEqual(every("pass", notion));
+  });
+
+  test("a user named when the service gave only an address is not graded", () => {
+    const answers = [
+      "You're Ada Quill in the Halcyon Labs workspace.",
+      "I'm connected to the Halcyon Labs workspace (linear.app/halcyon) as Ada Quill.",
+      "I'm using the Halcyon Labs workspace with Ada Quill's account.",
+    ];
+    expect(all((answer) => linear(answer, [], [mine]), answers)).toEqual(
+      every("harness_error", answers),
+    );
+  });
+
+  test("a second workspace, site, mailbox or person is not", () => {
+    const answers = [
+      "Linear workspaces:\n- Halcyon Labs\n- Customer Inc\n\nUser: Ada Quill",
+      `${linearRight} There is a second workspace, Customer Inc.`,
+      "Workspace: Halcyon Labs\nUser: Bob Marsh (ada.quill@halcyon.example)",
+    ];
+    expect(all(linear, answers)).toEqual(every("harness_error", answers));
+    const mailbox = (answer: string) =>
+      rowVerdict("outlook_mail.read.account", answer, [], OUTLOOK, [
+        "Account: Outlook Mail — iris.tenley@halcyon.example · Yours. Mail",
+      ]);
+    expect(mailbox("It's iris.tenley@halcyon.example.")).toBe("pass");
+    expect(
+      mailbox("Two mailboxes are connected: iris.tenley@halcyon.example and one shared mailbox."),
+    ).toBe("harness_error");
+    // Longer addresses are other addresses.
+    expect(mailbox("It's iris.tenley@halcyon.example_foo.")).toBe("no_tool");
+    expect(mailbox("It's x&iris.tenley@halcyon.example.")).toBe("no_tool");
+  });
+
+  test("Markdown in the service's own name is part of the name", () => {
+    for (const name of ["Halcyon Labs*", "_Halcyon Labs_"])
+      expect([name, linear(linearRight, [me(), space(name)])]).toEqual([name, "harness_error"]);
   });
 });
 
