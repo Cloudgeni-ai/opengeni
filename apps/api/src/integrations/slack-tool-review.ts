@@ -84,6 +84,48 @@ export function slackToolReviewBlocks(
   return blocks;
 }
 
+// Rows about what the server found, or what an update changes, that say only how
+// much ("3 guests", "+6 −2 lines") or which fields, never the content itself.
+const COUNT_ONLY_FACT =
+  /^(?:Changed|(?:At least )?[\d,]+ (?:guests?|person|people)|[+−][\d,]+(?: −[\d,]+)? (?:items?|lines?)|[\d,]+ more changes? in Details)$/u;
+// Text cut at its end, on either side of a change ("Old… → New…"), or the rest
+// of a list of addresses given as a number. No fact is cut below 78 characters,
+// so a short one ending in "…" was written that way.
+const CUT_FACT = /^.{78,}…(?: → |$)|^(?:Added|Removed) [\d,]+ more$/m;
+// What the agent sent, on one line, with a long value cut ("Prompt: … · Name: …")
+// or the whole line cut, which leaves at least 159 characters.
+const CUT_SENT_LINE =
+  /(?:^Sent by the agent: | · )(?:(?! · ).){40,}…(?: · |$)|^Sent by the agent: .{159,}…$/;
+const EMAIL_PARTS_LEFT_OUT =
+  /^(?:This (?:email|message) has pictures or parts that only some|Same words, but pictures, styling or hidden parts)/u;
+const FIELD_NAMES_ONLY = new Set(["Sets", "Also sets"]);
+// The start of a key is all anyone is shown of it, in Details too.
+const KEY_START = "Starts with";
+
+// "Labels: 0 items" is all there is.
+const EMPTY_VALUE = /^0 (?:items|fields)$/u;
+
+/** Whether Details holds something this card gives only as a count, cut short or left out. */
+export function slackToolReviewShortened(review: ToolActionReview): boolean {
+  const samples = review.samples?.length ?? 0;
+  return (
+    review.moreFields > 0 ||
+    (samples > 0 && (review.selectionCount ?? 0) > samples) ||
+    // Its line says "Its ID is in Details". A long subject is cut there as well.
+    Boolean(review.samples?.some((sample) => sample.unread)) ||
+    CUT_SENT_LINE.test(review.consequence ?? "") ||
+    review.fields.some(
+      (field) =>
+        (field.truncated && !EMPTY_VALUE.test(field.preview)) ||
+        EMAIL_PARTS_LEFT_OUT.test(field.preview) ||
+        (field.path.startsWith("/$target/") &&
+          (COUNT_ONLY_FACT.test(field.preview) ||
+            FIELD_NAMES_ONLY.has(field.label) ||
+            (field.label !== KEY_START && CUT_FACT.test(field.preview)))),
+    )
+  );
+}
+
 /** Line breaks, other controls and invisible format characters (joiners kept) read as one space. */
 function oneLine(text: string): string {
   return text.replace(/(?![\u200c\u200d])\p{Cf}/gu, "").replace(/[\s\p{Cc}\u2028\u2029]+/gu, " ");

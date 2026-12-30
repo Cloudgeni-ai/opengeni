@@ -10,6 +10,7 @@ import {
   slackServerQuestion,
   slackToolReviewBlocks,
   slackToolReviewCanDecide,
+  slackToolReviewShortened,
 } from "../src/integrations/slack-tool-review";
 const args = {
   messageIds: ["synthetic-1", "synthetic-2"],
@@ -397,4 +398,117 @@ test("an email Slack names is one plain line with its sender's address, or says 
   );
   expect(lines[1]).toBe("Couldn't read this email — Its ID is in Details.");
   expect(lines[2]).toMatch(/^Lunch — a+…a+@example\.com$/u);
+});
+
+test("a review counts as shortened exactly when Details holds more than its rows say", () => {
+  const base: ToolActionReview = { ...review, samples: undefined, fields: [], moreFields: 0 };
+  const sent = (call: Record<string, unknown>) =>
+    slackToolReviewShortened({ ...base, ...toolReviewFields(call, undefined, "update_record") });
+  for (const call of [
+    { patch: { config: { mode: "off" } } },
+    { ids: [1, 2, 3, 4, 5] },
+    { body: "long ".repeat(100) },
+    Object.fromEntries(Array.from({ length: 17 }, (_, index) => [`field${index}`, "value"])),
+  ])
+    expect(sent(call)).toBe(true);
+  for (const call of [
+    { title: "Fix the login", count: 3, draft: true },
+    { ids: ["a", "b"], options: { mode: "off" } },
+    { note: "3 items to buy" },
+    { apiKey: "secret-canary" },
+    { labels: [], options: {} },
+  ])
+    expect(sent(call)).toBe(false);
+
+  const fact = (label: string, value: string) =>
+    slackToolReviewShortened({
+      ...base,
+      fields: [{ path: "/$target/0", label, preview: value, truncated: false }],
+    });
+  for (const [label, value] of [
+    ["Name", "Changed"],
+    ["Instructions", "+6 −2 lines"],
+    ["Rules", "+1 item"],
+    ["Rules", "−1,200 items"],
+    ["More", "3 more changes in Details"],
+    ["Also sets", "Model, Schedule"],
+    ["Guests", "3 guests"],
+    ["Members", "At least 1 person"],
+    ["Repository", `${"r".repeat(239)}…`],
+    ["Name", `${"n".repeat(109)}… → Short`],
+    ["To", "Added ann@example.com\nAdded 12 more\nRemoved bob@example.com"],
+  ] as const)
+    expect({ value, shortened: fact(label, value) }).toEqual({ value, shortened: true });
+  for (const [label, value] of [
+    ["Repository", "Cloudgeni-ai/opengeni"],
+    ["Guests", "No guests"],
+    ["Runs", "Every 3 days"],
+    ["Visible to", "Workspace → Only me"],
+    // Details shows no more of a key than this.
+    ["Starts with", "og_abc…"],
+    ["Message", "Looking into it…"],
+    ["To", "Added ann@example.com\nRemoved bob@example.com"],
+  ] as const)
+    expect({ value, shortened: fact(label, value) }).toEqual({ value, shortened: false });
+  // Text the agent itself ended in "…" is shown whole.
+  expect(sent({ title: "Loading…" })).toBe(false);
+
+  // An app action without facts says what the agent sent on one line.
+  const appAction = (body: Record<string, unknown>) =>
+    slackToolReviewShortened({
+      ...base,
+      ...toolReviewAction("admin_action_call", { actionId: "createScheduledTask", body }),
+    });
+  const prompt = "Summarize every open ticket, email the summary to the list, and then ".repeat(2);
+  expect(appAction({ prompt })).toBe(true);
+  expect(appAction({ prompt, name: "Tickets" })).toBe(true);
+  expect(appAction({ prompt: "Loading…", name: "Tickets" })).toBe(false);
+  const name = "Weekly summary of every open support ticket";
+  expect(appAction({ name, prompt: "Loading…" })).toBe(false);
+  expect(appAction({ name, prompt })).toBe(true);
+  expect(appAction({ prompt: `${"🎫".repeat(21)} ${"🎫".repeat(40)}` })).toBe(true);
+  // No value is cut here, but the line they share is, early in the last one.
+  const value = "word ".repeat(13).trim();
+  expect(appAction({ a: value, b: value, c: value })).toBe(false);
+  expect(appAction({ a: value, b: value, c: value, d: value })).toBe(true);
+
+  // Three emails are named at most.
+  const samples = ["a", "b", "c"].map((id) => ({
+    id,
+    title: id,
+    provenance: "provider_metadata" as const,
+  }));
+  expect(slackToolReviewShortened({ ...base, samples, selectionCount: 4 })).toBe(true);
+  expect(slackToolReviewShortened({ ...base, samples, selectionCount: 3 })).toBe(false);
+  const unread = { ...samples[0]!, unread: "message" as const };
+  expect(slackToolReviewShortened({ ...base, samples: [unread], selectionCount: 1 })).toBe(true);
+
+  // Worded by the real reading of an email, so a new wording there fails here.
+  const email = (htmlBody: string, textBody = "") =>
+    slackToolReviewShortened({
+      ...base,
+      ...toolReviewFields(
+        {},
+        {
+          kind: "api",
+          email: {
+            from: "",
+            to: "ann@example.com",
+            cc: "",
+            bcc: "",
+            subject: "Lunch",
+            textBody,
+            htmlBody,
+            contentSha256: "a".repeat(64),
+            attachments: [],
+          },
+        },
+        "send_email",
+      ),
+    });
+  const picture = '<p>Hi</p><img src="https://pay.example/a.png">';
+  expect(email("<p>Hi</p>")).toBe(false);
+  expect(email("<p>Hi</p>", "Hi")).toBe(false);
+  expect(email(picture)).toBe(true);
+  expect(email(picture, "Hi")).toBe(true);
 });
