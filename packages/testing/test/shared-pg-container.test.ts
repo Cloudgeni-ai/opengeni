@@ -69,6 +69,10 @@ describe("shared test PostgreSQL container", () => {
       "max_connections=1000",
       "-c",
       "shared_buffers=256MB",
+      "-c",
+      "fsync=off",
+      "-c",
+      "full_page_writes=off",
     ]);
   });
 

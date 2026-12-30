@@ -67,7 +67,7 @@ batch of PRs:
   the module's hundreds of indirect dependents (#8591). The database client,
   test settings and other mega-hubs stay with the sample and Batch.
 - Dependency patches: a PR that changes a file under `patches/` runs every
-  unit test, in 14 shards of the same job, because the dependency graph cannot
+  unit test, in 16 shards of the same job, because the dependency graph cannot
   tell which tests a patched package reaches (#9399).
 - `scripts/ci/pr-fast-plan.ts` picks from the impact plan. Authored tests (a
   changed test, or one that imports a changed shared helper or fixture, or a

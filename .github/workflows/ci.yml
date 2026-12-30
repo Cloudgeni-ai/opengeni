@@ -527,9 +527,10 @@ jobs:
           }
           # Preserve the complete inventory and 1200-second deadline. Eight hit
           # that deadline on run39580448753/shard7 despite passing tests, and twelve on
-          # run51083492459/shard7. Fourteen adds balancing headroom without
-          # increasing any test/attempt budget.
-          echo "unit_matrix=$(matrix "$(jq '.unitTests | length' impact-plan.json)" 14)" >> "$GITHUB_OUTPUT"
+          # run51083492459/shard7, and fourteen on run52608596742/shard10.
+          # GitHub's runners differ in speed by up to 1.9 times, so sixteen
+          # leaves a slow one room without increasing any test/attempt budget.
+          echo "unit_matrix=$(matrix "$(jq '.unitTests | length' impact-plan.json)" 16)" >> "$GITHUB_OUTPUT"
           echo "integration_matrix=$(matrix "$(jq '.integrationTests | length' impact-plan.json)" 6)" >> "$GITHUB_OUTPUT"
           # The same for E2E with a 720-second deadline: the complete set ran
           # past it on run40747935590/shard1 with every test passing (one file

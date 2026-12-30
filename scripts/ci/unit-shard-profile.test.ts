@@ -9,7 +9,7 @@ import {
   longestFirst,
   unitTestFinishedRecord,
 } from "./run-unit-shard";
-import { unitShardLogTimes } from "./unit-shard-profile";
+import { latestBatchRuns, unitShardLogTimes } from "./unit-shard-profile";
 import { UNIT_SHARD_PROFILE, discoverTestFiles, unitShardWeights } from "./workspace";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -164,4 +164,20 @@ test("the runner's finished records give each file its exact time", () => {
   ].join("\n");
   const times = unitShardLogTimes(log);
   expect([...times]).toEqual([["packages/a/test/first.test.ts", 30_011]]);
+});
+
+test("a refresh reads the newest batches that passed on their first attempt", () => {
+  const runs = [
+    { id: 6, head_branch: "main", run_attempt: 1 },
+    { id: 5, head_branch: "batch/e", run_attempt: 2 },
+    { id: 4, head_branch: "batch/d", run_attempt: 1 },
+    { id: 3, head_branch: null, run_attempt: 1 },
+    { id: 2, head_branch: "batch/b", run_attempt: 1 },
+    { id: 1, head_branch: "batch/a", run_attempt: 1 },
+  ];
+  expect(latestBatchRuns(runs, 2)).toEqual([
+    { runId: 4, attempt: 1 },
+    { runId: 2, attempt: 1 },
+  ]);
+  expect(() => latestBatchRuns(runs, 4)).toThrow("found only 3");
 });

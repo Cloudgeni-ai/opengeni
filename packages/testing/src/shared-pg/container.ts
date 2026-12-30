@@ -108,7 +108,7 @@ async function probeContainer(): Promise<ContainerProbe> {
   return { available: false, failure };
 }
 
-async function waitForReady(url: string): Promise<void> {
+async function waitForReady(url: string, native: boolean): Promise<void> {
   const deadline = Date.now() + 120_000;
   for (;;) {
     try {
@@ -121,9 +121,13 @@ async function waitForReady(url: string): Promise<void> {
       }
     } catch (err) {
       if (Date.now() > deadline) {
-        throw new Error(`shared-pg: postgres did not become ready in time: ${String(err)}`, {
-          cause: err,
-        });
+        const recovery = native
+          ? ""
+          : `. If this repeats, remove the container and run again: docker rm -f -v ${CONTAINER}`;
+        throw new Error(
+          `shared-pg: postgres did not become ready in time: ${String(err)}${recovery}`,
+          { cause: err },
+        );
       }
       await Bun.sleep(500);
     }
@@ -243,7 +247,7 @@ export async function ensureContainerAndAcquire(): Promise<ContainerHandle | nul
     if (!generation) {
       throw new Error("shared-pg: running container has no generation id");
     }
-    await waitForReady(ADMIN_URL);
+    await waitForReady(ADMIN_URL, native);
     // A killed test process can leave Docker's independently-running container
     // alive after `docker run` but before cluster bootstrap. Repair the
     // cluster-global role on EVERY acquisition, not only the fresh-start branch;
@@ -362,7 +366,23 @@ function sharedTestContainerOptions(): string[] {
   ];
 }
 
-const SHARED_TEST_SERVER_ARGS = ["-c", "max_connections=1000", "-c", "shared_buffers=256MB"];
+/*
+ * The server holds only throwaway test databases, so it never waits for the
+ * disk: that wait was about a third of the database files' time. Commits still
+ * survive a PostgreSQL crash, because `synchronous_commit` stays on. Only a
+ * machine crash can damage the data; then remove the container and the next
+ * test run rebuilds it.
+ */
+const SHARED_TEST_SERVER_ARGS = [
+  "-c",
+  "max_connections=1000",
+  "-c",
+  "shared_buffers=256MB",
+  "-c",
+  "fsync=off",
+  "-c",
+  "full_page_writes=off",
+];
 
 /** Fingerprint of everything that shapes the container; stamped on it as a label. */
 export function sharedTestContainerSpec(): string {
