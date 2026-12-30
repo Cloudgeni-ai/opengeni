@@ -30,16 +30,14 @@ function respond(res: ServerResponse, request: Request, { message, usage }: Repl
   const body = calls.length ? { tool_calls: calls } : { content: message.content };
   const finish_reason = calls.length ? "tool_calls" : "stop";
   if (!request.stream) {
-    res
-      .writeHead(200, { "Content-Type": "application/json" })
-      .end(
-        JSON.stringify({
-          ...common,
-          object: "chat.completion",
-          choices: [{ index: 0, message: { role: "assistant", ...body }, finish_reason }],
-          usage: tokens,
-        }),
-      );
+    res.writeHead(200, { "Content-Type": "application/json" }).end(
+      JSON.stringify({
+        ...common,
+        object: "chat.completion",
+        choices: [{ index: 0, message: { role: "assistant", ...body }, finish_reason }],
+        usage: tokens,
+      }),
+    );
     return;
   }
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
