@@ -1026,16 +1026,31 @@ same index), so the 4-million column extrapolates from them.
   `knowledge_entry_vectors` still took 57 GB (51 GB of it TOAST) for 24,319 live
   chunks, with no dead rows left after 34 autovacuum runs. The HNSW index does not
   shrink after deletes either. The operator steps after such a removal:
-  - With little live data left, `VACUUM (FULL, ANALYZE)` on the table. On staging it
-    took 18 s and left 371 MB. It holds an exclusive lock on the table for the whole
-    rewrite and rebuilds every index on it, the HNSW index included, so its duration
-    follows the live data and the index build time, not the empty space. Set a
-    `lock_timeout` so it does not queue behind a long transaction.
-  - With a large live table, an online rewrite (`pg_repack`) and
-    `REINDEX INDEX CONCURRENTLY` for the HNSW index, with the same
-    `maintenance_work_mem` as its first build. Not tried here. `pg_repack` copies
-    rows with ordinary SQL, so on this FORCE-RLS table it must run as a role that
-    bypasses row security, or it would copy no rows; prove it on a copy first.
+  - With little live data left, `VACUUM (FULL, ANALYZE)` on the table, in a
+    maintenance window. It holds an exclusive lock on the table for the whole
+    rewrite, which blocks every reader and writer of it, and rebuilds every index
+    on it, the HNSW index included. Allow for a scan of the whole old heap (its
+    empty pages too) as well as copying the live data and rebuilding the indexes,
+    and check that the disk has room for the replacement. `lock_timeout` bounds
+    only the wait for the lock, so the statement does not queue behind a long
+    transaction; it does not bound the rewrite. The staging run is one
+    observation, not a budget: 18 s with a 5.1 GB old heap, 24,319 live chunks,
+    only the primary-key index and no other session on the table; it left 371 MB.
+  - With a large live table and heap or TOAST bloat, a full-table online rewrite
+    (`pg_repack`). It builds replacement indexes itself, the HNSW index among them,
+    so give that session the `maintenance_work_mem` of the index's first build and
+    do not reindex afterwards. Check free disk for the replacement and for the
+    writes that arrive meanwhile. Run it with `--no-kill-backend` and a bounded
+    `--wait-timeout`: by default it cancels and then terminates sessions that hold
+    a conflicting lock, which here are other requests using the shared table. It
+    still takes short exclusive locks at the start and at the swap, and under
+    contention it can skip the table, so confirm the new size before reporting the
+    space as reclaimed. Not tried here. `pg_repack` copies rows with ordinary SQL,
+    so on this FORCE-RLS table it must run as a role that bypasses row security,
+    or it would copy no rows; prove it on a copy first.
+  - When only the HNSW index needs to shrink, `REINDEX INDEX CONCURRENTLY` on it
+    alone, with the `maintenance_work_mem` of its first build and free disk for the
+    second copy.
   - Load tests go in their own database, dropped afterwards. Dropping a database
     returns its space at once; deleting test rows from the shared table does not.
 
