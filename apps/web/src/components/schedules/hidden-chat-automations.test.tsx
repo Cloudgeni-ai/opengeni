@@ -12,6 +12,8 @@ const workspaceId = "workspace-example";
 const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
 
 let server: HiddenChatScheduledTask[] = [];
+/** The ordinary list. */
+let ordinary: unknown[] = [];
 let read: () => Promise<unknown> = async () => ({ schedules: server });
 /** Settles the next pause or delete. */
 let answer: { resolve: () => void; reject: (error: Error) => void } | null = null;
@@ -30,7 +32,7 @@ const deleteHidden = mock(async (_workspace: string, id: string) => {
 const listHidden = mock(() => read());
 const context = {
   client: {
-    listScheduledTasks: async () => [],
+    listScheduledTasks: async () => ordinary,
     listScheduledTaskAccessAttention: async () => [],
     listHiddenChatScheduledTasks: listHidden,
     pauseHiddenChatScheduledTask: pauseHidden,
@@ -69,11 +71,15 @@ afterAll(() => {
   GlobalRegistrator.unregister();
 });
 
-beforeEach(() => {
+let unmount: (() => void)[] = [];
+beforeEach(async () => {
+  await act(async () => unmount.forEach((each) => each()));
+  unmount = [];
   document.body.replaceChildren();
   for (const each of [pauseHidden, deleteHidden, listHidden, toastPlain, toastError, toastSuccess])
     each.mockClear();
   answer = null;
+  ordinary = [];
   read = async () => ({ schedules: server.map((row) => ({ ...row })) });
   context.accessContext.workspaceGrants[0]!.permissions = ["scheduled_tasks:manage"];
   server = [
@@ -98,6 +104,7 @@ async function renderList(props: { targetSessionId?: string } = {}) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  unmount.push(() => root.unmount());
   await act(async () => {
     root.render(<SchedulesListPage workspaceId={workspaceId} {...props} />);
   });
@@ -199,6 +206,37 @@ test("a server that doesn't know these automations leaves the list as it was", a
     expect(container.textContent).toContain("No automations yet");
     expect(container.textContent).not.toContain("Couldn't load automations");
   }
+});
+
+test("an automation whose chat came back is one ordinary row, even if the next read fails", async () => {
+  const container = await renderList();
+  ordinary = [
+    {
+      id: "h",
+      workspaceId,
+      name: "Customer digest",
+      ownerSubjectId: "viewer",
+      visibility: "workspace",
+      status: "active",
+      schedule: { type: "interval", everySeconds: 3600 },
+      runMode: "reusable_session",
+      overlapPolicy: "allow_concurrent",
+      action: { kind: "agent_turn" },
+      agentConfig: { prompt: "Example", resources: [], metadata: {} },
+      runSummary: { lastRun: null },
+      metadata: {},
+    },
+  ];
+  read = async () => {
+    throw new Error("Try later");
+  };
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await flush();
+  expect(listHidden).toHaveBeenCalledTimes(2);
+  expect(container.querySelectorAll('[aria-label="More actions for Customer digest"]').length).toBe(
+    1,
+  );
+  expect(container.textContent).not.toContain("available to you");
 });
 
 test("a list for one chat doesn't ask for them", async () => {

@@ -416,7 +416,7 @@ export async function listHiddenChatScheduledTasks(
   db: Database,
   input: { workspaceId: string; ownerSubjectId: string; limit?: number },
 ): Promise<HiddenChatScheduledTask[]> {
-  const limit = Math.min(Math.max(input.limit ?? 200, 1), 500);
+  const limit = Math.min(Math.max(input.limit ?? 500, 1), 500);
   return await withWorkspaceSubjectRls(
     db,
     input.workspaceId,

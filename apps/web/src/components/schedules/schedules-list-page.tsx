@@ -292,8 +292,11 @@ export function SchedulesListPage({
           attention: Array.isArray(attention)
             ? Object.fromEntries(attention.map((item) => [item.taskId, item]))
             : {},
-          // A failed background read keeps the rows it couldn't refresh.
-          hidden: hidden ?? (background ? current.hidden : []),
+          // A failed background read keeps the rows it couldn't refresh, except
+          // one whose chat came back: that is an ordinary row now.
+          hidden: (hidden ?? (background ? current.hidden : [])).filter(
+            (automation) => !next.some((task) => task.id === automation.id),
+          ),
         }));
         // Showing the notices here is the owner seeing them: clear the
         // navigation dot. A session-filtered view lists only some schedules,

@@ -171,12 +171,20 @@ describe.each([...ownerPostures])("an automation in a hidden chat, owner %s", (p
       await database.admin.begin(async (tx) => {
         await tx`set local session_replication_role = replica`;
         await tx`insert into scheduled_task_runs
-          (account_id, workspace_id, task_id, trigger_type, status, scheduled_at, fired_at,
+          (id, account_id, workspace_id, task_id, trigger_type, status, scheduled_at, fired_at,
             created_at)
-          select ${on.accountId}, ${on.workspaceId}, ${task.id}, 'schedule', 'failed',
-            at, at, at
-          from (values ('2026-01-01T03:04:05Z'::timestamptz), ('2026-01-02T03:04:05Z'),
-            ('2025-12-31T03:04:05Z')) fired(at)`;
+          select id, ${on.accountId}, ${on.workspaceId}, ${task.id}, 'schedule', 'failed',
+            at, at, created
+          from (values
+            (gen_random_uuid(), '2026-01-01T03:04:05Z'::timestamptz,
+              '2026-01-01T03:04:05Z'::timestamptz),
+            -- Created together: the higher id is the newest, as in the ordinary list.
+            (overlay(gen_random_uuid()::text placing 'ffff' from 1)::uuid, '2026-01-02T03:04:05Z',
+              '2026-01-02T03:04:05Z'),
+            (overlay(gen_random_uuid()::text placing '0000' from 1)::uuid, '2026-01-02T03:04:04Z',
+              '2026-01-02T03:04:05Z'),
+            (gen_random_uuid(), '2025-12-31T03:04:05Z', '2025-12-31T03:04:05Z')
+          ) fired(id, at, created)`;
       });
       const rows = await list(on, on.ann);
       expect(rows).toEqual([
