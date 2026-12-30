@@ -274,6 +274,28 @@ describe("reading a GitHub webhook's body", () => {
     expect(await after).toBe(4 * MiB);
   });
 
+  test("a sender that stops sending gives its budget back long before the deadline", async () => {
+    const log = recorder();
+    const reader = createGitHubWebhookBodyReader({
+      acceptLarge: true,
+      observability: log.observability,
+      budgetBytes: 4 * MiB,
+      stallMs: 60,
+    });
+    const steady = sent({ declared: 2 * MiB });
+    const reading = reader.read(steady.request, size);
+    const silent = refused(reader.read(sent({ declared: 2 * MiB }).request, size));
+    // Takes longer than one pause may, without ever pausing that long.
+    for (let part = 0; part < 8; part += 1) {
+      steady.send(MiB / 4);
+      await Bun.sleep(15);
+    }
+    steady.end();
+    expect(await reading).toBe(2 * MiB);
+    expect((await silent).status).toBe(408);
+    expect(log.counted.timed_out).toBe(1);
+  });
+
   test("the budget is given back when reading or using the body fails", async () => {
     const reader = createGitHubWebhookBodyReader({
       acceptLarge: true,

@@ -15,6 +15,7 @@ export const API_SOURCE_FILES = [
   "apps/api/src/http/credit-usage-audience.ts",
   "apps/api/src/http/disconnect-audit-actor.ts",
   "apps/api/src/http/fallback-handlers.ts",
+  "apps/api/src/http/github-webhook-body.ts",
   "apps/api/src/http/html-page-security.ts",
   "apps/api/src/http/interaction-attachment.ts",
   "apps/api/src/http/interaction-control-error.ts",

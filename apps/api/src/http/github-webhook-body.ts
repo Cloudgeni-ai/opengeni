@@ -24,8 +24,9 @@ const BUDGET_BYTES = 32 * 1024 * 1024;
 /** Large bodies waiting for the budget, at most, and for how long: GitHub waits 10 seconds in all. */
 const MAX_WAITING = 256;
 const WAIT_MS = 5_000;
-/** How long a sender may take to send a large body, which holds the budget meanwhile. */
+/** How long a sender may take to send a large body, and pause meanwhile: it holds the budget. */
 const READ_MS = 10_000;
+const STALL_MS = 2_000;
 const RETRY_AFTER_SECONDS = 30;
 
 export const GITHUB_WEBHOOK_REFUSED_COUNTER = "opengeni_github_webhook_refused_total";
@@ -95,6 +96,18 @@ function declaredBytes(request: Request): number | null {
   return value !== null && /^\d{1,15}$/u.test(value) ? Number(value) : null;
 }
 
+async function withinMs<T>(work: Promise<T>, ms: number): Promise<T | "timed_out"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"timed_out">((resolve) => {
+    timer = setTimeout(() => resolve("timed_out"), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function joined(chunks: Uint8Array[], buffer: Uint8Array): Uint8Array {
   let offset = 0;
   for (const chunk of chunks) {
@@ -112,9 +125,11 @@ export function createGitHubWebhookBodyReader(options: {
   maxWaiting?: number;
   waitMs?: number;
   readMs?: number;
+  stallMs?: number;
 }): GitHubWebhookBodyReader {
   const { observability } = options;
   const readMs = options.readMs ?? READ_MS;
+  const stallMs = options.stallMs ?? STALL_MS;
   const budget = createByteBudget({
     bytes: options.budgetBytes ?? BUDGET_BYTES,
     maxWaiting: options.maxWaiting ?? MAX_WAITING,
@@ -161,23 +176,19 @@ export function createGitHubWebhookBodyReader(options: {
     length: number,
     declared: number | null,
   ): Promise<Uint8Array> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<"timed_out">((resolve) => {
-      timer = setTimeout(() => resolve("timed_out"), readMs);
-    });
-    try {
-      for (;;) {
-        const next = await Promise.race([reader.read(), deadline]);
-        if (next === "timed_out") throw refusal("timed_out", declared ?? length);
-        if (next.done) return buffer.subarray(0, length);
-        if (length + next.value.byteLength > buffer.byteLength) {
-          throw refusal("too_large", length + next.value.byteLength);
-        }
-        buffer.set(next.value, length);
-        length += next.value.byteLength;
+    const deadline = performance.now() + readMs;
+    for (;;) {
+      const next = await withinMs(
+        reader.read(),
+        Math.min(stallMs, Math.max(0, deadline - performance.now())),
+      );
+      if (next === "timed_out") throw refusal("timed_out", declared ?? length);
+      if (next.done) return buffer.subarray(0, length);
+      if (length + next.value.byteLength > buffer.byteLength) {
+        throw refusal("too_large", length + next.value.byteLength);
       }
-    } finally {
-      clearTimeout(timer);
+      buffer.set(next.value, length);
+      length += next.value.byteLength;
     }
   };
 

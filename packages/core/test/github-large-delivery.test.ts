@@ -204,6 +204,26 @@ describe("a large GitHub delivery cut down to what is read", () => {
     }
   });
 
+  test("a mention at the end of the longest comment counts, a quoted one there doesn't", () => {
+    const fill = "x".repeat(262_144 - 40);
+    for (const [body, mentioned] of [
+      [`${fill} @opengeni-agent review`, true],
+      [`${fill} \`@opengeni-agent review\``, false],
+    ] as const) {
+      const original = {
+        ...common,
+        action: "created",
+        issue,
+        comment: { ...comment, body },
+      };
+      const events = read("issue_comment", original);
+      expect(
+        read("issue_comment", reduceGitHubPayload(headersOf("issue_comment"), original)),
+      ).toEqual(events);
+      expect(JSON.stringify(events).includes('"mentions_app":true')).toBe(mentioned);
+    }
+  });
+
   test("a change to the installation keeps the repositories it removes", () => {
     const reduced = reduceGitHubPayload(headersOf("installation_repositories"), {
       action: "removed",
@@ -224,7 +244,7 @@ describe("a large GitHub delivery cut down to what is read", () => {
       commits: [{ id: "a", message: `x${"🎉".repeat(500_000)}` }],
     }) as { commits: Array<{ message: string }> };
     const { message } = reduced.commits[0]!;
-    expect(message).toHaveLength(65_535);
+    expect(message).toHaveLength(262_143);
     expect(message.isWellFormed()).toBe(true);
   });
 

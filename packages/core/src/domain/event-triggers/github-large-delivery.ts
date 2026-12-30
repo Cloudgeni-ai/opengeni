@@ -19,10 +19,11 @@ import { WebhookBodyError } from "./webhook-adapters";
 type Json = Record<string, unknown>;
 
 /**
- * Longest text kept, in UTF-16 units: the longest comment or description
- * GitHub accepts. Commit messages have no such limit.
+ * Longest text kept, in UTF-16 units. A comment or description is limited to
+ * 262,144 bytes at most, so it is never cut and a mention in it is always
+ * seen. Commit messages have no such limit.
  */
-const TEXT_MAX_LENGTH = 65_536;
+const TEXT_MAX_LENGTH = 262_144;
 
 /** What was read of one object or array: each key's value, or what was read of it. */
 type Touched = Map<string, unknown>;

@@ -413,7 +413,7 @@ has.
     route takes 25 MiB; every other webhook route keeps 1 MiB
     (`EVENT_DELIVERY_BODY_MAX_BYTES`). A body over 1 MiB is cut down to the
     fields Opengeni reads as soon as it is verified, once for all workspaces
-    (`reduceGitHubPayload`; texts are cut at 65,536 characters). What is
+    (`reduceGitHubPayload`; texts are cut at 262,144 characters, more than a comment can have). What is
     left is still a GitHub payload: it is what is processed, queued, stored
     and replayed, also by releases before this one, and `body_bytes` and
     `body_sha256` describe it. If it is still over 1 MiB (thousands of
@@ -423,8 +423,12 @@ has.
     1 MiB is read only when it carries a well-formed signature, and all of
     them share 32 MiB per replica until they are verified and cut down.
     Others wait up to 5 s without being read, then get a 503, and one that
-    takes over 10 s to arrive gets a 408; missed deliveries (below) asks
-    for both again. Refusals before verification are counted in
+    pauses for 2 s or takes over 10 s to arrive gets a 408; missed
+    deliveries (below) asks for both again. Someone who keeps sending
+    bodies with a made-up signature can keep that budget taken: memory
+    stays bounded and smaller deliveries go on, but large ones, asked for
+    again or not, get through only once it stops, and are lost after
+    GitHub's three days. Refusals before verification are counted in
     `opengeni_github_webhook_refused_total{reason}` (`too_large`,
     `unsigned`, `busy`, `timed_out`) and logged with their size
     (`originalBytes`). A proxy in front of the API has to let 25 MiB
