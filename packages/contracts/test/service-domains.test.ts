@@ -41,6 +41,34 @@ describe("otherSignInHost", () => {
     expect(otherSignInHost(server, google)).toBe("accounts.google.com");
   });
 
+  test("says nothing for a connector served through Nango, and only for those", () => {
+    const start = "https://api.opengeni.test/v1/integrations/nango/connect?state=s";
+    for (const fixed of [
+      "https://gmailmcp.googleapis.com/mcp/v1",
+      "https://nango.opengeni.invalid/tools/hubspot",
+    ]) {
+      expect(otherSignInHost(fixed, start)).toBeNull();
+      expect(otherSignInHost(fixed, "https://api.opengeni.test/other")).toBe("api.opengeni.test");
+    }
+    for (const outside of [
+      server,
+      "https://gmailmcp.googleapis.com/other",
+      "https://nango.opengeni.invalid.other.test/tools/hubspot",
+    ])
+      expect(otherSignInHost(outside, start)).toBe("api.opengeni.test");
+  });
+
+  test("tells sites under a country suffix apart", () => {
+    for (const suffix of ["or.jp", "ne.jp", "go.kr", "me.uk"]) {
+      expect(
+        otherSignInHost(`https://a.one.${suffix}/mcp`, `https://b.one.${suffix}/a`),
+      ).toBeNull();
+      expect(otherSignInHost(`https://one.${suffix}/mcp`, `https://two.${suffix}/a`)).toBe(
+        `two.${suffix}`,
+      );
+    }
+  });
+
   test("compares IP addresses whole and ignores what it can't read", () => {
     expect(otherSignInHost("http://10.0.0.1:3000/mcp", "http://10.0.0.1:4000/a")).toBeNull();
     expect(otherSignInHost("http://10.0.0.1/mcp", "http://10.1.0.1/a")).toBe("10.1.0.1");

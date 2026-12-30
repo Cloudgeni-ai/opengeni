@@ -1151,7 +1151,15 @@ export function useMcpCapabilityConnect({
 
   function authorize(attempt: ConnectAttempt) {
     // run invokes action synchronously, retaining the person's tap gesture.
-    return run((active) => performAuthorization(attempt, windowHost.current.open(), active));
+    return run((active) => {
+      let navigation: ReturnType<ConnectWindowHost["open"]>;
+      try {
+        navigation = windowHost.current.open();
+      } catch {
+        throw new ConnectCardMessage(t("connectWindowHost.allowPopups"));
+      }
+      return performAuthorization(attempt, navigation, active);
+    });
   }
 
   async function finishConnection(
@@ -1297,10 +1305,7 @@ export function useMcpCapabilityConnect({
       view.attempt.ownership === ownership
     ) {
       // A sign-in found waiting when the card opened shows its site first too.
-      const host =
-        item?.connectionRef?.connectionId || reconnectConnectionId
-          ? null
-          : attemptSignInHost(view.attempt, item?.mcpUrl ?? item?.endpointUrl);
+      const host = attemptSignInHost(view.attempt, item?.mcpUrl ?? item?.endpointUrl);
       if (host && host !== shownHost.current) setAskedHost(host);
       else void authorize(view.attempt);
     } else void begin(false, onlyIfLapsed);

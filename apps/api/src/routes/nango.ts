@@ -1,5 +1,5 @@
 import type { Context, Hono } from "hono";
-import type { Permission } from "@opengeni/contracts";
+import { NANGO_CONNECT_PATH, type Permission } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
 import { requireAccessContext, type ApiRouteDeps } from "@opengeni/core";
 import { summarizeNangoUsage, withAccountRls } from "@opengeni/db";
@@ -9,7 +9,6 @@ import {
   completeNangoConnect,
   handleNangoWebhook,
   NANGO_CONNECT_COMPLETE_PATH,
-  NANGO_CONNECT_PATH,
   NANGO_WEBHOOK_PATH,
   nangoConnectPage,
 } from "../integrations/nango-connect";

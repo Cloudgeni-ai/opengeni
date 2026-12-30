@@ -1053,7 +1053,9 @@ function ScopedConnectSetup({
             />
           ) : null}
           {flow.signInHost ? (
-            <Line tone="small">{t("connectSetup.signInAtHost", { host: flow.signInHost })}</Line>
+            <Line tone="small" role="status">
+              {t("connectSetup.signInAtHost", { host: flow.signInHost })}
+            </Line>
           ) : null}
           {action.type === "authorize" ? (
             <Button
@@ -1350,7 +1352,7 @@ export function NativeMcpCapabilityCard({
       note={
         !flow.settled || (flow.checkFailed && !flow.expanded)
           ? undefined
-          : (ownLoginQuestion ??
+          : ((flow.signInHost ? undefined : ownLoginQuestion) ??
             t("sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn"))
       }
     >
@@ -1494,7 +1496,7 @@ export function NativeMcpCapabilityCard({
                   />
                 </View>
               ) : null}
-              <Line tone="small">
+              <Line tone="small" role={flow.signInHost ? "status" : undefined}>
                 {flow.signInHost
                   ? t("connectSetup.signInAtHost", { host: flow.signInHost })
                   : reconnecting

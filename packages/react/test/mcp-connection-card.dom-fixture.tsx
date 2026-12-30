@@ -271,6 +271,73 @@ for (const signInSite of ["login.other.test", "login.service.example"]) {
   });
 }
 
+test("a reconnect card without its account names another sign-in site each time it opens", async () => {
+  const id = "service-reconnect-site";
+  const url = "https://login.other.test/authorize";
+  const waiting = {
+    id: `attempt-${id}`,
+    workspaceId: "workspace",
+    providerId: "mcp-oauth",
+    ownership: "workspace" as const,
+    revision: 1,
+    state: "requires_user_action" as const,
+    credentialsCommitted: false,
+    integrationInstalled: false,
+    completionRequirement: "connection" as const,
+    nextAction: { type: "authorize" as const, url },
+    expiresAt: "2030-01-01T00:00:00Z",
+  };
+  const client = {
+    listCapabilities: async () => ({
+      items: [{ ...item, id, enabled: false, connectionRef: null }],
+    }),
+    listConnections: async () => [],
+    connectTransport: () => ({
+      begin: async () => waiting,
+      get: async () => waiting,
+    }),
+  } as unknown as OpenGeniClient;
+  const opened: string[] = [];
+  const previousOpen = window.open;
+  window.open = (() => ({
+    opener: null,
+    closed: false,
+    location: { replace: (next: string) => void opened.push(next) },
+    close() {},
+  })) as unknown as typeof window.open;
+  try {
+    for (const visit of [1, 2]) {
+      const view = await renderComponent(
+        <McpConnectionCard
+          client={client}
+          workspaceId="workspace"
+          capabilityId={id}
+          name="Example service"
+          returnUrl="https://host.example/"
+          reconnectConnectionId="gone"
+          dialogOnly
+        />,
+      );
+      try {
+        await flush();
+        expect(document.body.textContent).not.toContain("sign in at");
+        const button = [...document.querySelectorAll("button")].find((candidate) =>
+          candidate.textContent?.includes("Example service"),
+        );
+        expect(button, `visit ${visit}`).toBeDefined();
+        await actRun(() => button!.click());
+        await flush();
+        expect(document.body.textContent).toContain("You'll sign in at login.other.test.");
+        expect(opened).toEqual([]);
+      } finally {
+        await view.unmount();
+      }
+    }
+  } finally {
+    window.open = previousOpen;
+  }
+});
+
 test("a blocked sign-in window shows the card's own line, not the browser helper's", async () => {
   const disconnected = {
     ...item,

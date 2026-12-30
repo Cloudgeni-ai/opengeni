@@ -4,6 +4,12 @@
  * icon), so both read shared hosting and registrable domains the same way.
  */
 
+import {
+  NANGO_CONNECT_PATH,
+  nangoToolsIntegrationKeyFromMcpUrl,
+  nativeNangoIntegrationForMcpUrl,
+} from "./nango";
+
 // Common two-label public suffixes. Without a full public-suffix list this
 // keeps hosts such as api.example.co.uk on example.co.uk rather than co.uk.
 const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
@@ -96,7 +102,8 @@ export function sharedHostingDomain(hostname: string): string | null {
 function hostOwner(host: string): string {
   if (sharedHostingDomain(host)) return host;
   // Country suffixes such as com.ar hold unrelated sites, like co.uk does.
-  const countrySite = /[^.]+\.(?:ac|co|com|edu|gov|net|org)\.[a-z]{2}$/.exec(host);
+  const countrySite =
+    /[^.]+\.(?:(?:ac|co|com|edu|gov|net|org)\.[a-z]{2}|(?:go|ne|or)\.(?:jp|kr)|me\.uk)$/.exec(host);
   return countrySite?.[0] ?? registrableHostDomain(host) ?? host;
 }
 
@@ -109,14 +116,24 @@ function hostOwner(host: string): string {
 export function otherSignInHost(serverUrl: string, signInUrl: string): string | null {
   let server: string;
   let signIn: string;
+  let signInPath: string;
   try {
     server = new URL(serverUrl).hostname.replace(/\.$/, "");
-    signIn = new URL(signInUrl).hostname.replace(/\.$/, "");
+    const address = new URL(signInUrl);
+    signIn = address.hostname.replace(/\.$/, "");
+    signInPath = address.pathname;
   } catch {
     return null;
   }
   if (!server || !signIn || hostOwner(server) === hostOwner(signIn)) return null;
   // Google's own APIs sign in at its account page.
   if (signIn === "accounts.google.com" && server.endsWith(".googleapis.com")) return null;
+  // A connector served through Nango starts at Opengeni's own address. Only
+  // these fixed servers can be, so no other server can use the path to go unnamed.
+  if (
+    signInPath.endsWith(NANGO_CONNECT_PATH) &&
+    (nativeNangoIntegrationForMcpUrl(serverUrl) || nangoToolsIntegrationKeyFromMcpUrl(serverUrl))
+  )
+    return null;
   return signIn;
 }
