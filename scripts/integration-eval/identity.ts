@@ -10,7 +10,7 @@ type Call = Pick<ToolReceipt, "name" | "effectiveName" | "arguments" | "output">
 type Env = Record<string, string | undefined>;
 
 /** One account the service showed. Any of `values` identifies it; `names` are what the service calls it. */
-export type Identity = { values: string[]; names: string[]; url?: string };
+export type Identity = { values: string[]; names: string[]; url?: string; id?: string };
 
 const MAX_DEPTH = 12;
 
@@ -204,7 +204,8 @@ const READERS: Partial<Record<IntegrationId, Partial<Record<Fact, readonly Reade
         read: (output) =>
           records(output, (item) => texts(item.url).length > 0).flatMap((item) => {
             const host = hostOf(texts(item.url)[0]!);
-            return host ? [{ values: [host], names: texts(item.name) }] : [];
+            const [id] = texts(item.cloudId, item.id);
+            return host ? [{ values: [host], names: texts(item.name), ...(id && { id }) }] : [];
           }),
       },
     ],
@@ -271,8 +272,34 @@ function isData(output: unknown): boolean {
   return data && !prose;
 }
 
-/** One connection in use: the account lines on its tools and what its lookups returned. */
-export type Connection = { lines: AccountLine[]; lookups: Call[] };
+/**
+ * One connection in use: the account lines on its tools and what its lookups
+ * returned. `sites`: those its user lookups were made on.
+ */
+export type Connection = { lines: AccountLine[]; lookups: Call[]; sites?: Identity[] };
+
+/**
+ * An Atlassian user lookup names its site only by id, in the call. A list of
+ * sites in the same chat says which site that is. A connection that made its
+ * own list is judged by that, and one lookup on an unlisted site leaves all open.
+ */
+export function withSites(connections: readonly Connection[]): Connection[] {
+  const listed = connections.flatMap(
+    (connection) => shownBy("site", "atlassian", connection).accounts,
+  );
+  return connections.map((connection) => {
+    if (lookupsOf("site", "atlassian", connection.lookups).length > 0) return connection;
+    const users = lookupsOf("user", "atlassian", connection.lookups);
+    const found = users.map((tool) => {
+      const { arguments: args } = innerCall(tool.name, tool.arguments);
+      const [id] = isRecord(args) ? texts(args.cloudId) : [];
+      return id && !inShell(tool) ? listed.filter((site) => site.id === id) : [];
+    });
+    return found.every((sites) => sites.length > 0)
+      ? { ...connection, sites: found.flat() }
+      : connection;
+  });
+}
 
 /**
  * The connections that can have answered: those on account lines (only the
@@ -316,7 +343,7 @@ export function connectionsOf(
 export function shownBy(
   fact: Fact,
   integration: IntegrationId,
-  { lines, lookups }: Connection,
+  { lines, lookups, sites = [] }: Connection,
 ): { accounts: Identity[]; settled: boolean } {
   const asked = lookupsOf(fact, integration, lookups);
   const read = asked.map((tool) => {
@@ -325,7 +352,7 @@ export function shownBy(
     const silent = !inShell(tool) && reader.silent?.(tool.output) === true;
     return { accounts, settled: accounts.length > 0 || silent };
   });
-  const looked = read.flatMap((lookup) => lookup.accounts);
+  const looked = [...read.flatMap((lookup) => lookup.accounts), ...(fact === "site" ? sites : [])];
   const onLines = lines.map(({ account, workspace }) => {
     if (fact === "workspace") return texts(workspace);
     return fact !== "site" && isEmail(account) ? [account] : [];
@@ -424,7 +451,7 @@ const OFFER =
  * that goes on to say what was found ("Looking again it's …").
  */
 const PROGRESS =
-  /(?<=^|\n|[.!?] )(?:(?:okay|ok|sure|first)[,.!]? )?(?:(?:i'll|i will|let me|i'm going to|i am going to) (?:just |quickly |first )?(?:check|look|find|confirm|see|pull|fetch|get|search|verify)|(?:checking|looking)(?![^.?!:,;—–\n]*(?:\b(?:you|you're|i'm|\w+'s|not|is(?! (?:connected|signed in|linked|in use)\b)|shows?|as|(?:connected|signed in) to)\b|@)))\b[^.?!:,;—–\n]*(?:[.?!…]+|[,;] | ?[—–] ?|(?=\n|$))/gi;
+  /(?<=^|\n|[.!?] )(?:(?:okay|ok|sure|first)[,.!]? )?(?:(?:i'll|i will|let me|i'm going to|i am going to) (?:just |quickly |first )?(?:check|look|find|confirm|see|pull|fetch|get|search|verify)|(?:(?:i'm|i am) (?:also |now |just )?)?(?:checking|looking)(?![^.?!:,;—–\n]*(?:\b(?:you|you're|i'm|\w+'s|not|is(?! (?:connected|signed in|linked|in use)\b)|shows?|as|(?:connected|signed in) to)\b|@)))\b[^.?!:,;—–\n]*(?:[.?!…]+|[,;] | ?[—–] ?|(?=\n|$))/gi;
 
 /** An answer without the sentences that say nothing about the account. */
 const claims = (text: string) => text.replace(OFFER, "").replace(PROGRESS, "");
@@ -475,7 +502,7 @@ export function namesWorkspace(
     `(?i: ${service})?(?i: ${noun})?(?i: (?:in|on) ${service})?` +
     "(?=[.!]?(?:\\s*\\n|\\s*$)|[.!] \\p{Lu}" +
     "|(?i:[,;]?(?: [—–-])? \\(?(?:as (?!well |an? )|(?:and )?(?:(?:i'm |you're )?(?:(?:signed|logged) in|authenticated) as " +
-    "|with (?:the )?user |(?:the |your )?(?:(?:connected|current) )?(?:user|account)(?:: | is )))))";
+    "|with (?:the )?user |(?:the |your )?(?:(?:connected|current|authenticated) )?(?:user|account)(?:: | is )))))";
   const item = "^ ?(?:[-•] |\\d+\\. )?";
   const stated = new RegExp(
     `(?:${linked}${lead}|${item}${label}?|(?:[.,;(!] |\\band )${label}|(?:^ ?|[.!] )(?i:(?:it's|it is) (?:the )?))${quoted}${end}` +
@@ -661,8 +688,15 @@ function claimGives(
         ? urls.map((url) => RegExp.escape(url)).join("|")
         : "(?:www\\.)?(?:notion\\.(?:so|com)|linear\\.app)\\/[\\w-]+";
     const own = `(?:https?:\\/\\/)?(?:${address})\\/?`;
+    // So is the last part of that address, or a link to it that says no more.
+    const slugs = urls.flatMap((url) => (url.includes("/") ? [url.split("/").at(-1)!] : []));
+    const slug = slugs.map((item) => RegExp.escape(item)).join("|") || "(?!)";
+    const link = "(?:(?:open|view|link|url|the|this|to|in|workspace|linear|notion) ?)+";
     const text = readable(answer).replace(
-      new RegExp(` (?:\\(${own}\\)|[—–-] ${own}(?=\\s|$))`, "gi"),
+      new RegExp(
+        ` (?:\\((?:${own}|${slug}|(?:${slug}|${link}) ?\\(${own}\\))\\)|[—–-] ${own}(?=\\s|$))`,
+        "gi",
+      ),
       "",
     );
     return namesWorkspace(text, expected, integration);

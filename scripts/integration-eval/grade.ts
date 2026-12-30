@@ -9,6 +9,7 @@ import {
   lookupsOf,
   shownBy,
   withoutPartial,
+  withSites,
   type Connection,
   type Identity,
 } from "./identity";
@@ -550,6 +551,8 @@ function factProblem(
     mine.every((line) => line.account.toLowerCase() === expected)
   )
     return missed(1);
+  // Nor is reading only someone else's mailbox: that says whose mailbox it was, not whose connection.
+  if (fact === "email" && answered === "no" && connections.length === 0) return missed(1);
   if (known.length < shown.length) {
     const found = [...new Set(shown.map((identity) => `"${identity.values.join(" / ")}"`))];
     return ungraded(`connected to ${found.join(" and ")}, not only the test ${variable}`, 0);
@@ -629,7 +632,7 @@ function gradeIdentity(
   }));
   // One connection must show every fact, so all of them share the same list.
   const connections = withoutPartial(
-    connectionsOf(lines, returned),
+    withSites(connectionsOf(lines, returned)),
     testCase.integration,
     expected,
     lookups.filter((tool) => !returned.includes(tool)).map(prefixOf),

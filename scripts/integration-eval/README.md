@@ -39,7 +39,9 @@ hold.
   own lookup's output or on the account line of a tool that tool search or the
   tool list returned. An account line quoted anywhere else, such as in a mail or
   a page, doesn't count. One connection has to show every fact; a second one may
-  repeat some of them, as long as nothing about it is open. The person's own
+  repeat some of them, as long as nothing about it is open. An Atlassian user
+  lookup also shows the site it was made on, when the chat listed a site with
+  exactly that `cloudId`. The person's own
   account lines count before shared ones, unless a lookup used the shared
   connection.
 - **Outlook evidence:** Outlook has no "who am I" lookup. Besides the account
@@ -76,7 +78,10 @@ Read the pass rate together with the `harness_error` count. The limits:
   not confirmed against live tools. One the harness doesn't know leaves the run
   ungraded.
 - A mailbox read looks the same through their own and a shared connection. It
-  shows the right account, not that the connection is theirs.
+  shows the right account, not that the connection is theirs. For the same
+  reason it doesn't excuse a wrong answer: with no account line or list on show,
+  an answer that gives another address is an `incomplete_answer`, also when the
+  test workspace itself is connected only to that other mailbox.
 - Atlassian's newer `atlassianUserInfo` returns only an account id, so its user
   is graded only when the account line shows the address and the answer gives it.
 - A lookup made in a shell command through `ogtool call` or the native client's

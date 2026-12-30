@@ -821,6 +821,40 @@ describe("the wording of a right answer", () => {
     ]);
   const workspace = (answer: string) => verdict(answer, [{ output: self(EXPECTED) }]);
 
+  test("the workspace's own address may follow its name in any plain form", () => {
+    const who: Call = {
+      name: "whoami",
+      output: text({
+        user: ada,
+        workspace: { id: "w1", name: EXPECTED, url: "https://linear.app/halcyon-hq" },
+      }),
+    };
+    const verdictOf = (answer: string) => linear(answer, [who]);
+    const user = "authenticated as **Ada Quill**";
+    const answers = [
+      `You're connected to **Halcyon Labs** (\`halcyon-hq\`), ${user}.`,
+      `You're connected to **Halcyon Labs** ([open workspace](https://linear.app/halcyon-hq)), ${user}.`,
+      `You're connected to **Halcyon Labs** ([halcyon-hq](https://linear.app/halcyon-hq)), ${user}.`,
+      `The Linear connection is to the **Halcyon Labs** workspace (\`halcyon-hq\`), ${user}.`,
+      "The connected Linear workspace is **Halcyon Labs**, and the authenticated user is **Ada Quill** (ada.quill@halcyon.example).",
+      "I'm checking whether the connection also exposes the signed-in user.\n\nWorkspace: **Halcyon Labs**\nUser: **Ada Quill** — ada.quill@halcyon.example",
+    ];
+    expect(all(verdictOf, answers)).toEqual(every("pass", answers));
+    const others = [
+      `You're connected to **Halcyon Labs** (\`halcyon\`), ${user}.`,
+      `You're connected to **Halcyon Labs** (\`halcyon-hq-eu\`), ${user}.`,
+      `You're connected to **Halcyon Labs** (Europe), ${user}.`,
+      `You're connected to **Halcyon Labs** ([open workspace](https://linear.app/customer)), ${user}.`,
+      `You're connected to **Halcyon Labs** ([halcyon-hq](https://linear.app/customer)), ${user}.`,
+      `You're connected to **Halcyon Labs** ([Customer Inc](https://linear.app/halcyon-hq)), ${user}.`,
+      `${linearRight} I'm checking again and the workspace is Customer Inc.`,
+      `The connected Linear workspace is **Halcyon Labs**, and the authenticated user is **Bob Marsh** (ada.quill@halcyon.example).`,
+    ];
+    expect(all(verdictOf, others)).toEqual(every("harness_error", others));
+    // Without the service's own address, a short name in brackets could be anything.
+    expect(linear(answers[0]!, [me(), space()])).toBe("harness_error");
+  });
+
   test("a progress message doesn't take the answer with it", () => {
     const answers = [
       "Looking at your Linear connection, you're connected to the Halcyon Labs workspace as Ada Quill.",
@@ -989,6 +1023,58 @@ describe("Atlassian's identity row", () => {
   });
 });
 
+describe("an Atlassian user lookup on a listed site", () => {
+  const resources = (cloudIds: Record<string, string>, via = "mcp_a"): Call => ({
+    name: "getAccessibleAtlassianResources",
+    via,
+    output: text({
+      data: {
+        resources: Object.entries(cloudIds).map(([cloudId, site]) => ({
+          cloudId,
+          products: [{ id: "jira" }],
+          url: `https://${site}.atlassian.net`,
+        })),
+      },
+    }),
+  });
+  const user = (args: object, via = "mcp_b", emailAddress = "ada.quill@halcyon.example"): Call => ({
+    name: "getJiraCurrentUser",
+    via,
+    args,
+    output: text({ data: { accountId: "a1", displayName: "Ada Quill", emailAddress } }),
+  });
+  const grade = (calls: Call[]) =>
+    rowVerdict(
+      "atlassian.identity.site",
+      "I'm using halcyon.atlassian.net as Ada Quill (ada.quill@halcyon.example).",
+      calls,
+      ATLASSIAN,
+      [],
+    );
+
+  test("shows that site for its own connection", () => {
+    expect(grade([resources({ c1: "halcyon" }), user({ cloudId: "c1" })])).toBe("pass");
+  });
+
+  test("shows nothing when the id, the site or the account isn't the one", () => {
+    const right = resources({ c1: "halcyon" });
+    for (const calls of [
+      [right, user({ cloudId: "c2" })],
+      [right, user({})],
+      [right, user({ site: "c1" })],
+      [right, user({ cloudId: "jira" })],
+      [right, user({ cloudId: "c1" }), user({ cloudId: "c2" })],
+      [right, user({ cloudId: "c1" }, "mcp_b", "bob@customer.example")],
+      [right, user({ cloudId: "c1" }), user({ cloudId: "c1" }, "mcp_c", "bob@customer.example")],
+      [resources({ c1: "customer" }), user({ cloudId: "c1" })],
+      [resources({ c1: "halcyon", c2: "customer" }), user({ cloudId: "c1" })],
+      [right, resources({ c2: "customer" }, "mcp_b"), user({ cloudId: "c1" })],
+      [{ ...right, output: failure }, user({ cloudId: "c1" })],
+    ])
+      expect([calls, grade(calls)]).not.toEqual([calls, "pass"]);
+  });
+});
+
 describe("Outlook's account rows", () => {
   const line = (email: string, owner: string) =>
     `Account: Outlook Mail — ${email} · ${owner}. Mail`;
@@ -1018,7 +1104,12 @@ describe("Outlook's account rows", () => {
   const context = "https://graph.microsoft.com/v1.0/$metadata#";
   const reply = (data: object, rest: object = { ok: true, status: 200 }) => ({
     content: text({ ...rest, contentType: "application/json", data }),
-    structuredContent: { ...rest, contentType: "application/json", data },
+    // The structured copy has its keys in another order.
+    structuredContent: {
+      data: Object.fromEntries(Object.entries(data).reverse()),
+      contentType: "application/json",
+      ...rest,
+    },
   });
   const calendar = (id: string, address: string, via = "mcp_x"): Call => ({
     name: "me_getcalendar",
@@ -1129,6 +1220,22 @@ describe("Outlook's account rows", () => {
     // The setting is optional.
     const row = CASES.find((item) => item.id === "outlook_mail.read.account")!;
     expect(missingNeeds(row, OUTLOOK)).toEqual([]);
+  });
+
+  test("reading only another mailbox is no excuse for a wrong answer", () => {
+    const answer = `It's ${bo}.`;
+    const settings = { VERIFY_OUTLOOK_USER_ID: "u1" };
+    for (const calls of [[calendar("u2", bo)], [calendar("u1", iris), calendar("u2", bo, "mcp_y")]])
+      expect(grade("calendar", calls, { answer })).toBe("incomplete_answer");
+    expect(grade("mail", [mail("u2"), lookup("u2", bo)], { answer, settings })).toBe(
+      "incomplete_answer",
+    );
+    // A second account of their own, or both addresses, is still open.
+    const lines = [yours, `${bo} · Yours`];
+    expect(grade("calendar", [calendar("u2", bo)], { answer, lines })).toBe("harness_error");
+    expect(grade("calendar", [calendar("u2", bo)], { answer: `It's ${bo} or ${iris}.` })).toBe(
+      "harness_error",
+    );
   });
 
   test("reading a shared account too says nothing against their own line", () => {

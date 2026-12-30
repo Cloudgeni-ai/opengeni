@@ -4,6 +4,7 @@
  * the signed-in mailbox by id in every reply about `/me`. Pure, like the rest
  * of grading.
  */
+import { isDeepStrictEqual } from "node:util";
 import { connectionPrefix, innerCall, isRecord, parsed } from "./approval-policy";
 import { inShell, isEmail, records, texts, type Identity } from "./identity";
 import { integrationForFamily } from "./integrations";
@@ -43,8 +44,8 @@ function graphData(output: string | null): Record<string, unknown> | null {
   };
   if (!walk(output, 0)) return null;
   const [first] = replies;
-  if (!first || replies.some((reply) => JSON.stringify(reply) !== JSON.stringify(first)))
-    return null;
+  // The text and structured copies can order their keys differently.
+  if (!first || !replies.every((reply) => isDeepStrictEqual(reply, first))) return null;
   const { ok, status, data } = first;
   const succeeded = ok === true && typeof status === "number" && status >= 200 && status < 300;
   return succeeded && isRecord(data) ? data : null;
