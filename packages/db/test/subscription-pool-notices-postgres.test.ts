@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the bounds compare forecast times with minutes to spare
 /**
  * Migrations 2111 and 2225: when a pool of subscription accounts is on course to use up
  * its weekly allowance, the people who can add an account are told once, in

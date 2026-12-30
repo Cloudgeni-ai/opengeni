@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the one bound is a page's row count
 import { ownPrivateSubject } from "../src/private-subject";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";

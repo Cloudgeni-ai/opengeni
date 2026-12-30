@@ -1127,21 +1127,32 @@ describe("a request whose host has no room to wake its sandbox", () => {
   });
 
   test("asks a host that stays full less and less often", async () => {
-    let deliveries = 0;
+    const recoveryMs = 3_000;
+    const deliveredAt: number[] = [];
     const rpc = new NatsControlRpc(
       async () => ({
         supportsHeaders: true,
         async request(_target: string, payload: Uint8Array) {
           if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
-          deliveries += 1;
+          deliveredAt.push(performance.now());
           return full();
         },
       }),
-      { recoveryMs: 3_000, onNoResponders: async () => true },
+      { recoveryMs, onNoResponders: async () => true },
     );
+    const startedAt = performance.now();
     await rpc.request(subject, mutation, { timeoutMs: 1 });
-    // 250, 500, 1000 and 2000 ms apart, not every 250 ms.
-    expect(deliveries).toBeGreaterThanOrEqual(3);
-    expect(deliveries).toBeLessThanOrEqual(5);
+    // 250, 500 and 1000 ms apart, not every 250 ms, then once more as the
+    // recovery time ends. That last wait ends at the deadline itself, so a timer
+    // that fires a moment early allows one harmless extra delivery.
+    expect(deliveredAt.length).toBeGreaterThanOrEqual(3);
+    expect(deliveredAt.length).toBeLessThanOrEqual(6);
+    for (const [index, delayMs] of [250, 500, 1_000].entries()) {
+      if (index + 1 >= deliveredAt.length) break;
+      // On a slow machine the wait is cut short, to leave time for a last try.
+      const leftMs = startedAt + recoveryMs - 250 - deliveredAt[index]!;
+      const expectedMs = Math.max(250, Math.min(delayMs, leftMs));
+      expect(deliveredAt[index + 1]! - deliveredAt[index]!).toBeGreaterThan(expectedMs - 20);
+    }
   });
 });

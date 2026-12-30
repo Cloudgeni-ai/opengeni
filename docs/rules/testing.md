@@ -71,4 +71,20 @@ turns it off (it is off under `CI`), and
 `bun packages/testing/src/shared-pg.ts --reap [--dry-run]` runs a pass by hand.
 See the header of `packages/testing/src/shared-pg.ts`.
 
-**A test that replays the migration ledger needs an explicit timeout.** Calling `migrate()` - or any `acquire*TestDatabase` helper, which builds the shared template through `ensureTemplateBuilt` -> `migrate()` - rebuilds the whole schema against a fresh database. That cost grows with every migration that lands and is unrelated to the size of the file it lives in. CI packs unit shards by source-file _byte size_ within execution categories, not measured runtime; same-category changes can still concentrate costly ledger replays on one shard. Parallel-safe tests share the PostgreSQL fixture concurrently, while cluster-role/shared-PostgreSQL-sensitive phases stay serialized. Historical byte-only repacking turned `main` red at commit `d13a9849b` without touching a migration. Declare a budget above the 30 s shard default (`180_000` is the convention); `bun run check:migration-test-budgets` (a CI guard, always on) fails otherwise and names each site.
+`OPENGENI_TEST_PG_PORT` (61000 to 65535, default 61440) selects another shared
+Docker server, with its own container, lock and state. It works with a direct
+`bun test`; the unit shard runner ignores a caller's value and sets the port
+itself, to run role-changing files beside the others.
+
+**When a test file runs alone.** Unit shards run files in parallel, except
+those `scripts/ci/run-unit-shard.ts` recognizes as sensitive. A file that reads
+a clock and has a `toBeLessThan` bound runs alone, because the bound may be a
+duration; a bound on `.status`, a byte length or `indexOf` does not count.
+Running alone is costly: it leaves the shard's other CPUs idle. When every
+other bound in the file is a count or a size, or a time far above what the file
+needs while other tests run, start the file with
+`// opengeni:test-bounds-tolerate-load: <reason>`. Remove that line when you add
+a tight time bound. `opengeni:test-wall-clock-sensitive` forces a file to run
+alone.
+
+**A test that replays the migration ledger needs an explicit timeout.** Calling `migrate()` - or any `acquire*TestDatabase` helper, which builds the shared template through `ensureTemplateBuilt` -> `migrate()` - rebuilds the whole schema against a fresh database. That cost grows with every migration that lands and is unrelated to the size of the file it lives in. CI packs unit shards by measured file time (`scripts/ci/README.md`), but a new or changed file is only estimated, so costly ledger replays can still meet on one shard. Declare a budget above the 30 s shard default (`180_000` is the convention); `bun run check:migration-test-budgets` (a CI guard, always on) fails otherwise and names each site.

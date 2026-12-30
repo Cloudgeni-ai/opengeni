@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the one time limit is 3 s for about 0.2 s of work
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   acquireOwnerMigratedTestDatabase,

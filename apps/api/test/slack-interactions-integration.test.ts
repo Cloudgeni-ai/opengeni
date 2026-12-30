@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the bounds are lengths, text positions and event sequences
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
@@ -2821,6 +2822,10 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       where connection_id=${value.connectionId} and operation_id=${before!.message_operation_id}`;
     value.slack.failuresByText.clear();
     await expireSlackProviderCooldown(value);
+    // Keep the first event waiting however long the next drain takes; it runs below.
+    await shared!.admin`
+      update slack_interaction_inbox set retry_at = now() + interval '1 hour'
+      where provider_event_id = ${event.eventId} and status = 'pending'`;
     expect(
       (
         await postEvent(value.app, {

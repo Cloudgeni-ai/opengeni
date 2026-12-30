@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the bounds are rows read and policy probes
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import type { PromptCacheRequestFingerprint } from "@opengeni/contracts";

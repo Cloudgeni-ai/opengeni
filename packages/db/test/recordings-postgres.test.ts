@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the one limit on elapsed time is 60 s; the rest compare recorded minutes
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   acquireRestrictedRuntimeTestDatabase,

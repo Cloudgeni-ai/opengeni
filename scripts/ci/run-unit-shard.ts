@@ -78,15 +78,87 @@ export function sourceUsesExplicitTestConcurrency(source: string): boolean {
   );
 }
 
+const UPPER_BOUND = /\.toBeLessThan(?:OrEqual)?\s*\(/g;
+
+/** The index after the bracket that closes the one at `open`, or -1. Skips strings. */
+function afterClosingBracket(source: string, open: number): number {
+  let depth = 0;
+  for (let index = open; index < source.length; index++) {
+    const character = source[index]!;
+    if (character === '"' || character === "'" || character === "`") {
+      index += 1;
+      while (index < source.length && source[index] !== character) {
+        index += source[index] === "\\" ? 2 : 1;
+      }
+    } else if (character === "(" || character === "[" || character === "{") {
+      depth += 1;
+    } else if (character === ")" || character === "]" || character === "}") {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return -1;
+}
+
+/** An expression with everything inside its brackets removed: `f(a, b).c` is `f().c`. */
+function outsideBrackets(expression: string): string {
+  let outline = "";
+  for (let index = 0; index < expression.length; index++) {
+    const character = expression[index]!;
+    if (character !== "(" && character !== "[") {
+      outline += character;
+      continue;
+    }
+    const end = afterClosingBracket(expression, index);
+    if (end < 0) return "";
+    outline += character === "(" ? "()" : "[]";
+    index = end - 1;
+  }
+  return outline;
+}
+
+/**
+ * Upper bounds whose subject cannot be a duration: a response status, a byte
+ * length, or a position in a string or list. The subject must be that one
+ * member or call; arithmetic or any other form is not counted.
+ */
+function structuralUpperBounds(source: string): number {
+  let bounds = 0;
+  for (const match of source.matchAll(/\bexpect\s*\(/g)) {
+    const open = match.index + match[0].length - 1;
+    const end = afterClosingBracket(source, open);
+    if (end < 0 || !/^\s*\.toBeLessThan(?:OrEqual)?\s*\(/.test(source.slice(end, end + 200))) {
+      continue;
+    }
+    const argument = source.slice(open + 1, end - 1);
+    // A quote inside a regular expression literal can hide a bracket and make
+    // two assertions look like one. Then nothing is known about either.
+    if (argument.includes(".toBeLessThan")) continue;
+    const subject = outsideBrackets(argument)
+      .split(",")[0]!
+      .replace(/\s*(\??\.)\s*/g, "$1")
+      .trim()
+      .replace(/^await\s+/, "");
+    if (/^[\w$.!?()[\]]+\.(?:status|byteLength(?:\(\))?|(?:lastI|i)ndexOf\(\))!?$/.test(subject)) {
+      bounds += 1;
+    }
+  }
+  return bounds;
+}
+
 export function sourceUsesWallClockPerformanceAssertion(source: string): boolean {
-  return (
-    // Timing that the source pattern below cannot see, such as a sampling
-    // profiler whose sampler thread starves when other test processes share
-    // the CPUs, declares itself explicitly.
-    /opengeni:test-wall-clock-sensitive/u.test(source) ||
-    (/\b(?:Bun\.nanoseconds|performance\.now|Date\.now)\s*\(/.test(source) &&
-      /\.toBeLessThan(?:OrEqual)?\s*\(/.test(source))
-  );
+  // Timing that the source pattern below cannot see, such as a sampling
+  // profiler whose sampler thread starves when other test processes share the
+  // CPUs, declares itself explicitly.
+  if (/opengeni:test-wall-clock-sensitive/u.test(source)) return true;
+  if (!/\b(?:Bun\.nanoseconds|performance\.now|Date\.now)\s*\(/.test(source)) return false;
+  const bounds = source.match(UPPER_BOUND)?.length ?? 0;
+  if (bounds === 0) return false;
+  // A file says so when its remaining bounds hold while other test processes
+  // share the CPUs: they are counts or sizes, or far above any time measured in
+  // the parallel phase. Whoever adds a tighter one must remove the marker.
+  if (/opengeni:test-bounds-tolerate-load:[ \t]*\S/u.test(source)) return false;
+  return structuralUpperBounds(source) < bounds;
 }
 
 export function sourceRequiresExclusiveSharedPostgres(source: string): boolean {
@@ -250,9 +322,11 @@ export function planUnitTestProcesses(
       ...sharedPostgresIsolated.map((path) => ({ files: [path], isolated: true })),
     ],
     // PostgreSQL roles are cluster-global even when every test file owns a
-    // distinct database. Run role-password/DDL mutation tests last and alone,
-    // after every shared app-role connection has closed. Each blank-database
-    // acquisition then resets the canonical role before its own mutation.
+    // distinct database. Role-password/DDL mutation tests run one at a time,
+    // either on a server of their own (`rolesGetOwnPostgres`) or last and
+    // alone, after every shared app-role connection has closed. Each
+    // blank-database acquisition then resets the canonical role before its own
+    // mutation.
     clusterRoleSensitive: [
       ...clusterRoleBatch.map((path) => ({ files: [path], isolated: false })),
       ...clusterRoleIsolated.map((path) => ({ files: [path], isolated: true })),
@@ -260,22 +334,39 @@ export function planUnitTestProcesses(
   };
 }
 
+/** Tasks that must run one at a time, though other tasks may run beside them. */
+export type TestProcessStream<T> = {
+  tasks: readonly T[];
+  execute: (task: T) => Promise<number>;
+};
+
+/**
+ * Runs the tasks in a pool. A `stream` takes one of the pool's workers until
+ * its tasks are done, so the pool never runs more processes than its bound.
+ */
 export async function runBoundedTestProcesses<T>(
   tasks: readonly T[],
   concurrency: number,
   execute: (task: T, index: number) => Promise<number>,
-  options: { keepGoing?: boolean } = {},
+  options: { keepGoing?: boolean; stream?: TestProcessStream<T> } = {},
 ): Promise<number> {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
     throw new Error("unit process concurrency must be a positive integer");
   }
   const keepGoing = options.keepGoing === true;
+  const streamed = options.stream?.tasks ?? [];
   let next = 0;
   let failure = 0;
-  const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
+  const workerCount = Math.min(concurrency, tasks.length + (streamed.length > 0 ? 1 : 0));
+  const workers = Array.from({ length: workerCount }, async (_, worker) => {
     // Fail-fast (the default, and what CI uses) stops admitting new work after
     // the first failure. Keep-going admits every task and reports the first
     // failing status once all of them have settled.
+    for (const task of worker === 0 ? streamed : []) {
+      if (failure !== 0 && !keepGoing) return;
+      const status = await options.stream!.execute(task);
+      if (status !== 0 && failure === 0) failure = status;
+    }
     while (next < tasks.length) {
       if (failure !== 0 && !keepGoing) return;
       const index = next;
@@ -294,6 +385,7 @@ export type UnitTestPhase = {
   processes: readonly UnitTestProcess[];
   concurrency: number;
   execute: (task: UnitTestProcess) => Promise<number>;
+  stream?: TestProcessStream<UnitTestProcess>;
 };
 
 export type UnitTestRunResult = {
@@ -318,25 +410,30 @@ export async function runUnitTestPhases(
   options: { keepGoing?: boolean } = {},
 ): Promise<UnitTestRunResult> {
   const keepGoing = options.keepGoing === true;
-  const plannedFiles = phases.reduce(
-    (total, phase) => total + phase.processes.reduce((count, task) => count + task.files.length, 0),
-    0,
-  );
+  const plannedFiles = phases
+    .flatMap((phase) => [...phase.processes, ...(phase.stream?.tasks ?? [])])
+    .reduce((total, task) => total + task.files.length, 0);
   let ranFiles = 0;
   const failedProcesses: string[][] = [];
   let status = 0;
   let stoppedInPhase: string | undefined;
   for (const phase of phases) {
+    const accounted = (execute: UnitTestPhase["execute"]) => async (task: UnitTestProcess) => {
+      const exitCode = await execute(task);
+      ranFiles += task.files.length;
+      if (exitCode !== 0) failedProcesses.push([...task.files]);
+      return exitCode;
+    };
     const phaseStatus = await runBoundedTestProcesses(
       phase.processes,
       phase.concurrency,
-      async (task) => {
-        const exitCode = await phase.execute(task);
-        ranFiles += task.files.length;
-        if (exitCode !== 0) failedProcesses.push([...task.files]);
-        return exitCode;
+      accounted(phase.execute),
+      {
+        keepGoing,
+        ...(phase.stream
+          ? { stream: { tasks: phase.stream.tasks, execute: accounted(phase.stream.execute) } }
+          : {}),
       },
-      { keepGoing },
     );
     if (phaseStatus !== 0 && status === 0) status = phaseStatus;
     if (status !== 0 && !keepGoing) {
@@ -391,6 +488,7 @@ async function run(
   budget: TestConcurrencyBudget,
   processConcurrency: number,
   innerConcurrency: number,
+  extraEnvironment: Readonly<Record<string, string>> = {},
 ): Promise<number> {
   const { files, isolated } = task;
   if (files.length === 0) return 0;
@@ -418,7 +516,7 @@ async function run(
   const startedAt = performance.now();
   const child = Bun.spawn(args, {
     cwd: process.cwd(),
-    env: sanitizedTestEnvironment(),
+    env: { ...sanitizedTestEnvironment(), ...extraEnvironment },
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",
@@ -448,12 +546,33 @@ export function unitTestFinishedRecord(
 // constant because every shard must compute the same plan.
 const PLANNED_PARALLEL_SLOTS = 4;
 
+// The shared test PostgreSQL server that a shard's role-changing files get for
+// themselves. Outside Linux's ephemeral range and unused by any other test.
+const ROLE_POSTGRES_PORT = 61450;
+
+/**
+ * Whether role-changing files run beside the ordinary ones, on a PostgreSQL
+ * server of their own. Roles belong to a whole server, so on the shared one
+ * these files must run alone, after everything else. A second server costs a
+ * start and a template build, which only a CI shard with a full pool earns
+ * back; a caller that names its own server has just that one.
+ */
+export function rolesGetOwnPostgres(input: {
+  planned: boolean;
+  concurrency: number;
+  postgresUrl: string | undefined;
+}): boolean {
+  return input.planned && input.concurrency >= PLANNED_PARALLEL_SLOTS && !input.postgresUrl?.trim();
+}
+
 /**
  * Packs files by measured time, heaviest first, into the shard whose estimated
  * time grows least. A shard's estimate is its parallel phase plus its serial
  * phases, which run one file at a time. The parallel phase starts its longest
- * file first (`longestFirst`), so it takes that file's time or the whole
- * spread over the slots, whichever is more.
+ * file first (`longestFirst`) and runs the role-changing files one after
+ * another in one slot (`rolesGetOwnPostgres`), so it takes the longest file's
+ * time, those files' time, or the whole spread over the slots, whichever is
+ * most.
  */
 function measuredUnitTestShards(
   processes: UnitTestProcessPlan,
@@ -464,20 +583,28 @@ function measuredUnitTestShards(
     files: [] as string[],
     parallelTotal: 0,
     parallelLongest: 0,
+    roles: 0,
     serial: 0,
   }));
-  const estimate = (parallelTotal: number, longest: number, serial: number) =>
-    Math.max(longest, parallelTotal / PLANNED_PARALLEL_SLOTS) + serial;
-  const work = (shard: { parallelTotal: number; serial: number }) =>
-    shard.parallelTotal + shard.serial;
+  type Load = Omit<(typeof shards)[number], "files">;
+  const estimate = (load: Load) =>
+    Math.max(load.parallelLongest, load.roles, load.parallelTotal / PLANNED_PARALLEL_SLOTS) +
+    load.serial;
+  const work = (load: Load) => load.parallelTotal + load.serial;
+  const adding = (load: Load, category: string, weight: number): Load => ({
+    parallelTotal:
+      load.parallelTotal +
+      (category === "parallel" || category === "clusterRoleSensitive" ? weight : 0),
+    parallelLongest:
+      category === "parallel" ? Math.max(load.parallelLongest, weight) : load.parallelLongest,
+    roles: load.roles + (category === "clusterRoleSensitive" ? weight : 0),
+    serial:
+      load.serial + (category === "parallel" || category === "clusterRoleSensitive" ? 0 : weight),
+  });
   const items = Object.entries(processes)
     .flatMap(([category, tasks]) =>
       (tasks as UnitTestProcess[]).flatMap((task) =>
-        task.files.map((path) => ({
-          path,
-          parallel: category === "parallel",
-          weight: weights.get(path) ?? 1,
-        })),
+        task.files.map((path) => ({ path, category, weight: weights.get(path) ?? 1 })),
       ),
     )
     .sort((left, right) => right.weight - left.weight || left.path.localeCompare(right.path));
@@ -485,13 +612,7 @@ function measuredUnitTestShards(
     let best = 0;
     let bestEstimate = Number.POSITIVE_INFINITY;
     shards.forEach((shard, index) => {
-      const next = item.parallel
-        ? estimate(
-            shard.parallelTotal + item.weight,
-            Math.max(shard.parallelLongest, item.weight),
-            shard.serial,
-          )
-        : estimate(shard.parallelTotal, shard.parallelLongest, shard.serial + item.weight);
+      const next = estimate(adding(shard, item.category, item.weight));
       // Behind a shard's longest file more work is free up to a point; between
       // equal estimates, take the shard with the least work.
       if (next < bestEstimate || (next === bestEstimate && work(shard) < work(shards[best]!))) {
@@ -501,12 +622,7 @@ function measuredUnitTestShards(
     });
     const shard = shards[best]!;
     shard.files.push(item.path);
-    if (item.parallel) {
-      shard.parallelTotal += item.weight;
-      shard.parallelLongest = Math.max(shard.parallelLongest, item.weight);
-    } else {
-      shard.serial += item.weight;
-    }
+    Object.assign(shard, adding(shard, item.category, item.weight));
   }
   return shards.map((shard) => shard.files.sort());
 }
@@ -616,6 +732,16 @@ async function main(): Promise<void> {
     `[unit-shard] process plan: ${describeTestConcurrencyBudget(budget)} parallel=${processes.parallel.length} explicitConcurrency=${processes.explicitConcurrency.length} cpuSaturating=${processes.cpuSaturating.length} wallClockSensitive=${processes.wallClockSensitive.length} sharedPostgresExclusive=${processes.sharedPostgresExclusive.length} clusterRoleSensitive=${processes.clusterRoleSensitive.length} mode=${keepGoing ? "keep-going" : "fail-fast"}\n`,
   );
   const serial = (task: UnitTestProcess): Promise<number> => run(task, budget, 1, 1);
+  const ownRolePostgres = rolesGetOwnPostgres({
+    planned: args.includes("--plan"),
+    concurrency: budget.concurrency,
+    postgresUrl: sanitizedTestEnvironment().OPENGENI_TEST_PG_URL,
+  });
+  if (ownRolePostgres && processes.clusterRoleSensitive.length > 0) {
+    process.stdout.write(
+      `[unit-shard] role-changing files run one at a time beside the parallel phase, on their own PostgreSQL (port ${ROLE_POSTGRES_PORT})\n`,
+    );
+  }
   const result = await runUnitTestPhases(
     [
       {
@@ -623,6 +749,17 @@ async function main(): Promise<void> {
         processes: longestFirst(processes.parallel, planning.weights),
         concurrency: budget.concurrency,
         execute: (task) => run(task, budget, budget.concurrency, 1),
+        ...(ownRolePostgres
+          ? {
+              stream: {
+                tasks: processes.clusterRoleSensitive,
+                execute: (task: UnitTestProcess) =>
+                  run(task, budget, budget.concurrency, 1, {
+                    OPENGENI_TEST_PG_PORT: String(ROLE_POSTGRES_PORT),
+                  }),
+              },
+            }
+          : {}),
       },
       {
         name: "explicitConcurrency",
@@ -650,7 +787,7 @@ async function main(): Promise<void> {
       },
       {
         name: "clusterRoleSensitive",
-        processes: processes.clusterRoleSensitive,
+        processes: ownRolePostgres ? [] : processes.clusterRoleSensitive,
         concurrency: 1,
         execute: serial,
       },

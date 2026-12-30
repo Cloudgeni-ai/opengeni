@@ -637,7 +637,8 @@ test("news is delivered when the chat that wrote it is deleted at that moment", 
   const searching = search();
   for (;;) {
     const [row] = await held<{ waits: boolean }[]>`select exists (select 1 from pg_locks
-      where relation = 'workspace_memberships'::regclass and not granted) as waits`;
+      where relation = 'workspace_memberships'::regclass and not granted
+        and database = (select oid from pg_database where datname = current_database())) as waits`;
     if (row!.waits) break;
     await Bun.sleep(20);
   }

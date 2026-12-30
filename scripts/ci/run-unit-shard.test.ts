@@ -11,6 +11,7 @@ import {
   runBoundedTestProcesses,
   runUnitTestPhases,
   resolveUnitTestSelection,
+  rolesGetOwnPostgres,
   sanitizedTestEnvironment,
   sourceMutatesSharedPostgresRole,
   sourceRequiresExclusiveSharedPostgres,
@@ -355,7 +356,113 @@ describe("bounded unit process execution", () => {
   });
 });
 
+describe("a stream inside the bounded pool", () => {
+  async function runStream(
+    concurrency: number,
+    options: { failing?: string; keepGoing?: boolean; tasks?: string[] } = {},
+  ) {
+    const started: string[] = [];
+    const active = { all: 0, stream: 0 };
+    const maximum = { all: 0, stream: 0 };
+    const execute = (kind: "pool" | "stream") => async (task: string) => {
+      started.push(task);
+      active.all += 1;
+      if (kind === "stream") active.stream += 1;
+      maximum.all = Math.max(maximum.all, active.all);
+      maximum.stream = Math.max(maximum.stream, active.stream);
+      await Bun.sleep(2);
+      active.all -= 1;
+      if (kind === "stream") active.stream -= 1;
+      return task === options.failing ? 4 : 0;
+    };
+    const status = await runBoundedTestProcesses(
+      options.tasks ?? ["p0", "p1", "p2", "p3", "p4", "p5"],
+      concurrency,
+      execute("pool"),
+      {
+        keepGoing: options.keepGoing === true,
+        stream: { tasks: ["s0", "s1", "s2"], execute: execute("stream") },
+      },
+    );
+    return { status, started, maximum };
+  }
+  const everything = ["p0", "p1", "p2", "p3", "p4", "p5", "s0", "s1", "s2"];
+
+  test("runs one at a time and in order beside the pool, within the pool's bound", async () => {
+    const { status, started, maximum } = await runStream(3);
+    expect(status).toBe(0);
+    expect([...started].sort()).toEqual(everything);
+    expect(started.filter((task) => task.startsWith("s"))).toEqual(["s0", "s1", "s2"]);
+    expect(maximum).toEqual({ all: 3, stream: 1 });
+  });
+
+  test("runs everything with one worker, and without any pool tasks", async () => {
+    const single = await runStream(1);
+    expect(single.status).toBe(0);
+    expect(single.started).toEqual(["s0", "s1", "s2", "p0", "p1", "p2", "p3", "p4", "p5"]);
+    expect(single.maximum.all).toBe(1);
+    expect((await runStream(4, { tasks: [] })).started).toEqual(["s0", "s1", "s2"]);
+  });
+
+  test("a failure on either side stops both, unless the run keeps going", async () => {
+    const inStream = await runStream(2, { failing: "s0" });
+    expect(inStream.status).toBe(4);
+    expect(inStream.started).not.toContain("s1");
+    expect(inStream.started).not.toContain("p5");
+    const inPool = await runStream(2, { failing: "p0" });
+    expect(inPool.status).toBe(4);
+    expect(inPool.started).not.toContain("s2");
+    expect(inPool.started).not.toContain("p5");
+    for (const failing of ["s0", "p0"]) {
+      const kept = await runStream(2, { failing, keepGoing: true });
+      expect(kept.status).toBe(4);
+      expect([...kept.started].sort()).toEqual(everything);
+    }
+  });
+});
+
+describe("a PostgreSQL server for role-changing files", () => {
+  test("is only for a planned shard with a full pool and no server of its own", () => {
+    const shard = { planned: true, concurrency: 4, postgresUrl: undefined };
+    expect(rolesGetOwnPostgres(shard)).toBe(true);
+    expect(rolesGetOwnPostgres({ ...shard, postgresUrl: " " })).toBe(true);
+    expect(rolesGetOwnPostgres({ ...shard, planned: false })).toBe(false);
+    expect(rolesGetOwnPostgres({ ...shard, concurrency: 3 })).toBe(false);
+    expect(rolesGetOwnPostgres({ ...shard, postgresUrl: "postgres://db/postgres" })).toBe(false);
+  });
+});
+
 describe("unit phase accounting", () => {
+  test("counts a phase's stream like its other files", async () => {
+    const file = (path: string) => ({ files: [path], isolated: false });
+    const run = (failing: string) =>
+      runUnitTestPhases([
+        {
+          name: "parallel",
+          processes: [file("a.test.ts")],
+          concurrency: 1,
+          execute: async () => 0,
+          stream: {
+            tasks: [file("role-1.test.ts"), file("role-2.test.ts")],
+            execute: async (task) => (task.files[0] === failing ? 6 : 0),
+          },
+        },
+      ]);
+    expect(await run("none")).toEqual({
+      status: 0,
+      plannedFiles: 3,
+      ranFiles: 3,
+      failedProcesses: [],
+    });
+    expect(await run("role-1.test.ts")).toEqual({
+      status: 6,
+      plannedFiles: 3,
+      ranFiles: 1,
+      failedProcesses: [["role-1.test.ts"]],
+      stoppedInPhase: "parallel",
+    });
+  });
+
   const phases = (failing: ReadonlySet<string>, executed: string[]) => {
     const execute = async (task: { files: string[] }): Promise<number> => {
       executed.push(...task.files);
@@ -552,6 +659,65 @@ describe("unit process planning", () => {
       ),
     ).toBe(true);
     expect(sourceUsesWallClockPerformanceAssertion("// wall clock sensitive")).toBe(false);
+  });
+
+  test("does not take a status, byte length or position for a duration", () => {
+    const clock = "const at = Date.now();\n";
+    for (const assertion of [
+      "expect(response.status).toBeLessThan(500);",
+      "expect((await app.request(`/a(${id}`, { b: ')' })).status, 'message').toBeLessThan(300);",
+      "expect(await reply.status).toBeLessThan(500);",
+      "expect(responses[0]!.status)\n  .toBeLessThanOrEqual(299);",
+      "expect(Buffer.byteLength(JSON.stringify(page), 'utf8')).toBeLessThan(64_000);",
+      "expect(body.byteLength).toBeLessThan(10);",
+      "expect(text.indexOf('first')).toBeLessThan(text.indexOf('second'));",
+      "expect(order.lastIndexOf('a')).toBeLessThan(3);",
+    ]) {
+      expect({ assertion, wallClock: sourceUsesWallClockPerformanceAssertion(clock + assertion) }) //
+        .toEqual({ assertion, wallClock: false });
+    }
+  });
+
+  test("takes every bound it cannot recognize for a duration", () => {
+    const clock = "const at = Date.now();\n";
+    const status = "expect(response.status).toBeLessThan(500);\n";
+    for (const assertion of [
+      "expect(Date.now() - at).toBeLessThan(500);",
+      "expect(rows.length).toBeLessThan(500);",
+      "expect(elapsed, response.status).toBeLessThan(500);",
+      "expect(Date.now() - response.status).toBeLessThan(500);",
+      "expect(timings.indexOf(1) + elapsed).toBeLessThan(500);",
+      "expect(took(response.status)).toBeLessThan(500);",
+      "expect(took.statusMs).toBeLessThan(500);",
+      "expect(at).not.toBeLessThan(500);",
+      "matcher.toBeLessThan(500);",
+    ]) {
+      expect({
+        assertion,
+        wallClock: sourceUsesWallClockPerformanceAssertion(clock + status + assertion),
+      }).toEqual({ assertion, wallClock: true });
+    }
+    // A quote in a regular expression hides the first assertion's end.
+    expect(
+      sourceUsesWallClockPerformanceAssertion(
+        `${clock}expect(text.replace(/"/, "").length + took).toBeLessThan(5); expect("a".indexOf("b")).toBeLessThan(5);`,
+      ),
+    ).toBe(true);
+  });
+
+  test("lets a file declare, with a reason, that its bounds tolerate load", () => {
+    const timed = "const at = Date.now(); expect(Date.now() - at).toBeLessThan(500);";
+    const marker = "// opengeni:test-bounds-tolerate-load:";
+    expect(sourceUsesWallClockPerformanceAssertion(`${marker} they count rows\n${timed}`)).toBe(
+      false,
+    );
+    expect(sourceUsesWallClockPerformanceAssertion(`${marker}\n${timed}`)).toBe(true);
+    expect(sourceUsesWallClockPerformanceAssertion(`${marker} \n${timed}`)).toBe(true);
+    expect(
+      sourceUsesWallClockPerformanceAssertion(
+        `// opengeni:test-wall-clock-sensitive\n${marker} they count rows\n${timed}`,
+      ),
+    ).toBe(true);
   });
 
   test("recognizes only shared-container cluster-role mutations", () => {

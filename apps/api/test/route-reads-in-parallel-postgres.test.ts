@@ -128,7 +128,8 @@ async function startsWhileLocked(path: string, table: string, other: RegExp, tim
       await Bun.sleep(25);
       started = statements.filter((statement) => other.test(statement)).length >= times;
       const [row] = await shared.admin`select count(*)::int as waiting from pg_locks
-        where not granted and relation = ${table}::regclass`;
+        where not granted and relation = ${table}::regclass
+          and database = (select oid from pg_database where datname = current_database())`;
       waiting = row!.waiting;
     }
   } finally {

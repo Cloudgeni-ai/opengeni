@@ -160,3 +160,10 @@ runs with `bun scripts/ci/unit-shard-profile.ts --latest 5`, or name the runs as
 `<runId>[:<attempt>]`. Do so when the slowest shard nears its deadline or that
 log line counts hundreds of new files, which are only estimated from size. A
 shard starts its parallel files longest first, and the packing counts on it.
+
+A shard with a full pool runs its role-changing PostgreSQL files one at a time
+in one slot of the parallel phase, on a second PostgreSQL server
+(`rolesGetOwnPostgres`): roles belong to a whole server, so on the shared one
+those files must wait until everything else is done. Other sensitive files
+still run alone after the parallel phase, so each one costs its full time;
+`docs/rules/testing.md` says how a file avoids that.

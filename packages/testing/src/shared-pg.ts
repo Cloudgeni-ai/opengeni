@@ -129,7 +129,7 @@ export {
   recordTestRoleOwner,
   isTemplateDatabaseName,
 } from "./shared-pg/scratch-roles";
-export { SHARED_TEST_PG_IMAGE } from "./shared-pg/server";
+export { SHARED_TEST_PG_IMAGE, sharedTestPostgresPort } from "./shared-pg/server";
 export {
   sharedTestTemplateName,
   checkoutTemplateDbName,

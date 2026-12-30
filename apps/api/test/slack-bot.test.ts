@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the one bound is a text length
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Settings } from "@opengeni/config";

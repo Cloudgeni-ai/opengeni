@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the one bound counts executions
 import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

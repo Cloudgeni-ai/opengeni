@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the bounds count rows
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
