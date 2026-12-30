@@ -267,6 +267,28 @@ describe.each([...ownerPostures])("an automation in a hidden chat, owner %s", (p
   );
 
   test(
+    "one locked to the app or key that made it stays with that app or key",
+    under(async (on) => {
+      const { task } = await hidden(on);
+      const madeBy = (creator: string) =>
+        database.admin.begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          await tx`update scheduled_tasks
+            set creator_locked = true, created_by_subject_id = ${creator} where id = ${task.id}`;
+        });
+      await madeBy(`api_key:${crypto.randomUUID()}`);
+      expect(await list(on, on.ann)).toEqual([]);
+      expect(await stop(on, on.ann, task.id, "pause")).toBe(false);
+      expect(await stop(on, on.ann, task.id, "delete")).toBe(false);
+      expect(await stored(task.id)).toEqual(running);
+      await madeBy(on.ann);
+      expect(await list(on, on.ann)).toMatchObject([{ id: task.id }]);
+      expect(await stop(on, on.ann, task.id, "pause")).toBe(true);
+    }),
+    180_000,
+  );
+
+  test(
     "a pause and a delete can be repeated, and a deleted one is gone",
     under(async (on) => {
       const { task } = await hidden(on);

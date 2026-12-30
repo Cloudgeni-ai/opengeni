@@ -355,6 +355,19 @@ export type PrivateScheduledTaskSummary = {
   createdAt: string;
 };
 
+/**
+ * What you still see of your own automation when it continues a chat somebody
+ * else made Only me. Nothing about the chat or the runs.
+ */
+export type HiddenChatScheduledTask = {
+  id: string;
+  name: string;
+  status: ScheduledTaskStatus;
+  schedule: ScheduledTaskScheduleSpec;
+  createdAt: string;
+  lastRunAt: string | null;
+};
+
 /** One connector named in a scheduled task's access report. */
 export type ScheduledTaskAccessConnector = {
   id: string;

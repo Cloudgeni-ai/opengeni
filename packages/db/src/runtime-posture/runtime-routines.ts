@@ -91,7 +91,7 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * its lists of chats with code call answers (2298), old technical events (2302),
  * old model history (2303) and old tool calls (2306) to move, ids only,
  * deleting a published file for a person (2218), and the owner's list and stop
- * of automations in a chat hidden from them (2321). Each is
+ * of automations in a chat hidden from them (2322). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
@@ -277,7 +277,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * answer; until it is granted, only the agent itself closes one that way.
  * 2288 withholds the list of workspaces where a search for task news may start;
  * until it is granted, no chat hears of a task by itself.
- * 2321 withholds the owner's list and stop of automations in a chat hidden from
+ * 2322 withholds the owner's list and stop of automations in a chat hidden from
  * them; until both are granted, they stay hidden from the owner, as before.
  * The Knowledge search window sweep is withheld before it exists: a later
  * migration creates it with opengeni_private.knowledge_search_windows, and

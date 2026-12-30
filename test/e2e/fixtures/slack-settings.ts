@@ -132,6 +132,7 @@ export async function slackFixtureResponse(request: Request, state: SlackFixture
     if (path.endsWith("/realtime-model-catalog")) return json({ models: [] });
     if (path.endsWith("/model-catalog")) return json({ models: [], defaultSelection: null, creditsSelection: null });
     if (path.endsWith("/agent-learning/read")) return json({ settings: {}, version: 1, ownerKey: `workspace:${workspaceId}` });
+    if (path.endsWith("/scheduled-tasks/hidden-chat")) return json({ schedules: [] });
     if (path.endsWith("/scheduled-tasks/private-summaries")) return json({ items: [], nextCursor: null });
     if (path.endsWith("/scheduled-tasks/attention")) return json({ items: [] });
     if (path.endsWith("/scheduled-tasks")) return json([]);

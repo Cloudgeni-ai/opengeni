@@ -1,5 +1,6 @@
 import type {
   CreateScheduledTaskRequest,
+  HiddenChatScheduledTask,
   PrivateScheduledTaskSummary,
   RefreshScheduledTaskAccessRequest,
   ScheduledTask,
@@ -137,6 +138,33 @@ export class ScheduledTasksApi extends SandboxApi {
     return await this.requestJson<PrivateScheduledTaskSummary>(
       "POST",
       `/v1/workspaces/${workspaceId}/scheduled-tasks/private-summaries/${taskId}/pause`,
+    );
+  }
+
+  /**
+   * Your own automations that continue a chat somebody else made Only me. They
+   * are missing from `listScheduledTasks`; you can pause or delete them here.
+   */
+  async listHiddenChatScheduledTasks(
+    workspaceId: string,
+  ): Promise<{ schedules: HiddenChatScheduledTask[] }> {
+    return await this.requestJson<{ schedules: HiddenChatScheduledTask[] }>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/scheduled-tasks/hidden-chat`,
+    );
+  }
+
+  async pauseHiddenChatScheduledTask(workspaceId: string, taskId: string): Promise<void> {
+    await this.requestJson<unknown>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/scheduled-tasks/hidden-chat/${taskId}/pause`,
+    );
+  }
+
+  async deleteHiddenChatScheduledTask(workspaceId: string, taskId: string): Promise<void> {
+    await this.requestJson<unknown>(
+      "DELETE",
+      `/v1/workspaces/${workspaceId}/scheduled-tasks/hidden-chat/${taskId}`,
     );
   }
 

@@ -15,7 +15,8 @@
 -- Both answer only for the person the transaction is for (opengeni.subject_id),
 -- and only about automations that person owns. An agent, also one working for
 -- the owner, gets nothing. An automation whose chat its owner can see is left to
--- the ordinary queries, as is one without a chat.
+-- the ordinary queries, as is one without a chat. One locked to the app or key
+-- that made it stays hidden: its owner can't pause or delete it either way.
 --
 -- They run as their owner, because the row policy hides the automation. Where
 -- that owner doesn't bypass row security, they open the maintenance claim that
@@ -66,6 +67,7 @@ BEGIN
         ON chat.id = task.reusable_session_id AND chat.workspace_id = task.workspace_id
       WHERE task.account_id = p_account_id AND task.workspace_id = p_workspace_id
         AND task.deleted_at IS NULL AND task.owner_subject_id = person
+        AND (NOT task.creator_locked OR task.created_by_subject_id = person)
         AND ((chat.visibility = 'user_private'
             AND (chat.owner_organization_membership_id::text || ':' || chat.owner_subject_id
               = ANY(own_keys)) IS NOT TRUE)
@@ -133,6 +135,7 @@ BEGIN
       ON chat.id = task.reusable_session_id AND chat.workspace_id = task.workspace_id
     WHERE task.account_id = p_account_id AND task.workspace_id = p_workspace_id
       AND task.id = p_task_id AND task.deleted_at IS NULL AND task.owner_subject_id = person
+      AND (NOT task.creator_locked OR task.created_by_subject_id = person)
       AND ((chat.visibility = 'user_private'
           AND (chat.owner_organization_membership_id::text || ':' || chat.owner_subject_id
             = ANY(own_keys)) IS NOT TRUE)
