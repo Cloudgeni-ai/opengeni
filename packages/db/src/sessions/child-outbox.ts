@@ -187,7 +187,7 @@ export async function settleSessionIdleWithParentOutbox(
 > {
   const persistence = {
     stage: "session_lifecycle_outbox.settle_idle",
-    eventTypes: ["child_terminal_result", "session.status.changed"],
+    eventTypes: ["child_terminal_result", "session.status.changed", "session.wait.finished"],
     maxAttempts: 3,
   };
   return await retrySessionActivityRls(db, workspaceId, persistence, async (scopedDb) => {
