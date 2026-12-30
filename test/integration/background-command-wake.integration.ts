@@ -221,7 +221,7 @@ async function expectWorkspacesSaved(
             exists (
               select 1 from sandbox_leases l
               where l.sandbox_group_id = s.sandbox_group_id
-                and l.resume_state -> 'workspaceArchiveRef' ->> 'key' is not null
+                and l.resume_state #>> '{sessionState,workspaceArchiveRef,key}' is not null
             ) as snapshot
           from sessions s where s.id in ${sql(sessionIds)}`;
         expect(rows).toHaveLength(sessionIds.length);
