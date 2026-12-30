@@ -228,7 +228,8 @@ async function expectWorkspacesSaved(
         unsaved = rows.filter((row) => !row.captured || !row.snapshot);
         return unsaved.length === 0 || failures().length > 0;
       },
-      { timeoutMs: 60000, intervalMs: 500, describe: () => JSON.stringify(unsaved) },
+      // A turn-end snapshot that lost a race is saved by the idle drain, after its 60 s grace.
+      { timeoutMs: 180000, intervalMs: 500, describe: () => JSON.stringify(unsaved) },
     );
   } finally {
     await sql.end();
