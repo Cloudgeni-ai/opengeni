@@ -537,4 +537,104 @@ describe("Site tools on an account turned on from another workspace", () => {
       f.provider.stop(true);
     }
   }, 120_000);
+
+  test("Always allow follows the account: a renewed sign-in keeps it, another account asks once", async () => {
+    if (!shared) return;
+    const f = await fixture();
+    const hex = (value: string) => createHash("sha256").update(value).digest("hex");
+    // What a reconnect writes on the same connection.
+    const signIn = async (name: string, key: string | null) => {
+      await shared!.admin`
+        update connections
+        set metadata = ${shared!.admin.json({ displayName: name })},
+            account_identity_key = ${key ? hex(key) : null}
+        where id = ${f.connection.id}`;
+    };
+    const state = async () => (await readinessOf(f)).state;
+    const recorded = async () =>
+      (
+        await shared!.admin<{ key: string | null }[]>`
+          select account_identity_key as key from site_tool_allowances
+          where site_id = ${f.site.siteArtifactId}`
+      ).map((row) => row.key);
+    const call = async (approve = false) => {
+      const resolved = await resolveAs(f);
+      const request = {
+        ...f.site,
+        operationId: crypto.randomUUID(),
+        arguments: { title: "Hello" },
+      };
+      const approved = approve
+        ? await approveWorkspaceToolTarget(
+            f.deps,
+            f.authorization,
+            {
+              ...request,
+              identity: resolved.entry.identity,
+              expectedDefinitionDigest: resolved.definitionDigest,
+              rememberForSite: true,
+            },
+            human,
+          )
+        : null;
+      return await invokeWorkspaceToolTarget(
+        f.deps,
+        f.authorization,
+        {
+          ...request,
+          target: { identity: resolved.entry.identity },
+          ...(approved ? { approvalToken: approved.approvalToken } : {}),
+        },
+        human,
+      );
+    };
+    try {
+      await f.turnOn();
+      await f.setPolicy("ask");
+      await signIn("ada@example.com", null);
+      expect(await state()).toBe("confirm");
+
+      // Chosen while the account was not verified: no account is recorded.
+      await call(true);
+      expect(await recorded()).toEqual([null]);
+      expect(f.effects()).toBe(1);
+
+      // It keeps working, and records the account the next time it is used.
+      await signIn("ada@example.com", "ada");
+      expect(await state()).toBe("ready");
+      await call();
+      expect(await recorded()).toEqual([hex("ada")]);
+
+      // The same account signed in again, with its key in a newer form.
+      await signIn("ada@example.com", "ada-v2");
+      expect(await state()).toBe("ready");
+      await call();
+      expect(await recorded()).toEqual([hex("ada-v2")]);
+      // The same account renamed.
+      await signIn("ada.lovelace@example.com", "ada-v2");
+      expect(await state()).toBe("ready");
+      await call();
+      // An account that can't be verified right now is not another account.
+      await signIn("ada.lovelace@example.com", null);
+      expect(await state()).toBe("ready");
+      await call();
+      expect(f.effects()).toBe(5);
+
+      // Signed in to another account: the choice was not made for it.
+      await signIn("bob@example.com", "bob");
+      expect(await state()).toBe("confirm");
+      await expect(call()).rejects.toMatchObject({ status: 409 });
+      expect(f.effects()).toBe(5);
+      expect(await recorded()).toEqual([hex("ada-v2")]);
+
+      // Asked once, then remembered for this account.
+      await call(true);
+      expect(await recorded()).toEqual([hex("bob")]);
+      expect(await state()).toBe("ready");
+      await call();
+      expect(f.effects()).toBe(7);
+    } finally {
+      f.provider.stop(true);
+    }
+  }, 120_000);
 });

@@ -133,6 +133,9 @@ export const siteToolAllowances = pgTable(
     toolName: text("tool_name").notNull(),
     connectionId: text("connection_id").notNull().default(""),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    // The verified account the choice was made for (migration 2321); both or neither.
+    accountIdentityKey: text("account_identity_key"),
+    accountLabelHash: text("account_label_hash"),
   },
   (table) => [
     primaryKey({

@@ -77,6 +77,28 @@ async function counterparts(
 }
 
 /**
+ * The same person's connections of the same provider account under the other
+ * integration backend, for one of their connections named by its id. Empty for
+ * a shared connection, an unverified account or a connector with one backend.
+ */
+export async function otherBackendConnectionsOf(
+  db: Database,
+  input: { accountId: string; workspaceId: string; subjectId: string; connectionId: string },
+): Promise<ConnectionMetadata[]> {
+  const owned = await listOwnConnectionMetadata(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    reach: "anywhere",
+    includeInactive: true,
+  });
+  const connection = owned.find((candidate) => candidate.id === input.connectionId);
+  return connection && nativeNangoIntegrationForProviderDomain(connection.providerDomain)
+    ? sameAccountOtherBackendConnections(connection, owned)
+    : [];
+}
+
+/**
  * Give a personal connection that has no tool choices yet the ones its
  * provider account already has under the other backend (the most recently
  * changed, if several). Idempotent: a connection with any choice keeps them.

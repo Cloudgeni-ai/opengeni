@@ -1,5 +1,6 @@
 import {
   WORKSPACE_ARTIFACT_REQUESTED_TOOLS_MAX,
+  nativeNangoIntegrationForProviderDomain,
   type AccessGrant,
   type McpServerConnectionRef,
   type ToolGatewayIdentity,
@@ -58,6 +59,8 @@ export type SiteToolAccount = {
   shared?: boolean;
   /** Where a personal login's tool choices are kept: the workspace it was connected from. */
   choicesWorkspaceId?: string;
+  /** The connector can also run on the other integration backend, as another connection. */
+  hasOtherBackend?: true;
   /** The access the connection was granted, when it records it. */
   grantedScopes?: readonly string[];
   /** Its access is fixed by the service that holds it; asking for more changes nothing. */
@@ -240,6 +243,10 @@ export async function readSiteToolAccountInventory(
         ...(binding.subjectScope === "subject"
           ? { choicesWorkspaceId: binding.originWorkspaceId }
           : {}),
+        ...(binding.subjectScope === "subject" &&
+        nativeNangoIntegrationForProviderDomain(connection?.providerDomain)
+          ? { hasOtherBackend: true as const }
+          : {}),
         ...(connection ? { grantedScopes: connection.grantedScopes } : {}),
         // A Nango-held account keeps the scopes of the managed app.
         ...(connection?.metadata.integrationBackend === "nango" ? { fixedAccess: true } : {}),
@@ -410,6 +417,7 @@ export function routeSiteTool(
           : { connectionGeneration: own.connectionGeneration }),
         ...(own.shared === undefined ? {} : { shared: own.shared }),
         ...(own.choicesWorkspaceId ? { choicesWorkspaceId: own.choicesWorkspaceId } : {}),
+        ...(own.hasOtherBackend ? { hasOtherBackend: own.hasOtherBackend } : {}),
       },
     };
   }

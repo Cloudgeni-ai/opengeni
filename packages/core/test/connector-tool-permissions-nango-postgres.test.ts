@@ -16,7 +16,10 @@ import {
   reviewedConnectorToolCatalog,
   updateConnectorToolPermissions,
 } from "../src/domain/connector-tool-permissions";
-import { carryConnectorToolChoices } from "../src/domain/connector-tool-choice-accounts";
+import {
+  carryConnectorToolChoices,
+  otherBackendConnectionsOf,
+} from "../src/domain/connector-tool-choice-accounts";
 import { freezeConnectionAccounts } from "../src/domain/personal-connection-delegations";
 import { nangoDriveTools } from "@opengeni/runtime";
 
@@ -174,6 +177,19 @@ test("a Nango-backed connector's approvals load, save, are enforced and survive 
     });
     // Connecting it carries the account's choices (what the Nango completion runs).
     await carryConnectorToolChoices(client.db, nangoGmail);
+    // Either login leads to the other, and nobody else's does.
+    const others = async (connectionId: string, subjectId = mia) =>
+      (
+        await otherBackendConnectionsOf(client.db, {
+          accountId,
+          workspaceId: team,
+          subjectId,
+          connectionId,
+        })
+      ).map((connection) => connection.id);
+    expect(await others(nangoGmail.id)).toEqual([nativeGmail.id]);
+    expect(await others(nativeGmail.id)).toEqual([nangoGmail.id]);
+    expect(await others(nativeGmail.id, `user:other-${suffix}`)).toEqual([]);
 
     // The approvals page binds the Nango account, with Gmail's own tools.
     const permissions = await getConnectorToolPermissions(input(team));
