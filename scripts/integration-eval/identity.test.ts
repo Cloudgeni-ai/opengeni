@@ -1061,7 +1061,9 @@ describe("Outlook's account rows", () => {
       answer,
       calls,
       { ...OUTLOOK, ...settings },
-      lines.map((line) => `Account: Outlook ${kind === "mail" ? "Mail" : "Calendar"} — ${line}. X`),
+      lines.map(
+        (shown) => `Account: Outlook ${kind === "mail" ? "Mail" : "Calendar"} — ${shown}. X`,
+      ),
     );
   const [yours, shared] = [`${iris} · Yours`, `${bo} · Shared`];
 
