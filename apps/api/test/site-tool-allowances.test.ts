@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import type { Database, SiteToolAllowance, SiteToolAllowanceAccount } from "@opengeni/db";
+import {
+  isAnotherSiteToolAccount,
+  type Database,
+  type SiteToolAllowance,
+  type SiteToolAllowanceAccount,
+} from "@opengeni/db";
 import {
   currentSiteToolAllowances,
   siteToolAllowanceAccount,
@@ -51,7 +56,10 @@ function options(input: {
     hasAllowance: async (_db, key) => {
       checks.push([key.connectionId, key.connectionWorkspaceId, key.toolName]);
       return (input.saved ?? []).some(
-        (row) => row.connectionId === key.connectionId && row.toolName === key.toolName,
+        (row) =>
+          row.connectionId === key.connectionId &&
+          row.toolName === key.toolName &&
+          !isAnotherSiteToolAccount(row.account, input.now?.[key.connectionId ?? ""] ?? key.runsOn),
       );
     },
     readAllowanceAccounts: async (_db, read) => {
@@ -131,6 +139,21 @@ test("the same account on the other backend keeps its choices", async () => {
   expect(connections(await currentSiteToolAllowances(db, grant, siteId, [account], other))).toEqual(
     ["native"],
   );
+  expect(await siteToolAllowanceCovers(db, { ...key, connectionId: "nango" }, account, other)).toBe(
+    false,
+  );
+  // Renamed since, but still the account that connection holds.
+  const renamed = options({
+    saved: [choice("native", as("ada"))],
+    now: { native: { ...as("ada"), labelHash: "new-label" }, nango: { ...as("new") } },
+    others: { nango: ["native"] },
+  });
+  expect(
+    connections(await currentSiteToolAllowances(db, grant, siteId, [account], renamed)),
+  ).toEqual(["native", "nango"]);
+  expect(
+    await siteToolAllowanceCovers(db, { ...key, connectionId: "nango" }, account, renamed),
+  ).toBe(true);
   // A connector with one backend never looks for another login.
   expect(
     await siteToolAllowanceCovers(

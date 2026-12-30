@@ -13,6 +13,7 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { nangoProviderDomain } from "@opengeni/contracts";
 import {
   bootstrapWorkspace,
   createConnection,
@@ -21,6 +22,7 @@ import {
   createWorkspaceArtifact,
   encryptEnvironmentValue,
   getConnectionMetadata,
+  recordSiteToolAllowance,
   registerDbBinding,
   revokeSelfUserResourceGrant,
   updateConnectorToolPermissionPolicies,
@@ -29,6 +31,7 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
+import { readSiteToolAccountInventory } from "../src/site-tool-routing";
 import {
   approveWorkspaceToolTarget,
   describeWorkspaceSiteToolConsent,
@@ -59,7 +62,7 @@ afterAll(async () => {
 
 const human: TargetGatewayOptions = { reauthorize: async () => undefined };
 
-async function fixture() {
+async function fixture(providerDomain = "127.0.0.1") {
   const db = client!.db;
   const suffix = crypto.randomUUID();
   const subjectId = `human:${suffix}`;
@@ -112,7 +115,7 @@ async function fixture() {
         cacheToolsList: false,
         allowedTools: ["create_item"],
         connectionRef: {
-          providerDomain: "127.0.0.1",
+          providerDomain,
           kind: "api_key",
           subjectScope: "subject",
           accountSelection: "all_eligible",
@@ -131,7 +134,7 @@ async function fixture() {
     accountId: homeGrant.accountId,
     workspaceId: homeGrant.workspaceId,
     subjectId,
-    providerDomain: "127.0.0.1",
+    providerDomain,
     kind: "api_key",
     credentialEncrypted: encryptEnvironmentValue(
       environmentsEncryptionKeyBytes(settings)!,
@@ -633,6 +636,110 @@ describe("Site tools on an account turned on from another workspace", () => {
       expect(await state()).toBe("ready");
       await call();
       expect(f.effects()).toBe(7);
+    } finally {
+      f.provider.stop(true);
+    }
+  }, 120_000);
+
+  test("Always allow follows the account to its other backend until the old login is disconnected", async () => {
+    if (!shared) return;
+    // Gmail runs natively now; the choice was made while it ran on Nango.
+    const f = await fixture("gmailmcp.googleapis.com");
+    const hex = (value: string) => createHash("sha256").update(value).digest("hex");
+    try {
+      await shared.admin`update connections
+        set metadata = ${shared.admin.json({ gmailEmail: "ada@example.com" })},
+            account_identity_key = ${hex("ada-native")}
+        where id = ${f.connection.id}`;
+      const before = await createConnection(f.db, {
+        accountId: f.homeGrant.accountId,
+        workspaceId: f.homeGrant.workspaceId,
+        subjectId: f.subjectId,
+        providerDomain: nangoProviderDomain("gmail"),
+        kind: "api_key",
+        status: "error",
+        credentialEncrypted: "unused",
+        metadata: { integrationBackend: "nango", gmailEmail: "ada@example.com" },
+        createdBySubjectId: f.subjectId,
+      });
+      await shared.admin`update connections set account_identity_key = ${hex("ada-nango")}
+        where id = ${before.id}`;
+      await f.turnOn();
+      await f.setPolicy("ask");
+      expect((await readinessOf(f)).state).toBe("confirm");
+      await recordSiteToolAllowance(f.db, {
+        accountId: f.grant.accountId,
+        workspaceId: f.grant.workspaceId,
+        subjectId: f.subjectId,
+        siteId: f.site.siteArtifactId,
+        ...f.canonical,
+        connectionId: before.id,
+      });
+      expect((await readinessOf(f)).state).toBe("ready");
+      // Disconnecting the old login withdraws what was allowed on it.
+      await shared.admin`update connections set status = 'revoked' where id = ${before.id}`;
+      expect((await readinessOf(f)).state).toBe("confirm");
+    } finally {
+      f.provider.stop(true);
+    }
+  }, 120_000);
+
+  test("a call uses the choice saved on the account's other backend", async () => {
+    if (!shared) return;
+    // A credential only goes to its connector's own address, so the local
+    // provider stands in for one with two backends.
+    const f = await fixture();
+    try {
+      await f.turnOn();
+      await f.setPolicy("ask");
+      const before = await createConnection(f.db, {
+        accountId: f.homeGrant.accountId,
+        workspaceId: f.homeGrant.workspaceId,
+        subjectId: f.subjectId,
+        providerDomain: nangoProviderDomain("gmail"),
+        kind: "api_key",
+        credentialEncrypted: "unused",
+        metadata: {},
+        createdBySubjectId: f.subjectId,
+      });
+      const options: TargetGatewayOptions = {
+        ...human,
+        readAccounts: async (...args) => {
+          const inventory = await readSiteToolAccountInventory(...args);
+          return {
+            ...inventory,
+            accounts: inventory.accounts.map((account) => ({ ...account, hasOtherBackend: true })),
+          };
+        },
+        readOtherBackend: async (_db, read) => {
+          expect(read.connectionId).toBe(f.connection.id);
+          return [before];
+        },
+      };
+      const { entry } = await resolveAs(f);
+      const call = async () =>
+        await invokeWorkspaceToolTarget(
+          f.deps,
+          f.authorization,
+          {
+            ...f.site,
+            target: { identity: entry.identity },
+            operationId: crypto.randomUUID(),
+            arguments: { title: "Hello" },
+          },
+          options,
+        );
+      await expect(call()).rejects.toMatchObject({ status: 409 });
+      await recordSiteToolAllowance(f.db, {
+        accountId: f.grant.accountId,
+        workspaceId: f.grant.workspaceId,
+        subjectId: f.subjectId,
+        siteId: f.site.siteArtifactId,
+        ...f.canonical,
+        connectionId: before.id,
+      });
+      await call();
+      expect(f.effects()).toBe(1);
     } finally {
       f.provider.stop(true);
     }

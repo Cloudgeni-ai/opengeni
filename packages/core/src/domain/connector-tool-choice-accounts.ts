@@ -80,6 +80,8 @@ async function counterparts(
  * The same person's connections of the same provider account under the other
  * integration backend, for one of their connections named by its id. Empty for
  * a shared connection, an unverified account or a connector with one backend.
+ * A broken login counts; one the person disconnected doesn't, because
+ * disconnecting withdraws what was allowed on it.
  */
 export async function otherBackendConnectionsOf(
   db: Database,
@@ -94,7 +96,10 @@ export async function otherBackendConnectionsOf(
   });
   const connection = owned.find((candidate) => candidate.id === input.connectionId);
   return connection && nativeNangoIntegrationForProviderDomain(connection.providerDomain)
-    ? sameAccountOtherBackendConnections(connection, owned)
+    ? sameAccountOtherBackendConnections(
+        connection,
+        owned.filter((candidate) => candidate.status !== "revoked"),
+      )
     : [];
 }
 

@@ -112,7 +112,11 @@ function keyWhere(input: Omit<SiteToolAllowanceKey, "accountId">) {
   );
 }
 
-/** Saves the choice for the account the person approved; approving again replaces that account. */
+/**
+ * Saves the choice for the account the person approved. Approving again
+ * replaces that account, except with none: a known account stays recorded
+ * while the connection's account can't be verified.
+ */
 export async function recordSiteToolAllowance(
   db: Database,
   input: SiteToolAllowanceKey & { account?: SiteToolAllowanceAccount | null },
@@ -122,29 +126,27 @@ export async function recordSiteToolAllowance(
     accountLabelHash: input.account?.labelHash ?? null,
   };
   await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    await tx
-      .insert(schema.siteToolAllowances)
-      .values({
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        subjectId: input.subjectId,
-        siteId: input.siteId,
-        serverId: input.serverId,
-        toolName: input.toolName,
-        connectionId: input.connectionId ?? "",
-        ...account,
-      })
-      .onConflictDoUpdate({
-        target: [
-          schema.siteToolAllowances.workspaceId,
-          schema.siteToolAllowances.subjectId,
-          schema.siteToolAllowances.siteId,
-          schema.siteToolAllowances.serverId,
-          schema.siteToolAllowances.toolName,
-          schema.siteToolAllowances.connectionId,
-        ],
-        set: account,
-      });
+    const insert = tx.insert(schema.siteToolAllowances).values({
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      subjectId: input.subjectId,
+      siteId: input.siteId,
+      serverId: input.serverId,
+      toolName: input.toolName,
+      connectionId: input.connectionId ?? "",
+      ...account,
+    });
+    const target = [
+      schema.siteToolAllowances.workspaceId,
+      schema.siteToolAllowances.subjectId,
+      schema.siteToolAllowances.siteId,
+      schema.siteToolAllowances.serverId,
+      schema.siteToolAllowances.toolName,
+      schema.siteToolAllowances.connectionId,
+    ];
+    await (input.account
+      ? insert.onConflictDoUpdate({ target, set: account })
+      : insert.onConflictDoNothing({ target }));
   });
 }
 
@@ -152,11 +154,16 @@ export async function recordSiteToolAllowance(
  * Whether the choice covers a call now. With `connectionWorkspaceId` (where the
  * connection lives) it no longer does once the connection is signed in to
  * another account; otherwise the account it holds now is recorded, so a choice
- * saved without one gets it the first time it is used.
+ * saved without one gets it the first time it is used. `runsOn` is the account
+ * the call runs on when the choice was made on the account's other connection;
+ * it decides when that connection has no verified account of its own.
  */
 export async function hasSiteToolAllowance(
   db: Database,
-  input: SiteToolAllowanceKey & { connectionWorkspaceId?: string | undefined },
+  input: SiteToolAllowanceKey & {
+    connectionWorkspaceId?: string | undefined;
+    runsOn?: SiteToolAllowanceAccount | null;
+  },
 ): Promise<boolean> {
   const where = and(keyWhere(input), eq(schema.siteToolAllowances.accountId, input.accountId));
   const row = await withWorkspaceSubjectRls(
@@ -185,7 +192,7 @@ export async function hasSiteToolAllowance(
     })
   ).get(input.connectionId);
   const chosen = storedAccount(row);
-  if (isAnotherSiteToolAccount(chosen, current)) return false;
+  if (isAnotherSiteToolAccount(chosen, current ?? input.runsOn)) return false;
   if (
     current &&
     (chosen?.identityKey !== current.identityKey || chosen.labelHash !== current.labelHash)

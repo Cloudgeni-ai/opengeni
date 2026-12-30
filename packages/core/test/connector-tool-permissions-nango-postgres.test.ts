@@ -190,6 +190,16 @@ test("a Nango-backed connector's approvals load, save, are enforced and survive 
     expect(await others(nangoGmail.id)).toEqual([nativeGmail.id]);
     expect(await others(nativeGmail.id)).toEqual([nangoGmail.id]);
     expect(await others(nativeGmail.id, `user:other-${suffix}`)).toEqual([]);
+    // A broken login still counts; a disconnected one doesn't.
+    for (const [status, expected] of [
+      ["needs_reauth", [nativeGmail.id]],
+      ["error", [nativeGmail.id]],
+      ["revoked", []],
+      ["active", [nativeGmail.id]],
+    ] as const) {
+      await sql`update connections set status = ${status} where id = ${nativeGmail.id}`;
+      expect(await others(nangoGmail.id)).toEqual([...expected]);
+    }
 
     // The approvals page binds the Nango account, with Gmail's own tools.
     const permissions = await getConnectorToolPermissions(input(team));

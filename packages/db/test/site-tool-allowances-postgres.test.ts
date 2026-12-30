@@ -218,6 +218,14 @@ describe("Site tool allowances (real PostgreSQL + FORCE RLS)", () => {
     await recordSiteToolAllowance(db, { ...key, account: await read() });
     expect(await hasSiteToolAllowance(db, call)).toBe(true);
     expect((await saved())?.identityKey).toBe(hex("c"));
+    // Without a verified account here, the one a call runs on decides.
+    const bob = await read();
+    await signIn("bob@example.com", null);
+    expect(await hasSiteToolAllowance(db, { ...call, runsOn: bob })).toBe(true);
+    expect(await hasSiteToolAllowance(db, { ...call, runsOn: ada })).toBe(false);
+    // Approving again without a verified account keeps the known one.
+    await recordSiteToolAllowance(db, { ...key, account: await read() });
+    expect(await saved()).toEqual(bob);
     // Only hashes fit the columns, and both or neither.
     for (const [identity, label] of [
       ["bob@example.com", hex("d")],

@@ -90,8 +90,18 @@ export async function siteToolAllowanceCovers(
     )
       return true;
   if (!account) return false;
-  for (const other of await otherBackendConnections(db, key, account, options))
-    if (await has(db, { ...key, connectionId: other.id, connectionWorkspaceId: other.workspaceId }))
+  const others = await otherBackendConnections(db, key, account, options);
+  if (others.length === 0) return false;
+  const runsOn = await siteToolAllowanceAccount(db, key, account, options);
+  for (const other of others)
+    if (
+      await has(db, {
+        ...key,
+        connectionId: other.id,
+        connectionWorkspaceId: other.workspaceId,
+        runsOn,
+      })
+    )
       return true;
   return false;
 }
@@ -145,13 +155,20 @@ export async function currentSiteToolAllowances(
     if (!account.hasOtherBackend || elsewhere.length === 0) continue;
     const others = await otherBackendConnections(db, grant, account, options);
     if (others.length === 0) continue;
-    const holds = await siteToolAllowanceAccount(db, grant, account, options);
-    for (const choice of elsewhere)
-      if (
-        others.some(({ id }) => id === choice.connectionId) &&
-        !isAnotherSiteToolAccount(choice.account, holds)
-      )
+    const runsOn = await siteToolAllowanceAccount(db, grant, account, options);
+    for (const choice of elsewhere) {
+      const other = others.find(({ id }) => id === choice.connectionId);
+      if (!other) continue;
+      const holds = (
+        await (options.readAllowanceAccounts ?? readSiteToolConnectionAccounts)(db, {
+          workspaceId: other.workspaceId,
+          subjectId: grant.subjectId,
+          connectionIds: [other.id],
+        })
+      ).get(other.id);
+      if (!isAnotherSiteToolAccount(choice.account, holds ?? runsOn))
         current.push({ ...choice, connectionId: account.connectionId });
+    }
   }
   return current;
 }

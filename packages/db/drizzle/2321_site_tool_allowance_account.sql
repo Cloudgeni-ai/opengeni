@@ -1,4 +1,5 @@
 -- deployment-mode: rolling
+-- online-safety-exception: constraint-validation: site_tool_allowances holds one row per tool a person chose "Always allow" for in an app, a handful per deployment, and both columns are new and empty
 -- Remember which provider account an "Always allow for this Site" choice was
 -- made for, so signing in to another account on the same connection asks again.
 -- Both columns are hashes, never a name or an address. Null means no account

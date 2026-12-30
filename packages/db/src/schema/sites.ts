@@ -1,4 +1,14 @@
-import { foreignKey, index, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import {
+  check,
+  foreignKey,
+  index,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { sessions } from "./sessions";
 import { workspaceArtifacts } from "./workspace-artifacts";
 import { workspaces } from "./workspaces";
@@ -157,5 +167,11 @@ export const siteToolAllowances = pgTable(
       foreignColumns: [workspaceArtifacts.workspaceId, workspaceArtifacts.id],
     }).onDelete("cascade"),
     index("site_tool_allowances_site_idx").on(table.workspaceId, table.siteId),
+    check(
+      "site_tool_allowances_account_check",
+      sql`(${table.accountIdentityKey} is null) = (${table.accountLabelHash} is null)
+        and (${table.accountIdentityKey} is null or ${table.accountIdentityKey} ~ '^[0-9a-f]{64}$')
+        and (${table.accountLabelHash} is null or ${table.accountLabelHash} ~ '^[0-9a-f]{64}$')`,
+    ),
   ],
 );
