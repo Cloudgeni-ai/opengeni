@@ -416,6 +416,7 @@ test("a review counts as shortened exactly when Details holds more than its rows
     { ids: ["a", "b"], options: { mode: "off" } },
     { note: "3 items to buy" },
     { apiKey: "secret-canary" },
+    { labels: [], options: {} },
   ])
     expect(sent(call)).toBe(false);
 
@@ -434,6 +435,8 @@ test("a review counts as shortened exactly when Details holds more than its rows
     ["Guests", "3 guests"],
     ["Members", "At least 1 person"],
     ["Repository", `${"r".repeat(239)}…`],
+    ["Name", `${"n".repeat(109)}… → Short`],
+    ["To", "Added ann@example.com\nAdded 12 more\nRemoved bob@example.com"],
   ] as const)
     expect({ value, shortened: fact(label, value) }).toEqual({ value, shortened: true });
   for (const [label, value] of [
@@ -441,8 +444,35 @@ test("a review counts as shortened exactly when Details holds more than its rows
     ["Guests", "No guests"],
     ["Runs", "Every 3 days"],
     ["Visible to", "Workspace → Only me"],
+    // Details shows no more of a key than this.
+    ["Starts with", "og_abc…"],
+    ["To", "Added ann@example.com\nRemoved bob@example.com"],
   ] as const)
     expect({ value, shortened: fact(label, value) }).toEqual({ value, shortened: false });
+  // Text the agent itself ended in "…" is shown whole.
+  expect(sent({ title: "Loading…" })).toBe(false);
+
+  // An app action without facts says what the agent sent on one line.
+  const appAction = (body: Record<string, unknown>) =>
+    slackToolReviewShortened({
+      ...base,
+      ...toolReviewAction("admin_action_call", { actionId: "createScheduledTask", body }),
+    });
+  const prompt = "Summarize every open ticket, email the summary to the list, and then ".repeat(2);
+  expect(appAction({ prompt })).toBe(true);
+  expect(appAction({ prompt, name: "Tickets" })).toBe(true);
+  expect(appAction({ prompt: "Loading…", name: "Tickets" })).toBe(false);
+
+  // Three emails are named at most.
+  const samples = ["a", "b", "c"].map((id) => ({
+    id,
+    title: id,
+    provenance: "provider_metadata" as const,
+  }));
+  expect(slackToolReviewShortened({ ...base, samples, selectionCount: 4 })).toBe(true);
+  expect(slackToolReviewShortened({ ...base, samples, selectionCount: 3 })).toBe(false);
+  const unread = { ...samples[0]!, unread: "message" as const };
+  expect(slackToolReviewShortened({ ...base, samples: [unread], selectionCount: 1 })).toBe(true);
 
   // Worded by the real reading of an email, so a new wording there fails here.
   const email = (htmlBody: string, textBody = "") =>

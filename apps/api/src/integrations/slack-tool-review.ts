@@ -88,21 +88,37 @@ export function slackToolReviewBlocks(
 // much ("3 guests", "+6 −2 lines") or which fields, never the content itself.
 const COUNT_ONLY_FACT =
   /^(?:Changed|(?:At least )?[\d,]+ (?:guests?|person|people)|[+−][\d,]+(?: −[\d,]+)? (?:items?|lines?)|[\d,]+ more changes? in Details)$/u;
+// Text cut at its end, on either side of a change ("Old… → New…"), or the rest
+// of a list of addresses given as a number.
+const CUT_FACT = /…(?: → |$)|^(?:Added|Removed) [\d,]+ more$/mu;
+// What the agent sent, on one line, with a long value cut ("Prompt: … · Name: …").
+const CUT_SENT_LINE = /^Sent by the agent: .{40,}…(?: · |$)/u;
 const EMAIL_PARTS_LEFT_OUT =
   /^(?:This (?:email|message) has pictures or parts that only some|Same words, but pictures, styling or hidden parts)/u;
 const FIELD_NAMES_ONLY = new Set(["Sets", "Also sets"]);
+// The start of a key is all anyone is shown of it, in Details too.
+const KEY_START = "Starts with";
+
+// "Labels: 0 items" is all there is.
+const EMPTY_VALUE = /^0 (?:items|fields)$/u;
 
 /** Whether Details holds something this card gives only as a count, cut short or left out. */
 export function slackToolReviewShortened(review: ToolActionReview): boolean {
+  const samples = review.samples?.length ?? 0;
   return (
     review.moreFields > 0 ||
+    (samples > 0 && (review.selectionCount ?? 0) > samples) ||
+    // Its line says "Its ID is in Details". A long subject is cut there as well.
+    Boolean(review.samples?.some((sample) => sample.unread)) ||
+    CUT_SENT_LINE.test(review.consequence ?? "") ||
     review.fields.some(
       (field) =>
-        field.truncated ||
-        field.preview.endsWith("…") ||
+        (field.truncated && !EMPTY_VALUE.test(field.preview)) ||
         EMAIL_PARTS_LEFT_OUT.test(field.preview) ||
         (field.path.startsWith("/$target/") &&
-          (COUNT_ONLY_FACT.test(field.preview) || FIELD_NAMES_ONLY.has(field.label))),
+          (COUNT_ONLY_FACT.test(field.preview) ||
+            FIELD_NAMES_ONLY.has(field.label) ||
+            (field.label !== KEY_START && CUT_FACT.test(field.preview)))),
     )
   );
 }

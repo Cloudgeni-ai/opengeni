@@ -101,8 +101,7 @@ function slackApprovalSummaries(payload: unknown): SlackApprovalSummary[] {
           }
         : null;
     })
-    .filter((approval): approval is SlackApprovalSummary => approval !== null)
-    .slice(0, MAX_SLACK_APPROVALS_PER_CARD);
+    .filter((approval): approval is SlackApprovalSummary => approval !== null);
 }
 
 export async function slackApprovalCard(
@@ -115,7 +114,8 @@ export async function slackApprovalCard(
   const operationId = deterministicUuid(
     slackPostSeed(interaction, `slack-delivery:${interaction.id}:${event.sequence}:approval`),
   );
-  const approvals = slackApprovalSummaries(event.payload);
+  const requested = slackApprovalSummaries(event.payload);
+  const approvals = requested.slice(0, MAX_SLACK_APPROVALS_PER_CARD);
   const link = interaction.sessionId
     ? slackSessionUrl(deps, interaction.workspaceId, interaction.sessionId)
     : null;
@@ -300,10 +300,17 @@ export async function slackApprovalCard(
       });
     }
   }
-  // The card's one link says so when a row below is only a count or cut short.
-  const shortened = reviews.some(
-    (review) => review && slackToolReviewCanDecide(review) && slackToolReviewShortened(review),
-  );
+  // The card's one link says so when a row below is only a count or cut short,
+  // or when an approval, or what a server's question is about, has no room here.
+  const shortened =
+    requested.length > approvals.length ||
+    approvals.some((approval) => {
+      const review = reviewById.get(approval.id);
+      if (!review) return false;
+      return slackToolReviewCanDecide(review)
+        ? slackToolReviewShortened(review)
+        : approval.question !== null && review.detailsAvailable;
+    });
   return {
     text: fallback,
     blocks: [
