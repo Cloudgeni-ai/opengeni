@@ -467,6 +467,10 @@ test("a review counts as shortened exactly when Details holds more than its rows
   expect(appAction({ name, prompt: "Loading…" })).toBe(false);
   expect(appAction({ name, prompt })).toBe(true);
   expect(appAction({ prompt: `${"🎫".repeat(21)} ${"🎫".repeat(40)}` })).toBe(true);
+  // No value is cut here, but the line they share is, early in the last one.
+  const value = "word ".repeat(13).trim();
+  expect(appAction({ a: value, b: value, c: value })).toBe(false);
+  expect(appAction({ a: value, b: value, c: value, d: value })).toBe(true);
 
   // Three emails are named at most.
   const samples = ["a", "b", "c"].map((id) => ({

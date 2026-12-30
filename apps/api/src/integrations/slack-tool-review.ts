@@ -92,8 +92,10 @@ const COUNT_ONLY_FACT =
 // of a list of addresses given as a number. No fact is cut below 78 characters,
 // so a short one ending in "…" was written that way.
 const CUT_FACT = /^.{78,}…(?: → |$)|^(?:Added|Removed) [\d,]+ more$/m;
-// What the agent sent, on one line, with a long value cut ("Prompt: … · Name: …").
-const CUT_SENT_LINE = /(?:^Sent by the agent: | · )(?:(?! · ).){40,}…(?: · |$)/;
+// What the agent sent, on one line, with a long value cut ("Prompt: … · Name: …")
+// or the whole line cut, which leaves at least 159 characters.
+const CUT_SENT_LINE =
+  /(?:^Sent by the agent: | · )(?:(?! · ).){40,}…(?: · |$)|^Sent by the agent: .{159,}…$/;
 const EMAIL_PARTS_LEFT_OUT =
   /^(?:This (?:email|message) has pictures or parts that only some|Same words, but pictures, styling or hidden parts)/u;
 const FIELD_NAMES_ONLY = new Set(["Sets", "Also sets"]);
