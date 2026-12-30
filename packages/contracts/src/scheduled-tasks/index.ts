@@ -76,6 +76,8 @@ export {
   ScheduledTask,
   PrivateScheduledTaskSummary,
   ListPrivateScheduledTaskSummariesResponse,
+  HiddenChatScheduledTask,
+  ListHiddenChatScheduledTasksResponse,
   ScheduledTaskDegradedAccount,
   ScheduledTaskDegradedAccounts,
 } from "./tasks";

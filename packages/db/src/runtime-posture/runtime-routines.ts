@@ -89,8 +89,9 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * decision cards whose agent goes on without an answer, ids only (2233), its
  * list of workspaces where a search for task news may start, ids only (2288),
  * its lists of chats with code call answers (2298), old technical events (2302),
- * old model history (2303) and old tool calls (2306) to move, ids only, and
- * deleting a published file for a person (2218). Each is
+ * old model history (2303) and old tool calls (2306) to move, ids only,
+ * deleting a published file for a person (2218), and the owner's list and stop
+ * of automations in a chat hidden from them (2321). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
@@ -179,6 +180,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "list_verifying_rig_changes_v1(uuid, integer)",
   "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
   "delete_published_file_v1(uuid, uuid, uuid)",
+  "hidden_chat_scheduled_tasks_v1(uuid, uuid, integer)",
+  "stop_hidden_chat_scheduled_task_v1(uuid, uuid, uuid, text)",
   "prune_knowledge_search_windows_v1(integer)",
 ] as const;
 
@@ -274,6 +277,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * answer; until it is granted, only the agent itself closes one that way.
  * 2288 withholds the list of workspaces where a search for task news may start;
  * until it is granted, no chat hears of a task by itself.
+ * 2321 withholds the owner's list and stop of automations in a chat hidden from
+ * them; until both are granted, they stay hidden from the owner, as before.
  * The Knowledge search window sweep is withheld before it exists: a later
  * migration creates it with opengeni_private.knowledge_search_windows, and
  * until a later one grants it, the control worker's sweep reports itself
@@ -311,6 +316,8 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_session_tool_call_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
   "list_session_command_output_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
   "delete_published_file_v1(uuid, uuid, uuid)",
+  "hidden_chat_scheduled_tasks_v1(uuid, uuid, integer)",
+  "stop_hidden_chat_scheduled_task_v1(uuid, uuid, uuid, text)",
   "prune_knowledge_search_windows_v1(integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
@@ -593,6 +600,17 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   // It also deletes the file and its pin, and reads what may use the file; those
   // tables have checks of their own.
   "delete_published_file_v1(uuid, uuid, uuid)": ["workspace_deletion_cleanup_outbox"],
+  "hidden_chat_scheduled_tasks_v1(uuid, uuid, integer)": [
+    "scheduled_tasks",
+    "scheduled_task_runs",
+    "sessions",
+  ],
+  "stop_hidden_chat_scheduled_task_v1(uuid, uuid, uuid, text)": [
+    "scheduled_tasks",
+    "scheduled_task_schedule_outbox",
+    "temporal_schedule_cleanup_outbox",
+    "sessions",
+  ],
   "maintain_activity_hours_v1()": [
     "opengeni_private.activity_seed",
     "opengeni_private.activity_model_hours",

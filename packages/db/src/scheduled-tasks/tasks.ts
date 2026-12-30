@@ -2,6 +2,7 @@ import type {
   BillingOrigin,
   ClaudeProviderAccountAuthoritySnapshotV1,
   FirstPartyMcpToolName,
+  HiddenChatScheduledTask,
   Permission,
   PrivateScheduledTaskSummary,
   ScheduledTask,
@@ -20,7 +21,13 @@ import { randomUUID } from "node:crypto";
 import * as schema from "../schema";
 import { sharedPoolSubscriptionAuthoritySnapshotsInTransaction } from "../accepted-subscription-authority";
 import { canonicalSecretPermissions } from "../canonical-secret-permissions";
-import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
+import {
+  type Database,
+  rawRows,
+  withRlsContext,
+  withWorkspaceRls,
+  withWorkspaceSubjectRls,
+} from "../database";
 import { wakeScheduledTaskEventSubscriptions } from "../event-triggers/subscriptions";
 import { cloneExternalLinkTaskAuthority } from "../external-link-work";
 import type { PrivateSubjectId } from "../private-subject";
@@ -381,6 +388,102 @@ export async function pausePrivateScheduledTask(
     );
     return row?.paused === true;
   });
+}
+
+const HIDDEN_CHAT_LIST_ROUTINE =
+  "opengeni_private.hidden_chat_scheduled_tasks_v1(uuid, uuid, integer)";
+const HIDDEN_CHAT_STOP_ROUTINE =
+  "opengeni_private.stop_hidden_chat_scheduled_task_v1(uuid, uuid, uuid, text)";
+
+/**
+ * False while the runtime EXECUTE on the routine is withheld
+ * (DEFERRED_RUNTIME_PRIVATE_ROUTINES) or it is absent.
+ */
+async function routineGranted(db: Database, routine: string): Promise<boolean> {
+  const [row] = await rawRows<{ granted: boolean | null }>(
+    db,
+    sql`select has_function_privilege(to_regprocedure(${routine})::oid, 'EXECUTE') as granted`,
+  );
+  return row?.granted === true;
+}
+
+/**
+ * A person's own automations that continue a chat they can't see, because its
+ * owner made it Only me. Nothing about the chat or the runs. Empty while the
+ * database doesn't let this release ask.
+ */
+export async function listHiddenChatScheduledTasks(
+  db: Database,
+  input: { workspaceId: string; ownerSubjectId: string; limit?: number },
+): Promise<HiddenChatScheduledTask[]> {
+  const limit = Math.min(Math.max(input.limit ?? 200, 1), 500);
+  return await withWorkspaceSubjectRls(
+    db,
+    input.workspaceId,
+    input.ownerSubjectId,
+    async (scopedDb) => {
+      if (!(await routineGranted(scopedDb, HIDDEN_CHAT_LIST_ROUTINE))) return [];
+      const rows = await rawRows<{
+        id: string;
+        name: string;
+        status: string;
+        schedule: unknown;
+        created_at: Date | string;
+        last_run_at: Date | string | null;
+      }>(
+        scopedDb,
+        sql`select * from opengeni_private.hidden_chat_scheduled_tasks_v1(
+          nullif(current_setting('opengeni.account_id', true), '')::uuid,
+          ${input.workspaceId}::uuid,
+          ${limit}::integer
+        )`,
+      );
+      return rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        status: row.status as ScheduledTaskStatus,
+        schedule: row.schedule as ScheduledTaskScheduleSpec,
+        createdAt: new Date(row.created_at).toISOString(),
+        lastRunAt: row.last_run_at === null ? null : new Date(row.last_run_at).toISOString(),
+      }));
+    },
+  );
+}
+
+/**
+ * Pause or delete a person's own automation whose chat they can't see. Returns
+ * false when they have no such automation. The control worker then stops its
+ * schedule, as after an ordinary pause or delete.
+ */
+export async function stopHiddenChatScheduledTask(
+  db: Database,
+  input: {
+    workspaceId: string;
+    ownerSubjectId: string;
+    taskId: string;
+    action: "pause" | "delete";
+  },
+): Promise<boolean> {
+  return await withWorkspaceSubjectRls(
+    db,
+    input.workspaceId,
+    input.ownerSubjectId,
+    async (scopedDb) => {
+      if (!(await routineGranted(scopedDb, HIDDEN_CHAT_STOP_ROUTINE))) return false;
+      const [row] = await rawRows<{ stopped: boolean }>(
+        scopedDb,
+        sql`select opengeni_private.stop_hidden_chat_scheduled_task_v1(
+          nullif(current_setting('opengeni.account_id', true), '')::uuid,
+          ${input.workspaceId}::uuid,
+          ${input.taskId}::uuid,
+          ${input.action}
+        ) as stopped`,
+      );
+      if (row?.stopped !== true) return false;
+      await wakeScheduledTaskEventSubscriptions(scopedDb, input.workspaceId, input.taskId);
+      return true;
+    },
+  );
 }
 
 export async function updateScheduledTask(

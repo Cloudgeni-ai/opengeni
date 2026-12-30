@@ -56,6 +56,8 @@ export {
   createScheduledTask,
   listPrivateScheduledTaskSummaries,
   pausePrivateScheduledTask,
+  listHiddenChatScheduledTasks,
+  stopHiddenChatScheduledTask,
   updateScheduledTask,
   getScheduledTask,
   getScheduledTaskForTemporalSync,
