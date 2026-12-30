@@ -13,6 +13,7 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { nangoProviderDomain } from "@opengeni/contracts";
 import {
   bootstrapWorkspace,
   createConnection,
@@ -21,6 +22,7 @@ import {
   createWorkspaceArtifact,
   encryptEnvironmentValue,
   getConnectionMetadata,
+  recordSiteToolAllowance,
   registerDbBinding,
   revokeSelfUserResourceGrant,
   updateConnectorToolPermissionPolicies,
@@ -29,6 +31,7 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
+import { readSiteToolAccountInventory } from "../src/site-tool-routing";
 import {
   approveWorkspaceToolTarget,
   describeWorkspaceSiteToolConsent,
@@ -59,7 +62,7 @@ afterAll(async () => {
 
 const human: TargetGatewayOptions = { reauthorize: async () => undefined };
 
-async function fixture() {
+async function fixture(providerDomain = "127.0.0.1") {
   const db = client!.db;
   const suffix = crypto.randomUUID();
   const subjectId = `human:${suffix}`;
@@ -112,7 +115,7 @@ async function fixture() {
         cacheToolsList: false,
         allowedTools: ["create_item"],
         connectionRef: {
-          providerDomain: "127.0.0.1",
+          providerDomain,
           kind: "api_key",
           subjectScope: "subject",
           accountSelection: "all_eligible",
@@ -131,7 +134,7 @@ async function fixture() {
     accountId: homeGrant.accountId,
     workspaceId: homeGrant.workspaceId,
     subjectId,
-    providerDomain: "127.0.0.1",
+    providerDomain,
     kind: "api_key",
     credentialEncrypted: encryptEnvironmentValue(
       environmentsEncryptionKeyBytes(settings)!,
@@ -533,6 +536,210 @@ describe("Site tools on an account turned on from another workspace", () => {
       // The fence re-reads the account's authority at the call.
       expect(refused).toMatchObject({ status: 403, message: "site_tool_not_authorized" });
       expect(f.effects()).toBe(0);
+    } finally {
+      f.provider.stop(true);
+    }
+  }, 120_000);
+
+  test("Always allow follows the account: a renewed sign-in keeps it, another account asks once", async () => {
+    if (!shared) return;
+    const f = await fixture();
+    const hex = (value: string) => createHash("sha256").update(value).digest("hex");
+    // What a reconnect writes on the same connection.
+    const signIn = async (name: string, key: string | null) => {
+      await shared!.admin`
+        update connections
+        set metadata = ${shared!.admin.json({ displayName: name })},
+            account_identity_key = ${key ? hex(key) : null}
+        where id = ${f.connection.id}`;
+    };
+    const state = async () => (await readinessOf(f)).state;
+    const recorded = async () =>
+      (
+        await shared!.admin<{ key: string | null }[]>`
+          select account_identity_key as key from site_tool_allowances
+          where site_id = ${f.site.siteArtifactId}`
+      ).map((row) => row.key);
+    const call = async (approve = false) => {
+      const resolved = await resolveAs(f);
+      const request = {
+        ...f.site,
+        operationId: crypto.randomUUID(),
+        arguments: { title: "Hello" },
+      };
+      const approved = approve
+        ? await approveWorkspaceToolTarget(
+            f.deps,
+            f.authorization,
+            {
+              ...request,
+              identity: resolved.entry.identity,
+              expectedDefinitionDigest: resolved.definitionDigest,
+              rememberForSite: true,
+            },
+            human,
+          )
+        : null;
+      return await invokeWorkspaceToolTarget(
+        f.deps,
+        f.authorization,
+        {
+          ...request,
+          target: { identity: resolved.entry.identity },
+          ...(approved ? { approvalToken: approved.approvalToken } : {}),
+        },
+        human,
+      );
+    };
+    try {
+      await f.turnOn();
+      await f.setPolicy("ask");
+      await signIn("ada@example.com", null);
+      expect(await state()).toBe("confirm");
+
+      // Chosen while the account was not verified: no account is recorded.
+      await call(true);
+      expect(await recorded()).toEqual([null]);
+      expect(f.effects()).toBe(1);
+
+      // It keeps working, and records the account the next time it is used.
+      await signIn("ada@example.com", "ada");
+      expect(await state()).toBe("ready");
+      await call();
+      expect(await recorded()).toEqual([hex("ada")]);
+
+      // The same account signed in again, with its key in a newer form.
+      await signIn("ada@example.com", "ada-v2");
+      expect(await state()).toBe("ready");
+      await call();
+      expect(await recorded()).toEqual([hex("ada-v2")]);
+      // The same account renamed.
+      await signIn("ada.lovelace@example.com", "ada-v2");
+      expect(await state()).toBe("ready");
+      await call();
+      // An account that can't be verified right now is not another account.
+      await signIn("ada.lovelace@example.com", null);
+      expect(await state()).toBe("ready");
+      await call();
+      expect(f.effects()).toBe(5);
+
+      // Signed in to another account: the choice was not made for it.
+      await signIn("bob@example.com", "bob");
+      expect(await state()).toBe("confirm");
+      await expect(call()).rejects.toMatchObject({ status: 409 });
+      expect(f.effects()).toBe(5);
+      expect(await recorded()).toEqual([hex("ada-v2")]);
+
+      // Asked once, then remembered for this account.
+      await call(true);
+      expect(await recorded()).toEqual([hex("bob")]);
+      expect(await state()).toBe("ready");
+      await call();
+      expect(f.effects()).toBe(7);
+    } finally {
+      f.provider.stop(true);
+    }
+  }, 120_000);
+
+  test("Always allow follows the account to its other backend until the old login is disconnected", async () => {
+    if (!shared) return;
+    // Gmail runs natively now; the choice was made while it ran on Nango.
+    const f = await fixture("gmailmcp.googleapis.com");
+    const hex = (value: string) => createHash("sha256").update(value).digest("hex");
+    try {
+      await shared.admin`update connections
+        set metadata = ${shared.admin.json({ gmailEmail: "ada@example.com" })},
+            account_identity_key = ${hex("ada-native")}
+        where id = ${f.connection.id}`;
+      const before = await createConnection(f.db, {
+        accountId: f.homeGrant.accountId,
+        workspaceId: f.homeGrant.workspaceId,
+        subjectId: f.subjectId,
+        providerDomain: nangoProviderDomain("gmail"),
+        kind: "api_key",
+        status: "error",
+        credentialEncrypted: "unused",
+        metadata: { integrationBackend: "nango", gmailEmail: "ada@example.com" },
+        createdBySubjectId: f.subjectId,
+      });
+      await shared.admin`update connections set account_identity_key = ${hex("ada-nango")}
+        where id = ${before.id}`;
+      await f.turnOn();
+      await f.setPolicy("ask");
+      expect((await readinessOf(f)).state).toBe("confirm");
+      await recordSiteToolAllowance(f.db, {
+        accountId: f.grant.accountId,
+        workspaceId: f.grant.workspaceId,
+        subjectId: f.subjectId,
+        siteId: f.site.siteArtifactId,
+        ...f.canonical,
+        connectionId: before.id,
+      });
+      expect((await readinessOf(f)).state).toBe("ready");
+      // Disconnecting the old login withdraws what was allowed on it.
+      await shared.admin`update connections set status = 'revoked' where id = ${before.id}`;
+      expect((await readinessOf(f)).state).toBe("confirm");
+    } finally {
+      f.provider.stop(true);
+    }
+  }, 120_000);
+
+  test("a call uses the choice saved on the account's other backend", async () => {
+    if (!shared) return;
+    // A credential only goes to its connector's own address, so the local
+    // provider stands in for one with two backends.
+    const f = await fixture();
+    try {
+      await f.turnOn();
+      await f.setPolicy("ask");
+      const before = await createConnection(f.db, {
+        accountId: f.homeGrant.accountId,
+        workspaceId: f.homeGrant.workspaceId,
+        subjectId: f.subjectId,
+        providerDomain: nangoProviderDomain("gmail"),
+        kind: "api_key",
+        credentialEncrypted: "unused",
+        metadata: {},
+        createdBySubjectId: f.subjectId,
+      });
+      const options: TargetGatewayOptions = {
+        ...human,
+        readAccounts: async (...args) => {
+          const inventory = await readSiteToolAccountInventory(...args);
+          return {
+            ...inventory,
+            accounts: inventory.accounts.map((account) => ({ ...account, hasOtherBackend: true })),
+          };
+        },
+        readOtherBackend: async (_db, read) => {
+          expect(read.connectionId).toBe(f.connection.id);
+          return [before];
+        },
+      };
+      const { entry } = await resolveAs(f);
+      const call = async () =>
+        await invokeWorkspaceToolTarget(
+          f.deps,
+          f.authorization,
+          {
+            ...f.site,
+            target: { identity: entry.identity },
+            operationId: crypto.randomUUID(),
+            arguments: { title: "Hello" },
+          },
+          options,
+        );
+      await expect(call()).rejects.toMatchObject({ status: 409 });
+      await recordSiteToolAllowance(f.db, {
+        accountId: f.grant.accountId,
+        workspaceId: f.grant.workspaceId,
+        subjectId: f.subjectId,
+        siteId: f.site.siteArtifactId,
+        ...f.canonical,
+        connectionId: before.id,
+      });
+      await call();
+      expect(f.effects()).toBe(1);
     } finally {
       f.provider.stop(true);
     }

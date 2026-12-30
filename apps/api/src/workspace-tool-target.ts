@@ -5,7 +5,6 @@ import {
   EDITABLE_ARTIFACT_MCP_CODEMODE_PATHS,
   currentFirstPartyToolIdentity,
   firstPartyMcpToolAliasTarget,
-  firstPartyMcpToolAliasesOf,
   ToolGatewayApprovalReviewResponse,
   ToolGatewayInvokeResponse,
   ToolGatewayTargetApprovalResponse,
@@ -36,6 +35,7 @@ import {
   hasIntegrationAdminPermission,
   hasPermission,
   isVerifiedDelegatedHumanAuthorization,
+  type otherBackendConnectionsOf,
   withSiteSessionOrigin,
   siteViewerForGrant,
 } from "@opengeni/core";
@@ -48,9 +48,10 @@ import {
   listAppSyncTaskIds,
   listConnectorToolPermissionPolicies,
   projectConnectorToolPermission,
-  hasSiteToolAllowance,
+  type hasSiteToolAllowance,
   issueToolGatewayApproval,
-  listSiteToolAllowances,
+  type listSiteToolAllowances,
+  type readSiteToolConnectionAccounts,
   recordSiteToolAllowance,
   ToolGatewayApprovalOperationStartedError,
   ToolGatewayApprovalRateLimitError,
@@ -71,6 +72,11 @@ import {
 } from "@opengeni/runtime/workspace-tool-gateway";
 import { HTTPException } from "hono/http-exception";
 import { ApiHttpError } from "./http/api-error";
+import {
+  currentSiteToolAllowances,
+  siteToolAllowanceAccount,
+  siteToolAllowanceCovers,
+} from "./site-tool-allowances";
 import { prepareWorkspaceToolGateway } from "./workspace-tool-gateway/prepare";
 import {
   requireWorkspaceSiteToolAuthorization,
@@ -119,6 +125,10 @@ export type TargetGatewayOptions = {
   listAllowances?: typeof listSiteToolAllowances;
   recordAllowance?: typeof recordSiteToolAllowance;
   clearAllowances?: typeof clearSiteToolAllowances;
+  /** The verified accounts connections are signed in to now (saved choices name theirs). */
+  readAllowanceAccounts?: typeof readSiteToolConnectionAccounts;
+  /** The same account's connections under the other integration backend. */
+  readOtherBackend?: typeof otherBackendConnectionsOf;
   /** The viewer's accounts that must sign in again (readiness only). */
   readReconnect?: typeof readSiteToolReconnectAccounts;
   /** A connection's saved tool permissions (readiness reads them; calls decide in the gateway). */
@@ -444,11 +454,13 @@ async function siteTarget(
     if (!account) {
       // "Always allow for this Site" on exactly one of the viewer's accounts
       // also chooses that account for later calls.
-      const allowances = await (options.listAllowances ?? listSiteToolAllowances)(deps.db, {
-        workspaceId: authorization.grant.workspaceId,
-        subjectId: authorization.grant.subjectId,
-        siteId: request.siteArtifactId,
-      });
+      const allowances = await currentSiteToolAllowances(
+        deps.db,
+        authorization.grant,
+        request.siteArtifactId,
+        routed.accounts,
+        options,
+      );
       const remembered = routed.accounts.filter((candidate) =>
         allowances.some(
           (allowance) =>
@@ -802,19 +814,12 @@ export async function invokeWorkspaceToolTarget(
           // chose "Always allow for this Site" for this tool and connection.
           // A Block never reaches here (`prepareCall` refuses it).
           if (!routing) throw approvalRequiredError();
-          // A choice saved before a first-party rename names the former tool.
-          const allowanceKey = siteAllowanceKey(authorization, request, routing);
-          const names =
-            allowanceKey.serverId === "opengeni"
-              ? [allowanceKey.toolName, ...firstPartyMcpToolAliasesOf(allowanceKey.toolName)]
-              : [allowanceKey.toolName];
-          for (const toolName of names) {
-            allowedForSite = await (options.hasAllowance ?? hasSiteToolAllowance)(deps.db, {
-              ...allowanceKey,
-              toolName,
-            });
-            if (allowedForSite) break;
-          }
+          allowedForSite = await siteToolAllowanceCovers(
+            deps.db,
+            siteAllowanceKey(authorization, request, routing),
+            routing.account,
+            options,
+          );
           if (!allowedForSite)
             throw siteConsentError(authorization, "tool_gateway_approval_required");
           approvalRequired = false;
@@ -896,6 +901,18 @@ export async function approveWorkspaceToolTarget(
       assertDefinition(tool, request.expectedDefinitionDigest);
       if (request.rememberForSite && !mayRememberForSite(authorization))
         throw new HTTPException(403, { message: "site_tool_allowance_requires_person" });
+      // Read before the fence that follows: it refuses a sign-in to another
+      // account meanwhile, so the account saved is the one the person approved.
+      const approvedAllowance = async (approved: DirectSiteRouting) => {
+        const allowance = siteAllowanceKey(authorization, request, approved);
+        const account = await siteToolAllowanceAccount(
+          deps.db,
+          authorization.grant,
+          approved.account,
+          options,
+        );
+        return account ? { ...allowance, account } : allowance;
+      };
       try {
         const call = await prepared.toolGateway.prepareCall(
           {
@@ -917,14 +934,14 @@ export async function approveWorkspaceToolTarget(
           // Nothing to approve; "Always allow" still remembers the account the
           // viewer chose for this Site.
           if (request.rememberForSite && routing?.account) {
+            const allowance = await approvedAllowance(routing);
             await fence.check({ retryable: true });
-            await (options.recordAllowance ?? recordSiteToolAllowance)(
-              deps.db,
-              siteAllowanceKey(authorization, request, routing),
-            );
+            await (options.recordAllowance ?? recordSiteToolAllowance)(deps.db, allowance);
           }
           throw new HTTPException(422, { message: "tool_does_not_require_human_approval" });
         }
+        const allowance =
+          request.rememberForSite && routing ? await approvedAllowance(routing) : null;
         await fence.check({ retryable: true });
         const approvalToken = `ogta_${randomBytes(32).toString("base64url")}`;
         const expiresAt = new Date(Date.now() + 5 * 60_000);
@@ -942,11 +959,8 @@ export async function approveWorkspaceToolTarget(
         // "Always allow for this Site": this person, this Site, this tool on
         // this connection. The connection-wide permission is untouched.
         if (request.rememberForSite) {
-          if (!routing) throw new HTTPException(400, { message: "site_context_required" });
-          await (options.recordAllowance ?? recordSiteToolAllowance)(
-            deps.db,
-            siteAllowanceKey(authorization, request, routing),
-          );
+          if (!allowance) throw new HTTPException(400, { message: "site_context_required" });
+          await (options.recordAllowance ?? recordSiteToolAllowance)(deps.db, allowance);
         }
         return ToolGatewayTargetApprovalResponse.parse({
           bindingVersion: 2,
@@ -1472,11 +1486,13 @@ async function siteToolReadiness(
   // Only a person's own standing choices; a published page has none.
   const allowances = published
     ? []
-    : await (options.listAllowances ?? listSiteToolAllowances)(deps.db, {
-        workspaceId: grant.workspaceId,
-        subjectId: grant.subjectId,
-        siteId: request.siteArtifactId,
-      });
+    : await currentSiteToolAllowances(
+        deps.db,
+        grant,
+        request.siteArtifactId,
+        inventory.accounts,
+        options,
+      );
   const policiesByConnection = new Map<
     string,
     Promise<Awaited<ReturnType<typeof listConnectorToolPermissionPolicies>>>
