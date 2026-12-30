@@ -309,6 +309,21 @@ describe("reading a GitHub webhook's body", () => {
     expect(log.counted.timed_out).toBe(1);
   });
 
+  test("bytes that arrive while the process itself is busy don't count as a pause", async () => {
+    const reader = createGitHubWebhookBodyReader({ acceptLarge: true, stallMs: 40 });
+    const delivery = sent({ declared: 2 * MiB });
+    const reading = reader.read(delivery.request, size);
+    await Bun.sleep(5);
+    // Due after the pause limit, but both are overdue once the process is free again.
+    setTimeout(() => {
+      delivery.send(2 * MiB);
+      delivery.end();
+    }, 45);
+    const busyUntil = performance.now() + 120;
+    while (performance.now() < busyUntil);
+    expect(await reading).toBe(2 * MiB);
+  });
+
   test("the budget is given back when reading or using the body fails", async () => {
     const reader = createGitHubWebhookBodyReader({
       acceptLarge: true,

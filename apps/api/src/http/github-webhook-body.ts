@@ -27,6 +27,8 @@ const WAIT_MS = 5_000;
 /** How long a sender may take to send a large body, and pause meanwhile: it holds the budget. */
 const READ_MS = 10_000;
 const STALL_MS = 2_000;
+/** After such a pause, time to see bytes that arrived while this process itself was busy. */
+const STALL_GRACE_MS = 50;
 const RETRY_AFTER_SECONDS = 30;
 
 export const GITHUB_WEBHOOK_REFUSED_COUNTER = "opengeni_github_webhook_refused_total";
@@ -178,10 +180,10 @@ export function createGitHubWebhookBodyReader(options: {
   ): Promise<Uint8Array> => {
     const deadline = performance.now() + readMs;
     for (;;) {
-      const next = await withinMs(
-        reader.read(),
-        Math.min(stallMs, Math.max(0, deadline - performance.now())),
-      );
+      const chunk = reader.read();
+      const left = Math.max(0, deadline - performance.now());
+      let next = await withinMs(chunk, Math.min(stallMs, left));
+      if (next === "timed_out" && stallMs < left) next = await withinMs(chunk, STALL_GRACE_MS);
       if (next === "timed_out") throw refusal("timed_out", declared ?? length);
       if (next.done) return buffer.subarray(0, length);
       if (length + next.value.byteLength > buffer.byteLength) {
