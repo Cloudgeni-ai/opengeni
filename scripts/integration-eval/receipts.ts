@@ -1,4 +1,4 @@
-import { connectionPrefix } from "./approval-policy";
+import { connectionPrefix, isRecord, parsed } from "./approval-policy";
 import {
   integrationForFamily,
   integrationForLabel,
@@ -104,8 +104,8 @@ const RATE_LIMIT_LEAD =
  * error flag. A JSON body, or text that only mentions a rate limit later, is not.
  */
 function rateLimitShaped(output: string): boolean {
-  const parsed = parseJson(output);
-  return typeof parsed === "string" && RATE_LIMIT_LEAD.test(parsed.slice(0, 200));
+  const shown = parseJson(output);
+  return typeof shown === "string" && RATE_LIMIT_LEAD.test(shown.slice(0, 200));
 }
 
 /** Whether a tool output reports a failure. Conservative: unknown shapes count as success. */
@@ -140,13 +140,38 @@ function accountLabelsFromOutputs(outputs: readonly string[]): Map<string, Integ
 }
 
 const OGTOOL_CALL = /\bogtool\s+call\s+([A-Za-z0-9_.:/-]+)/;
+/** Every connector call in a command, through `ogtool` or the native client's `codemode`. */
+const SHELL_CALLS = /\b(?:ogtool|codemode)["']?\s+call\s+["']?([A-Za-z0-9_.:/-]+)/g;
 
-/**
- * A tool description that opens with an account line, as discovery shows it: a
- * JSON tool entry (at any depth of escaping) or a "- name: description" notice.
- */
-const DESCRIBED =
-  /(?:"name\\*"\s*:\s*\\*"([^"\\]+)\\*"\s*,\s*\\*"description\\*"\s*:\s*\\*"|(?:^|\n|\\n)- ([^\s:]+): )Account: ([^\n"\\]+)/g;
+/** A tool entry in JSON that was cut off, so it can't be parsed. */
+const CUT_ENTRY =
+  /"name\\*"\s*:\s*\\*"([^"\\]+)\\*"\s*,\s*\\*"description\\*"\s*:\s*\\*"Account: ([^\n"\\]+)/g;
+/** A tool listed in plain text: "- name: description". */
+const NOTED = /^- ([^\s:]+): Account: (.+)$/gm;
+
+/** The tools that open with an account line in discovery output: name and line. */
+function describedTools(output: string): [name: string, line: string][] {
+  const found: [string, string][] = [];
+  const walk = (value: unknown): void => {
+    const item = parsed(value);
+    if (typeof item === "string") {
+      const pattern = /^\s*[[{]/.test(item) ? CUT_ENTRY : NOTED;
+      for (const [, name, line] of item.matchAll(pattern)) found.push([name!, line!]);
+    } else if (Array.isArray(item)) item.forEach(walk);
+    else if (isRecord(item)) {
+      const { name, description } = item;
+      // A tool's own schema and text can say anything; only the start of its description counts.
+      if (typeof name === "string" && typeof description === "string") {
+        const [line = ""] = description.split("\n");
+        if (line.startsWith("Account: ")) found.push([name, line.slice("Account: ".length)]);
+        // A namespace lists its own tools.
+        if (Array.isArray(item.tools)) item.tools.forEach(walk);
+      } else Object.values(item).forEach(walk);
+    }
+  };
+  walk(output);
+  return found;
+}
 
 /** The account, then its workspace and more where given, then who may use it. */
 const ACCOUNT_LINE = /^([^—·]+?) — ([^·]+?)((?: · [^·]+?)*?) · (Yours|Shared)\b/;
@@ -158,10 +183,10 @@ const ACCOUNT_LINE = /^([^—·]+?) — ([^·]+?)((?: · [^·]+?)*?) · (Yours|S
 export function accountLinesFrom(discovered: readonly string[]): AccountLine[] {
   const lines = new Map<string, AccountLine>();
   for (const value of discovered) {
-    for (const [, listed, noted, shown = ""] of value.matchAll(DESCRIBED)) {
+    for (const [name, shown] of describedTools(value)) {
       const integration = integrationForLabel(shown.split(" — ")[0]);
       if (!integration) continue;
-      const connection = connectionPrefix((listed ?? noted)!, undefined);
+      const connection = connectionPrefix(name, undefined);
       const [, , account = "", rest = "", owner] = ACCOUNT_LINE.exec(shown) ?? [];
       // "Connected Oct 25" and what follows it only tell equal accounts apart.
       const workspace = rest.split(/ · Connected [A-Z][a-z]{2} \d/)[0]!.split(" · ")[1];
@@ -365,13 +390,13 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
   const labelled = accountLabelsFromOutputs(outputTexts);
   // Discovery results can reach the model in the call itself (native tool
   // search returns them with the call), not only in the output event.
-  const accountLines = accountLinesFrom(
-    [...created].flatMap(([id, { payload }]) =>
-      isDiscovery(payload)
-        ? [text(outputs.get(id)?.output) ?? "", text(record(payload.raw).providerData) ?? ""]
-        : [],
-    ),
+  const discovered = [...created].flatMap(([id, { payload }]) =>
+    isDiscovery(payload)
+      ? [text(outputs.get(id)?.output) ?? "", text(record(payload.raw).providerData) ?? ""]
+      : [],
   );
+  const accountLines = accountLinesFrom(discovered);
+  const vouchedLabels = accountLabelsFromOutputs(discovered);
 
   const tools: ToolReceipt[] = [];
   for (const [callId, { event, payload }] of created) {
@@ -386,21 +411,31 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
     const display = record(payload.display);
     const outputPayload = outputs.get(callId);
     const output = outputPayload ? text(outputPayload.output) : null;
-    let integration =
+    const attribute = (labels: Map<string, IntegrationId>) =>
       (effectiveName === name ? integrationForFamily(family) : null) ??
       (effectiveName === name && typeof display.providerDomain === "string"
         ? integrationForFamily(`integration:${display.providerDomain}`)
         : null) ??
-      labelled.get(effectiveName) ??
+      labels.get(effectiveName) ??
       integrationForLabel(typeof display.serverLabel === "string" ? display.serverLabel : null) ??
       (effectiveName === name
         ? integrationForLabel(typeof display.connector === "string" ? display.connector : null)
         : null) ??
       integrationForToolName(effectiveName) ??
       integrationForLabel(mcpServerName(output));
-    if (!integration && name === "exec_command") {
+    let integration = attribute(labelled);
+    const vouched = attribute(vouchedLabels);
+    const differs = vouched !== integration;
+    let shellCalls: ToolReceipt["shellCalls"];
+    if (name === "exec_command") {
       const command = typeof record(args).cmd === "string" ? (record(args).cmd as string) : "";
-      const path = OGTOOL_CALL.exec(command)?.[1];
+      shellCalls = [...command.matchAll(SHELL_CALLS)].map(([, path]) => ({
+        name: path!,
+        integration:
+          vouchedLabels.get(shortToolName(path!)) ??
+          integrationForLabel(path!.replace(/[._/]/g, " ")),
+      }));
+      const path = integration ? undefined : OGTOOL_CALL.exec(command)?.[1];
       if (path) {
         effectiveName = path;
         integration =
@@ -416,6 +451,8 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
       effectiveName,
       family,
       integration,
+      ...(differs ? { vouched } : {}),
+      ...(shellCalls?.length ? { shellCalls } : {}),
       arguments: args,
       output,
       errored,

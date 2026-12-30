@@ -183,6 +183,10 @@ export type ToolReceipt = {
   family: string | null;
   /** Integration resolved from family, account label or name patterns. */
   integration: IntegrationId | null;
+  /** The integration without labels that only other tools' output gave; set when that differs. */
+  vouched?: IntegrationId | null;
+  /** The connector tools a shell command calls, when it calls any. */
+  shellCalls?: { name: string; integration: IntegrationId | null }[];
   arguments: unknown;
   output: string | null;
   /** The output reports an error (MCP error result, auth failure, exception). */

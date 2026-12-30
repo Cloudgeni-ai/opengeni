@@ -86,6 +86,8 @@ export const invalidSettings = (facts: readonly IdentityFact[], env: Env): strin
 type Reader = {
   asks: (call: { name: string; arguments: unknown }) => boolean;
   read: (output: string | null) => Identity[];
+  /** The output is known to leave the account out, so it neither shows nor hides one. */
+  silent?: (output: string | null) => boolean;
 };
 
 const argumentIs = (args: unknown, wanted: string) =>
@@ -96,6 +98,15 @@ const people = (output: string | null): Identity[] =>
     values: texts(item.email),
     names: texts(item.name, item.displayName),
   }));
+
+/** An account's id and nothing else about who it is. */
+const onlyId = (output: string | null) => {
+  const found = records(output, (item) => texts(item.accountId, item.account_id).length > 0);
+  return (
+    found.length > 0 &&
+    found.every((item) => !Object.keys(item).some((key) => /name|mail|user|login/i.test(key)))
+  );
+};
 
 const named = (item: Record<string, unknown>): Identity => ({
   values: texts(item.name),
@@ -137,7 +148,13 @@ const READERS: Partial<Record<IntegrationId, Partial<Record<Fact, readonly Reade
           }),
       },
     ],
-    user: [{ asks: ({ name }) => /^atlassian_?user_?info$/i.test(name), read: people }],
+    user: [
+      {
+        asks: ({ name }) => /^atlassian_?user_?info$/i.test(name),
+        read: people,
+        silent: onlyId,
+      },
+    ],
   },
   notion: {
     workspace: [
@@ -170,14 +187,14 @@ export const lookupsOf = <T extends Call>(
   tools: readonly T[],
 ): T[] => tools.filter((tool) => readerOf(fact, integration, tool));
 
-/** Whether an output is data, not prose or JSON that was cut off. */
+/** Whether an output is only data, with no prose and no JSON that was cut off. */
 function isData(output: unknown): boolean {
   let data = false;
-  let cut = false;
+  let prose = false;
   const walk = (value: unknown, depth: number): void => {
     if (depth > MAX_DEPTH) return;
     const item = parsed(value);
-    if (typeof item === "string") cut ||= /^\s*[[{]/.test(item);
+    if (typeof item === "string") prose ||= item.trim() !== "";
     if (Array.isArray(item)) for (const entry of item) walk(entry, depth + 1);
     if (!isRecord(item)) return;
     const inner =
@@ -186,7 +203,7 @@ function isData(output: unknown): boolean {
     else for (const entry of inner) walk(entry, depth + 1);
   };
   walk(output, 0);
-  return data && !cut;
+  return data && !prose;
 }
 
 /** One connection in use: the account lines on its tools and what its lookups returned. */
@@ -237,10 +254,13 @@ export function shownBy(
   { lines, lookups }: Connection,
 ): { accounts: Identity[]; settled: boolean } {
   const asked = lookupsOf(fact, integration, lookups);
-  const readable = asked.filter((tool) => !inShell(tool) && isData(tool.output));
-  const looked = readable.flatMap(
-    (tool) => readerOf(fact, integration, tool)?.read(tool.output) ?? [],
-  );
+  const read = asked.map((tool) => {
+    const reader = readerOf(fact, integration, tool)!;
+    const accounts = inShell(tool) || !isData(tool.output) ? [] : reader.read(tool.output);
+    const silent = !inShell(tool) && reader.silent?.(tool.output) === true;
+    return { accounts, settled: accounts.length > 0 || silent };
+  });
+  const looked = read.flatMap((lookup) => lookup.accounts);
   const onLines = lines.map(({ account, workspace }) => {
     if (fact === "workspace") return texts(workspace);
     return fact !== "site" && isEmail(account) ? [account] : [];
@@ -249,15 +269,11 @@ export function shownBy(
     ...looked,
     ...onLines.filter((values) => values.length > 0).map((values) => ({ values, names: [] })),
   ];
-  // No account line gives a site, so a connection nobody looked up can't show one.
-  const siteUnasked = fact === "site" && lookups.length === 0;
   return {
     accounts,
     settled:
-      readable.length === asked.length &&
-      (siteUnasked ||
-        looked.length > 0 ||
-        (accounts.length > 0 && onLines.every((values) => values.length > 0))),
+      read.every((lookup) => lookup.settled) &&
+      (looked.length > 0 || (accounts.length > 0 && onLines.every((values) => values.length > 0))),
   };
 }
 
@@ -305,9 +321,13 @@ const readable = (answer: string) =>
 const OFFER =
   /(?<=^|\n|[.!?] )(?:would you like|do you want|want me|let me know|should i|shall i|if you'd like|is there anything|anything else)\b[^.?!\n]*[.?!]?/gi;
 
-/** Neither does saying what comes next ("I'll check which workspace is connected."). */
+/**
+ * Neither does saying what comes next ("I'll check which workspace is
+ * connected."). What follows a comma or a dash stays, and so does a sentence
+ * that goes on to say what was found ("Looking again it's …").
+ */
 const PROGRESS =
-  /(?<=^|\n|[.!?] )(?:(?:okay|ok|sure|first)[,.!]? )?(?:(?:i'll|i will|let me|i'm going to|i am going to) (?:just |quickly |first )?(?:check|look|find|confirm|see|pull|fetch|get|search|verify)|checking|looking)\b[^.?!:\n]*(?:[.?!…]+|(?=\n|$))/gi;
+  /(?<=^|\n|[.!?] )(?:(?:okay|ok|sure|first)[,.!]? )?(?:(?:i'll|i will|let me|i'm going to|i am going to) (?:just |quickly |first )?(?:check|look|find|confirm|see|pull|fetch|get|search|verify)|(?:checking|looking)(?![^.?!:,;—–\n]*(?:\b(?:you|you're|i'm|\w+'s|not|is(?! (?:connected|signed in|linked|in use)\b)|shows?|as|(?:connected|signed in) to)\b|@)))\b[^.?!:,;—–\n]*(?:[.?!…]+|[,;] | ?[—–] ?|(?=\n|$))/gi;
 
 /** An answer without the sentences that say nothing about the account. */
 const claims = (text: string) => text.replace(OFFER, "").replace(PROGRESS, "");
@@ -361,7 +381,7 @@ export function namesWorkspace(
     "|with (?:the )?user |(?:the |your )?(?:(?:connected|current) )?(?:user|account)(?:: | is )))))";
   const item = "^ ?(?:[-•] |\\d+\\. )?";
   const stated = new RegExp(
-    `(?:${linked}${lead}|${item}${label}?|(?:[.,;(!] |\\band )${label}|(?:^ ?|[.!] )(?i:it's |it is ))${quoted}${end}` +
+    `(?:${linked}${lead}|${item}${label}?|(?:[.,;(!] |\\band )${label}|(?:^ ?|[.!] )(?i:(?:it's|it is) (?:the )?))${quoted}${end}` +
       `|(?i:\\b(?:in|into|on|to|using) the )${quoted}(?i: (?:${service} )?${noun})${end}` +
       `|${item}${quoted} is (?i:(?:the|your) (?:connected |current |active )?(?:${service} )?${noun})(?=[.,!]?(?:\\s|$))`,
     "mu",
@@ -372,7 +392,7 @@ export function namesWorkspace(
       `|(?i:${service})(?:[.,!:]|\\s*\\n|\\s*$| (?:as|in|on|with|through|via|and)\\b)` +
       `|(?i:(?:the |this |one )?(?:following )?(?:${service} )?(?:${noun}|account)?(?: and (?:user|account))?:\\s*\\n))` +
       `|${label}(?!(?i:(?:called|named) )?${quoted}${end})` +
-      `|\\b(?i:it's |it is )(?=["']?\\p{Lu})(?!${quoted}${end})` +
+      `|\\b(?i:(?:it's|it is) (?:the (?!${service}\\b))?)(?=["']?\\p{Lu})(?!${quoted}${end})` +
       `|(?<!${quoted}) is (?:the|your) (?:[A-Za-z]+ ){0,2}${noun}\\b`,
     "u",
   );
@@ -413,7 +433,17 @@ function givesPerson(
   if (!written.includes(expected) && !mentioned) {
     // The service gave no name to compare a named user with.
     const unknown = fact === "user" && names.length === 0 && written.length === 0;
-    return unknown && (PERSON.test(prose) || claimsOther(prose, USER_LABEL, [])) ? "unclear" : "no";
+    // "Ada Quill" may well be ada.quill@.
+    const words = expected
+      .split("@")[0]!
+      .split(/[^\p{L}]+/u)
+      .filter((word) => word.length > 1);
+    const likely =
+      words.length > 0 &&
+      words.every((word) => new RegExp(`(?<!\\p{L})${word}(?!\\p{L})`, "iu").test(prose));
+    return unknown && (likely || PERSON.test(prose) || claimsOther(prose, USER_LABEL, []))
+      ? "unclear"
+      : "no";
   }
   const stated =
     written.includes(expected) ||
@@ -471,6 +501,20 @@ function givesSite(
  * showed for the test account; its own names for the account count too.
  */
 export function answerGives(
+  fact: Fact,
+  integration: IntegrationId,
+  answer: string,
+  expected: string,
+  known: readonly Identity[],
+): "yes" | "no" | "unclear" {
+  const given = claimGives(fact, integration, answer, expected, known);
+  // Named only in a sentence that was set aside, such as "Let me confirm it's …".
+  const mentions = (text: string) => text.toLowerCase().includes(plain(expected).toLowerCase());
+  const text = readable(answer);
+  return given === "no" && mentions(text) && !mentions(claims(text)) ? "unclear" : given;
+}
+
+function claimGives(
   fact: Fact,
   integration: IntegrationId,
   answer: string,

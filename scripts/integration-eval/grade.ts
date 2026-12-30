@@ -557,16 +557,30 @@ function gradeIdentity(
   if (invalid.length > 0)
     return fail("harness_error", [...reasons, `not graded: ${invalid.join("; ")}`]);
   const lines = receipts.accountLines.filter((line) => ownIntegration(testCase, line.integration));
+  // What a page or mail says about a tool can't decide whose tool it is, and
+  // one shell command can make several calls.
+  const tools = receipts.tools.flatMap(({ vouched, shellCalls, ...tool }): ToolReceipt[] =>
+    shellCalls
+      ? shellCalls.map((call) => ({
+          ...tool,
+          effectiveName: call.name,
+          integration: call.integration,
+        }))
+      : [vouched === undefined ? tool : { ...tool, integration: vouched }],
+  );
   const prefixOf = (tool: ToolReceipt) => connectionPrefix(tool.effectiveName, null);
   const relayed = (tool: ToolReceipt) => tool.effectiveName !== tool.name;
   // A server that only looks like the integration is no evidence about it.
-  const attributed = integrationTools(receipts, testCase).filter(
+  const attributed = tools.filter(
     (tool) =>
-      relayed(tool) || !tool.family || ownIntegration(testCase, integrationForFamily(tool.family)),
+      ownIntegration(testCase, tool.integration) &&
+      (relayed(tool) ||
+        !tool.family ||
+        ownIntegration(testCase, integrationForFamily(tool.family))),
   );
   // A relayed call may be known only by the connection it went through.
   const prefixes = new Set([...lines.map((line) => line.connection), ...attributed.map(prefixOf)]);
-  const own = receipts.tools.filter(
+  const own = tools.filter(
     (tool) =>
       attributed.includes(tool) ||
       (!tool.integration && relayed(tool) && prefixes.has(prefixOf(tool) ?? "")),

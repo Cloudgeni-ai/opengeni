@@ -63,8 +63,13 @@ Read the pass rate together with the `harness_error` count. The limits:
   the harness doesn't know leaves the run ungraded.
 - Atlassian's newer `atlassianUserInfo` returns only an account id, so its user
   is graded only when the account line shows the address and the answer gives it.
-- A lookup made through `ogtool` in a shell command leaves the run ungraded, and
-  other shell lookups are not recognised.
+- A lookup made in a shell command through `ogtool call` or the native client's
+  `codemode call` leaves the run ungraded. Others, such as one in a script, are
+  not recognised.
+- Another MCP server can still imitate the service in two ways: with a tool whose
+  own description opens with an account line, or with a lookup of the same name
+  called through `tool_invoke`, which doesn't record whose tool it ran. Run the
+  identity rows in a workspace without such servers.
 
 ### Approvals
 
@@ -232,8 +237,7 @@ with 1. Delete that record by hand, then run
   which id is which field from the test table before the chat, and accepts
   either.
 - What Notion's own lookup returns is not confirmed against the live tool. The
-  harness reads only a named workspace field, never free text, and doesn't
-  recognise a lookup the agent makes from a shell command.
+  harness reads only a named workspace field, never free text.
 - Whether Jira's `cloudId` arrives as an id or a site address is not
   confirmed; the rule accepts either when it is the test site.
 
