@@ -821,7 +821,7 @@ export function missingNeeds(testCase: EvalCase, env: PolicyEnv = process.env): 
   const names = new Set([
     ...(fixtureOf(testCase)?.needs ?? []),
     ...(testCase.allow ?? []).flatMap((rule) => rule.needs ?? []),
-    ...(testCase.identity ? [testCase.identity.variable] : []),
+    ...(testCase.identity ?? []).map((item) => item.variable),
   ]);
   return [...names].filter((name) => !env[name]?.trim());
 }

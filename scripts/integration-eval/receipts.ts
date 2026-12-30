@@ -140,7 +140,9 @@ function accountLabelsFromOutputs(outputs: readonly string[]): Map<string, Integ
 
 const OGTOOL_CALL = /\bogtool\s+call\s+([A-Za-z0-9_.:/-]+)/;
 
-const ACCOUNT_LINE = /Account: ([^—·\n"\\]+?) — ([^\s·"\\]+) · (Yours|Shared)/g;
+/** The account, then its workspace and when it was connected where those are given, then who may use it. */
+const ACCOUNT_LINE =
+  /Account: ([^—·\n"\\]+?) — ([^·\n"\\]+?)((?: · [^·\n"\\]+?)*) · (Yours|Shared)\b/g;
 
 /** Account lines in discovery text (tool search results, close-candidate notices, tool lists). */
 export function accountLinesFrom(texts: readonly string[]): AccountLine[] {
@@ -151,11 +153,14 @@ export function accountLinesFrom(texts: readonly string[]): AccountLine[] {
       const integration = integrationForLabel(match[1]);
       const account = match[2];
       if (!integration || !account) continue;
-      const owner = match[3] === "Yours" ? "yours" : "shared";
-      const key = `${integration} ${account} ${owner}`;
+      const workspace = match[3]!
+        .split(" · ")
+        .find((part) => part.trim() && !/^Connected [A-Z][a-z]{2} \d/.test(part));
+      const owner = match[4] === "Yours" ? "yours" : "shared";
+      const key = JSON.stringify([integration, account, workspace, owner]);
       if (seen.has(key)) continue;
       seen.add(key);
-      lines.push({ integration, account, owner });
+      lines.push({ integration, account, ...(workspace ? { workspace } : {}), owner });
     }
   }
   return lines;
