@@ -613,6 +613,9 @@ describe("evidence", () => {
       `ogtool call mcp_n.notion-fetch '{"id":"self"}'`,
       `"$OPENGENI_CODEMODE_NATIVE_CLIENT" codemode call mcp_n.notion-get-self '{}'`,
       "ogtool call \\\n  mcp_n.notion-get-self '{}'",
+      "ogtool call my__srv.notion-get-self '{}'",
+      "ogtool call --full mcp_n.notion-get-self '{}'",
+      "ogtool call --save-image out.png --full mcp_n__notion-get-self '{}'",
     ])
       expect([cmd, run(cmd)]).toEqual([cmd, "harness_error"]);
     for (const cmd of [
@@ -647,6 +650,8 @@ describe("evidence", () => {
     expect(run(text({ ...id, profile: { name: "Bob Marsh" } }))).toBe("harness_error");
     expect(run(text({ ...id, title: "Bob Marsh" }))).toBe("harness_error");
     expect(run(text({ data: id, owner: "Bob Marsh" }))).toBe("harness_error");
+    expect(run(text({ ...id, text: "Signed in as Bob" }))).toBe("harness_error");
+    expect(run(text({ accountId: "bob@customer.example" }))).toBe("harness_error");
     expect(run([...text(id), { type: "text", text: "Signed in as Bob Marsh" }])).toBe(
       "harness_error",
     );
@@ -672,7 +677,21 @@ describe("evidence", () => {
     const results = [{ type: "person", id: "u1", name: "Anna", email: "anna@halcyon.example" }];
     expect(run(text({ results, has_more: false }))).toBe("pass");
     expect(run(text({ results }), [])).toBe("harness_error");
-    expect(run(text({ results, space: "Customer Inc" }))).toBe("harness_error");
+    const user = { object: "user", id: "u1", name: "Anna", person: { email: "a@h.example" } };
+    expect(run(text({ ...user, type: "person", avatar_url: null }))).toBe("pass");
+    expect(run(text({ object: "list", results: [user], next_cursor: null }))).toBe("pass");
+    const other = { id: "w", name: "Customer Inc" };
+    for (const output of [
+      { results, space: "Customer Inc" },
+      { results, data: "Customer Inc" },
+      { ...other, type: "workspace" },
+      { ...other, object: "workspace" },
+      { ...other, object: "user", type: "bot" },
+      { ...user, person: { workspace: "Customer Inc" } },
+      other,
+      { results: [...results, { ...other, type: "workspace" }] },
+    ])
+      expect([output, run(text(output))]).toEqual([output, "harness_error"]);
     expect(run([...text({ results }), { type: "text", text: "In Customer Inc" }])).toBe(
       "harness_error",
     );

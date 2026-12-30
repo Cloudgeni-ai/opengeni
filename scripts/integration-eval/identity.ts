@@ -99,33 +99,57 @@ const people = (output: string | null): Identity[] =>
     names: texts(item.name, item.displayName),
   }));
 
-/** Keys that wrap a result. They say nothing about the account. */
-const WRAPPER =
-  /^(?:type|text|content|structuredContent|data|results?|object|has_more|next_cursor|isError|_meta)$/;
+/** Keys that wrap records. */
+const WRAPPER = /^(?:content|structuredContent|data|results?|has_more|isError)$/;
 
-/** Whether an output is data whose every key wraps a result or is one of `known`. */
-function hasOnly(output: string | null, known: RegExp): boolean {
+/** Whether an output is only wrappers around records of one known shape. */
+function onlyRecords(
+  output: string | null,
+  known: (item: Record<string, unknown>) => boolean,
+): boolean {
   let found = false;
   const walk = (value: unknown, depth: number): boolean => {
     if (depth > MAX_DEPTH) return false;
     const item = parsed(value);
     if (Array.isArray(item)) return item.every((entry) => walk(entry, depth + 1));
-    if (!isRecord(item)) return true;
-    return Object.entries(item).every(([key, entry]) => {
-      if (known.test(key)) found = true;
-      else if (!WRAPPER.test(key)) return false;
-      return key === "_meta" || walk(entry, depth + 1);
-    });
+    if (!isRecord(item)) return item === null || typeof item === "boolean";
+    if (known(item)) return (found = true);
+    if (item.type === "text" && typeof item.text === "string") return walk(item.text, depth + 1);
+    return Object.entries(item).every(
+      ([key, entry]) =>
+        key === "_meta" ||
+        key === "next_cursor" ||
+        (key === "object" && entry === "list") ||
+        (WRAPPER.test(key) && walk(entry, depth + 1)),
+    );
   };
-  return isData(output) && walk(output, 0) && found;
+  return walk(output, 0) && found;
 }
 
-/** Only an account's id, with nothing beside it that could say who it is. */
-const onlyId = (output: string | null) => hasOnly(output, /^account_?(?:id|type|status)$/i);
+const keysAre = (item: Record<string, unknown>, keys: RegExp) =>
+  Object.keys(item).every((key) => keys.test(key));
 
-/** Only a person, with nothing about the workspace. */
-const onlyPerson = (output: string | null) =>
-  hasOnly(output, /^(?:id|name|email|person|avatar_url)$/);
+/** Only an account's id, with nothing beside it that could say who it is. */
+const onlyId = (output: string | null) =>
+  onlyRecords(
+    output,
+    (item) =>
+      texts(item.accountId, item.account_id).length > 0 &&
+      keysAre(item, /^account_?(?:id|type|status)$/i) &&
+      Object.values(item).every((value) => typeof value === "string" && !/[@\s]/.test(value)),
+  );
+
+/** Only people, each marked as one, with nothing about the workspace. */
+const onlyPeople = (output: string | null) =>
+  onlyRecords(
+    output,
+    (item) =>
+      (item.type === "person" || item.object === "user") &&
+      (item.type ?? "person") === "person" &&
+      (item.object ?? "user") === "user" &&
+      keysAre(item, /^(?:type|object|id|name|email|person|avatar_url)$/) &&
+      (item.person === undefined || (isRecord(item.person) && keysAre(item.person, /^email$/))),
+  );
 
 const named = (item: Record<string, unknown>): Identity => ({
   values: texts(item.name),
@@ -182,7 +206,7 @@ const READERS: Partial<Record<IntegrationId, Partial<Record<Fact, readonly Reade
           /^(?:notion_)?get_self$/.test(name) ||
           (/^(?:notion_)?(?:fetch|get_users?)$/.test(name) && argumentIs(args, "self")),
         read: (output) => workspaceNames(output).map((name) => ({ values: [name], names: [] })),
-        silent: onlyPerson,
+        silent: onlyPeople,
       },
     ],
   },

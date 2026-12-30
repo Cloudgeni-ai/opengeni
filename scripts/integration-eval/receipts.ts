@@ -140,12 +140,19 @@ function accountLabelsFromOutputs(outputs: readonly string[]): Map<string, Integ
 }
 
 const OGTOOL_CALL = /\bogtool\s+call\s+([A-Za-z0-9_.:/-]+)/;
+/** White space in a command, where a backslash can continue the line. */
+const SPACE = String.raw`(?:\s|\\\r?\n)+`;
 /** Every connector call in a command, through `ogtool` or the native client's `codemode`. */
-const SHELL_CALLS =
-  /\b(?:ogtool|codemode)["']?(?:\s|\\\r?\n)+call(?:\s|\\\r?\n)+["']?([A-Za-z0-9_.:/-]+)/g;
+const SHELL_CALLS = new RegExp(
+  String.raw`\b(?:ogtool|codemode)["']?${SPACE}call${SPACE}` +
+    String.raw`(?:--save-image${SPACE}\S+${SPACE}|--[\w-]+(?:=\S+)?${SPACE})*["']?([A-Za-z0-9_.:/-]+)`,
+  "g",
+);
 /** `ogtool list` prints "connection.tool"; the other calls are "connection__tool". */
-const calledName = (path: string) =>
-  path.includes("__") ? path : path.replace(/\.(?=[^.]+$)/, "__");
+function calledName(path: string): string {
+  const [, connection, tool] = /^(.+)(?:\.|__)(.+?)$/.exec(path) ?? [];
+  return connection && tool ? `${connection.replaceAll("__", "_")}__${tool}` : path;
+}
 
 /** A tool entry in JSON that was cut off, so it can't be parsed. */
 const CUT_ENTRY =
