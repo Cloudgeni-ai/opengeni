@@ -194,10 +194,14 @@ test("idle recovery skips both old completions and long output tails under RLS",
     await tx`set local session_replication_role = replica`;
     await tx`insert into session_events(account_id,workspace_id,session_id,sequence,type)
       select ${accountId},${workspaceId},${session.id},n,case when n = 24001 then 'workspace.revision.captured' when n > 12000 then 'sandbox.command.output.delta' else 'turn.completed' end from generate_series(1,24001) n`;
-    await tx`insert into session_system_update_outbox(account_id,workspace_id,source_session_id,target_session_id,dedupe_key,kind,classification,source_id,summary,payload,created_at)
-      select ${accountId},${workspaceId},${session.id},${session.id},${`child-completion:${session.id}:`} || n,'child_terminal_result','success',${session.id},'test','{"type":"child_terminal_result"}'::jsonb, now()-n*interval '1 second' from generate_series(1,12000) n`;
+    await tx`insert into session_system_update_outbox(account_id,workspace_id,source_session_id,target_session_id,dedupe_key,kind,classification,source_id,summary,payload,lineage,created_at)
+      select ${accountId},${workspaceId},${session.id},${session.id},${`child-completion:${session.id}:`} || n,'child_terminal_result','success',${session.id},'test','{"type":"child_terminal_result"}'::jsonb, case when n = 12000 then '{"duplicateOfIdleEpisode":"11999"}'::jsonb when n = 11999 then jsonb_build_object('deliveredAsDedupeKey', ${`child-completion:${session.id}:11998`}::text) else '{}'::jsonb end, now()-n*interval '1 second' from generate_series(1,12000) n`;
+    await tx`insert into session_system_updates(account_id,workspace_id,session_id,dedupe_key,kind,classification,source_id,summary,payload,lineage,state)
+      select account_id,workspace_id,target_session_id,dedupe_key,kind,classification,source_id,summary,payload,lineage,'superseded'
+      from session_system_update_outbox where source_session_id = ${session.id}`;
   });
   await shared.admin`analyze session_system_update_outbox`;
+  await shared.admin`analyze session_system_updates`;
   await shared.admin`analyze session_events`;
   const query = new PgDialect().sqlToQuery(
     reportedChildIdleEpisodeSql(sql.raw("$1"), sql.raw("$2"), sql.raw("$2")),
@@ -214,7 +218,12 @@ test("idle recovery skips both old completions and long output tails under RLS",
         );
         const seen: Record<string, unknown>[] = [];
         function visit(node: Record<string, unknown>) {
-          if (node["Relation Name"] === "session_system_update_outbox") seen.push(node);
+          if (
+            ["session_system_update_outbox", "session_system_updates"].includes(
+              String(node["Relation Name"]),
+            )
+          )
+            seen.push(node);
           if (node["Relation Name"] === "session_events") {
             expect(Number(node["Rows Removed by Filter"] ?? 0), JSON.stringify(node)).toBeLessThan(
               3,
@@ -224,7 +233,7 @@ test("idle recovery skips both old completions and long output tails under RLS",
           for (const sub of (node.Plans ?? []) as Record<string, unknown>[]) visit(sub);
         }
         visit((rows[0]!["QUERY PLAN"] as { Plan: Record<string, unknown> }[])[0]!.Plan);
-        expect(seen.length).toBeGreaterThan(0);
+        expect(new Set(seen.map((node) => node["Relation Name"])).size).toBe(2);
         for (const node of seen) {
           expect(Number(node["Actual Loops"]), JSON.stringify(node)).toBeLessThan(4);
           expect(Number(node["Actual Rows"]), JSON.stringify(node)).toBeLessThan(3);
@@ -233,7 +242,12 @@ test("idle recovery skips both old completions and long output tails under RLS",
         const result = await tx.execute(
           sql.raw(`execute recover_idle('${workspaceId}', '${session.id}')`),
         );
-        expect(result[0]).toMatchObject({ sequence: 12000, latest: 24001, first: 12000 });
+        expect(result[0]).toMatchObject({
+          sequence: 12000,
+          original: "11999",
+          latest: 24001,
+          first: 12000,
+        });
       } finally {
         await tx.execute(sql.raw("deallocate recover_idle"));
       }
