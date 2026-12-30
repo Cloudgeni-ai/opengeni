@@ -1052,6 +1052,11 @@ function ScopedConnectSetup({
               onPress={submit}
             />
           ) : null}
+          {flow.signInHost ? (
+            <Line tone="small" role="status">
+              {t("connectSetup.signInAtHost", { host: flow.signInHost })}
+            </Line>
+          ) : null}
           {action.type === "authorize" ? (
             <Button
               icon="external-link"
@@ -1347,7 +1352,7 @@ export function NativeMcpCapabilityCard({
       note={
         !flow.settled || (flow.checkFailed && !flow.expanded)
           ? undefined
-          : (ownLoginQuestion ??
+          : ((flow.signInHost ? undefined : ownLoginQuestion) ??
             t("sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn"))
       }
     >
@@ -1442,7 +1447,7 @@ export function NativeMcpCapabilityCard({
                   : t("sessionMcpCapabilityCard.preparingYourConnection")}
               </Line>
             )
-          ) : ownLoginQuestion ? (
+          ) : ownLoginQuestion && !flow.signInHost ? (
             // Your own login first, without asking who can use it; a new
             // connection for everyone stays a choice where others could use it.
             <>
@@ -1469,7 +1474,7 @@ export function NativeMcpCapabilityCard({
             </>
           ) : !connected ? (
             <>
-              {canShare ? (
+              {canShare && !flow.signInHost ? (
                 <View
                   accessibilityRole="radiogroup"
                   accessibilityLabel={t("sessionMcpCapabilityCard.whoCanUseThisConnection")}
@@ -1491,14 +1496,16 @@ export function NativeMcpCapabilityCard({
                   />
                 </View>
               ) : null}
-              <Line tone="small">
-                {reconnecting
-                  ? t("sessionMcpCapabilityCard.reconnectsTheSameAccount")
-                  : personalOnly && ownership === "personal"
-                    ? t("sessionMcpCapabilityCard.connectsYourOwnAccountOnly")
-                    : ownership === "workspace"
-                      ? t("sessionMcpCapabilityCard.thisConnectionWillBeAvailable")
-                      : t("sessionMcpCapabilityCard.thisConnectionBelongsToYou")}
+              <Line tone="small" role={flow.signInHost ? "status" : undefined}>
+                {flow.signInHost
+                  ? t("connectSetup.signInAtHost", { host: flow.signInHost })
+                  : reconnecting
+                    ? t("sessionMcpCapabilityCard.reconnectsTheSameAccount")
+                    : personalOnly && ownership === "personal"
+                      ? t("sessionMcpCapabilityCard.connectsYourOwnAccountOnly")
+                      : ownership === "workspace"
+                        ? t("sessionMcpCapabilityCard.thisConnectionWillBeAvailable")
+                        : t("sessionMcpCapabilityCard.thisConnectionBelongsToYou")}
               </Line>
               <Button
                 icon="external-link"

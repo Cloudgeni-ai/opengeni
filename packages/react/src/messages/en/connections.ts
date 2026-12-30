@@ -156,6 +156,8 @@ export const connectionsMessages = {
   "connectSetup.signInWindowClosed": "Sign-in window closed. You can try connecting again.",
   "connectSetup.theIntegrationSourceChangedReview":
     "The connected tool source changed. Review the updated tools before adding them.",
+  /** Shown before a new sign-in on another site than the service's own, and for any new custom server in setup. */
+  "connectSetup.signInAtHost": "You'll sign in at {host}.",
   "connectSetup.trySigningInAgain": "Try signing in again",
   "connectSetup.verificationCode": "Verification code:",
   "connectSetup.verifyingConnection": "Verifying connection…",

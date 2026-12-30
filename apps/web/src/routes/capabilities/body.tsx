@@ -58,6 +58,7 @@ import {
 } from "@opengeni/react/app/components/capabilities/native-connect-readiness";
 import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 import { performCapabilityAction } from "@opengeni/react/app/components/capabilities/perform-capability-action";
+import { useSignInSiteConfirm } from "@opengeni/react/app/components/capabilities/sign-in-site-confirm";
 import {
   type CapabilityFormState,
   type ConnectionHealth,
@@ -146,6 +147,7 @@ export function CapabilitiesBody({
     setSelected,
   } = navigation;
   const dialogs = useCapabilitiesDialogs({ workspaceCatalog, navigation });
+  const { confirmSignIn, signInSiteDialog } = useSignInSiteConfirm();
   const {
     captureCatalogScroll,
     rememberOpener,
@@ -650,7 +652,7 @@ export function CapabilitiesBody({
     // The id the sign-in returns to: a registry entry is saved first and gets its own.
     let returnItemId = targetItem.id;
     try {
-      await performCapabilityAction(
+      const completed = await performCapabilityAction(
         {
           client,
           workspaceId,
@@ -676,9 +678,11 @@ export function CapabilitiesBody({
             watchDesktopConnect(targetItem, returnItemId, action);
             window.location.assign(url);
           },
+          confirmSignIn,
         },
         action,
       );
+      if (!completed) return false;
       if (
         action.type === "remove_connection" ||
         action.type === "rename_connection" ||
@@ -881,47 +885,50 @@ export function CapabilitiesBody({
       ) ?? null)
     : null;
   return (
-    <CapabilitiesView
-      workspaceCatalog={workspaceCatalog}
-      navigation={navigation}
-      dialogs={dialogs}
-      customApis={customApis}
-      workspaceId={workspaceId}
-      readyMadeKind={readyMadeKind}
-      logoUrl={logoUrl}
-      connectionsRetryable={connectionsRetryable}
-      integrationAccess={integrationAccess}
-      canManageSkills={canManageSkills}
-      canUpdateOrganizationSkills={canUpdateOrganizationSkills}
-      teamsBot={teamsBot}
-      slackBotMode={slackBotMode}
-      integrations={integrations}
-      connectedServices={connectedServices}
-      popularServices={popularServices}
-      communityServices={communityServices}
-      simplifiedApps={simplifiedApps}
-      openIntegrationModel={openIntegrationModel}
-      setAuthInspection={setAuthInspection}
-      setAuthInspectionRevision={setAuthInspectionRevision}
-      needsAuthInspection={needsAuthInspection}
-      selectedItem={selectedItem}
-      selectedHealth={selectedHealth}
-      selectedConnectAccess={selectedConnectAccess}
-      selectedSetupUnavailable={selectedSetupUnavailable}
-      selectedSocialConnections={selectedSocialConnections}
-      selectedSocialSetupAvailable={selectedSocialSetupAvailable}
-      canManageSocial={canManageSocial}
-      catalogConnectionAccounts={catalogConnectionAccounts}
-      visibleRegistry={visibleRegistry}
-      openItem={openItem}
-      handleAction={handleAction}
-      removeSelectedSkill={removeSelectedSkill}
-      submitAddCustom={submitAddCustom}
-      searchRegistry={searchRegistry}
-      searchReviewed={searchReviewed}
-      searchCommunity={searchCommunity}
-      backFrom={backFrom}
-      servicePage={servicePage}
-    />
+    <>
+      {signInSiteDialog}
+      <CapabilitiesView
+        workspaceCatalog={workspaceCatalog}
+        navigation={navigation}
+        dialogs={dialogs}
+        customApis={customApis}
+        workspaceId={workspaceId}
+        readyMadeKind={readyMadeKind}
+        logoUrl={logoUrl}
+        connectionsRetryable={connectionsRetryable}
+        integrationAccess={integrationAccess}
+        canManageSkills={canManageSkills}
+        canUpdateOrganizationSkills={canUpdateOrganizationSkills}
+        teamsBot={teamsBot}
+        slackBotMode={slackBotMode}
+        integrations={integrations}
+        connectedServices={connectedServices}
+        popularServices={popularServices}
+        communityServices={communityServices}
+        simplifiedApps={simplifiedApps}
+        openIntegrationModel={openIntegrationModel}
+        setAuthInspection={setAuthInspection}
+        setAuthInspectionRevision={setAuthInspectionRevision}
+        needsAuthInspection={needsAuthInspection}
+        selectedItem={selectedItem}
+        selectedHealth={selectedHealth}
+        selectedConnectAccess={selectedConnectAccess}
+        selectedSetupUnavailable={selectedSetupUnavailable}
+        selectedSocialConnections={selectedSocialConnections}
+        selectedSocialSetupAvailable={selectedSocialSetupAvailable}
+        canManageSocial={canManageSocial}
+        catalogConnectionAccounts={catalogConnectionAccounts}
+        visibleRegistry={visibleRegistry}
+        openItem={openItem}
+        handleAction={handleAction}
+        removeSelectedSkill={removeSelectedSkill}
+        submitAddCustom={submitAddCustom}
+        searchRegistry={searchRegistry}
+        searchReviewed={searchReviewed}
+        searchCommunity={searchCommunity}
+        backFrom={backFrom}
+        servicePage={servicePage}
+      />
+    </>
   );
 }

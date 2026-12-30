@@ -7,6 +7,8 @@
 // superoffice: the reviewed SuperOffice CRM entry; pressing Connect shows how
 // the dialog reads when the service refuses the sign-in setup
 // (invalid_redirect_uri), from the API error the server sends.
+// added: pressing Connect names the sign-in page's site, since the server's
+// sign-in is on another one; its page is never opened here.
 // gmail-step-up: a connected account that needs more access for one tool, as
 // the session renders it (the stock row naming the action, for that exact
 // account). The agent hit it twice: the chat shows one card.
@@ -183,14 +185,28 @@ const superOfficeRefusal = () =>
     }),
   );
 
-// Nothing is pending and a connect never starts here: the preview shows the
-// card and its setup dialog before the person presses Connect.
+// Nothing is pending and no sign-in page opens here: the preview shows the
+// card and its setup dialog up to the sign-in.
 const transport = {
   catalog: async () => [],
   accounts: async () => [],
   pending: async () => [],
   begin: async () => {
     if (service === "superoffice") throw superOfficeRefusal();
+    if (service === "added")
+      return {
+        id: "attempt-added",
+        workspaceId: WORKSPACE_ID,
+        providerId: "mcp-oauth",
+        ownership: "personal",
+        revision: 1,
+        state: "requires_user_action",
+        credentialsCommitted: false,
+        integrationInstalled: false,
+        completionRequirement: "connection",
+        nextAction: { type: "authorize", url: "https://login.helpdesk.example/authorize" },
+        expiresAt: "2030-01-01T00:00:00Z",
+      };
     throw new Error("Connecting is not part of this preview");
   },
   get: async () => {

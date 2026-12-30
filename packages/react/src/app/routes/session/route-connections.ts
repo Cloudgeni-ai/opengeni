@@ -1,4 +1,5 @@
 import { reserveBrowserConnectNavigation } from "@opengeni/connect/browser-navigation";
+import { otherSignInHost } from "@opengeni/contracts/service-domains";
 import { connectProviderAcceptsRequestedScopes } from "@opengeni/contracts/connect";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ToolReviewAccessNeeded } from "../../../components/approval-surface";
@@ -11,6 +12,7 @@ import type { AuthNeededItem } from "../../../session";
 import { userErrorText } from "../../../ui/api-error";
 import type { AppContextValue } from "../../app-context";
 import { completeSessionCapabilityOAuth } from "../../components/capabilities/attach-session-capability";
+import { useSignInSiteConfirm } from "../../components/capabilities/sign-in-site-confirm";
 import type { NativeConnectRequest } from "../../lib/native-connect-request";
 import { findConnectRecoveryTarget } from "../../lib/connect-recovery-account";
 import type { CardStepUpOutcome } from "../../lib/connection-step-up";
@@ -59,6 +61,7 @@ export function useRouteConnections({
   }>;
 }) {
   const { oauthReturnHandled } = attention;
+  const { confirmSignIn, signInSiteDialog } = useSignInSiteConfirm();
 
   const capabilityClient = context.client;
   const capabilityCatalog = context.workspaceCapabilityCatalog;
@@ -399,6 +402,8 @@ export function useRouteConnections({
           if (!response.authorizationUrl) {
             throw new Error("The provider did not return an authorization link.");
           }
+          const host = otherSignInHost(mcpUrl, response.authorizationUrl);
+          if (host && !(await confirmSignIn(host))) return;
           await markIntegrationConnectRedirect({ domain: mcpUrl }, "oauth");
           page.assign(response.authorizationUrl);
           return;
@@ -439,11 +444,19 @@ export function useRouteConnections({
       if (!response.authorizationUrl) {
         throw new Error("The provider did not return an authorization link.");
       }
+      const host = item.connectionId
+        ? null
+        : otherSignInHost(
+            item.resource ?? `https://${item.providerDomain}`,
+            response.authorizationUrl,
+          );
+      if (host && !(await confirmSignIn(host))) return;
       await markIntegrationConnectRedirect({ domain: item.providerDomain }, "oauth");
       page.assign(response.authorizationUrl);
     },
     [
       page,
+      confirmSignIn,
       context.accessContext,
       context.client,
       connectPersonalGitHub,
@@ -598,5 +611,6 @@ export function useRouteConnections({
     onReconnect,
     allowAccessForApproval,
     settleWaitingApproval,
+    signInSiteDialog,
   };
 }

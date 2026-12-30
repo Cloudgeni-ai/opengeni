@@ -14,6 +14,7 @@ import {
   type NangoConnectionCredential,
 } from "@opengeni/capabilities";
 import {
+  NANGO_CONNECT_PATH,
   NANGO_DEFAULT_API_BASE_URL,
   NANGO_DEPLOYMENT_TAG,
   nangoDeploymentTag,
@@ -113,7 +114,6 @@ async function backendsFor(deps: NangoDeps) {
     : await nangoBackendsFor(deps.db, deps.settings);
 }
 
-export const NANGO_CONNECT_PATH = "/v1/integrations/nango/connect";
 export const NANGO_CONNECT_COMPLETE_PATH = "/v1/integrations/nango/connect/complete";
 export const NANGO_WEBHOOK_PATH = "/v1/integrations/nango/webhook";
 

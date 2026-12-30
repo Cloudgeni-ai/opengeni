@@ -78,7 +78,7 @@ img[data-og-logo-ink="pending"] { opacity:0; }
 .og-session-capability-setup fieldset { display:grid; gap:10px; margin:0; padding:0; border:0; min-width:0; }
 .og-session-capability-setup legend { padding:0 0 10px; font-weight:600; }
 .og-session-capability-setup input { margin-top:4px; accent-color:var(--og-color-accent-deep); }
-.og-session-capability-setup .og-session-capability-scope { color:var(--og-color-fg-muted); font-size:12px; }
+.og-session-capability-setup .og-session-capability-scope { color:var(--og-color-fg-muted); font-size:12px; overflow-wrap:anywhere; }
 /* What the agent can do once connected, in the service's reviewed words. */
 .og-session-capability-abilities { display:grid; gap:6px; }
 .og-session-capability-abilities > p { margin:0; font-weight:600; }

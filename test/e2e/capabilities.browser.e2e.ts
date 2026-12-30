@@ -1,7 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import AxeBuilder from "@axe-core/playwright";
 import { existsSync } from "node:fs";
-import { chromium, type Browser, type Locator, type Page, type Request } from "playwright";
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type Locator,
+  type Page,
+  type Request,
+} from "playwright";
 
 import { OPENGENI_API_CONTRACT_REVISION } from "@opengeni/sdk";
 import {
@@ -600,6 +607,7 @@ describe("capabilities browser e2e", () => {
   test("an OAuth capability signs in, shows as connected, and offers Reconnect once signed out", async () => {
     const state: MobbinUiState = { mode: "disconnected" };
     const starts: Record<string, unknown>[] = [];
+    const reconnects: Record<string, unknown>[] = [];
     let attempt: Record<string, unknown> | null = null;
     const fixture: ApiFixture = {
       catalog: () => [mobbinCapability(state.mode)],
@@ -627,16 +635,22 @@ describe("capabilities browser e2e", () => {
           return json(attempt);
         }
         if (url.pathname === `${attempts}/mobbin-attempt`) return json(attempt);
+        if (url.pathname === `/v1/workspaces/${workspaceId}/connections/oauth/start`) {
+          reconnects.push(request.postDataJSON() as Record<string, unknown>);
+          return json({ authorizationUrl: consentUrl });
+        }
         return null;
       },
     };
     const desktop = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    await desktop.route(consentUrl, (route) =>
-      route.fulfill({
-        contentType: "text/html",
-        body: "<!doctype html><title>Consent</title><h1>Provider consent</h1>",
-      }),
-    );
+    const serveConsent = (context: BrowserContext) =>
+      context.route(consentUrl, (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: "<!doctype html><title>Consent</title><h1>Provider consent</h1>",
+        }),
+      );
+    await serveConsent(desktop);
     const page = await desktop.newPage();
     try {
       await installApi(page, fixture);
@@ -660,6 +674,16 @@ describe("capabilities browser e2e", () => {
       await assertAccessibleAndBounded(page, '[role="dialog"]');
       // Nothing is sent to the provider before the person confirms.
       expect(starts).toHaveLength(0);
+      const [unused] = await Promise.all([
+        desktop.waitForEvent("page"),
+        dialog.getByRole("button", { name: "Connect Mobbin", exact: true }).click(),
+      ]);
+      // This sign-in is on another site than the server, so the card names it
+      // first and closes the window it had ready.
+      await expectText(dialog, "You'll sign in at provider.fixture.invalid.");
+      if (!unused.isClosed()) await unused.waitForEvent("close");
+      expect(desktop.pages()).toHaveLength(1);
+      await assertAccessibleAndBounded(page, '[role="dialog"]');
       const [consent] = await Promise.all([
         desktop.waitForEvent("page"),
         dialog.getByRole("button", { name: "Connect Mobbin", exact: true }).click(),
@@ -692,6 +716,7 @@ describe("capabilities browser e2e", () => {
       isMobile: true,
       colorScheme: "dark",
     });
+    await serveConsent(mobile);
     const mobilePage = await mobile.newPage();
     try {
       await installApi(mobilePage, fixture);
@@ -703,6 +728,15 @@ describe("capabilities browser e2e", () => {
       const detail = capabilityPage(mobilePage);
       await expectVisible(detail.getByRole("button", { name: /^Reconnect/ }).first());
       await assertAccessibleAndBounded(mobilePage, "[data-capability-page]");
+
+      // The same account signs in where it did before, so one press goes straight there.
+      await detail
+        .getByRole("button", { name: /^Reconnect/ })
+        .first()
+        .click();
+      await mobilePage.waitForURL(consentUrl);
+      expect(reconnects).toHaveLength(1);
+      expect(reconnects[0]).toMatchObject({ connectionId: mobbinConnectionId });
     } finally {
       await mobile.close();
     }

@@ -266,6 +266,7 @@ function ScopedSetup({
                 {flow.submitLabel}
               </button>
             )}
+            {flow.signInHost && <p>{t("connectSetup.signInAtHost", { host: flow.signInHost })}</p>}
             {action.type === "authorize" && (
               <button type="button" className="og-connect-setup-primary" onClick={flow.authorize}>
                 {navigating

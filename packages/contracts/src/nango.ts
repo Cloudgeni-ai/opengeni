@@ -15,6 +15,8 @@
 
 export const NANGO_PROVIDER_DOMAIN_PREFIX = "nango:";
 export const NANGO_DEFAULT_API_BASE_URL = "https://api.nango.dev";
+/** The API route a person's browser opens first to sign in through Nango. */
+export const NANGO_CONNECT_PATH = "/v1/integrations/nango/connect";
 export const NANGO_INTEGRATION_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 export const NANGO_PROVIDER_CONFIG_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u;
 /** The setting may change at any time; readers keep it at most this long. */

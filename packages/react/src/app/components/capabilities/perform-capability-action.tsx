@@ -1,5 +1,6 @@
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import type { ChatClient } from "@opengeni/sdk";
+import { otherSignInHost } from "@opengeni/contracts/service-domains";
 import type { CapabilityCatalogItem, ConnectionMetadata, SkillUninstallPreview } from "../../types";
 import type { ConnectAction } from "./capability-detail-sheet";
 import {
@@ -50,19 +51,33 @@ function connectJourneyClass(item: CapabilityCatalogItem, action: ConnectAction)
 /**
  * One connection lifecycle for catalog sheets and conversation cards, with
  * the consent-gated connect journey around every credential or OAuth action.
+ * False when the person chose not to go on to the sign-in page.
  */
 export async function performCapabilityAction(
   options: PerformCapabilityActionOptions,
   action: ConnectAction,
-): Promise<void> {
+): Promise<boolean> {
   const method = CONNECT_JOURNEY_METHODS[action.type];
-  if (!method) return await performCapabilityActionUntracked(options, action);
+  if (!method) {
+    await performCapabilityActionUntracked(options, action);
+    return true;
+  }
   const journey = beginIntegrationConnect(connectJourneyClass(options.item, action), method);
+  const { confirmSignIn } = options;
   let redirected = false;
+  let declined = false;
   try {
     await performCapabilityActionUntracked(
       {
         ...options,
+        ...(confirmSignIn
+          ? {
+              confirmSignIn: async (host: string) => {
+                declined = !(await confirmSignIn(host));
+                return !declined;
+              },
+            }
+          : {}),
         redirect: (url) => {
           redirected = true;
           // An exact-return Connect redirect comes back without outcome parameters.
@@ -74,7 +89,9 @@ export async function performCapabilityAction(
       },
       action,
     );
-    if (!redirected) journey.finish("connected");
+    if (declined) journey.finish("cancelled");
+    else if (!redirected) journey.finish("connected");
+    return !declined;
   } catch (error) {
     journey.finish(integrationConnectErrorOutcome(error));
     throw error;
@@ -126,6 +143,7 @@ async function performCapabilityActionUntracked(
     onSkillRemoval,
     returnPathFor,
     connectReturnUrl,
+    confirmSignIn,
     redirect,
   }: {
     client: ChatClient<OpenGeniBrowserClient>;
@@ -145,11 +163,18 @@ async function performCapabilityActionUntracked(
     /** Exact-return Connect surfaces; conversation cards retain their native
      * callback parameters for completing session tool selection. */
     connectReturnUrl?: string | undefined;
+    /** Asked before a new connection signs in on another site than its server's. */
+    confirmSignIn?: ((host: string) => Promise<boolean>) | undefined;
     redirect: (url: string) => void;
   },
   action: ConnectAction,
 ): Promise<void> {
   if (action.item !== item) throw new Error("The selected capability changed. Review it again.");
+  async function redirectToNewSignIn(serverUrl: string | null | undefined, url: string) {
+    const host = serverUrl ? otherSignInHost(serverUrl, url) : null;
+    if (host && confirmSignIn && !(await confirmSignIn(host))) return;
+    redirect(url);
+  }
   async function persistIfRegistry(candidate: CapabilityCatalogItem, fromRegistry: boolean) {
     return fromRegistry
       ? client.createCapability(workspaceId, createInputFromCatalogItem(candidate))
@@ -385,7 +410,8 @@ async function performCapabilityActionUntracked(
     if (!response.authorizationUrl) {
       throw new Error("The provider did not return an authorization link.");
     }
-    redirect(response.authorizationUrl);
+    if (action.connectionId) redirect(response.authorizationUrl);
+    else await redirectToNewSignIn(mcpUrl, response.authorizationUrl);
     return;
   }
 
@@ -405,7 +431,7 @@ async function performCapabilityActionUntracked(
     if (!response.authorizationUrl) {
       throw new Error("The provider did not return an authorization link.");
     }
-    redirect(response.authorizationUrl);
+    await redirectToNewSignIn(mcpUrl, response.authorizationUrl);
     return;
   }
 
@@ -505,7 +531,7 @@ async function performCapabilityActionUntracked(
     }
     // Full-page redirect into the provider's consent screen; we return to
     // returnPath and resume in the OAuth-return effect below.
-    redirect(response.authorizationUrl);
+    await redirectToNewSignIn(plan.mcpUrl, response.authorizationUrl);
     return;
   }
 

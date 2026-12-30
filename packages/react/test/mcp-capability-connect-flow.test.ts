@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ConnectionMetadata } from "@opengeni/sdk";
 import {
+  attemptSignInHost,
   ownLoginToUseHere,
   personalReconnectTarget,
 } from "../src/components/mcp-capability-connect-flow";
@@ -107,5 +108,27 @@ describe("which own login a card offers to use for a capability not set up here"
       ownLoginToUseHere([elsewhere("drive", { metadata: { mcpUrl: "https://other/mcp" } })], GMAIL),
     ).toBeNull();
     expect(ownLoginToUseHere([elsewhere("mine")], undefined)).toBeNull();
+  });
+});
+
+describe("where a new connection signs in", () => {
+  const SERVER = "https://mcp.example.com/mcp";
+  const attempt = (url: string, fields: object = {}) =>
+    ({ nextAction: { type: "authorize", url }, ...fields }) as never;
+
+  test("names the site only when it isn't the server's own", () => {
+    expect(attemptSignInHost(attempt("https://login.other.test/authorize"), SERVER)).toBe(
+      "login.other.test",
+    );
+    expect(attemptSignInHost(attempt("https://login.example.com/authorize"), SERVER)).toBeNull();
+  });
+
+  test("an attempt for an account that exists, or without a sign-in page, names nothing", () => {
+    expect(
+      attemptSignInHost(attempt("https://login.other.test/a", { account: { id: "one" } }), SERVER),
+    ).toBeNull();
+    expect(attemptSignInHost({ nextAction: { type: "none" } } as never, SERVER)).toBeNull();
+    expect(attemptSignInHost(null, SERVER)).toBeNull();
+    expect(attemptSignInHost(attempt("https://login.other.test/a"), null)).toBeNull();
   });
 });

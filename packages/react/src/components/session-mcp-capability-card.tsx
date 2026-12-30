@@ -413,7 +413,7 @@ function ScopedCard({
                     ? t("sessionMcpCapabilityCard.confirmItSYou")
                     : t("sessionMcpCapabilityCard.addAPasskey")}
               </button>
-            ) : ownLoginQuestion ? (
+            ) : ownLoginQuestion && !flow.signInHost ? (
               // Your own login first: you already chose to connect your own
               // account, so the card doesn't ask who can use it. A shared
               // connection for everyone stays a choice where others could use it.
@@ -439,7 +439,7 @@ function ScopedCard({
                   </button>
                 ) : null}
               </>
-            ) : !connected && adminApproval ? (
+            ) : !connected && adminApproval && !flow.signInHost ? (
               // The organization has to approve first: that help is the step,
               // with signing in again as its last action.
               <OrganizationApprovalHelp
@@ -453,21 +453,26 @@ function ScopedCard({
                 {approvalNote ? (
                   <OrganizationApprovalHelp approval={approvalNote} serviceName={item.name} />
                 ) : null}
-                {ownershipChooser}
-                <p className="og-session-capability-scope">
-                  {reconnecting
-                    ? t("sessionMcpCapabilityCard.reconnectsTheSameAccount")
-                    : personalOnly && ownership === "personal"
-                      ? t("sessionMcpCapabilityCard.connectsYourOwnAccountOnly")
-                      : ownershipCopy
-                        ? ownership === "workspace"
-                          ? ownershipCopy.workspace
-                          : ownershipCopy.personal
-                        : ownership === "workspace"
-                          ? sessionId
-                            ? t("sessionMcpCapabilityCard.thisConnectionWillBeAvailable")
-                            : t("sessionMcpCapabilityCard.thisConnectionWillBeAvailable2")
-                          : t("sessionMcpCapabilityCard.thisConnectionBelongsToYou")}
+                {flow.signInHost ? null : ownershipChooser}
+                <p
+                  className="og-session-capability-scope"
+                  role={flow.signInHost ? "status" : undefined}
+                >
+                  {flow.signInHost
+                    ? t("connectSetup.signInAtHost", { host: flow.signInHost })
+                    : reconnecting
+                      ? t("sessionMcpCapabilityCard.reconnectsTheSameAccount")
+                      : personalOnly && ownership === "personal"
+                        ? t("sessionMcpCapabilityCard.connectsYourOwnAccountOnly")
+                        : ownershipCopy
+                          ? ownership === "workspace"
+                            ? ownershipCopy.workspace
+                            : ownershipCopy.personal
+                          : ownership === "workspace"
+                            ? sessionId
+                              ? t("sessionMcpCapabilityCard.thisConnectionWillBeAvailable")
+                              : t("sessionMcpCapabilityCard.thisConnectionWillBeAvailable2")
+                            : t("sessionMcpCapabilityCard.thisConnectionBelongsToYou")}
                 </p>
                 <button className="og-session-capability-primary" onClick={flow.signIn}>
                   {flow.retrySignIn
