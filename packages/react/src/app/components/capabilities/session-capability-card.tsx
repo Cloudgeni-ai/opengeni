@@ -50,6 +50,7 @@ import { SessionPersonalGitHubCapabilityCard } from "./session-personal-github-c
 import { PERSONAL_GITHUB_CAPABILITY_ID } from "@opengeni/contracts/personal-github";
 import { useNobodyToShareWith } from "../../lib/workspace-sharing";
 import { SessionPluginCapabilityCard } from "./session-plugin-card";
+import { useSignInSiteConfirm } from "./sign-in-site-confirm";
 import { usePage } from "../../lib/navigation";
 import {
   connectionNotice,
@@ -638,6 +639,7 @@ function SessionCapabilitySetup({
   const refreshRuntime = useCallback(() => {
     void context.refreshWorkspaceMcpServers(workspaceId);
   }, [context, workspaceId]);
+  const { confirmSignIn, signInSiteDialog } = useSignInSiteConfirm();
   async function act(action: ConnectAction) {
     if (!item) return;
     const invocation = scope.current;
@@ -698,6 +700,7 @@ function SessionCapabilitySetup({
           redirect: (url) => {
             if (current()) page.assign(url);
           },
+          confirmSignIn,
         },
         action,
       );
@@ -759,6 +762,7 @@ function SessionCapabilitySetup({
     : null;
   return (
     <div className="p-6 sm:p-8">
+      {signInSiteDialog}
       {catalog.loading && !item ? (
         <p role="status" className="flex items-center gap-2 text-sm text-og-fg-muted">
           <Loader2Icon className="size-4 animate-og-tw-spin" />

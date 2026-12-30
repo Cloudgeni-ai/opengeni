@@ -193,6 +193,84 @@ test("stopping sign-in restores retry without waiting for an unresponsive backen
   }
 });
 
+for (const signInSite of ["login.other.test", "login.service.example"]) {
+  const elsewhere = signInSite === "login.other.test";
+  test(`a new connection ${elsewhere ? "names another sign-in site before opening it" : "on the service's own site opens at once"}`, async () => {
+    const id = `service-site-${elsewhere}`;
+    const url = `https://${signInSite}/authorize`;
+    const waiting = {
+      id: `attempt-${id}`,
+      workspaceId: "workspace",
+      providerId: "mcp-oauth",
+      ownership: "workspace" as const,
+      revision: 2,
+      state: "requires_user_action" as const,
+      credentialsCommitted: false,
+      integrationInstalled: false,
+      completionRequirement: "connection" as const,
+      nextAction: { type: "authorize" as const, url },
+      expiresAt: "2030-01-01T00:00:00Z",
+    };
+    const client = {
+      listCapabilities: async () => ({
+        items: [{ ...item, id, enabled: false, connectionRef: null }],
+      }),
+      connectTransport: () => ({
+        begin: async () => ({
+          ...waiting,
+          revision: 1,
+          state: "credential_input" as const,
+          nextAction: { type: "credentials" as const, fields: [] },
+        }),
+        advance: async () => waiting,
+        get: async () => await new Promise<never>(() => {}),
+      }),
+    } as unknown as OpenGeniClient;
+    const opened: string[] = [];
+    const previousOpen = window.open;
+    window.open = (() => ({
+      opener: null,
+      closed: false,
+      location: { replace: (next: string) => void opened.push(next) },
+      close() {},
+    })) as unknown as typeof window.open;
+    const view = await renderComponent(
+      <McpConnectionCard
+        client={client}
+        workspaceId="workspace"
+        capabilityId={id}
+        name="Example service"
+        returnUrl="https://host.example/"
+        dialogOnly
+      />,
+    );
+    const press = async () => {
+      const button = [...document.querySelectorAll("button")].find(
+        (candidate) => candidate.textContent === "Continue to Example service",
+      );
+      expect(button).toBeDefined();
+      await actRun(() => button!.click());
+      await flush();
+    };
+    try {
+      await flush();
+      expect(document.body.textContent).not.toContain("sign in at");
+      await press();
+      if (elsewhere) {
+        expect(opened).toEqual([]);
+        expect(document.body.textContent).toContain("You'll sign in at login.other.test.");
+        await press();
+      }
+      expect(opened).toEqual([url]);
+      expect(document.body.textContent).not.toContain("sign in at");
+      expect(document.body.textContent).toContain("Finish signing in with Example service");
+    } finally {
+      await view.unmount();
+      window.open = previousOpen;
+    }
+  });
+}
+
 test("a blocked sign-in window shows the card's own line, not the browser helper's", async () => {
   const disconnected = {
     ...item,

@@ -46,6 +46,7 @@ import {
 import { workspaceHasNobodyToShareWith } from "../workspace-sharing";
 import { ADMIN_PASSKEY_STEP_UP_REQUIRED_CODE } from "@opengeni/contracts/managed-sign-in-methods";
 import { organizationAppApproval, type OrganizationAppApproval } from "@opengeni/contracts/connect";
+import { otherSignInHost } from "@opengeni/contracts/service-domains";
 import { organizationApprovalFor, type OrganizationApproval } from "../connect-setup-model";
 import { setupRefusalText, signInRefusalText } from "../connect-provider-refusal";
 
@@ -216,6 +217,15 @@ function rememberedFinishedReading(
   return reading?.complete ? { item, reading } : null;
 }
 
+/** Where an attempt signs a person in, when that is another site than its server's. */
+export function attemptSignInHost(
+  attempt: Pick<ConnectAttempt, "account" | "nextAction"> | null,
+  serverUrl: string | null | undefined,
+): string | null {
+  if (!serverUrl || attempt?.nextAction.type !== "authorize" || attempt.account) return null;
+  return otherSignInHost(serverUrl, attempt.nextAction.url);
+}
+
 /** The OAuth MCP connect card, as a renderer draws it. */
 export type McpCapabilityConnect = {
   controller: ConnectController;
@@ -265,6 +275,12 @@ export type McpCapabilityConnect = {
   setOwnership: (ownership: ConnectOwnership) => void;
   /** The sign-in button says "Try signing in again" rather than continuing. */
   retrySignIn: boolean;
+  /**
+   * Setup stopped because a new connection's sign-in page is on another site
+   * than the service's server: its host, to show as the step whose button is
+   * `signIn`. Null otherwise.
+   */
+  signInHost: string | null;
   /**
    * The person's organization must, or may have to, approve the app first:
    * the provider said so, declined (how leaving its "needs admin approval"
@@ -422,6 +438,9 @@ export function useMcpCapabilityConnect({
   const [notice, setNotice] = useState<string | null>(null);
   const [stepUp, setStepUp] = useState<(CardStepUp & { opened: boolean }) | null>(null);
   const [retryFresh, setRetryFresh] = useState(false);
+  // Setup stopped to show where the sign-in is; the next `signIn` opens it.
+  const [askedHost, setAskedHost] = useState<string | null>(null);
+  const shownHost = useRef<string | null>(null);
   // A sign-in the person left (closed its window or stopped waiting): its
   // page may have said an administrator has to approve the app.
   const [leftSignIn, setLeftSignIn] = useState<OrganizationAppApproval | null>(null);
@@ -1064,9 +1083,14 @@ export function useMcpCapabilityConnect({
             advanceKey.current,
           );
         if (!active()) return;
-        if (attempt.nextAction.type === "authorize")
+        if (attempt.nextAction.type === "authorize") {
+          const host = reconnectAccountId ? null : attemptSignInHost(attempt, mcpUrl);
+          if (host && host !== shownHost.current) {
+            setAskedHost(host);
+            return;
+          }
           await performAuthorization(attempt, reserved.navigation, active);
-        else await reconcile(attempt, active);
+        } else await reconcile(attempt, active);
       } finally {
         if (reservedPopup.current === reserved.close) reservedPopup.current = null;
         reserved.close();
@@ -1257,16 +1281,29 @@ export function useMcpCapabilityConnect({
       setWaiting(false);
       setReconciling(false);
     }
+    setAskedHost(null);
+    shownHost.current = null;
     setExpanded(false);
     onClose?.();
   }
 
   /** The setup's main button: a fresh sign-in, or the waiting attempt's sign-in. */
   function signIn(onlyIfLapsed = false) {
+    if (askedHost) shownHost.current = askedHost;
+    setAskedHost(null);
     if (notice || retryFresh) void begin(true, onlyIfLapsed);
-    else if (view.attempt?.nextAction.type === "authorize" && view.attempt.ownership === ownership)
-      void authorize(view.attempt);
-    else void begin(false, onlyIfLapsed);
+    else if (
+      view.attempt?.nextAction.type === "authorize" &&
+      view.attempt.ownership === ownership
+    ) {
+      // A sign-in found waiting when the card opened shows its site first too.
+      const host =
+        item?.connectionRef?.connectionId || reconnectConnectionId
+          ? null
+          : attemptSignInHost(view.attempt, item?.mcpUrl ?? item?.endpointUrl);
+      if (host && host !== shownHost.current) setAskedHost(host);
+      else void authorize(view.attempt);
+    } else void begin(false, onlyIfLapsed);
   }
 
   const attempt = view.attempt;
@@ -1307,6 +1344,7 @@ export function useMcpCapabilityConnect({
       // finished attempt), so the next one starts afresh.
       (!!attemptState && RESTART_STATES.includes(attemptState)) ||
       (Boolean(error || notice) && view.attempt?.nextAction.type === "authorize"),
+    signInHost: askedHost,
     approval,
     stepUp,
     confirmStepUp: () => void confirmStepUp(),

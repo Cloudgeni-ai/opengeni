@@ -246,6 +246,7 @@ export function SessionRoute({
     onReconnect,
     allowAccessForApproval,
     settleWaitingApproval,
+    signInSiteDialog,
   } = useRouteConnections({ attention, workspaceId, sessionId, context, page });
   const {
     logos,
@@ -423,6 +424,7 @@ export function SessionRoute({
 
   const routeView = (
     <div className="flex min-h-0 w-full min-w-0 flex-1 overflow-hidden">
+      {signInSiteDialog}
       {reconnectRequest && (
         <LazyPart fallback={<LoadingPanel label="Opening connection setup" />}>
           <NativeConnectSetup

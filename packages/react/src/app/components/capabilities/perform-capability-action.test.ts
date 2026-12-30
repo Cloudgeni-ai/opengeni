@@ -286,6 +286,54 @@ describe("shared capability connection lifecycle", () => {
       expect(h.options.redirect).toHaveBeenCalledWith("https://accounts.example/consent");
     });
 
+    test("a further account that signs in on another site asks first", async () => {
+      const startConnectionOAuth = mock(async (_workspaceId: string, _request: object) => ({
+        state: "s",
+        authorizationUrl: "https://accounts.example/consent",
+      }));
+      const add = {
+        type: "add_oauth_account" as const,
+        item: gmail,
+        ownership: "personal" as const,
+      };
+      const h = harness({ startConnectionOAuth });
+      const agree = mock(async (_host: string) => true);
+      expect(
+        await performCapabilityAction({ ...h.options, item: gmail, confirmSignIn: agree }, add),
+      ).toBe(true);
+      expect(agree.mock.calls).toEqual([["accounts.example"]]);
+      expect(h.options.redirect).toHaveBeenCalledTimes(1);
+
+      const left = harness({ startConnectionOAuth });
+      expect(
+        await performCapabilityAction(
+          { ...left.options, item: gmail, confirmSignIn: async () => false },
+          add,
+        ),
+      ).toBe(false);
+      expect(left.options.redirect).not.toHaveBeenCalled();
+    });
+
+    test("signing in again, or on the server's own site, never asks", async () => {
+      const ask = mock(async (_host: string) => false);
+      const start = (authorizationUrl: string) =>
+        mock(async (_workspaceId: string, _request: object) => ({ state: "s", authorizationUrl }));
+      const again = harness({ startConnectionOAuth: start("https://accounts.example/consent") });
+      await performCapabilityAction(
+        { ...again.options, item: gmail, confirmSignIn: ask },
+        { type: "reconnect_oauth", item: gmail, connectionId: "account-2", ownership: "personal" },
+      );
+      expect(again.options.redirect).toHaveBeenCalledTimes(1);
+
+      const own = harness({ startConnectionOAuth: start("https://login.example.com/consent") });
+      await performCapabilityAction(
+        { ...own.options, item: gmail, confirmSignIn: ask },
+        { type: "add_oauth_account", item: gmail, ownership: "personal" },
+      );
+      expect(own.options.redirect).toHaveBeenCalledTimes(1);
+      expect(ask).not.toHaveBeenCalled();
+    });
+
     test("an organization connector that connects people automatically skips sign-in", async () => {
       const automatic = CapabilityCatalogItem.parse({
         ...gmail,

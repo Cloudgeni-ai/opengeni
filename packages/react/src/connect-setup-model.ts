@@ -286,6 +286,27 @@ export type ConnectSetupFlowOptions = {
   signInMemory?: ConnectAttemptHints | null | undefined;
 };
 
+/**
+ * Where a new connection to a custom server signs the person in. A connection
+ * that already has an account, and the services with their own setup, sign in
+ * where they always did.
+ */
+export function newServerSignInHost(
+  attempt: Pick<ConnectAttempt, "providerId" | "account" | "nextAction">,
+): string | null {
+  if (
+    attempt.providerId !== "mcp-oauth" ||
+    attempt.account ||
+    attempt.nextAction.type !== "authorize"
+  )
+    return null;
+  try {
+    return new URL(attempt.nextAction.url).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
 /** What a Connect setup step shows and the steps a person can take from it. */
 export type ConnectSetupFlow = {
   view: ConnectView;
@@ -305,6 +326,8 @@ export type ConnectSetupFlow = {
   /** The step's controls submit as one form. */
   formStep: boolean;
   verificationUrl: string | null;
+  /** The host a new connection to a custom server signs the person in at, or null. */
+  signInHost: string | null;
   offersGitHubRequest: boolean;
   scopeLabel: string;
   scopeDescription: string;
@@ -446,6 +469,7 @@ export function useConnectSetupFlow(
     /** The step's controls submit as one form. */
     formStep: !!action && FORM_ACTIONS.has(action.type),
     verificationUrl: action ? deviceVerificationUrl(action) : null,
+    signInHost: attempt ? newServerSignInHost(attempt) : null,
     offersGitHubRequest:
       !!attempt &&
       action?.type === "select_account" &&

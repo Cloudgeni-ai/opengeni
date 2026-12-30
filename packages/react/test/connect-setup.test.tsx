@@ -147,6 +147,27 @@ test("OAuth presents one primary action without an empty credential form heading
   expect(html).toContain("Cancel setup");
 });
 
+test("a new connection to a custom server says where the person signs in", async () => {
+  const authorize = { type: "authorize" as const, url: "https://login.other.test/authorize" };
+  const added = await render(authorize, "requires_user_action", { providerId: "mcp-oauth" });
+  expect(added).toContain("You&#x27;ll sign in at login.other.test.");
+
+  // An account that exists, and a service with its own setup, read as before.
+  const again = await render(authorize, "requires_user_action", {
+    providerId: "mcp-oauth",
+    account: {
+      id: "account",
+      version: 1,
+      providerId: "mcp-oauth",
+      ownership: "personal",
+      label: "me@example.test",
+      status: "auth_needed",
+    },
+  });
+  expect(again).not.toContain("sign in at");
+  expect(await render(authorize)).not.toContain("sign in at");
+});
+
 test("a header that explains the fix leaves sign-in without the generic connection summary", async () => {
   const action = { type: "authorize", url: "https://github.com/login/oauth/authorize" } as const;
   const generic = await render(action);

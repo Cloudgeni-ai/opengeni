@@ -754,6 +754,31 @@ describe("native connect setup", () => {
     expect(text).not.toContain("could not continue");
     expect(buttonNamed("Try signing in again")).toBeDefined();
   });
+
+  test("a new connection to a custom server says where the person signs in", async () => {
+    const waiting = attempt({
+      providerId: "mcp-oauth",
+      state: "requires_user_action",
+      nextAction: { type: "authorize", url: "https://login.other.test/authorize" },
+    } as Partial<ConnectAttempt>);
+    const { transport } = fakeTransport({ begin: () => waiting });
+    const controller = new ConnectController(transport, "workspace");
+    await controller.begin({
+      providerId: "mcp-oauth",
+      ownership: "personal",
+      returnUrl: "https://console.example/return",
+      idempotencyKey: "one",
+    });
+    mounted = await renderComponent(
+      <NativeConnectSetup
+        controller={controller}
+        authorizeLabel="Sign in"
+        onAuthorize={() => {}}
+      />,
+    );
+    expect(mounted.container.textContent).toContain("You'll sign in at login.other.test.");
+    expect(buttonNamed("Sign in")).toBeDefined();
+  });
 });
 
 function connectRequest(): AuthNeededItem {

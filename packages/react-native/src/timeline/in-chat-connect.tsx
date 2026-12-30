@@ -1052,6 +1052,9 @@ function ScopedConnectSetup({
               onPress={submit}
             />
           ) : null}
+          {flow.signInHost ? (
+            <Line tone="small">{t("connectSetup.signInAtHost", { host: flow.signInHost })}</Line>
+          ) : null}
           {action.type === "authorize" ? (
             <Button
               icon="external-link"
@@ -1442,7 +1445,7 @@ export function NativeMcpCapabilityCard({
                   : t("sessionMcpCapabilityCard.preparingYourConnection")}
               </Line>
             )
-          ) : ownLoginQuestion ? (
+          ) : ownLoginQuestion && !flow.signInHost ? (
             // Your own login first, without asking who can use it; a new
             // connection for everyone stays a choice where others could use it.
             <>
@@ -1469,7 +1472,7 @@ export function NativeMcpCapabilityCard({
             </>
           ) : !connected ? (
             <>
-              {canShare ? (
+              {canShare && !flow.signInHost ? (
                 <View
                   accessibilityRole="radiogroup"
                   accessibilityLabel={t("sessionMcpCapabilityCard.whoCanUseThisConnection")}
@@ -1492,13 +1495,15 @@ export function NativeMcpCapabilityCard({
                 </View>
               ) : null}
               <Line tone="small">
-                {reconnecting
-                  ? t("sessionMcpCapabilityCard.reconnectsTheSameAccount")
-                  : personalOnly && ownership === "personal"
-                    ? t("sessionMcpCapabilityCard.connectsYourOwnAccountOnly")
-                    : ownership === "workspace"
-                      ? t("sessionMcpCapabilityCard.thisConnectionWillBeAvailable")
-                      : t("sessionMcpCapabilityCard.thisConnectionBelongsToYou")}
+                {flow.signInHost
+                  ? t("connectSetup.signInAtHost", { host: flow.signInHost })
+                  : reconnecting
+                    ? t("sessionMcpCapabilityCard.reconnectsTheSameAccount")
+                    : personalOnly && ownership === "personal"
+                      ? t("sessionMcpCapabilityCard.connectsYourOwnAccountOnly")
+                      : ownership === "workspace"
+                        ? t("sessionMcpCapabilityCard.thisConnectionWillBeAvailable")
+                        : t("sessionMcpCapabilityCard.thisConnectionBelongsToYou")}
               </Line>
               <Button
                 icon="external-link"

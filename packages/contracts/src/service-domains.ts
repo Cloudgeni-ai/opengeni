@@ -91,3 +91,32 @@ export function sharedHostingDomain(hostname: string): string | null {
   }
   return null;
 }
+
+/** The site a host belongs to, for telling two hosts' owners apart. */
+function hostOwner(host: string): string {
+  if (sharedHostingDomain(host)) return host;
+  // Country suffixes such as com.ar hold unrelated sites, like co.uk does.
+  const countrySite = /[^.]+\.(?:ac|co|com|edu|gov|net|org)\.[a-z]{2}$/.exec(host);
+  return countrySite?.[0] ?? registrableHostDomain(host) ?? host;
+}
+
+/**
+ * The host a server's sign-in page is on, when that is another site than the
+ * server's own; null when both belong together or an address can't be read.
+ * Many services sign in on a separate site, so this is something to show, not
+ * a reason to refuse.
+ */
+export function otherSignInHost(serverUrl: string, signInUrl: string): string | null {
+  let server: string;
+  let signIn: string;
+  try {
+    server = new URL(serverUrl).hostname.replace(/\.$/, "");
+    signIn = new URL(signInUrl).hostname.replace(/\.$/, "");
+  } catch {
+    return null;
+  }
+  if (!server || !signIn || hostOwner(server) === hostOwner(signIn)) return null;
+  // Google's own APIs sign in at its account page.
+  if (signIn === "accounts.google.com" && server.endsWith(".googleapis.com")) return null;
+  return signIn;
+}

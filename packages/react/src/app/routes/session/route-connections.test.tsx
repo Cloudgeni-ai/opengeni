@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import type { ConnectAttempt } from "@opengeni/connect";
-import { actRun, flush, registerDom, renderHook } from "../../../../test/render-hook";
+import {
+  actRun,
+  flush,
+  registerDom,
+  renderComponent,
+  renderHook,
+} from "../../../../test/render-hook";
 
 registerDom();
 const { useRouteConnections } = await import("./route-connections");
@@ -190,5 +196,75 @@ for (const finished of [true, false])
       expect(await answer!).toBe(finished);
     } finally {
       await view.done();
+    }
+  });
+
+for (const answer of ["Continue", "Cancel"])
+  test(`a new sign-in on another site names it first (${answer})`, async () => {
+    const assigned: string[] = [];
+    const Chat = () => {
+      const { onReconnect, signInSiteDialog } = useRouteConnections({
+        attention: { oauthReturnHandled: { current: true } },
+        workspaceId: "chat-workspace",
+        sessionId: "s",
+        context: {
+          client: {
+            connectTransport: () => ({ accounts: async () => [], pending: async () => [] }),
+            listConnections: async () => [],
+            listOwnConnectionAccounts: async () => [],
+            startConnectionOAuth: async () => ({
+              state: "s",
+              authorizationUrl: "https://login.other.test/authorize",
+            }),
+          },
+          workspaceCapabilityCatalog: [],
+          workspaceMcpCatalogReady: false,
+        },
+        page: {
+          href: () => "https://app.example/workspaces/chat-workspace/sessions/s",
+          readQuery: () => new URLSearchParams(),
+          replaceQuery: () => {},
+          assign: (url: string) => void assigned.push(url),
+        },
+      } as unknown as Parameters<typeof useRouteConnections>[0]);
+      const signIn = (connectionId?: string) =>
+        void onReconnect({
+          serverId: "notes",
+          providerDomain: "notes.example.test",
+          resource: "https://notes.example.test/mcp",
+          scopes: [],
+          ...(connectionId ? { connectionId } : {}),
+        } as unknown as Parameters<typeof onReconnect>[0]);
+      return (
+        <>
+          <button onClick={() => signIn()}>New</button>
+          <button onClick={() => signIn("gone")}>Again</button>
+          {signInSiteDialog}
+        </>
+      );
+    };
+    const press = async (name: string) => {
+      const button = [...document.querySelectorAll("button")].find(
+        (candidate) => candidate.textContent === name,
+      );
+      expect(button).toBeDefined();
+      await actRun(() => button!.click());
+      await flush(20);
+    };
+    const view = await renderComponent(<Chat />);
+    try {
+      await press("New");
+      expect(assigned).toEqual([]);
+      expect(document.body.textContent).toContain("You'll sign in at login.other.test.");
+      await press(answer);
+      expect(document.body.textContent).not.toContain("sign in at");
+      expect(assigned).toHaveLength(answer === "Continue" ? 1 : 0);
+
+      // Signing in again to a connection never asks.
+      assigned.length = 0;
+      await press("Again");
+      expect(assigned).toHaveLength(1);
+    } finally {
+      await view.unmount();
     }
   });
