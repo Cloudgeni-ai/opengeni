@@ -4,6 +4,7 @@ import {
   connectionsOf,
   expectedValue,
   gives,
+  inShell,
   invalidSettings,
   lookupsOf,
   shownBy,
@@ -583,6 +584,9 @@ function gradeIdentity(
   const own = tools.filter(
     (tool) =>
       attributed.includes(tool) ||
+      // Whose tool a shell command reached can't be told for sure, so any lookup in one counts.
+      (inShell(tool) &&
+        facts.some(({ fact }) => lookupsOf(fact, testCase.integration, [tool]).length > 0)) ||
       (!tool.integration && relayed(tool) && prefixes.has(prefixOf(tool) ?? "")),
   );
   // One connection must show every fact, so all of them share the same list.

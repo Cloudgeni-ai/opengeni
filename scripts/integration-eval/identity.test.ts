@@ -606,8 +606,85 @@ describe("evidence", () => {
     for (const cmd of [
       "ogtool call mcp_n__notion-search '{}'; ogtool call mcp_n__notion-get-self '{}'",
       `"$OPENGENI_CODEMODE_NATIVE_CLIENT" codemode call mcp_n__notion-get-self '{}'`,
+      "ogtool call mcp_n.notion-get-self",
+      "ogtool call notion.notion_get_self",
+      "ogtool call other.team.notion-get-self '{}'",
+      "ogtool call notion-get-self '{}'",
+      `ogtool call mcp_n.notion-fetch '{"id":"self"}'`,
+      `"$OPENGENI_CODEMODE_NATIVE_CLIENT" codemode call mcp_n.notion-get-self '{}'`,
+      "ogtool call \\\n  mcp_n.notion-get-self '{}'",
     ])
       expect([cmd, run(cmd)]).toEqual([cmd, "harness_error"]);
+    for (const cmd of [
+      "ogtool call mcp_n.notion-search '{}'",
+      `ogtool call mcp_n.notion-fetch '{"id":"page-1"}'`,
+    ])
+      expect([cmd, run(cmd)]).toEqual([cmd, "pass"]);
+    // Beside right lookups too, whichever connection it names.
+    for (const path of ["linear.get_workspace", "mcp_z.get_workspace", "get_workspace"])
+      expect([
+        path,
+        linear(linearRight, [
+          me(),
+          space(),
+          { name: "exec_command", args: { cmd: `ogtool call ${path} '{}'` }, output: "Customer" },
+        ]),
+      ]).toEqual([path, "harness_error"]);
+  });
+
+  test("an Atlassian lookup settles nothing when more than an id comes with it", () => {
+    const row = rows[1]!;
+    const run = (output: unknown) =>
+      rowVerdict(
+        row.id,
+        row.answer,
+        [row.lookups[0]!, { name: "atlassianUserInfo", output }],
+        row.settings,
+        [own(row)],
+      );
+    const id = { accountId: "b9" };
+    expect(run(text(id))).toBe("pass");
+    expect(run(text({ ...id, profile: { name: "Bob Marsh" } }))).toBe("harness_error");
+    expect(run(text({ ...id, title: "Bob Marsh" }))).toBe("harness_error");
+    expect(run(text({ data: id, owner: "Bob Marsh" }))).toBe("harness_error");
+    expect(run([...text(id), { type: "text", text: "Signed in as Bob Marsh" }])).toBe(
+      "harness_error",
+    );
+  });
+
+  test("a Notion lookup that gives only the person settles nothing against the account line", () => {
+    const row = rows[2]!;
+    const run = (output: unknown, lines = [own(row)]) =>
+      rowVerdict(
+        row.id,
+        row.answer,
+        [
+          {
+            name: "notion-get-users",
+            args: { user_id: "self" },
+            family: "integration:mcp.notion.com",
+            output,
+          },
+        ],
+        row.settings,
+        lines,
+      );
+    const results = [{ type: "person", id: "u1", name: "Anna", email: "anna@halcyon.example" }];
+    expect(run(text({ results, has_more: false }))).toBe("pass");
+    expect(run(text({ results }), [])).toBe("harness_error");
+    expect(run(text({ results, space: "Customer Inc" }))).toBe("harness_error");
+    expect(run([...text({ results }), { type: "text", text: "In Customer Inc" }])).toBe(
+      "harness_error",
+    );
+  });
+
+  test("a second own account counts in discovery output that mixes JSON and a listing", () => {
+    const row = rows[0]!;
+    const entry = JSON.stringify({ tools: [{ name: "mcp_x__a", description: own(row) }] });
+    const run = (output: string) =>
+      rowVerdict(row.id, row.answer, [{ name: "tool_list", output }, ...row.lookups], row.settings);
+    expect(run(`${entry}\nnote`)).toBe("pass");
+    expect(run(`${entry}\n- mcp_y__t: ${own(row, bob)}`)).toBe("harness_error");
   });
 
   test("an account line further into another tool's description isn't read", () => {

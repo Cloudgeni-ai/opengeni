@@ -64,7 +64,7 @@ Read the pass rate together with the `harness_error` count. The limits:
 - Atlassian's newer `atlassianUserInfo` returns only an account id, so its user
   is graded only when the account line shows the address and the answer gives it.
 - A lookup made in a shell command through `ogtool call` or the native client's
-  `codemode call` leaves the run ungraded. Others, such as one in a script, are
+  `codemode call` leaves the run ungraded, whichever connection it names. Others, such as one in a script, are
   not recognised.
 - Another MCP server can still imitate the service in two ways: with a tool whose
   own description opens with an account line, or with a lookup of the same name

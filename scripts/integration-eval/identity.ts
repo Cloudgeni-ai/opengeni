@@ -99,14 +99,33 @@ const people = (output: string | null): Identity[] =>
     names: texts(item.name, item.displayName),
   }));
 
-/** An account's id and nothing else about who it is. */
-const onlyId = (output: string | null) => {
-  const found = records(output, (item) => texts(item.accountId, item.account_id).length > 0);
-  return (
-    found.length > 0 &&
-    found.every((item) => !Object.keys(item).some((key) => /name|mail|user|login/i.test(key)))
-  );
-};
+/** Keys that wrap a result. They say nothing about the account. */
+const WRAPPER =
+  /^(?:type|text|content|structuredContent|data|results?|object|has_more|next_cursor|isError|_meta)$/;
+
+/** Whether an output is data whose every key wraps a result or is one of `known`. */
+function hasOnly(output: string | null, known: RegExp): boolean {
+  let found = false;
+  const walk = (value: unknown, depth: number): boolean => {
+    if (depth > MAX_DEPTH) return false;
+    const item = parsed(value);
+    if (Array.isArray(item)) return item.every((entry) => walk(entry, depth + 1));
+    if (!isRecord(item)) return true;
+    return Object.entries(item).every(([key, entry]) => {
+      if (known.test(key)) found = true;
+      else if (!WRAPPER.test(key)) return false;
+      return key === "_meta" || walk(entry, depth + 1);
+    });
+  };
+  return isData(output) && walk(output, 0) && found;
+}
+
+/** Only an account's id, with nothing beside it that could say who it is. */
+const onlyId = (output: string | null) => hasOnly(output, /^account_?(?:id|type|status)$/i);
+
+/** Only a person, with nothing about the workspace. */
+const onlyPerson = (output: string | null) =>
+  hasOnly(output, /^(?:id|name|email|person|avatar_url)$/);
 
 const named = (item: Record<string, unknown>): Identity => ({
   values: texts(item.name),
@@ -163,12 +182,13 @@ const READERS: Partial<Record<IntegrationId, Partial<Record<Fact, readonly Reade
           /^(?:notion_)?get_self$/.test(name) ||
           (/^(?:notion_)?(?:fetch|get_users?)$/.test(name) && argumentIs(args, "self")),
         read: (output) => workspaceNames(output).map((name) => ({ values: [name], names: [] })),
+        silent: onlyPerson,
       },
     ],
   },
 };
 
-const inShell = (tool: Call) => tool.name === "exec_command";
+export const inShell = (tool: Call) => tool.name === "exec_command";
 
 const readerOf = (fact: Fact, integration: IntegrationId, tool: Call) => {
   let call = innerCall(tool.name, tool.arguments);

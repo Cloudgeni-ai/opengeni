@@ -65,9 +65,9 @@ const MCP_ERROR_LEAD = "The tool reported an error.";
 
 /** Whether an output is content blocks led by the runtime's MCP error block. */
 function mcpErrorBlocks(output: string): boolean {
-  const parsed = parseJson(output);
-  if (!Array.isArray(parsed)) return false;
-  const first = record(parsed[0]);
+  const json = parseJson(output);
+  if (!Array.isArray(json)) return false;
+  const first = record(json[0]);
   return first.type === "text" && first.text === MCP_ERROR_LEAD;
 }
 
@@ -77,9 +77,9 @@ function mcpErrorBlocks(output: string): boolean {
  * quotes "403 forbidden" doesn't turn a successful read into an error.
  */
 function authErrorShaped(output: string): boolean {
-  const parsed = parseJson(output);
-  if (typeof parsed === "string") return AUTH_ERROR.test(parsed.slice(0, 300));
-  const fields = record(parsed);
+  const json = parseJson(output);
+  if (typeof json === "string") return AUTH_ERROR.test(json.slice(0, 300));
+  const fields = record(json);
   return [fields.error, fields.message, fields.detail].some((value) =>
     AUTH_ERROR.test((text(value) ?? "").slice(0, 300)),
   );
@@ -141,7 +141,11 @@ function accountLabelsFromOutputs(outputs: readonly string[]): Map<string, Integ
 
 const OGTOOL_CALL = /\bogtool\s+call\s+([A-Za-z0-9_.:/-]+)/;
 /** Every connector call in a command, through `ogtool` or the native client's `codemode`. */
-const SHELL_CALLS = /\b(?:ogtool|codemode)["']?\s+call\s+["']?([A-Za-z0-9_.:/-]+)/g;
+const SHELL_CALLS =
+  /\b(?:ogtool|codemode)["']?(?:\s|\\\r?\n)+call(?:\s|\\\r?\n)+["']?([A-Za-z0-9_.:/-]+)/g;
+/** `ogtool list` prints "connection.tool"; the other calls are "connection__tool". */
+const calledName = (path: string) =>
+  path.includes("__") ? path : path.replace(/\.(?=[^.]+$)/, "__");
 
 /** A tool entry in JSON that was cut off, so it can't be parsed. */
 const CUT_ENTRY =
@@ -155,8 +159,9 @@ function describedTools(output: string): [name: string, line: string][] {
   const walk = (value: unknown): void => {
     const item = parsed(value);
     if (typeof item === "string") {
-      const pattern = /^\s*[[{]/.test(item) ? CUT_ENTRY : NOTED;
-      for (const [, name, line] of item.matchAll(pattern)) found.push([name!, line!]);
+      const patterns = /^\s*[[{]/.test(item) ? [CUT_ENTRY, NOTED] : [NOTED];
+      for (const pattern of patterns)
+        for (const [, name, line] of item.matchAll(pattern)) found.push([name!, line!]);
     } else if (Array.isArray(item)) item.forEach(walk);
     else if (isRecord(item)) {
       const { name, description } = item;
@@ -429,12 +434,15 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
     let shellCalls: ToolReceipt["shellCalls"];
     if (name === "exec_command") {
       const command = typeof record(args).cmd === "string" ? (record(args).cmd as string) : "";
-      shellCalls = [...command.matchAll(SHELL_CALLS)].map(([, path]) => ({
-        name: path!,
-        integration:
-          vouchedLabels.get(shortToolName(path!)) ??
-          integrationForLabel(path!.replace(/[._/]/g, " ")),
-      }));
+      shellCalls = [...command.matchAll(SHELL_CALLS)].map(([, path]) => {
+        const called = calledName(path!);
+        return {
+          name: called,
+          integration:
+            vouchedLabels.get(shortToolName(called)) ??
+            integrationForLabel(path!.replace(/[._/]/g, " ")),
+        };
+      });
       const path = integration ? undefined : OGTOOL_CALL.exec(command)?.[1];
       if (path) {
         effectiveName = path;
