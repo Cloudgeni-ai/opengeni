@@ -139,28 +139,38 @@ export function sessionInputWaitDecidingTurnSql(
       where child_id is not null and part is not null
       group by child_id, part
       having bool_or(superseded) and bool_or(turn_id is not null)
+    ), earlier_reads as (
+      -- A window rather than a join or an \`in\` list, whose plan could compare
+      -- every earlier answer with every awaited part.
+      select matched.*, bool_or(turn_ids is not null) over (partition by child_id, part) as awaited
+      from (
+        select child_id, part, turn_ids, null::uuid as turn_id, null::uuid as workspace_id,
+          null::uuid as session_id, null::text as attempt_id
+        from result_reads
+        union all
+        select answer ->> 'childSessionId', answer -> 'sequence', null,
+          earlier.id, earlier.workspace_id, earlier.session_id, answer ->> 'attemptId'
+        from ${schema.sessionTurns} declaring
+        join ${schema.sessionTurns} earlier on earlier.workspace_id = declaring.workspace_id
+          and earlier.session_id = declaring.session_id
+          and earlier.finished_at <= declaring.finished_at
+        cross join lateral jsonb_array_elements(${consumedAnswers(sql`earlier.metadata`)}) answer
+        where declaring.id = ${waitTurnId} and exists (select 1 from result_reads)
+      ) matched
+    ), wanted_reads as materialized (
+      -- Drop answers that cannot matter before looking up their attempts.
+      select * from earlier_reads where awaited and turn_id is not null
     ), known_parts as (
       select child_id, part, turn_ids from result_reads
       union all
-      select read_answer.answer ->> 'childSessionId', read_answer.answer -> 'sequence', null
-      from ${schema.sessionTurns} declaring
-      join ${schema.sessionTurns} earlier on earlier.workspace_id = declaring.workspace_id
-        and earlier.session_id = declaring.session_id
-        and earlier.finished_at <= declaring.finished_at
-      -- Drop answers that cannot matter before looking up their attempts.
-      cross join lateral (
-        select answer from jsonb_array_elements(${consumedAnswers(sql`earlier.metadata`)}) answer
-        where (answer ->> 'childSessionId', answer -> 'sequence')
-          in (select child_id, part from result_reads)
-        offset 0
-      ) read_answer
+      select earlier.child_id, earlier.part, null
+      from wanted_reads earlier
       join ${schema.sessionTurnAttempts} attempt on attempt.workspace_id = earlier.workspace_id
-        and attempt.id = case when read_answer.answer ->> 'attemptId' ~ ${UUID_TEXT_PATTERN_SQL}
-          then (read_answer.answer ->> 'attemptId')::uuid end
+        and attempt.id = case when earlier.attempt_id ~ ${UUID_TEXT_PATTERN_SQL}
+          then earlier.attempt_id::uuid end
         and attempt.session_id = earlier.session_id
-        and attempt.turn_id = earlier.id
+        and attempt.turn_id = earlier.turn_id
         and attempt.outcome = 'completed'
-      where declaring.id = ${waitTurnId} and exists (select 1 from result_reads)
     )
     select unnest(min(turn_ids)) from known_parts
     group by child_id, part having bool_and(turn_ids is not null)

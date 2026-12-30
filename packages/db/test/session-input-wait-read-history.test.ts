@@ -295,3 +295,86 @@ test("a wait behind many reading turns and superseded results stays cheap", asyn
     });
   }
 });
+
+/** Rows every plan node produced or discarded, over all its loops. */
+function rowsProcessed(node: Record<string, unknown>): number {
+  const perLoop = [
+    "Actual Rows",
+    "Rows Removed by Filter",
+    "Rows Removed by Join Filter",
+    "Rows Removed by Index Recheck",
+  ].reduce((total, key) => total + Number(node[key] ?? 0), 0);
+  const children = (node.Plans ?? []) as Array<Record<string, unknown>>;
+  return children.reduce(
+    (total, child) => total + rowsProcessed(child),
+    perLoop * Number(node["Actual Loops"] ?? 1),
+  );
+}
+
+test("many reading turns before and after a wait do not multiply each other", async () => {
+  const grant = await workspace();
+  const childCount = 20;
+  const readingTurns = 1_000;
+  const answersPerTurn = 4;
+  const children = Array.from({ length: childCount }, () => crypto.randomUUID());
+  // The turn in the middle declared the wait. Those after it reread exactly
+  // what those before it had read, so the wait still holds.
+  const turns = Array.from({ length: readingTurns * 2 + 1 }, (_, position): Turn => {
+    const attemptId = crypto.randomUUID();
+    const reader = position < readingTurns ? position : position - readingTurns - 1;
+    return {
+      id: crypto.randomUUID(),
+      attemptId,
+      attemptCompleted: true,
+      finishedAt: position,
+      consumedChildAnswers:
+        position === readingTurns
+          ? []
+          : Array.from({ length: answersPerTurn }, (_answer, index) => {
+              const part = reader * answersPerTurn + index;
+              return {
+                childSessionId: children[part % childCount]!,
+                sequence: part + 1,
+                attemptId,
+              };
+            }),
+      codemodeChildAnswerReads: [],
+    };
+  });
+  const results = Array.from({ length: 5_000 }, (_, index) => ({
+    child: children[index % childCount]!,
+    episode: index + 1,
+    state: "superseded",
+    finalAnswer: { sequence: index + 1 },
+  }));
+  const sessionId = await chat(grant, turns, results);
+  const declaring = turns[readingTurns]!;
+  await shared.admin`update sessions set input_wait_turn_id = ${declaring.id}::uuid,
+    input_wait_until = now() + interval '1 hour', input_wait_reason = 'fixture',
+    input_wait_set_at = now() where id = ${sessionId}::uuid`;
+  await shared.admin`vacuum analyze session_turns`;
+  await shared.admin`vacuum analyze session_turn_attempts`;
+  await shared.admin`vacuum analyze session_system_updates`;
+  for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
+    await withWorkspaceSubjectRls(client.db, grant.workspaceId, grant.subjectId, async (tx) => {
+      const query = currentSessionInputWaitTurnsQuery(tx, grant.workspaceId, [sessionId]);
+      expect(await query).toEqual([{ id: sessionId, turnId: declaring.id }]);
+      const { sql: text, params } = query.toSQL();
+      await tx.execute(sql.raw(`set local plan_cache_mode = ${mode}`));
+      await tx.execute(sql.raw(`prepare input_wait_both_sides as ${text}`));
+      const [explained] = await tx.execute(
+        sql.raw(
+          `explain (analyze, format json) execute input_wait_both_sides(${params
+            .map(sqlParameterLiteral)
+            .join(", ")})`,
+        ),
+      );
+      await tx.execute(sql.raw("deallocate input_wait_both_sides"));
+      const [plan] = explained!["QUERY PLAN"] as Array<Record<string, unknown>>;
+      const rows = rowsProcessed(plan!.Plan as Record<string, unknown>);
+      // Block counts hide this: comparing each earlier answer with each awaited
+      // part reads no more blocks, but far more rows.
+      expect(rows).toBeLessThan(1_000_000);
+    });
+  }
+}, 60_000);
