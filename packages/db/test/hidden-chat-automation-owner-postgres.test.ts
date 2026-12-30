@@ -262,6 +262,34 @@ describe.each([...ownerPostures])("an automation in a hidden chat, owner %s", (p
   );
 
   test(
+    "another organization's automation is out of reach, also of the same person",
+    under(async (on) => {
+      const other = await world(on.client);
+      const here = (await hidden(on)).task;
+      const there = (await hidden(other)).task;
+      const both = { here: await stored(here.id), there: await stored(there.id) };
+      expect(both).toEqual({ here: running, there: running });
+      // Ann owns both, so only the organization tells them apart.
+      await database.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update scheduled_tasks set owner_subject_id = ${on.ann} where id = ${there.id}`;
+      });
+      expect((await list(on, on.ann)).map((row) => row.id)).toEqual([here.id]);
+      expect((await list(other, on.ann)).map((row) => row.id)).toEqual([there.id]);
+      expect(await list(other, other.ann)).toEqual([]);
+      for (const action of ["pause", "delete"] as const) {
+        expect(await stop(on, on.ann, there.id, action)).toBe(false);
+        expect(await stop(other, on.ann, here.id, action)).toBe(false);
+      }
+      expect(await stored(here.id)).toEqual(running);
+      expect(await stored(there.id)).toEqual(running);
+      expect(await stop(on, on.ann, here.id, "pause")).toBe(true);
+      expect(await stored(there.id)).toEqual(running);
+    }),
+    180_000,
+  );
+
+  test(
     "automations their owner can see are left to the ordinary queries",
     under(async (on) => {
       const shared = await automation(on, on.ann, (await chatOf(on, on.bob)).id, "shared chat");

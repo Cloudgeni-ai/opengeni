@@ -272,6 +272,11 @@ export const OWNER_CLAIM_ROUTINES_TENANT_ACCESS: Readonly<
     reason:
       "Locks its own workspace's leases of the claimed groups FOR SHARE in its caller's tenant scope (workspace_isolation admits exactly that account and workspace), before it opens the claim for the reference check.",
   },
+  "opengeni_private.hidden_chat_scheduled_tasks_v1(uuid,uuid,integer)": {
+    access: ["select:scheduled_task_runs", "select:scheduled_tasks", "select:sessions"],
+    reason:
+      "Lists its caller's own automations in its caller's tenant scope (it refuses any other account or workspace, and workspace_isolation admits exactly that one); the open claim only adds that workspace's private chats, and it returns nothing about them.",
+  },
   "opengeni_private.observe_sandbox_archive_objects_v1(jsonb,bigint)": {
     access: [
       "select:retired_session_sandbox_groups",
