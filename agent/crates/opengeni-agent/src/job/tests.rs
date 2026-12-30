@@ -266,6 +266,32 @@ fn blocking_producer_script(frame_bytes: usize) -> String {
     )
 }
 
+/// The read size for tests that need a window filled exactly. The shell may put
+/// one payload in the pipe in several writes (macOS does), and a read
+/// returns what is there so far. Reads of a size that divides those writes are
+/// always full. Larger ones can come up short, and then the next full read no
+/// longer fits what is left of the window: it is held back, and the window is
+/// never filled.
+const EVEN_READ: usize = 512;
+
+/// Collects frames until they fill a window of `window` bytes.
+async fn collect_window(job: &mut TestJob, window: u64) -> Vec<Frame> {
+    let mut frames = Vec::new();
+    // One limit for all of them: progress frames keep coming when data does not.
+    let filled = timeout(job.wait, async {
+        while data_total(&frames) < window {
+            frames.push(job.next_frame().await);
+        }
+    })
+    .await;
+    assert!(
+        filled.is_ok(),
+        "{} of {window} bytes arrived",
+        data_total(&frames)
+    );
+    frames
+}
+
 fn producer_counts(job: &TestJob) -> (usize, usize) {
     let lines = |name: &str| {
         std::fs::read_to_string(job.dir.path().join(name))
@@ -575,37 +601,38 @@ async fn lost_ack_is_healed_by_a_repeated_cumulative_ack() {
 #[tokio::test]
 async fn exhausted_window_throttles_the_child_end_to_end() {
     let script = blocking_producer_script(4096);
-    let mut job = job(&script).frame_bytes(4096).start();
+    let mut job = job(&script).frame_bytes(EVEN_READ).start();
 
     job.attach(1, 0, 8192).await;
     // Apply the attach before releasing the producer so detached reads
     // cannot race this gate witness.
     job.barrier().await;
     release_producer(&job);
-    let mut frames = vec![job.next_frame().await, job.next_frame().await];
+    let mut frames = collect_window(&mut job, 8192).await;
     assert_eq!(data_total(&frames), 8192, "exactly one window was emitted");
+    let sent = frames.last().expect("frames").seq;
+    assert_eq!(sent, 16, "every read was full");
 
-    // There is no overshoot here: two full frames exactly exhaust the
+    // There is no overshoot here: the full frames exactly exhaust the
     // allowance. Wait for the pump-owned witness before asserting the
     // closed-gate value rather than sampling it opportunistically.
     assert_eq!(
-        job.wait_for_watermark_at_least(2).await,
-        2,
+        job.wait_for_watermark_at_least(sent).await,
+        sent,
         "the allowance gate must close at the exhausted window"
     );
 
     // The stable started/completed difference proves the shell is parked
     // inside stdout write(2). Requiring already-queued post-gate writes
     // avoids assumptions about host pipe size or fork throughput.
-    let parked_at = wait_for_parked_producer(&job, 2).await;
+    let parked_at = wait_for_parked_producer(&job, sent).await;
     assert!(
         parked_at < 200,
         "producer must be parked before completing: {parked_at}"
     );
 
     // Credit returns: the child un-blocks and finishes all 200 writes.
-    job.ack(1, frames.last().expect("frames").seq, 1 << 20)
-        .await;
+    job.ack(1, sent, 1 << 20).await;
     loop {
         let frame = job.next_frame().await;
         let done = frame.body.is_exit();
@@ -883,14 +910,16 @@ async fn dropping_the_mailbox_cancels_a_running_job() {
 #[tokio::test]
 async fn an_unfollowed_op_stops_sending_drains_its_child_and_replays_on_attach() {
     let script = blocking_producer_script(4096);
-    let mut job = job(&script).frame_bytes(4096).start();
+    let mut job = job(&script).frame_bytes(EVEN_READ).start();
 
     job.attach(1, 0, 8192).await;
     job.barrier().await;
     release_producer(&job);
-    let first = vec![job.next_frame().await, job.next_frame().await];
+    let first = collect_window(&mut job, 8192).await;
     assert_eq!(data_total(&first), 8192, "exactly one window was emitted");
-    assert_eq!(job.wait_for_watermark_at_least(2).await, 2);
+    let sent = first.last().expect("frames").seq;
+    assert_eq!(sent, 16, "every read was full");
+    assert_eq!(job.wait_for_watermark_at_least(sent).await, sent);
 
     // A stale generation cannot unfollow for the live consumer.
     job.send(JobCommand::Unfollow {
@@ -899,7 +928,11 @@ async fn an_unfollowed_op_stops_sending_drains_its_child_and_replays_on_attach()
     })
     .await;
     job.barrier().await;
-    assert_eq!(job.watermark.load(Ordering::Relaxed), 2, "still throttled");
+    assert_eq!(
+        job.watermark.load(Ordering::Relaxed),
+        sent,
+        "still throttled"
+    );
 
     job.send(JobCommand::Unfollow {
         generation: 1,

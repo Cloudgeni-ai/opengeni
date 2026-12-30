@@ -2119,7 +2119,22 @@ async fn an_expired_machine_that_keeps_sending_ends_at_the_limit() {
 
 /// Whether the relay has ended the viewer's connection before `by` (unix seconds).
 async fn ended_before(viewer: &mut Viewer, by: u64) -> bool {
-    let left = Duration::from_secs(by.saturating_sub(in_seconds(0)));
+    ended_before_time(viewer, Duration::from_secs(by)).await
+}
+
+/// Whether the connection is still open halfway through the second `exp` names. The
+/// relay ends it when that second is over: a token is valid through all of it. Half a
+/// second is left for hold-ups on either side.
+async fn open_through(viewer: &mut Viewer, exp: u64) -> bool {
+    let halfway = Duration::from_secs(exp) + Duration::from_millis(500);
+    !ended_before_time(viewer, halfway).await
+}
+
+async fn ended_before_time(viewer: &mut Viewer, by: Duration) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let left = by.saturating_sub(now);
     tokio::time::timeout(left, viewer.recv_frame()).await == Ok(None)
 }
 
@@ -2132,7 +2147,7 @@ async fn a_viewer_connection_ends_with_its_token_only_when_its_client_renews() {
     let exp = in_seconds(2);
     let connect = |token| Viewer::connect_with_token(&base, PTY_PORT, token, 0, None);
     let (mut renewing, _) = connect(renewing_token(exp, 0, "view")).await.unwrap();
-    assert!(!ended_before(&mut renewing, exp).await, "valid until then");
+    assert!(open_through(&mut renewing, exp).await, "valid until then");
     assert!(ended_before(&mut renewing, exp + 4).await);
 
     // A client that only presents a token when it connects keeps its stream.
@@ -2173,7 +2188,7 @@ async fn a_refused_renewal_leaves_the_connection_to_its_current_token() {
                 .unwrap();
         assert!(ack.accepted, "{case}");
         viewer.renew(token).await;
-        assert!(!ended_before(&mut viewer, exp).await, "{case}");
+        assert!(open_through(&mut viewer, exp).await, "{case}");
         assert!(ended_before(&mut viewer, exp + 4).await, "{case}");
     }
 }
@@ -2191,7 +2206,7 @@ async fn a_renewal_cannot_change_the_role_of_a_connection() {
             .unwrap();
     // A valid open for the same channel, as its producer.
     viewer.renew_as(v1::StreamRole::Agent, agent_token()).await;
-    assert!(!ended_before(&mut viewer, exp).await);
+    assert!(open_through(&mut viewer, exp).await);
     assert!(ended_before(&mut viewer, exp + 4).await);
 }
 
@@ -2213,7 +2228,7 @@ async fn a_connection_that_ends_with_its_token_keeps_ending_with_the_next() {
     // The next token does not say that its client renews.
     let exp = in_seconds(4);
     viewer.renew(viewer_token_until(exp, 0, "view", "")).await;
-    assert!(!ended_before(&mut viewer, exp).await, "renewed until then");
+    assert!(open_through(&mut viewer, exp).await, "renewed until then");
     assert!(ended_before(&mut viewer, exp + 4).await);
 }
 

@@ -1,7 +1,30 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from "bun:test";
 import { JoinedReads } from "../src/sandbox/waiting-connection";
 
 describe("reads joined by everyone waiting on a machine", () => {
+  let clock: Mock<typeof performance.now>;
+  let lastReading: number | undefined;
+  beforeEach(() => {
+    const now = performance.now.bind(performance);
+    clock = spyOn(performance, "now").mockImplementation(() => {
+      const reading = now();
+      lastReading = reading;
+      queueMicrotask(() => {
+        lastReading = undefined;
+      });
+      return reading;
+    });
+  });
+  afterEach(() => {
+    clock.mockRestore();
+  });
+  // The time JoinedReads itself took for the read it is starting. A reading of
+  // our own comes later, by however long this process was held up in between,
+  // and would make the distance to the next read look too short. Only a reading
+  // from this very step counts: a read that starts later than it says yields NaN,
+  // which no distance passes.
+  const readStartedAt = () => lastReading ?? Number.NaN;
+
   test("callers that ask before a read starts share it", async () => {
     const reads = new JoinedReads<number>(50);
     let loads = 0;
@@ -41,7 +64,7 @@ describe("reads joined by everyone waiting on a machine", () => {
     const reads = new JoinedReads<string>(200);
     const startedAt: number[] = [];
     const load = async () => {
-      startedAt.push(performance.now());
+      startedAt.push(readStartedAt());
       return "live";
     };
     await reads.read("a", load);
@@ -84,7 +107,7 @@ describe("reads joined by everyone waiting on a machine", () => {
     // at the very moment that one would be forgotten, and may come first.
     const done = Promise.withResolvers<void>();
     const load = async () => {
-      startedAt.push(performance.now());
+      startedAt.push(readStartedAt());
       if (startedAt.length === 20) return done.resolve();
       setTimeout(() => void reads.read("a", load), 3);
     };
