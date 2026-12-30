@@ -180,12 +180,12 @@ function adminAction(tool: ToolReceipt): { args: unknown; relayed: boolean } | n
     : null;
 }
 
-/** A call for the list of connections. One in a shell command can't be read or told apart. */
+/** A call for the list of connections. One in a shell command, however scripted, can't be read. */
 function connectionList(tool: ToolReceipt): "direct" | "relayed" | "shell" | null {
   const args = parsed(tool.arguments);
   if (inShell(tool))
     return isRecord(args) &&
-      /\bcall\b[\s\S]*admin_action_call\b[\s\S]*\blistConnections\b/.test(String(args.cmd))
+      ["admin_action_call", "listConnections"].every((name) => String(args.cmd).includes(name))
       ? "shell"
       : null;
   const action = adminAction(tool);

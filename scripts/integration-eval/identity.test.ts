@@ -1501,6 +1501,16 @@ describe("Outlook's account rows", () => {
     expect(grade("calendar", [relayed([entry(iris, false), theirs]), read])).toBe("harness_error");
     // With another Microsoft tool used, that is still not the wrong tool's fault.
     expect(grade("calendar", [relayed([own]), lookup(U2, bo)])).toBe("harness_error");
+    // A longer address isn't the test account's.
+    const longer = { answer: `It's ${iris}.org.` };
+    expect(grade("calendar", [relayed([own]), lookup(U2, bo)], longer)).toBe("wrong_tool");
+    // A list without an account of their own can't turn a shared line into a pass.
+    const onlyShared = { lines: [`${iris} · Shared`] };
+    for (const none of [list([]), relayed([theirs])])
+      expect([none, grade("calendar", [none, lookup(U2, bo)], onlyShared)]).toEqual([
+        none,
+        "wrong_tool",
+      ]);
   });
 
   test("a list read in a shell leaves the run ungraded without their own account line", () => {
@@ -1514,5 +1524,13 @@ describe("Outlook's account rows", () => {
     expect(grade("calendar", [shell, read], { lines: [yours] })).toBe("pass");
     const other = { ...shell, args: { cmd: "ogtool call opengeni.admin_action_call '{}'" } };
     expect(grade("calendar", [other, read])).toBe("pass");
+    for (const cmd of [
+      `A='{"id":"listConnections"}'; ogtool call opengeni.admin_action_call "$A"`,
+      `bun -e 'await tools.opengeni.admin_action_call({ id: "listConnections" })'`,
+    ])
+      expect([cmd, grade("calendar", [{ ...shell, args: { cmd } }, read])]).toEqual([
+        cmd,
+        "harness_error",
+      ]);
   });
 });

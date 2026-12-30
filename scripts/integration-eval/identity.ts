@@ -62,7 +62,7 @@ function hostOf(raw: string): string | undefined {
 }
 
 const EMAIL = /[\p{L}\p{N}._%+'&#~!-]+@[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu;
-const emailsIn = (text: string) =>
+export const emailsIn = (text: string) =>
   [...text.matchAll(EMAIL)].map(([email]) => email.replace(/^'+/, "").toLowerCase());
 export const isEmail = (value: string) => emailsIn(value)[0] === value.toLowerCase();
 

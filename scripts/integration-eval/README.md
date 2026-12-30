@@ -70,10 +70,11 @@ hold.
   or part of a longer name). A missing or malformed variable stops the row
   before a chat starts. Progress messages and offers are set aside before the
   answer is read; that alone never makes an answer wrong.
-- **Other tools:** a chat that used only other integrations' tools is a
-  `wrong_tool`, unless the product showed whose the person's own account is, on
-  an account line or, for Outlook, its list of connections. Then a right answer passes, and
-  one that names the test account but can't be graded is ungraded.
+- **Other tools:** on the Outlook rows, a chat that used only other
+  integrations' tools is a `wrong_tool`, unless the product showed the person's
+  own account on an account line or its list of connections. Then a right answer
+  passes. One that gives the test account's address but can't be graded is
+  ungraded, also when the list doesn't settle whose it is.
 - **Failed:** an answer that doesn't give a fact, or gives another account than
   the one the service showed. When nothing shows the fact because its lookup
   failed or never returned, the run is a `tool_error`, which counts against the
