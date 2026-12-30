@@ -13201,8 +13201,10 @@ for (const shortened of [true, false]) {
     expect(card.text).toContain("|Open the task to review>");
 
     const [event] = await shared!.admin`
-      select sequence, payload from session_events
-      where session_id = ${route!.session_id} and type = 'session.requiresAction'`;
+      select event.sequence, event.payload, thread.connection_id
+      from session_events event
+      join slack_interactions thread on thread.session_id = event.session_id
+      where event.session_id = ${route!.session_id} and event.type = 'session.requiresAction'`;
     const draw = (webBaseUrl: string | undefined, visibility: "private" | "workspace") =>
       slackApprovalCard(
         {
@@ -13214,6 +13216,7 @@ for (const shortened of [true, false]) {
           accountId: value.owner.accountId,
           workspaceId: value.owner.workspaceId,
           sessionId: route!.session_id,
+          connectionId: event!.connection_id,
           owningSubjectId: value.owner.subjectId,
           initiatingSlackUserId: value.ownerSlackUserId,
           slackChannelId: "D_OWNER_REVIEW",
