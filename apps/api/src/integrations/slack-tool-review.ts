@@ -89,10 +89,11 @@ export function slackToolReviewBlocks(
 const COUNT_ONLY_FACT =
   /^(?:Changed|(?:At least )?[\d,]+ (?:guests?|person|people)|[+−][\d,]+(?: −[\d,]+)? (?:items?|lines?)|[\d,]+ more changes? in Details)$/u;
 // Text cut at its end, on either side of a change ("Old… → New…"), or the rest
-// of a list of addresses given as a number.
-const CUT_FACT = /…(?: → |$)|^(?:Added|Removed) [\d,]+ more$/mu;
+// of a list of addresses given as a number. No fact is cut below 78 characters,
+// so a short one ending in "…" was written that way.
+const CUT_FACT = /^.{78,}…(?: → |$)|^(?:Added|Removed) [\d,]+ more$/m;
 // What the agent sent, on one line, with a long value cut ("Prompt: … · Name: …").
-const CUT_SENT_LINE = /^Sent by the agent: .{40,}…(?: · |$)/u;
+const CUT_SENT_LINE = /(?:^Sent by the agent: | · )(?:(?! · ).){40,}…(?: · |$)/;
 const EMAIL_PARTS_LEFT_OUT =
   /^(?:This (?:email|message) has pictures or parts that only some|Same words, but pictures, styling or hidden parts)/u;
 const FIELD_NAMES_ONLY = new Set(["Sets", "Also sets"]);

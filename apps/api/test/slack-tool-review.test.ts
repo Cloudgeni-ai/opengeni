@@ -446,6 +446,7 @@ test("a review counts as shortened exactly when Details holds more than its rows
     ["Visible to", "Workspace → Only me"],
     // Details shows no more of a key than this.
     ["Starts with", "og_abc…"],
+    ["Message", "Looking into it…"],
     ["To", "Added ann@example.com\nRemoved bob@example.com"],
   ] as const)
     expect({ value, shortened: fact(label, value) }).toEqual({ value, shortened: false });
@@ -462,6 +463,10 @@ test("a review counts as shortened exactly when Details holds more than its rows
   expect(appAction({ prompt })).toBe(true);
   expect(appAction({ prompt, name: "Tickets" })).toBe(true);
   expect(appAction({ prompt: "Loading…", name: "Tickets" })).toBe(false);
+  const name = "Weekly summary of every open support ticket";
+  expect(appAction({ name, prompt: "Loading…" })).toBe(false);
+  expect(appAction({ name, prompt })).toBe(true);
+  expect(appAction({ prompt: `${"🎫".repeat(21)} ${"🎫".repeat(40)}` })).toBe(true);
 
   // Three emails are named at most.
   const samples = ["a", "b", "c"].map((id) => ({
