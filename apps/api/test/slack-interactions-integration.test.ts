@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the bounds are lengths, text positions and event sequences
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";

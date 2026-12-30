@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the wait for a 60 s lease may run 5 s over; the other time limit is 2 s for about 0.1 s of work
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";

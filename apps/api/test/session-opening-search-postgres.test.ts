@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the bounds are rows in a query plan
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { signDelegatedAccessToken } from "@opengeni/contracts";

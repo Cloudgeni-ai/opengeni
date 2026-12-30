@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: waits for a 60 s lease may run 8 s over; the other time limit is 5 s for about 0.1 s of work
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { CodexReloginRequired } from "@opengeni/codex";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";

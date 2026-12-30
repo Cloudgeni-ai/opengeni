@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the bounds are bytes and lengths
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import postgres from "postgres";
 import { sql } from "drizzle-orm";

@@ -95,6 +95,47 @@ test("the parallel phase starts its longest file first, so a slow file never run
   expect(longestFirst(tasks, null)).toEqual(tasks);
 });
 
+test("role-changing files share one slot beside the parallel phase, so they fill it but no more", () => {
+  const f = fixture();
+  try {
+    const sources: Record<string, [string, number]> = {
+      "packages/a/test/plain.test.ts": ["// plain", 100_000],
+      "packages/a/test/clock.test.ts": [
+        "const at = Date.now(); expect(Date.now() - at).toBeLessThan(5);",
+        90_000,
+      ],
+    };
+    for (const n of [1, 2, 3, 4]) {
+      sources[`packages/a/test/role-${n}.test.ts`] = [
+        `const shared = await acquireSharedTestDatabase("a"); await admin.unsafe("ALTER ROLE r${n} LOGIN");`,
+        40_000,
+      ];
+    }
+    rmSync(join(f.root, "packages/a/test"), { recursive: true });
+    for (const [path, [source]] of Object.entries(sources)) f.write(path, source);
+    f.save({
+      ...f.profile,
+      entries: Object.fromEntries(
+        Object.entries(sources).map(([path, [source, planningWeight]]) => [
+          path,
+          { sha256: hash(source), planningWeight },
+        ]),
+      ),
+    });
+    const names = deterministicUnitTestShards(f.root, Object.keys(sources).sort(), 2).map((shard) =>
+      shard.map((path) => path.replace(/.*\/|\.test\.ts/g, "")),
+    );
+    // Beside the 100 s file, three of them take 120 s; a fourth would make it
+    // 160 s, more than the other shard's 130 s with it.
+    expect(names).toEqual([
+      ["plain", "role-1", "role-2", "role-3"],
+      ["clock", "role-4"],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
 test("a lock change keeps the measured times, and a unit profile needs no browser runner", () => {
   const f = fixture();
   try {

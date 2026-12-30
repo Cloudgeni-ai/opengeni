@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the bounds are bytes, revisions, positions and due times that only get easier to meet later
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,

@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the bounds are lengths, statuses and rows read
 // Decision cards end to end on real PostgreSQL (docs/decision-cards.md): an
 // agent posts with its tool, the person answers over HTTP, and the answer is
 // one message in the chat, however often a phone sends it.

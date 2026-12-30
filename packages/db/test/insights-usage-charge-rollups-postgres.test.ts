@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the time limits are 2 s for under 0.2 s of work; the rest count rows, scans and blocks
 import { expect, test } from "bun:test";
 import { InsightsUsageQuery } from "@opengeni/contracts/insights-usage";
 import postgres from "postgres";

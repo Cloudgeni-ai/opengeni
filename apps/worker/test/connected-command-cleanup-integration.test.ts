@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the tightest time limit is 3 s for about 1 s of work; delays may run 10 s over
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   acquireRestrictedRuntimeTestDatabase,

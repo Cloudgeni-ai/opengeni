@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the one time limit is 5 s for about 0.5 s of work
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { bootstrapWorkspace, createDb, createSession, type DbClient } from "@opengeni/db";

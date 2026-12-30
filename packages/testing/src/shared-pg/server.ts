@@ -7,7 +7,23 @@ const execFileAsync = promisify(execFile);
 // Keep the fixed cross-process listener outside Linux's default ephemeral client
 // range (32768-60999). A long-lived outbound HTTPS connection can otherwise own
 // the same source port and make Docker fail before PostgreSQL ever starts.
-export const PORT = 61440;
+const DEFAULT_PORT = 61440;
+
+/**
+ * The listener port. `OPENGENI_TEST_PG_PORT` selects a second, separate server:
+ * container, lock and state all carry the port. CI's unit shards use it for
+ * files that change server-wide roles (scripts/ci/run-unit-shard.ts).
+ */
+export function sharedTestPostgresPort(configured: string | undefined): number {
+  if (!configured?.trim()) return DEFAULT_PORT;
+  const port = Number(configured);
+  if (!Number.isInteger(port) || port < 61000 || port > 65535) {
+    throw new Error("shared-pg: OPENGENI_TEST_PG_PORT must be a port from 61000 to 65535");
+  }
+  return port;
+}
+
+export const PORT = sharedTestPostgresPort(process.env.OPENGENI_TEST_PG_PORT);
 
 // The container and lock identities include the listener contract. Otherwise a
 // long-lived container created by an older worktree on another port can be

@@ -9,9 +9,21 @@ import {
   sharedTestContainerNeedsReplacement,
   sharedTestContainerRunArgs,
   sharedTestContainerSpec,
+  sharedTestPostgresPort,
   sharedTestTemplateName,
   templateSourceFiles,
 } from "../src/shared-pg";
+
+describe("shared test PostgreSQL port", () => {
+  test("is 61440 unless OPENGENI_TEST_PG_PORT names another one outside the ephemeral range", () => {
+    expect(sharedTestPostgresPort(undefined)).toBe(61440);
+    expect(sharedTestPostgresPort(" ")).toBe(61440);
+    expect(sharedTestPostgresPort("61450")).toBe(61450);
+    for (const refused of ["5432", "60999", "65536", "61450.5", "x"]) {
+      expect(() => sharedTestPostgresPort(refused)).toThrow("OPENGENI_TEST_PG_PORT");
+    }
+  });
+});
 
 describe("shared test template name", () => {
   test("is the same for identical checkouts at different paths", async () => {

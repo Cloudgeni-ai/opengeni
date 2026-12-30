@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the bounds are statuses and one reserved amount
 import { afterAll, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import * as codex from "@opengeni/codex";
 import { createHash, randomBytes } from "node:crypto";

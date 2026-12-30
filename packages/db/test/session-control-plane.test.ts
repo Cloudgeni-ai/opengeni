@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the bounds are bytes and lengths
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   SESSION_EVENT_RAW_DELTA_TYPES,

@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the one time limit is 10 s for a 0.1 s pause
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";

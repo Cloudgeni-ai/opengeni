@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: the one bound counts statements
 import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Context } from "@temporalio/activity";

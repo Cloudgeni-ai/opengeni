@@ -1,3 +1,4 @@
+// opengeni:test-bounds-tolerate-load: time limits are about twice what a loaded machine needs or more; the rest are lengths and a status
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ConnectionMetadata } from "@opengeni/contracts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
