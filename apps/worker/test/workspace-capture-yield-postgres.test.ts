@@ -2035,4 +2035,34 @@ describe("the turn-end work does not hold back the next turn", () => {
       expect(await reportsEverSent(parent, child)).toBe(1);
     },
   );
+
+  test.each([false, true])(
+    "a report the parent could not take in is sent again after Pause and Resume (receipt written: %p)",
+    async (receipt) => {
+      const parent = await runningTurn();
+      const child = await runningTurn({ parent });
+      await completeTurn(child);
+      await workflowAfterTurn(child);
+      if (receipt) {
+        await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+          { type: "workspace.revision.captured", payload: { revision: 0 } },
+        ]);
+        await workflowAfterTurn(child);
+      }
+      expect(await reportsEverSent(parent, child)).toBe(1);
+      // Its delivery stands, but the parent's own update failed before a turn read it.
+      const failed = await fixture.admin`update session_system_updates
+        set state = 'failed' where session_id = ${parent.sessionId}
+          and source_id = ${child.sessionId} and state = 'pending' returning id`;
+      expect(failed).toHaveLength(1);
+      await workflowAfterTurn(child);
+      expect(await reportsEverSent(parent, child)).toBe(1);
+      for (let round = 0; round < 2; round++) {
+        await pauseAndResume(child);
+        await workflowAfterTurn(child);
+        await workflowAfterTurn(child);
+        expect(await reportsEverSent(parent, child)).toBe(2);
+      }
+    },
+  );
 });

@@ -24,8 +24,8 @@ export function childIdleResultDedupeKeyRangeSql(child: SQL): { first: SQL; last
  * work boundary. A timestamp alone cannot establish that. A refused update is
  * such a boundary too: work the child was given and could not take on. Only
  * cancellations after the notice are read for it. Pause and Resume give the
- * child no work, so they start no episode, unless the notice could not be
- * sent: then Resume is another chance to tell the parent. */
+ * child no work, so they start no episode, unless the notice failed, on its way
+ * or in the parent's own queue: then Resume is another chance to tell it. */
 export function reportedChildIdleEpisodeSql(
   workspace: SQL,
   child: SQL,
@@ -53,6 +53,11 @@ export function reportedChildIdleEpisodeSql(
           select 1 from session_system_update_outbox told
           where told.workspace_id = ${workspace} and told.status = 'failed'
             and told.dedupe_key = newest.told_key
+        ) or exists (
+          select 1 from session_system_updates received
+          where received.workspace_id = ${workspace} and received.session_id = ${parent}
+            and received.dedupe_key in (newest.dedupe_key, newest.told_key)
+            and received.state = 'failed'
         ) as failed
       from (
         select dedupe_key, status, lineage->>'duplicateOfIdleEpisode' as original,

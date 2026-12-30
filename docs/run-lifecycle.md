@@ -3744,7 +3744,8 @@ cannot split those writes. A recovering control worker also recognizes a
 previous worker's obligation across review, metadata, background output and
 rejected callbacks, but not across new work or wait settlement. Pause and Resume
 give the child no work, so neither repeats a report; only after a report that
-could not be sent (`failed`) does Resume report again. Recovery checks
+`failed`, on its way or in the parent's own queue, does Resume report again.
+Recovery checks
 the highest numeric idle key against indexed work boundaries rather than replaying
 every chunk of background output. When an older worker left an obligation
 at a previous key, recovery also reserves the latest key with a delivered

@@ -142,15 +142,21 @@ export function sessionInputWaitDecidingTurnSql(
     ), known_parts as (
       select child_id, part, turn_ids from result_reads
       union all
-      select answer ->> 'childSessionId', answer -> 'sequence', null
+      select read_answer.answer ->> 'childSessionId', read_answer.answer -> 'sequence', null
       from ${schema.sessionTurns} declaring
       join ${schema.sessionTurns} earlier on earlier.workspace_id = declaring.workspace_id
         and earlier.session_id = declaring.session_id
         and earlier.finished_at <= declaring.finished_at
-      cross join lateral jsonb_array_elements(${consumedAnswers(sql`earlier.metadata`)}) answer
+      -- Drop answers that cannot matter before looking up their attempts.
+      cross join lateral (
+        select answer from jsonb_array_elements(${consumedAnswers(sql`earlier.metadata`)}) answer
+        where (answer ->> 'childSessionId', answer -> 'sequence')
+          in (select child_id, part from result_reads)
+        offset 0
+      ) read_answer
       join ${schema.sessionTurnAttempts} attempt on attempt.workspace_id = earlier.workspace_id
-        and attempt.id = case when answer ->> 'attemptId' ~ ${UUID_TEXT_PATTERN_SQL}
-          then (answer ->> 'attemptId')::uuid end
+        and attempt.id = case when read_answer.answer ->> 'attemptId' ~ ${UUID_TEXT_PATTERN_SQL}
+          then (read_answer.answer ->> 'attemptId')::uuid end
         and attempt.session_id = earlier.session_id
         and attempt.turn_id = earlier.id
         and attempt.outcome = 'completed'
