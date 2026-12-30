@@ -981,21 +981,31 @@ export function useMcpCapabilityConnect({
     }
   }
 
+  function reserveWindow() {
+    let reserved: ReturnType<ConnectWindowHost["reserve"]>;
+    try {
+      reserved = windowHost.current.reserve();
+    } catch {
+      // The browser refused the sign-in window (usually a pop-up blocker);
+      // its own error text is technical and untranslated.
+      throw new ConnectCardMessage(t("connectWindowHost.allowPopups"));
+    }
+    reservedPopup.current = reserved.close;
+    return reserved;
+  }
+
+  function releaseWindow(reserved: ReturnType<ConnectWindowHost["reserve"]>) {
+    if (reservedPopup.current === reserved.close) reservedPopup.current = null;
+    reserved.close();
+  }
+
   async function begin(fresh = false, onlyIfLapsed = false) {
     await run(async (active) => {
       if (fresh || (view.attempt && RESTART_STATES.includes(view.attempt.state))) {
         startKey.current = crypto.randomUUID();
         advanceKey.current = crypto.randomUUID();
       }
-      let reserved: ReturnType<ConnectWindowHost["reserve"]>;
-      try {
-        reserved = windowHost.current.reserve();
-      } catch {
-        // The browser refused the sign-in window (usually a pop-up blocker);
-        // its own error text is technical and untranslated.
-        throw new ConnectCardMessage(t("connectWindowHost.allowPopups"));
-      }
-      reservedPopup.current = reserved.close;
+      const reserved = reserveWindow();
       try {
         const resolved = await load(active);
         if (!resolved || !active()) return;
@@ -1092,8 +1102,7 @@ export function useMcpCapabilityConnect({
           await performAuthorization(attempt, reserved.navigation, active);
         } else await reconcile(attempt, active);
       } finally {
-        if (reservedPopup.current === reserved.close) reservedPopup.current = null;
-        reserved.close();
+        releaseWindow(reserved);
       }
     });
   }
@@ -1151,14 +1160,13 @@ export function useMcpCapabilityConnect({
 
   function authorize(attempt: ConnectAttempt) {
     // run invokes action synchronously, retaining the person's tap gesture.
-    return run((active) => {
-      let navigation: ReturnType<ConnectWindowHost["open"]>;
+    return run(async (active) => {
+      const reserved = reserveWindow();
       try {
-        navigation = windowHost.current.open();
-      } catch {
-        throw new ConnectCardMessage(t("connectWindowHost.allowPopups"));
+        await performAuthorization(attempt, reserved.navigation, active);
+      } finally {
+        releaseWindow(reserved);
       }
-      return performAuthorization(attempt, navigation, active);
     });
   }
 

@@ -40,7 +40,7 @@ export function useSignInSiteConfirm(): {
           settle(false);
           setHost(null);
         }}
-        title={t("connectSetup.signInAtHost", { host })}
+        title={<span className="wrap-anywhere">{t("connectSetup.signInAtHost", { host })}</span>}
         confirmLabel={t("connectSetup.continue")}
         destructive={false}
         onConfirm={() => settle(true)}

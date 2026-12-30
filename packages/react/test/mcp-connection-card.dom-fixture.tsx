@@ -244,9 +244,9 @@ for (const signInSite of ["login.other.test", "login.service.example"]) {
         dialogOnly
       />,
     );
-    const press = async () => {
+    const press = async (label = "Continue to Example service") => {
       const button = [...document.querySelectorAll("button")].find(
-        (candidate) => candidate.textContent === "Continue to Example service",
+        (candidate) => candidate.textContent === label,
       );
       expect(button).toBeDefined();
       await actRun(() => button!.click());
@@ -259,7 +259,13 @@ for (const signInSite of ["login.other.test", "login.service.example"]) {
       if (elsewhere) {
         expect(opened).toEqual([]);
         expect(document.body.textContent).toContain("You'll sign in at login.other.test.");
+        const allowed = window.open;
+        window.open = (() => null) as unknown as typeof window.open;
         await press();
+        window.open = allowed;
+        expect(opened).toEqual([]);
+        expect(document.body.textContent).toContain("Your browser blocked the sign-in window.");
+        await press("Try signing in again");
       }
       expect(opened).toEqual([url]);
       expect(document.body.textContent).not.toContain("sign in at");
