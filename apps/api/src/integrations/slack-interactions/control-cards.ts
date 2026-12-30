@@ -25,6 +25,7 @@ import {
   slackServerQuestion,
   slackToolReviewBlocks,
   slackToolReviewCanDecide,
+  slackToolReviewShortened,
 } from "../slack-tool-review";
 import { slackSessionUrl } from "./links";
 import { controlActionBlocks, slackPostSeed } from "./start-message";
@@ -276,8 +277,7 @@ export async function slackApprovalCard(
     }
     // Render the original event deterministically, even after a decision. The
     // signed handler checks live access and the canonical pending request; a
-    // stale button cannot approve again. Changing these bytes breaks replay of
-    // an uncertain Slack post under its durable operation id.
+    // stale button cannot approve again.
     if (approve && reject) {
       blocks.push({
         type: "actions",
@@ -300,12 +300,22 @@ export async function slackApprovalCard(
       });
     }
   }
+  // The card's one link says so when a row below is only a count or cut short.
+  const shortened = reviews.some(
+    (review) => review && slackToolReviewCanDecide(review) && slackToolReviewShortened(review),
+  );
   return {
     text: fallback,
     blocks: [
       {
         type: "section",
-        text: { type: "mrkdwn", text: fallback },
+        text: {
+          type: "mrkdwn",
+          text:
+            link && shortened
+              ? `${mention}An action needs review. <${link}|Open the task to see everything>`
+              : fallback,
+        },
       },
       ...blocks,
     ],

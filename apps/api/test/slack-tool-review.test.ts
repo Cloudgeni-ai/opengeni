@@ -10,6 +10,7 @@ import {
   slackServerQuestion,
   slackToolReviewBlocks,
   slackToolReviewCanDecide,
+  slackToolReviewShortened,
 } from "../src/integrations/slack-tool-review";
 const args = {
   messageIds: ["synthetic-1", "synthetic-2"],
@@ -397,4 +398,78 @@ test("an email Slack names is one plain line with its sender's address, or says 
   );
   expect(lines[1]).toBe("Couldn't read this email — Its ID is in Details.");
   expect(lines[2]).toMatch(/^Lunch — a+…a+@example\.com$/u);
+});
+
+test("a review counts as shortened exactly when Details holds more than its rows say", () => {
+  const base: ToolActionReview = { ...review, samples: undefined, fields: [], moreFields: 0 };
+  const sent = (call: Record<string, unknown>) =>
+    slackToolReviewShortened({ ...base, ...toolReviewFields(call, undefined, "update_record") });
+  for (const call of [
+    { patch: { config: { mode: "off" } } },
+    { ids: [1, 2, 3, 4, 5] },
+    { body: "long ".repeat(100) },
+    Object.fromEntries(Array.from({ length: 17 }, (_, index) => [`field${index}`, "value"])),
+  ])
+    expect(sent(call)).toBe(true);
+  for (const call of [
+    { title: "Fix the login", count: 3, draft: true },
+    { ids: ["a", "b"], options: { mode: "off" } },
+    { note: "3 items to buy" },
+    { apiKey: "secret-canary" },
+  ])
+    expect(sent(call)).toBe(false);
+
+  const fact = (label: string, value: string) =>
+    slackToolReviewShortened({
+      ...base,
+      fields: [{ path: "/$target/0", label, preview: value, truncated: false }],
+    });
+  for (const [label, value] of [
+    ["Name", "Changed"],
+    ["Instructions", "+6 −2 lines"],
+    ["Rules", "+1 item"],
+    ["Rules", "−1,200 items"],
+    ["More", "3 more changes in Details"],
+    ["Also sets", "Model, Schedule"],
+    ["Guests", "3 guests"],
+    ["Members", "At least 1 person"],
+    ["Repository", `${"r".repeat(239)}…`],
+  ] as const)
+    expect({ value, shortened: fact(label, value) }).toEqual({ value, shortened: true });
+  for (const [label, value] of [
+    ["Repository", "Cloudgeni-ai/opengeni"],
+    ["Guests", "No guests"],
+    ["Runs", "Every 3 days"],
+    ["Visible to", "Workspace → Only me"],
+  ] as const)
+    expect({ value, shortened: fact(label, value) }).toEqual({ value, shortened: false });
+
+  // Worded by the real reading of an email, so a new wording there fails here.
+  const email = (htmlBody: string, textBody = "") =>
+    slackToolReviewShortened({
+      ...base,
+      ...toolReviewFields(
+        {},
+        {
+          kind: "api",
+          email: {
+            from: "",
+            to: "ann@example.com",
+            cc: "",
+            bcc: "",
+            subject: "Lunch",
+            textBody,
+            htmlBody,
+            contentSha256: "a".repeat(64),
+            attachments: [],
+          },
+        },
+        "send_email",
+      ),
+    });
+  const picture = '<p>Hi</p><img src="https://pay.example/a.png">';
+  expect(email("<p>Hi</p>")).toBe(false);
+  expect(email("<p>Hi</p>", "Hi")).toBe(false);
+  expect(email(picture)).toBe(true);
+  expect(email(picture, "Hi")).toBe(true);
 });

@@ -13,6 +13,7 @@ import {
   slackAgentNameKey,
   type HumanInputQuestion,
   type Permission,
+  type SessionEvent,
   type WorkspaceSlackOrchestrationNoticeSettings,
   type WorkspaceSlackReactionSummonSettings,
 } from "@opengeni/contracts";
@@ -70,6 +71,7 @@ import {
   enqueueSlackInteractionInbox,
   listSlackThreadMessagesSinceLastInvocation,
   type DbClient,
+  type SlackInteraction,
 } from "@opengeni/db";
 import {
   acceptSessionUserMessage,
@@ -93,6 +95,7 @@ import {
   createSlackUserLinkToken,
   verifySlackUserLinkToken,
 } from "../src/integrations/slack-interactions/user-links";
+import { slackApprovalCard } from "../src/integrations/slack-interactions/control-cards";
 import { drainSlackInteractionsOnce } from "../src/integrations/slack-interactions/pump";
 import {
   handOffSlackAgentChat,
@@ -13165,6 +13168,73 @@ test("a long app action that waited with another title is still answered in Slac
   });
   expect(await status()).toBe("approved");
 }, 60_000);
+
+for (const shortened of [true, false]) {
+  test(`an approval card's one link ${shortened ? "says it opens everything when a row is only a count" : "stays as it was when the card shows everything"}`, async () => {
+    if (!available) throw new Error("Real database is required");
+    const value = await fixture({ linkOther: true });
+    const rootTimestamp = shortened ? "1770000000.000401" : "1770000000.000402";
+    const { card } = await slackOwnLoginApproval(value, rootTimestamp, null, {
+      connectionId: "session-mcp:tracker:fixture",
+      serverId: "tracker",
+      toolName: "update_record",
+      arguments: shortened
+        ? { recordId: "R-1", patch: { config: { mode: "off" } } }
+        : { recordId: "R-1", title: "Fix the login" },
+      defaultDecision: "ask",
+    });
+    const [route] = (await interactions(value.owner.workspaceId)).filter(
+      (row) => row.slack_thread_ts === rootTimestamp,
+    );
+    const url = `https://app.example.test/workspaces/${value.owner.workspaceId}/sessions/${route!.session_id}`;
+    const blocks = card.blocks as Array<{ text?: { type: string; text: string } }>;
+    expect(blocks[0]!.text).toEqual({
+      type: "mrkdwn",
+      text: `${card.text.split("An action")[0]}An action needs review. <${url}|${shortened ? "Open the task to see everything" : "Open the task to review"}>`,
+    });
+    const rendered = JSON.stringify(card.blocks);
+    expect(rendered.split(url)).toHaveLength(2);
+    expect(rendered).toContain(shortened ? "Patch: 1 field" : "Title: Fix the login");
+    expect(rendered).toContain("opengeni.approval.approve");
+    expect(rendered).toContain("opengeni.approval.reject");
+    // The notification text never changes, so it reveals nothing new.
+    expect(card.text).toContain("|Open the task to review>");
+
+    const [event] = await shared!.admin`
+      select sequence, payload from session_events
+      where session_id = ${route!.session_id} and type = 'session.requiresAction'`;
+    const draw = (webBaseUrl: string | undefined, visibility: "private" | "workspace") =>
+      slackApprovalCard(
+        {
+          ...value.deps,
+          settings: { ...value.deps.settings, webBaseUrl, publicBaseUrl: webBaseUrl },
+        } as ApiRouteDeps,
+        {
+          id: route!.id,
+          accountId: value.owner.accountId,
+          workspaceId: value.owner.workspaceId,
+          sessionId: route!.session_id,
+          owningSubjectId: value.owner.subjectId,
+          initiatingSlackUserId: value.ownerSlackUserId,
+          slackChannelId: "D_OWNER_REVIEW",
+          visibility,
+        } as SlackInteraction,
+        event as unknown as SessionEvent,
+        "",
+        true,
+      );
+    // Without a web address there is no link to word, and a shared chat's
+    // card says nothing about what the action holds.
+    expect((await draw(undefined, "private")).blocks![0]).toEqual({
+      type: "section",
+      text: { type: "mrkdwn", text: "An action needs review. Open the task to review it." },
+    });
+    expect(await draw("https://app.example.test", "workspace")).toEqual({
+      text: `An action needs review. <${url}|Open the task to review>`,
+      operationId: expect.any(String),
+    });
+  }, 60_000);
+}
 
 test("an action on someone else's own login offers Slack only Decline", async () => {
   if (!available) throw new Error("Real database is required");

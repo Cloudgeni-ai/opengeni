@@ -84,6 +84,29 @@ export function slackToolReviewBlocks(
   return blocks;
 }
 
+// Rows about what the server found, or what an update changes, that say only how
+// much ("3 guests", "+6 −2 lines") or which fields, never the content itself.
+const COUNT_ONLY_FACT =
+  /^(?:Changed|(?:At least )?[\d,]+ (?:guests?|person|people)|[+−][\d,]+(?: −[\d,]+)? (?:items?|lines?)|[\d,]+ more changes? in Details)$/u;
+const EMAIL_PARTS_LEFT_OUT =
+  /^(?:This (?:email|message) has pictures or parts that only some|Same words, but pictures, styling or hidden parts)/u;
+const FIELD_NAMES_ONLY = new Set(["Sets", "Also sets"]);
+
+/** Whether Details holds something this card gives only as a count, cut short or left out. */
+export function slackToolReviewShortened(review: ToolActionReview): boolean {
+  return (
+    review.moreFields > 0 ||
+    review.fields.some(
+      (field) =>
+        field.truncated ||
+        field.preview.endsWith("…") ||
+        EMAIL_PARTS_LEFT_OUT.test(field.preview) ||
+        (field.path.startsWith("/$target/") &&
+          (COUNT_ONLY_FACT.test(field.preview) || FIELD_NAMES_ONLY.has(field.label))),
+    )
+  );
+}
+
 /** Line breaks, other controls and invisible format characters (joiners kept) read as one space. */
 function oneLine(text: string): string {
   return text.replace(/(?![\u200c\u200d])\p{Cf}/gu, "").replace(/[\s\p{Cc}\u2028\u2029]+/gu, " ");
