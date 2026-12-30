@@ -655,6 +655,10 @@ export const ACTION_RESPONSE_SCHEMAS: ReadonlyArray<{ pattern: RegExp; response:
     response: "ToolGatewayResolvedTool",
   },
   {
+    pattern: /^GET \/v1\/workspaces\/:workspaceId\/scheduled-tasks\/:taskId$/,
+    response: "ScheduledTask",
+  },
+  {
     pattern: /^POST \/v1\/workspaces\/:workspaceId\/tools\/site-consent$/,
     response: "ToolGatewaySiteConsentResponse",
   },

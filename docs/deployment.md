@@ -253,7 +253,8 @@ which a person can find, pause and delete their own automation after somebody
 else made its chat Only me. It withholds both, because the previous release
 rejects a runtime grant on a routine it doesn't know. These automations
 therefore appear in the owner's list once a later migration grants the
-functions. Until then they stay hidden from the owner, as before.
+functions. Until then they stay hidden from the owner, as before. Where the
+runtime role owns the functions, they appear at once.
 
 ## Azure AI Foundry connections and endpoint request options (2080)
 

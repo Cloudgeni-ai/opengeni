@@ -490,7 +490,8 @@ organization is checked in turn, 50 a minute, as before. Where the runtime role
 owns the function, the list is used at once.
 2322 created the owner's list and stop of automations in a chat hidden from them
 withheld, with the same caller check: until a later migration grants both, the
-list is empty and these automations stay hidden, as before.
+list is empty and these automations stay hidden, as before. Where the runtime
+role owns the functions, both are used at once.
 Pin only the binary production really runs
 (its healthz `deploymentRevision`), never one that merely reached staging.
 

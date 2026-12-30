@@ -393,7 +393,8 @@ organization allows Only me chats.
   answers only the owner, signed in or verified by an embedding product: other
   members, admins, API keys, connected agents and chats get an empty
   list and a 404. A schedule locked to the app or key that created it is not
-  listed. The list is empty until the database grants it; see
+  listed. The list is empty until the database grants it, unless the runtime
+  role owns the database functions; see
   [Deployment](deployment.md#automations-in-a-chat-hidden-from-their-owner-2322).
 - A workspace admin can pause and resume someone else's Workspace schedule, or
   one locked to the app or key that created it
