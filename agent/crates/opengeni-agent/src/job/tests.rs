@@ -277,9 +277,18 @@ const EVEN_READ: usize = 512;
 /// Collects frames until they fill a window of `window` bytes.
 async fn collect_window(job: &mut TestJob, window: u64) -> Vec<Frame> {
     let mut frames = Vec::new();
-    while data_total(&frames) < window {
-        frames.push(job.next_frame().await);
-    }
+    // One limit for all of them: progress frames keep coming when data does not.
+    let filled = timeout(job.wait, async {
+        while data_total(&frames) < window {
+            frames.push(job.next_frame().await);
+        }
+    })
+    .await;
+    assert!(
+        filled.is_ok(),
+        "{} of {window} bytes arrived",
+        data_total(&frames)
+    );
     frames
 }
 

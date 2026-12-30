@@ -3,16 +3,27 @@ import { JoinedReads } from "../src/sandbox/waiting-connection";
 
 describe("reads joined by everyone waiting on a machine", () => {
   let clock: Mock<typeof performance.now>;
+  let lastReading: number | undefined;
   beforeEach(() => {
-    clock = spyOn(performance, "now");
+    const now = performance.now.bind(performance);
+    clock = spyOn(performance, "now").mockImplementation(() => {
+      const reading = now();
+      lastReading = reading;
+      queueMicrotask(() => {
+        lastReading = undefined;
+      });
+      return reading;
+    });
   });
   afterEach(() => {
     clock.mockRestore();
   });
   // The time JoinedReads itself took for the read it is starting. A reading of
   // our own comes later, by however long this process was held up in between,
-  // and would make the distance to the next read look too short.
-  const readStartedAt = () => clock.mock.results.at(-1)!.value as number;
+  // and would make the distance to the next read look too short. Only a reading
+  // from this very step counts: a read that starts later than it says yields NaN,
+  // which no distance passes.
+  const readStartedAt = () => lastReading ?? Number.NaN;
 
   test("callers that ask before a read starts share it", async () => {
     const reads = new JoinedReads<number>(50);
