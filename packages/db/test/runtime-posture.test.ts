@@ -4498,6 +4498,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
   const deferredTables = [
     "scheduled_task_event_settings",
     "scheduled_task_event_inbox",
+    "temporal_schedule_cleanup_outbox",
     "event_deliveries",
     "inbound_events",
     "recording_transcript_versions",
@@ -4795,6 +4796,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_verifying_rig_changes_v1(uuid, integer)",
       "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
       "delete_published_file_v1(uuid, uuid, uuid)",
+      "hidden_chat_scheduled_tasks_v1(uuid, uuid, integer)",
+      "stop_hidden_chat_scheduled_task_v1(uuid, uuid, uuid, text)",
       "prune_knowledge_search_windows_v1(integer)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
@@ -4829,6 +4832,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_session_tool_call_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "list_session_command_output_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "delete_published_file_v1(uuid, uuid, uuid)",
+      "hidden_chat_scheduled_tasks_v1(uuid, uuid, integer)",
+      "stop_hidden_chat_scheduled_task_v1(uuid, uuid, uuid, text)",
       "prune_knowledge_search_windows_v1(integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);

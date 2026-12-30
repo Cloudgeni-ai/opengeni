@@ -679,6 +679,7 @@ export type {
   ScheduledTask,
   ScheduledTaskAccessAttention,
   PrivateScheduledTaskSummary,
+  HiddenChatScheduledTask,
   ScheduledTaskAccessConnector,
   ScheduledTaskAccessFailureReason,
   ScheduledTaskAccountPlan,

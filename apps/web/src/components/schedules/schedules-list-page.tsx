@@ -49,7 +49,11 @@ import {
   scheduledTaskPolicyDriftLines,
   visibleScheduledTaskPolicyDrift,
 } from "@/lib/scheduled-tasks";
-import type { ScheduledTask, ScheduledTaskAccessAttention } from "@opengeni/react/app/types";
+import type {
+  HiddenChatScheduledTask,
+  ScheduledTask,
+  ScheduledTaskAccessAttention,
+} from "@opengeni/react/app/types";
 
 import {
   automationWhenWords,
@@ -80,6 +84,11 @@ import {
   useScheduleNavigation,
 } from "./schedule-parts";
 import { scheduledTaskAttentionText } from "./schedule-access-notices";
+import {
+  HiddenChatAutomationRow,
+  loadHiddenChatAutomations,
+  useHiddenChatAutomationActions,
+} from "./hidden-chat-automations";
 import { PrivateScheduleSummaries } from "./private-schedule-summaries";
 import { useScheduleActions } from "./use-schedule-actions";
 import { useEventSources, useEventTriggersEnabled } from "./use-event-sources";
@@ -109,9 +118,11 @@ type ScheduleListSnapshot = {
   lastRuns: Record<string, LastRun | null>;
   /** Schedules whose latest run could not use a connector, or cannot start (owner-only). */
   attention: Record<string, ScheduledTaskAccessAttention>;
+  /** The viewer's own automations whose chat is hidden from them. */
+  hidden: HiddenChatScheduledTask[];
 };
 
-const EMPTY_LIST: ScheduleListSnapshot = { tasks: [], lastRuns: {}, attention: {} };
+const EMPTY_LIST: ScheduleListSnapshot = { tasks: [], lastRuns: {}, attention: {}, hidden: [] };
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -199,7 +210,11 @@ export function SchedulesListPage({
   // either can't paint an old status over it. Each switch refreshes again
   // when it settles.
   const switchSeq = useRef(0);
-  const viewState = listViewState({ loading, error: loadError, count: list.tasks.length });
+  const viewState = listViewState({
+    loading,
+    error: loadError,
+    count: list.tasks.length + list.hidden.length,
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -229,7 +244,7 @@ export function SchedulesListPage({
       if (!background) setLoading(true);
       const seq = switchSeq.current;
       try {
-        const [next, attention] = await Promise.all([
+        const [next, attention, hidden] = await Promise.all([
           targetSessionId
             ? loadSessionSchedules(client, workspaceId, targetSessionId, {
                 include: ["runSummary"],
@@ -237,6 +252,7 @@ export function SchedulesListPage({
             : client.listScheduledTasks(workspaceId, { include: ["runSummary"] }),
           // Advisory: a failed read only hides the notices until the next poll.
           client.listScheduledTaskAccessAttention(workspaceId).catch(() => null),
+          targetSessionId ? [] : loadHiddenChatAutomations(client, workspaceId),
         ]);
         setLoadError(null);
         // Each schedule's run summary names its newest run. A server that
@@ -267,7 +283,7 @@ export function SchedulesListPage({
         );
         if (seq !== switchSeq.current) return;
         setHeldOrder((held) => (held && sameIds(held, next) ? held : null));
-        setList({
+        setList((current) => ({
           tasks: next,
           lastRuns: Object.fromEntries([
             ...summarized,
@@ -276,7 +292,12 @@ export function SchedulesListPage({
           attention: Array.isArray(attention)
             ? Object.fromEntries(attention.map((item) => [item.taskId, item]))
             : {},
-        });
+          // A failed background read keeps the rows it couldn't refresh, except
+          // one whose chat came back: that is an ordinary row now.
+          hidden: (hidden ?? (background ? current.hidden : [])).filter(
+            (automation) => !next.some((task) => task.id === automation.id),
+          ),
+        }));
         // Showing the notices here is the owner seeing them: clear the
         // navigation dot. A session-filtered view lists only some schedules,
         // so only those count.
@@ -322,6 +343,14 @@ export function SchedulesListPage({
   const actions = useScheduleActions({
     workspaceId,
     onChanged: () => refresh(true),
+  });
+  const hiddenActions = useHiddenChatAutomationActions({
+    workspaceId,
+    update: (change) => {
+      switchSeq.current += 1;
+      setList((current) => ({ ...current, hidden: change(current.hidden) }));
+    },
+    onChanged: () => void refresh(true),
   });
 
   // The order is fixed by the snapshot's clock, not the minute tick, so rows
@@ -578,6 +607,20 @@ export function SchedulesListPage({
                   />
                 );
               })}
+              {list.hidden.map((automation) => (
+                <HiddenChatAutomationRow
+                  key={automation.id}
+                  automation={automation}
+                  now={clock}
+                  narrow={narrow}
+                  {...(access.canManage
+                    ? {
+                        onPause: () => void hiddenActions.pause(automation),
+                        onDelete: () => hiddenActions.requestDelete(automation),
+                      }
+                    : {})}
+                />
+              ))}
             </RowList>
           </div>
         )}
@@ -586,6 +629,7 @@ export function SchedulesListPage({
         <PrivateScheduleSummaries workspaceId={workspaceId} now={clock} />
       ) : null}
       {actions.dialogs}
+      {hiddenActions.dialog}
       {ask.dialog}
     </>
   );

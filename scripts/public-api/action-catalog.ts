@@ -58,6 +58,11 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     reason: "product API for session defaults; agents keep using session_set_model",
   },
   {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/scheduled-tasks\/hidden-chat(\/|$)/,
+    reason:
+      "a signed-in person's own automations whose chat is hidden from them; it answers no agent",
+  },
+  {
     pattern: /^\/v1\/me\/keyboard-shortcuts$/,
     reason: "the keys a person records in the shortcut overview; agents get no action for them",
   },
@@ -648,6 +653,10 @@ export const ACTION_RESPONSE_SCHEMAS: ReadonlyArray<{ pattern: RegExp; response:
   {
     pattern: /^POST \/v1\/workspaces\/:workspaceId\/tools\/resolve$/,
     response: "ToolGatewayResolvedTool",
+  },
+  {
+    pattern: /^GET \/v1\/workspaces\/:workspaceId\/scheduled-tasks\/:taskId$/,
+    response: "ScheduledTask",
   },
   {
     pattern: /^POST \/v1\/workspaces\/:workspaceId\/tools\/site-consent$/,

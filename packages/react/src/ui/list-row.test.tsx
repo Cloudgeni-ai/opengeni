@@ -146,6 +146,22 @@ describe("ListRow", () => {
     expect(html).not.toContain("Work on repositories");
   });
 
+  test("a disabled row doesn't announce its working menu or control as disabled", () => {
+    for (const variant of ["resource", "table"] as const) {
+      for (const extra of [{ menu: <span>Delete</span> }, { control: <button>Fix</button> }]) {
+        const html = renderToStaticMarkup(
+          <RowList label="Automations" variant={variant}>
+            <ListRow title="Morning check-in" disabled disabledReason="Not available" {...extra} />
+          </RowList>,
+        );
+        expect(html).toContain("<button");
+        expect(html).toContain("Not available");
+        expect(html).toContain("data-disabled");
+        expect(html).not.toContain("aria-disabled");
+      }
+    }
+  });
+
   test("the ⋯ menu is its own labelled button, separate from the row target", () => {
     const html = renderToStaticMarkup(
       <RowList label="Schedules">

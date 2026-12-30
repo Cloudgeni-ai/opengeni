@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   CreateScheduledTaskRequest,
+  ListHiddenChatScheduledTasksResponse,
   ListPrivateScheduledTaskSummariesResponse,
   PrivateScheduledTaskSummary,
   RefreshScheduledTaskAccessRequest,
@@ -24,6 +25,7 @@ import type { ScheduledTask } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
 import { withAgentScheduleTimeZone } from "../scheduled-task-time-zone";
 import {
+  hiddenChatScheduledTasksForOwner,
   isAuthenticatedPersonAuthorization,
   requireAccessGrant,
   requireAccessGrantAuthorization,
@@ -51,6 +53,7 @@ import {
   pauseScheduledTaskAsAdmin,
   pausePrivateScheduledTaskAsAdmin,
   resumeScheduledTaskAsAdmin,
+  stopHiddenChatScheduledTaskAsOwner,
   scheduledTaskTogglesAsAdmin,
   requirePausableScheduledTask,
   requireVisibleScheduledTask,
@@ -443,6 +446,42 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       return c.json(PrivateScheduledTaskSummary.parse(summary));
     },
   );
+
+  // Registered before `/:taskId`. The caller's own automations that continue a
+  // chat somebody else made Only me. They can pause or delete one, nothing else,
+  // and learn nothing about the chat or the runs.
+  app.get("/v1/workspaces/:workspaceId/scheduled-tasks/hidden-chat", async (c) => {
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      c.req.param("workspaceId"),
+      "scheduled_tasks:run",
+    );
+    const schedules = await hiddenChatScheduledTasksForOwner(db, authorization);
+    return c.json(ListHiddenChatScheduledTasksResponse.parse({ schedules }));
+  });
+
+  app.post("/v1/workspaces/:workspaceId/scheduled-tasks/hidden-chat/:taskId/pause", async (c) => {
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      c.req.param("workspaceId"),
+      "scheduled_tasks:manage",
+    );
+    await stopHiddenChatScheduledTaskAsOwner(db, authorization, c.req.param("taskId"), "pause");
+    return c.json({ ok: true });
+  });
+
+  app.delete("/v1/workspaces/:workspaceId/scheduled-tasks/hidden-chat/:taskId", async (c) => {
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      c.req.param("workspaceId"),
+      "scheduled_tasks:manage",
+    );
+    await stopHiddenChatScheduledTaskAsOwner(db, authorization, c.req.param("taskId"), "delete");
+    return c.json({ ok: true });
+  });
 
   app.get("/v1/workspaces/:workspaceId/scheduled-tasks/:taskId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
