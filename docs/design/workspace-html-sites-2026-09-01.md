@@ -520,8 +520,9 @@ renders, answers or skips that confirmation.
   hashes. A choice stops covering calls only when the connection is signed in
   to an account whose key and label both differ, and then asks once. Renewals,
   a renamed account, an account that cannot be verified, and the same account
-  on the other integration backend never ask again. A row without an account
-  keeps working and records the current one when it is next used.
+  on the other integration backend never ask again, except that a choice made
+  on a connection the person has disconnected no longer counts. A row without
+  an account keeps working and records the current one when it is next used.
   There is no per-Site "forget" control yet: setting the connection's tool to
   Block, or disconnecting, stops it.
 - **Connection preflight.** Every connection-backed server in the current-human
