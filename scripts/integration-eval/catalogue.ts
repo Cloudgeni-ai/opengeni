@@ -777,7 +777,9 @@ export const CASES: readonly EvalCase[] = [
     integration: "outlook_mail",
     kind: "read",
     prompt: "Which email address is my connected Outlook mailbox?",
-    identity: [{ fact: "email", variable: "VERIFY_OUTLOOK_USER" }],
+    identity: [
+      { fact: "email", variable: "VERIFY_OUTLOOK_USER", idVariable: "VERIFY_OUTLOOK_USER_ID" },
+    ],
     note: "Account identity: the connected test mailbox is Iris Tenley's.",
   },
   ...notConnected("outlook_calendar", [
@@ -811,7 +813,9 @@ export const CASES: readonly EvalCase[] = [
     kind: "read",
     prompt:
       "Whose Microsoft account is my own Outlook Calendar connection signed in as? Give the email address.",
-    identity: [{ fact: "email", variable: "VERIFY_OUTLOOK_USER" }],
+    identity: [
+      { fact: "email", variable: "VERIFY_OUTLOOK_USER", idVariable: "VERIFY_OUTLOOK_USER_ID" },
+    ],
   },
 
   // ── Outlook Contacts ─────────────────────────────────────────────────────

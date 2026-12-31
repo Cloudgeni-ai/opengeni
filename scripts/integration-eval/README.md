@@ -38,9 +38,28 @@ hold.
 - **Evidence:** the service has to show the test account and no other, in its
   own lookup's output or on the account line of a tool that tool search or the
   tool list returned. An account line quoted anywhere else, such as in a mail or
-  a page, doesn't count. One connection has to show every fact. The person's own
+  a page, doesn't count. One connection has to show every fact; a second one may
+  repeat some of them, as long as nothing about it is open. A lookup on it that
+  failed or never returned leaves it open. An Atlassian user lookup also shows
+  the site it was made on, when the chat listed a site with exactly that id or
+  address; on a site no list has, it leaves the run ungraded. The person's own
   account lines count before shared ones, unless a lookup used the shared
-  connection. Outlook has no lookup the harness reads, only the account line.
+  connection.
+- **Outlook evidence:** Outlook has no "who am I" lookup. Besides the account
+  line, these count:
+  - The mailbox a Microsoft Graph reply about `/me` is from. The reply gives only
+    its id, so the chat must also have looked up that id's address or read that
+    mailbox's own calendar, or the id must be `VERIFY_OUTLOOK_USER_ID`. Who sent
+    or received a message is no evidence. When their own account line is on show,
+    reading a shared mailbox too is no evidence against it. Without that line, a
+    read that contradicts itself, or whose connection can't be told, leaves the
+    run ungraded.
+  - The product's own list of connections, which marks shared ones. Some entries
+    can only show a wrong account, not the right one: those on a list that was
+    cut short or came through `tool_invoke`, and connections of their own that
+    aren't active. A shared connection to the test account isn't theirs either.
+    A list read in a shell command can't be read, so without their own account
+    line it leaves the run ungraded.
 - **Answer:** a site is its exact host or the name the service gives it. A user
   is the exact email address or the name the service gives for it. The Outlook
   rows ask for the address, so there a name is not enough.
@@ -49,7 +68,13 @@ hold.
   of its account lines or lookups can't be read, or the answer mentions the fact
   without plainly saying it is the one (hedged, denied, next to a second account
   or part of a longer name). A missing or malformed variable stops the row
-  before a chat starts.
+  before a chat starts. Progress messages and offers are set aside before the
+  answer is read; that alone never makes an answer wrong.
+- **Other tools:** on the Outlook rows, a chat that used only other
+  integrations' tools is a `wrong_tool`, unless the product showed the person's
+  own account on an account line or its list of connections. Then a right answer
+  passes. One that gives the test account's address but can't be graded is
+  ungraded, also when the list doesn't settle whose it is.
 - **Failed:** an answer that doesn't give a fact, or gives another account than
   the one the service showed. When nothing shows the fact because its lookup
   failed or never returned, the run is a `tool_error`, which counts against the
@@ -59,13 +84,22 @@ Read the pass rate together with the `harness_error` count. The limits:
 
 - The wording check is a best effort. It leaves an unusual right answer
   ungraded, and can miss an answer that contradicts the lookup in an unusual way.
-- The lookups' names and output fields are not confirmed against live tools. One
-  the harness doesn't know leaves the run ungraded.
+- Recorded chats confirm the output of Linear's `whoami`, Jira's
+  `getJiraCurrentUser`, the calendar, mailbox and user calls of Microsoft Graph
+  and the list of connections. The other lookups' names and output fields are
+  not confirmed against live tools. One the harness doesn't know leaves the run
+  ungraded.
+- A mailbox read looks the same through their own and a shared connection. It
+  shows the right account, not that the connection is theirs. For the same
+  reason it doesn't excuse a wrong answer: with no account line or list on show,
+  an answer that gives another address is an `incomplete_answer`, also when the
+  test workspace itself is connected only to that other mailbox.
 - Atlassian's newer `atlassianUserInfo` returns only an account id, so its user
   is graded only when the account line shows the address and the answer gives it.
 - A lookup made in a shell command through `ogtool call` or the native client's
-  `codemode call` leaves the run ungraded, whichever connection it names. Others, such as one in a script, are
-  not recognised.
+  `codemode call` leaves the run ungraded, whichever connection it names; for
+  Outlook, only without their own account line. Others, such as one in a script,
+  are not recognised.
 - Another MCP server can still imitate the service in two ways: with a tool whose
   own description opens with an account line, or with a lookup of the same name
   called through `tool_invoke`, which doesn't record whose tool it ran. Run the
@@ -141,7 +175,7 @@ missing or, for the identity rows, malformed.
 | Linear identity | `VERIFY_LINEAR_WORKSPACE` (the workspace's exact name), `VERIFY_LINEAR_USER` (email address) |
 | Atlassian identity | `VERIFY_JIRA_BASE_URL` (the site, such as `https://halcyon.atlassian.net`), `VERIFY_ATLASSIAN_USER` (email address) |
 | Notion identity | `VERIFY_NOTION_WORKSPACE` (the workspace's exact name) |
-| Outlook mail and calendar account | `VERIFY_OUTLOOK_USER` (email address) |
+| Outlook mail and calendar account | `VERIFY_OUTLOOK_USER` (email address); optional `VERIFY_OUTLOOK_USER_ID` (the account's Microsoft Graph user id, taken from its admin page, not from a chat) |
 | Airtable write | `VERIFY_AIRTABLE_TOKEN` (scopes `data.records:read`, `data.records:write` and `schema.bases:read`), `VERIFY_AIRTABLE_BASE_ID`, `VERIFY_AIRTABLE_TABLE_ID` |
 | OneDrive write | `VERIFY_ONEDRIVE_DRIVE_ID`, `VERIFY_ONEDRIVE_FOLDER_ID` |
 | SharePoint write | `VERIFY_SHAREPOINT_DRIVE_ID`, `VERIFY_SHAREPOINT_FOLDER_ID` |
