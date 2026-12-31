@@ -28,7 +28,7 @@ describe("AgentActivityRow", () => {
   test("running: a plain Pause button, not a menu button", () => {
     const html = render({ state: "active" });
     expect(html).toContain("Running");
-    expect(html).toMatch(/<button[^>]*>.*Pause<\/button>/);
+    expect(html).toMatch(/<button[^>]*>.*Pause(<\/span>)?<\/button>/);
     expect(html).not.toContain("…");
     expect(html).not.toContain('aria-haspopup="menu"');
   });
@@ -37,7 +37,7 @@ describe("AgentActivityRow", () => {
     const html = render({ state: "paused" });
     expect(html).toContain("Paused");
     expect(html).toMatch(/>Change<\/button>/);
-    expect(html).toMatch(/Resume<\/button>/);
+    expect(html).toMatch(/Resume(<\/span>)?<\/button>/);
   });
 
   test("without permission, the one button is disabled with the reason", () => {

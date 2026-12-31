@@ -3,6 +3,7 @@ import { DownloadIcon, FileCheck2Icon, LoaderCircleIcon, SaveIcon } from "lucide
 import { useMemo, useState } from "react";
 import { formatBytes } from "../../lib/format";
 import { type OpenGeniText, useOpenGeniText } from "../../messages/runtime";
+import { StableLabel } from "../../lib/stable-label";
 
 export function BrowserDownloadsPanel(props: {
   downloads: BrowserDownload[];
@@ -144,13 +145,15 @@ export function BrowserDownloadsPanel(props: {
                         ) : (
                           <SaveIcon className="size-3" />
                         )}
-                        {isSaving
-                          ? t("browserViewer.saving")
-                          : isSaved
-                            ? t("browserViewer.saved")
-                            : overwrite[download.id]
-                              ? t("browserViewer.replace")
-                              : t("browserViewer.save")}
+                        <StableLabel>
+                          {isSaving
+                            ? t("browserViewer.saving")
+                            : isSaved
+                              ? t("browserViewer.saved")
+                              : overwrite[download.id]
+                                ? t("browserViewer.replace")
+                                : t("browserViewer.save")}
+                        </StableLabel>
                       </button>
                     </div>
                     <label className="mt-1.5 flex w-fit items-center gap-1.5 text-[10px] text-og-fg-subtle">

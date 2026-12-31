@@ -12,6 +12,7 @@ import {
 } from "react";
 import { cn } from "../lib/cn";
 import { useMergedRefs } from "../lib/refs";
+import { stableLabels, stableSlotLabels } from "../lib/stable-label";
 import {
   MENU_CHEVRON_CLASS,
   MENU_ITEM_CLASS,
@@ -82,7 +83,7 @@ const DropdownMenuItem = /* @__PURE__ */ forwardRef<
     inset?: boolean;
     variant?: "default" | "destructive";
   }
->(function DropdownMenuItem({ className, inset, variant = "default", ...props }, ref) {
+>(function DropdownMenuItem({ className, inset, variant = "default", children, ...props }, ref) {
   return (
     <DropdownMenuPrimitive.Item
       data-slot="dropdown-menu-item"
@@ -91,7 +92,9 @@ const DropdownMenuItem = /* @__PURE__ */ forwardRef<
       className={cn(MENU_ITEM_CLASS, "data-[inset]:pl-9", className)}
       ref={ref}
       {...props}
-    />
+    >
+      {props.asChild ? stableSlotLabels(children) : stableLabels(children)}
+    </DropdownMenuPrimitive.Item>
   );
 });
 
@@ -125,7 +128,7 @@ const DropdownMenuSubTrigger = /* @__PURE__ */ forwardRef<
       ref={ref}
       {...props}
     >
-      {children}
+      {stableLabels(children)}
       <ChevronRightIcon aria-hidden="true" className={cn(MENU_CHEVRON_CLASS, "ml-auto")} />
     </DropdownMenuPrimitive.SubTrigger>
   );

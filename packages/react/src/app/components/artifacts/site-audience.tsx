@@ -17,6 +17,7 @@ import {
 } from "../../../ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../ui/tooltip";
 import { userErrorText } from "../../../ui/api-error";
+import { StableLabel } from "../stable-label";
 
 export type Audience = "private" | "workspace";
 
@@ -185,7 +186,7 @@ export function useArtifactAudience({
       ) : (
         <UsersIcon className="size-3.5 shrink-0 text-og-fg-muted" aria-hidden />
       )}
-      {busy ? "Updating" : label}
+      <StableLabel>{busy ? "Updating" : label}</StableLabel>
       {ownedByCurrentUser && !busy ? (
         <ChevronDownIcon className="size-3.5 text-og-fg-muted" aria-hidden />
       ) : null}
