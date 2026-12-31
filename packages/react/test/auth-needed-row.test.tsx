@@ -6,6 +6,7 @@ import {
 } from "../src/components/auth-needed-row";
 import type { AuthNeededItem } from "../src/timeline/types";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";
+import { translateLikeAPageTranslator } from "./translate-like-a-page-translator";
 
 registerDom();
 afterEach(() => resetAuthNeededRuns());
@@ -35,6 +36,31 @@ function button(container: HTMLElement): HTMLButtonElement | null {
 }
 
 describe("AuthNeededRow", () => {
+  test("pressing the action after its text was replaced shows it working, then idle again", async () => {
+    let fail!: (error: Error) => void;
+    const rendered = await renderComponent(
+      <AuthNeededRow
+        item={stepUp()}
+        onReconnect={() =>
+          new Promise((_, reject) => {
+            fail = reject;
+          })
+        }
+      />,
+    );
+    translateLikeAPageTranslator(button(rendered.container)!);
+    await actRun(() => button(rendered.container)!.click());
+    expect(button(rendered.container)?.getAttribute("aria-busy")).toBe("true");
+    expect(button(rendered.container)?.querySelector("svg")).not.toBeNull();
+    await actRun(async () => {
+      fail(new Error("no"));
+      await flush();
+    });
+    expect(button(rendered.container)?.hasAttribute("aria-busy")).toBe(false);
+    expect(button(rendered.container)?.querySelector("svg")).toBeNull();
+    await rendered.unmount();
+  });
+
   test("a service's card shows its own logo even when the catalog has none for it", async () => {
     // The chat's resolver knows only catalog logos; Gmail has none there.
     const rendered = await renderComponent(

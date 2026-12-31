@@ -2,6 +2,7 @@ import type { InteractionIntervention } from "@opengeni/sdk/interaction";
 import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import { cn } from "../lib/cn";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { StableLabel } from "../lib/stable-label";
 
 export type InteractionInterventionBannerProps = {
   interventions: InteractionIntervention[];
@@ -68,7 +69,7 @@ export function InteractionInterventionBanner({
           ) : (
             <CheckIcon className="size-3" />
           )}
-          {t("interactionInterventionBanner.done")}
+          <StableLabel>{t("interactionInterventionBanner.done")}</StableLabel>
         </button>
       )}
       <button

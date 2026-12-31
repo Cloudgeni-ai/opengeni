@@ -71,6 +71,7 @@ import { LazyPart } from "./lazy-part";
 import { displayImageSrc } from "../lib/content-hosting";
 import { useAppLinks } from "../lib/app-links";
 import { appLinkPath } from "../lib/app-link-path";
+import { stableLabels } from "../lib/stable-label";
 
 /**
  * The default renderer for chat message bodies in {@link MessageTimeline}.
@@ -583,8 +584,10 @@ function ActionMarkdownLink({
           );
       }}
     >
-      {children}
-      {state === "loading" ? " (opening…)" : state === "error" ? " (retry)" : null}
+      {stableLabels([
+        ...(Array.isArray(children) ? children : [children]),
+        state === "loading" ? " (opening…)" : state === "error" ? " (retry)" : null,
+      ])}
     </button>
   );
 }

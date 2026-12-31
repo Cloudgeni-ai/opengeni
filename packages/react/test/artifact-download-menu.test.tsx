@@ -6,6 +6,7 @@ import type {
 } from "@opengeni/sdk/editable-artifacts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { translateLikeAPageTranslator } from "./translate-like-a-page-translator";
 
 // Radix decides at import time whether a DOM exists, so register it first.
 {
@@ -147,6 +148,37 @@ test("Download opens a PPTX or PDF menu when the server lists PDF", async () => 
     await act(async () => again[0]!.click());
     expect(calls).toEqual(["pdf", "pptx"]);
     expect(saves.saved).toEqual(["Q3 review.pdf", "Q3 review.pptx"]);
+  } finally {
+    await rendered.unmount();
+    saves.restore();
+  }
+});
+
+test("Download keeps working after something outside React replaced its text", async () => {
+  const saves = captureSaves();
+  let finish = (_: Blob) => {};
+  const rendered = await render(
+    <EditableArtifactDownloadButton
+      session={session}
+      title="Q3 review"
+      format="pptx"
+      download={() => new Promise<Blob>((resolve) => (finish = resolve))}
+      pdf={async () => new Blob(["%PDF-"], { type: "application/pdf" })}
+    />,
+  );
+  try {
+    const [button] = rendered.buttons();
+    translateLikeAPageTranslator(button!);
+    await act(async () =>
+      button!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })),
+    );
+    await act(async () => document.querySelector<HTMLElement>('[role="menuitem"]')!.click());
+    expect(rendered.buttons()).toEqual([button!]);
+    expect(button!.disabled).toBe(true);
+    expect(button!.querySelectorAll("svg")).toHaveLength(1);
+    await act(async () => finish(new Blob(["pptx"])));
+    expect(saves.saved).toEqual(["Q3 review.pptx"]);
+    expect(button!.disabled).toBe(false);
   } finally {
     await rendered.unmount();
     saves.restore();

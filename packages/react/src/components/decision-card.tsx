@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { cn } from "../lib/cn";
+import { StableLabel, stableLabels } from "../lib/stable-label";
 
 /*
  * One card language for every moment the agent waits on the person: questions,
@@ -215,7 +216,11 @@ export const DecisionButton = forwardRef<HTMLButtonElement, DecisionButtonProps>
         {busy ? (
           <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-og-tw-spin" />
         ) : null}
-        {children}
+        {typeof children === "string" ? (
+          <StableLabel>{children}</StableLabel>
+        ) : (
+          stableLabels(children)
+        )}
       </button>
     );
   },

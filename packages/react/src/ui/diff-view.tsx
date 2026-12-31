@@ -37,6 +37,7 @@ import {
   type DiffSegment,
   type PagedDiffRow,
 } from "@opengeni/contracts/text-diff";
+import { StableLabel } from "../lib/stable-label";
 
 /* ============================================================================
    Failed loads
@@ -387,7 +388,7 @@ function FoldButton({
       ) : (
         <ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0" />
       )}
-      {label}
+      <StableLabel>{label}</StableLabel>
     </button>
   );
 }

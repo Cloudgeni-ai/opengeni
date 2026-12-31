@@ -6,6 +6,7 @@ import { formatClockTime } from "../lib/clock-time";
 import { useErrorMessage } from "../lib/error-message";
 import { useOpenGeniText } from "../messages/runtime";
 import { RetryLink } from "../ui/retry-button";
+import { StableLabel } from "../lib/stable-label";
 
 /** The current session's live commands. Settled commands belong to the timeline. */
 export function SessionCommandsPanel({
@@ -125,7 +126,7 @@ export function SessionCommandsPanel({
                   ) : (
                     <SquareIcon className="size-3" />
                   )}
-                  {t("sessionCommandsPanel.stop")}
+                  <StableLabel>{t("sessionCommandsPanel.stop")}</StableLabel>
                 </button>
               ) : null}
             </li>

@@ -32,6 +32,7 @@ import {
 import { cn } from "../lib/cn";
 import { useOpenGeniText } from "../messages/runtime";
 import { DecisionButton } from "./decision-card";
+import { StableLabel } from "../lib/stable-label";
 
 /*
  * An agent's `opengeni-ui` answer: the options it found as cards or a table,
@@ -380,7 +381,7 @@ function Filters({
                   )}
                 >
                   {on ? <CheckIcon aria-hidden="true" className="size-3" /> : null}
-                  {formatInteractiveValue(field, option, words)}
+                  <StableLabel>{formatInteractiveValue(field, option, words)}</StableLabel>
                 </button>
               );
             })}

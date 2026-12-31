@@ -13,6 +13,7 @@ import {
 import { cn } from "../lib/cn";
 import { codeEditorPeers, type CodeEditorLanguage } from "../lib/workbench-peers";
 import { useOpenGeniText } from "../messages/runtime";
+import { StableLabel } from "../lib/stable-label";
 
 // --- Lazy CodeMirror surface ----------------------------------------------
 //
@@ -422,7 +423,7 @@ export function CodeEditor({
               ) : (
                 <SaveIcon className="size-3" />
               )}
-              {msg("codeEditor.save")}
+              <StableLabel>{msg("codeEditor.save")}</StableLabel>
             </button>
           ) : null}
         </div>

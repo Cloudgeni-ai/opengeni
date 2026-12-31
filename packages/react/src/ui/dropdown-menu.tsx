@@ -17,6 +17,7 @@ import {
   SUBMENU_FIT_CLASS,
 } from "./menu-styles";
 import { cn } from "../lib/cn";
+import { stableLabels, stableSlotLabels } from "../lib/stable-label";
 import { containedPortal } from "./portal-container";
 
 const DropdownMenuContainedPortal = containedPortal(DropdownMenuPrimitive.Portal);
@@ -79,7 +80,10 @@ const DropdownMenuItem = /* @__PURE__ */ React.forwardRef<
     inset?: boolean | undefined;
     variant?: "default" | "destructive" | undefined;
   }
->(function DropdownMenuItem({ className, inset, variant = "default", disabled, ...props }, ref) {
+>(function DropdownMenuItem(
+  { className, inset, variant = "default", disabled, children, ...props },
+  ref,
+) {
   return (
     <DropdownMenuPrimitive.Item
       data-slot="dropdown-menu-item"
@@ -89,7 +93,9 @@ const DropdownMenuItem = /* @__PURE__ */ React.forwardRef<
       {...(disabled === undefined ? {} : { disabled })}
       ref={ref}
       {...props}
-    />
+    >
+      {props.asChild ? stableSlotLabels(children) : stableLabels(children)}
+    </DropdownMenuPrimitive.Item>
   );
 });
 
@@ -105,7 +111,7 @@ const DropdownMenuCheckboxItem = /* @__PURE__ */ React.forwardRef<
       ref={ref}
       {...props}
     >
-      {children}
+      {stableLabels(children)}
       <span data-slot="dropdown-menu-item-indicator" className={MENU_CHECK_SLOT_CLASS}>
         <DropdownMenuPrimitive.ItemIndicator>
           <CheckIcon aria-hidden="true" className={MENU_CHECK_CLASS} />
@@ -138,7 +144,7 @@ const DropdownMenuRadioItem = /* @__PURE__ */ React.forwardRef<
       ref={ref}
       {...props}
     >
-      {children}
+      {stableLabels(children)}
       <span data-slot="dropdown-menu-item-indicator" className={MENU_CHECK_SLOT_CLASS}>
         <DropdownMenuPrimitive.ItemIndicator>
           <CheckIcon aria-hidden="true" className={MENU_CHECK_CLASS} />
@@ -216,7 +222,7 @@ const DropdownMenuSubTrigger = /* @__PURE__ */ React.forwardRef<
       ref={ref}
       {...props}
     >
-      {children}
+      {stableLabels(children)}
       <ChevronRightIcon aria-hidden="true" className={cn(MENU_CHEVRON_CLASS, "ml-auto")} />
     </DropdownMenuPrimitive.SubTrigger>
   );

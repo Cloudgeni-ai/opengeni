@@ -16,6 +16,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import type { ComposerOptimisticMessage } from "../../hooks/use-composer/operation-memory";
 import type { UseTurnQueueResult } from "../../hooks/use-turn-queue";
 import { cn } from "../../lib/cn";
+import { StableLabel } from "../../lib/stable-label";
 import { type OpenGeniText, useOpenGeniText } from "../../messages/runtime";
 import {
   QUEUE_REPLACE_DRAFT_COPY,
@@ -437,7 +438,7 @@ export function IconAction({
           )}
         >
           {children}
-          {text}
+          {text ? <StableLabel>{text}</StableLabel> : null}
         </button>
       </TooltipTrigger>
       <TooltipContent side="top">{tip}</TooltipContent>

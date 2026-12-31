@@ -17,6 +17,7 @@ import { cn } from "../../lib/cn";
 import { useOpenGeniText } from "../../messages/runtime";
 import { useViewerMenuDismiss } from "../use-viewer-menu-dismiss";
 import type { BrowserLaunchChoice } from "./types";
+import { StableLabel } from "../../lib/stable-label";
 
 export function BrowserLaunchMenu(props: {
   attachedBridges: AttachedBrowserBridge[];
@@ -62,7 +63,7 @@ export function BrowserLaunchMenu(props: {
         ) : (
           <PlusIcon className="size-3.5" />
         )}
-        {props.prominent ? t("browserViewer.newBrowser") : null}
+        {props.prominent ? <StableLabel>{t("browserViewer.newBrowser")}</StableLabel> : null}
         {props.prominent ? <ChevronDownIcon className="size-3" /> : null}
       </summary>
       <div
