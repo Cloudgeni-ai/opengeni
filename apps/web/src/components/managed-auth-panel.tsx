@@ -4,6 +4,7 @@ import { CheckIcon, KeyRoundIcon, Loader2Icon, RefreshCwIcon, UserIcon } from "l
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AuthApiError, requestPasswordReset, sendVerificationEmail } from "@/api";
+import { StableLabel } from "@opengeni/react/app/components/stable-label";
 import { Button } from "@opengeni/react/ui/button";
 import { Input } from "@opengeni/react/ui/input";
 import { Label } from "@opengeni/react/ui/label";
@@ -12,7 +13,6 @@ import {
   ManagedAuthDivider,
   ManagedSocialAuthButtons,
   SOCIAL_PROVIDER_LABELS,
-  StableLabel,
   type ManagedSocialProvider,
 } from "@/components/managed-social-auth-buttons";
 import {

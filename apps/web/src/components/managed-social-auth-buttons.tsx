@@ -1,5 +1,6 @@
 import { Loader2Icon } from "lucide-react";
 
+import { StableLabel } from "@opengeni/react/app/components/stable-label";
 import { Button } from "@opengeni/react/ui/button";
 import type { ManagedSignInProvider } from "@opengeni/contracts/managed-sign-in-methods";
 
@@ -52,16 +53,6 @@ export function ManagedSocialAuthButtons(props: {
       ))}
     </div>
   );
-}
-
-/**
- * The label of a button whose icon turns into a spinner while it works. Its own
- * element gives React a node it owns to insert the new icon before: something
- * outside React (a page translator, for example) may replace a bare label text
- * node, and inserting before that detached node throws.
- */
-export function StableLabel({ children }: { children: string }) {
-  return <span>{children}</span>;
 }
 
 function AppleIcon() {
