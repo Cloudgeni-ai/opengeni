@@ -95,7 +95,7 @@ import {
   mapSessionArchive,
   mapSessionAttention,
   mapSessionPin,
-  mapSessionWithControl,
+  mapSessionIfPresent,
   omitSessionSkills,
   sessionActivityFromEventCursor,
   sessionArchivedAtSql,
@@ -1004,12 +1004,19 @@ async function readSessionListForSubject(
         const scheduledRunsBySessionId = new Map<string, { count: number; truncated?: true }>();
         for (const [sessionId, taskId] of taskIdByRow)
           scheduledRunsBySessionId.set(sessionId, runCounts?.get(taskId) ?? { count: 1 });
+        const modelBySessionId = new Map(rowsWithModel.map((row) => [row.id, row]));
         const canonicalSessionById = new Map(
-          canonicalRows.map((row, index) => {
-            const { model, reasoningEffort, latencyMode } = rowsWithModel[index]!;
+          canonicalRows.map((row) => {
+            const { model, reasoningEffort, latencyMode } = modelBySessionId.get(row.id)!;
             return [row.id, { ...row, model, reasoningEffort, latencyMode }];
           }),
         );
+        // A chat deleted since the page was selected has no cursor or control
+        // left. It leaves its section; the page's cursor and limits stand.
+        const stillListed = (row: (typeof pinnedRows)[number] | (typeof pageRows)[number]) =>
+          canonicalSessionById.has(row.session.id) && controls.has(row.session.id);
+        const listedPins = pinnedRows.filter(stillListed);
+        const listedRows = pageRows.filter(stillListed);
         const mapListSession = (
           row: (typeof pinnedRows)[number] | (typeof pageRows)[number],
         ): Session => {
@@ -1083,9 +1090,9 @@ async function readSessionListForSubject(
             ...(siteGroups ? { siteGroups } : {}),
             ...(siteGroupsTruncated ? { siteGroupsTruncated: true } : {}),
             ...(foldRuns ? { scheduledRuns: "group" as const } : {}),
-            pinned: pinnedRows.map(listEntry),
+            pinned: listedPins.map(listEntry),
             pinnedTruncated,
-            sessions: pageRows.map(listEntry),
+            sessions: listedRows.map(listEntry),
             nextCursor,
             sortBy,
             archiveStatus: archiveMode,
@@ -1101,9 +1108,9 @@ async function readSessionListForSubject(
           ...(siteGroups ? { siteGroups } : {}),
           ...(siteGroupsTruncated ? { siteGroupsTruncated: true } : {}),
           ...(foldRuns ? { scheduledRuns: "group" as const } : {}),
-          pinned: pinnedRows.map(mapListSession),
+          pinned: listedPins.map(mapListSession),
           pinnedTruncated,
-          sessions: pageRows.map(mapListSession),
+          sessions: listedRows.map(mapListSession),
           nextCursor,
           sortBy,
           archiveStatus: archiveMode,
@@ -1344,7 +1351,7 @@ export async function getSessionForSubject(
     if (!row.cursor || row.cursor.accountId !== row.session.accountId) {
       throw new Error(`Session event cursor invariant failed for session ${sessionId}`);
     }
-    // mapSessionWithControl projects the effective policy below, once.
+    // mapSessionIfPresent projects the effective policy below, once.
     const handledFailure = (
       await sessionIdsWithHandledFailure(scopedDb, workspaceId, [row.session])
     ).has(sessionId);
@@ -1366,20 +1373,19 @@ export async function getSessionForSubject(
       sessionId,
     ]);
     const failureDiagnostics = await sessionFailureDiagnostics(scopedDb, workspaceId, session);
+    const mapped = await mapSessionIfPresent(
+      scopedDb,
+      session,
+      mcpServers.get(sessionId) ?? [],
+      mapSessionPin(row.pin),
+      mapSessionAttention(session, row.pin),
+      mapSessionArchive(row.pin),
+      undefined,
+      { subjectId },
+    );
+    if (!mapped) return null;
     const projected = projectSessionForRelatedAccess(
-      {
-        ...(await mapSessionWithControl(
-          scopedDb,
-          session,
-          mcpServers.get(sessionId) ?? [],
-          mapSessionPin(row.pin),
-          mapSessionAttention(session, row.pin),
-          mapSessionArchive(row.pin),
-          undefined,
-          { subjectId },
-        )),
-        failureDiagnostics,
-      },
+      { ...mapped, failureDiagnostics },
       relatedSessionAccess,
     );
     return skills === "read" ? projected : omitSessionSkills(projected);
@@ -1432,10 +1438,9 @@ export async function listSessions(
       workspaceId,
       canonicalRows.map((row) => row.id),
     );
-    return canonicalRows.map((row) => {
+    return canonicalRows.flatMap((row) => {
       const control = controls.get(row.id);
-      if (!control) throw new Error(`Effective control missing for session ${row.id}`);
-      return mapSession(row, control, grouped.get(row.id) ?? []);
+      return control ? [mapSession(row, control, grouped.get(row.id) ?? [])] : [];
     });
   });
 }

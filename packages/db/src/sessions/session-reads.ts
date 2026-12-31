@@ -5,7 +5,7 @@ import { type Database, withSessionReadRls, withWorkspaceRls } from "../database
 import { sessionMcpServerMetadataForSessions } from "./mcp-servers";
 import {
   canonicalSessionRowsFromEventCursors,
-  mapSessionWithControl,
+  mapSessionIfPresent,
   sessionRowWithSkillsColumns,
 } from "./session-rows";
 
@@ -138,7 +138,7 @@ async function readSession(
             .limit(1)
             .then((rows) => rows.map((sessionRow) => ({ ...sessionRow, skills: [] })));
     if (!row) return null;
-    // mapSessionWithControl applies the effective policy after loading control.
+    // mapSessionIfPresent applies the effective policy after loading control.
     // Do not perform the same policy projection twice in this scoped read.
     const [session] = await canonicalSessionRowsFromEventCursors(
       scopedDb,
@@ -146,12 +146,12 @@ async function readSession(
       [row],
       false,
     );
-    if (!session) throw new Error(`Session event cursor missing for session ${row.id}`);
+    if (!session) return null;
     const grouped =
       presentation === "full"
         ? await sessionMcpServerMetadataForSessions(scopedDb, workspaceId, [row.id])
         : null;
-    return await mapSessionWithControl(
+    return await mapSessionIfPresent(
       scopedDb,
       session,
       grouped?.get(row.id) ?? [],

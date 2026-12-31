@@ -10,6 +10,7 @@ import {
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
   membershipOutsidePersonalWorkspace,
 } from "../personal-workspace-membership";
+import { nestedPostgresSqlState } from "../persistence-errors";
 import {
   accountIdInRlsScope,
   subjectHasLiveWorkspaceAuthorityInScope,
@@ -25,7 +26,7 @@ import {
   mapSessionArchive,
   mapSessionAttention,
   mapSessionPin,
-  mapSessionWithControl,
+  mapSessionIfPresent,
   sessionRowArchive,
   sessionRowWithSkillsColumns,
 } from "./session-rows";
@@ -270,6 +271,50 @@ export async function requireSessionArchivePersonalWorkspaceOwner(
 }
 
 /**
+ * Refusals that a deletion halfway through can also cause. The member's row goes
+ * with the chat, so it then reads as version zero; and PostgreSQL refuses a new
+ * row, because its policy and foreign key both need the chat.
+ */
+function mayComeFromDeletedChat(error: unknown): boolean {
+  if (
+    error instanceof SessionPinVersionConflictError ||
+    error instanceof SessionAttentionVersionConflictError ||
+    error instanceof SessionArchivedPinError
+  )
+    return true;
+  const state = nestedPostgresSqlState(error);
+  return state === "42501" || state === "23503";
+}
+
+/**
+ * Run one member's change to a chat, or return null when it was refused and the
+ * chat turns out to be deleted. A refusal for a chat that still exists stands.
+ */
+async function writePersonalState(
+  scopedDb: Database,
+  input: { workspaceId: string; sessionId: string },
+  write: (tx: Database) => Promise<Session | null>,
+): Promise<Session | null> {
+  try {
+    return await scopedDb.transaction(async (tx) => await write(tx as unknown as Database));
+  } catch (error) {
+    if (!mayComeFromDeletedChat(error)) throw error;
+    const [present] = await scopedDb
+      .select({ id: schema.sessions.id })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.id, input.sessionId),
+        ),
+      )
+      .limit(1);
+    if (present) throw error;
+    return null;
+  }
+}
+
+/**
  * Idempotently set a member's pin without mutating the session's lifecycle or
  * activity timestamps. A subject-scoped transaction advisory lock serializes
  * personal pin mutations across API replicas and fences list projections;
@@ -292,7 +337,7 @@ export async function setSessionPin(
     input.workspaceId,
     input.subjectId,
     async (scopedDb) =>
-      await scopedDb.transaction(async (tx) => {
+      await writePersonalState(scopedDb, input, async (tx) => {
         // An exclusive subject fence keeps list projections stable and
         // serializes with member removal before changing personal state. A stale
         // API grant cannot recreate a pin after removal commits.
@@ -312,8 +357,7 @@ export async function setSessionPin(
         const [session] = await canonicalSessionRowsFromEventCursors(tx, input.workspaceId, [
           storedSession,
         ]);
-        if (!session)
-          throw new Error(`Session event cursor missing for session ${input.sessionId}`);
+        if (!session) return null;
         const [existing] = await tx
           .select()
           .from(schema.sessionPins)
@@ -334,7 +378,7 @@ export async function setSessionPin(
           const mcpServers = await sessionMcpServerMetadataForSessions(tx, input.workspaceId, [
             session.id,
           ]);
-          return await mapSessionWithControl(
+          return await mapSessionIfPresent(
             tx as unknown as Database,
             session,
             mcpServers.get(session.id) ?? [],
@@ -409,7 +453,7 @@ export async function setSessionPin(
         const mcpServers = await sessionMcpServerMetadataForSessions(tx, input.workspaceId, [
           session.id,
         ]);
-        return await mapSessionWithControl(
+        return await mapSessionIfPresent(
           tx as unknown as Database,
           session,
           mcpServers.get(session.id) ?? [],
@@ -445,7 +489,7 @@ export async function setSessionAttention(
     input.workspaceId,
     input.subjectId,
     async (scopedDb) =>
-      await scopedDb.transaction(async (tx) => {
+      await writePersonalState(scopedDb, input, async (tx) => {
         await lockSessionPersonalStateExclusive(tx, input.workspaceId, input.subjectId);
         await requireSessionPersonalStateWriteAuthority(tx, input);
 
@@ -463,8 +507,7 @@ export async function setSessionAttention(
         const [session] = await canonicalSessionRowsFromEventCursors(tx, input.workspaceId, [
           storedSession,
         ]);
-        if (!session)
-          throw new Error(`Session event cursor missing for session ${input.sessionId}`);
+        if (!session) return null;
 
         const [existing] = await tx
           .select()
@@ -506,7 +549,7 @@ export async function setSessionAttention(
           const mcpServers = await sessionMcpServerMetadataForSessions(tx, input.workspaceId, [
             session.id,
           ]);
-          return await mapSessionWithControl(
+          return await mapSessionIfPresent(
             tx as unknown as Database,
             session,
             mcpServers.get(session.id) ?? [],
@@ -587,7 +630,7 @@ export async function setSessionAttention(
         const mcpServers = await sessionMcpServerMetadataForSessions(tx, input.workspaceId, [
           session.id,
         ]);
-        return await mapSessionWithControl(
+        return await mapSessionIfPresent(
           tx as unknown as Database,
           session,
           mcpServers.get(session.id) ?? [],

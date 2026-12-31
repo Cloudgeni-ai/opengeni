@@ -1085,7 +1085,9 @@ export async function listSessionDiscoverySummaries(
       ids,
       options.authorizationScope,
     );
-    const controls = await evaluateSessionDiscoveryControls(scopedDb, workspaceId, ids);
+    const controls = await evaluateSessionDiscoveryControls(scopedDb, workspaceId, ids, {
+      omitMissing: true,
+    });
     const treeStats = await sessionTreeStatsForSessions(scopedDb, workspaceId, [...rootRelatedIds]);
     const includeWorkDiscovery = options.includeWorkDiscovery !== false;
     const workClaims = includeWorkDiscovery
@@ -1139,10 +1141,11 @@ export async function listSessionDiscoverySummaries(
         )
       : [];
     const latestBySession = new Map(latestMessages.map((entry) => [entry.sessionId, entry]));
-    const sessions = page.map((row): SessionDiscoverySummary => {
+    const sessions = page.flatMap((row): SessionDiscoverySummary[] => {
       const sessionId = row.id!;
       const control = controls.get(sessionId);
-      if (!control) throw new Error(`Effective control missing for session ${sessionId}`);
+      // Deleted since the page was selected; the page's cursor stands.
+      if (!control) return [];
       const relatedAccess = rootRelatedIds.has(sessionId) ? "root" : "target";
       const goal = goalsBySession.get(sessionId);
       const latest = latestBySession.get(sessionId);
@@ -1171,58 +1174,61 @@ export async function listSessionDiscoverySummaries(
               scoreBand: row.scoreBand,
               claimId: row.matchedClaimId,
             });
-      return {
-        id: sessionId,
-        title: row.title,
-        titleOriginalChars: row.titleOriginalChars === null ? null : Number(row.titleOriginalChars),
-        visibility: row.visibility === "user_private" ? "private" : "workspace",
-        archived: row.archived === true,
-        channelId: row.channelId ?? null,
-        parentSessionId: relatedAccess === "root" ? row.parentSessionId : null,
-        rootSessionId: relatedAccess === "root" ? row.rootSessionId! : sessionId,
-        nestedAgentDepth: Number(row.nestedAgentDepth),
-        status: row.status as SessionStatus,
-        effectiveControl: projectSessionDiscoveryControlForRelatedAccess(
-          control,
-          sessionId,
-          relatedAccess,
-        ),
-        goal: goal
-          ? {
-              status: projectGoalStoppedBySessionFailure(goal, row.status as SessionStatus)
-                .status as SessionGoalStatus,
-              text: goal.text,
-              textOriginalChars: Number(goal.textOriginalChars),
-            }
-          : null,
-        queuedPromptCount: queueBySession.get(sessionId) ?? 0,
-        treeStats:
-          relatedAccess === "root"
-            ? (treeStats.get(sessionId) ?? EMPTY_SESSION_TREE_STATS)
-            : EMPTY_SESSION_TREE_STATS,
-        latestMessage:
-          latest && latestPreview
+      return [
+        {
+          id: sessionId,
+          title: row.title,
+          titleOriginalChars:
+            row.titleOriginalChars === null ? null : Number(row.titleOriginalChars),
+          visibility: row.visibility === "user_private" ? "private" : "workspace",
+          archived: row.archived === true,
+          channelId: row.channelId ?? null,
+          parentSessionId: relatedAccess === "root" ? row.parentSessionId : null,
+          rootSessionId: relatedAccess === "root" ? row.rootSessionId! : sessionId,
+          nestedAgentDepth: Number(row.nestedAgentDepth),
+          status: row.status as SessionStatus,
+          effectiveControl: projectSessionDiscoveryControlForRelatedAccess(
+            control,
+            sessionId,
+            relatedAccess,
+          ),
+          goal: goal
             ? {
-                type: latest.type as SessionEventType,
-                preview: latestPreview.text,
-                previewOriginalChars: latestPreview.originalChars,
-                ...(latestPreview.textTruncated ? { previewTruncated: true as const } : {}),
+                status: projectGoalStoppedBySessionFailure(goal, row.status as SessionStatus)
+                  .status as SessionGoalStatus,
+                text: goal.text,
+                textOriginalChars: Number(goal.textOriginalChars),
               }
             : null,
-        workDiscovery: {
-          claims: claims.claims,
-          claimsTruncated: claims.truncated,
-          match,
-          possibleOverlap: match !== null,
-          advisoryOnly: true,
-          noAdditionalAccess: true,
+          queuedPromptCount: queueBySession.get(sessionId) ?? 0,
+          treeStats:
+            relatedAccess === "root"
+              ? (treeStats.get(sessionId) ?? EMPTY_SESSION_TREE_STATS)
+              : EMPTY_SESSION_TREE_STATS,
+          latestMessage:
+            latest && latestPreview
+              ? {
+                  type: latest.type as SessionEventType,
+                  preview: latestPreview.text,
+                  previewOriginalChars: latestPreview.originalChars,
+                  ...(latestPreview.textTruncated ? { previewTruncated: true as const } : {}),
+                }
+              : null,
+          workDiscovery: {
+            claims: claims.claims,
+            claimsTruncated: claims.truncated,
+            match,
+            possibleOverlap: match !== null,
+            advisoryOnly: true,
+            noAdditionalAccess: true,
+          },
+          createdAt: sessionDiscoveryIso(row.createdAt!),
+          updatedAt: sessionDiscoveryIso(row.updatedAt!),
+          sortRevision: row.sortRevision!,
+          sortAt: row.sortAt!,
+          sortRank: row.sortRank === null ? null : Number(row.sortRank),
         },
-        createdAt: sessionDiscoveryIso(row.createdAt!),
-        updatedAt: sessionDiscoveryIso(row.updatedAt!),
-        sortRevision: row.sortRevision!,
-        sortAt: row.sortAt!,
-        sortRank: row.sortRank === null ? null : Number(row.sortRank),
-      };
+      ];
     });
     const last = page.at(-1);
     return {

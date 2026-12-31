@@ -16,7 +16,7 @@ import type { SessionSkillsRead, SessionWithoutSkills } from "./row-types";
 import {
   canonicalSessionRowsFromEventCursors,
   mapSession,
-  mapSessionWithControl,
+  mapSessionIfPresent,
   omitSessionSkills,
   sessionControlProjections,
   sessionReadColumns,
@@ -38,6 +38,19 @@ export type SessionChainRoot = {
 };
 
 const SESSION_CHAIN_MAX_HOPS = 64;
+
+async function sessionExists(
+  scopedDb: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<boolean> {
+  const rows = await scopedDb
+    .select({ id: schema.sessions.id })
+    .from(schema.sessions)
+    .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
+    .limit(1);
+  return rows.length > 0;
+}
 
 /**
  * The root chat of a worker session and the root turn that started its chain,
@@ -66,7 +79,9 @@ export async function getSessionChainRoot(
         .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, currentId)))
         .limit(1);
       if (!row) {
-        if (currentId === sessionId) return null;
+        // A tree is deleted as a whole, so a deletion takes the start with it.
+        if (currentId === sessionId || !(await sessionExists(scopedDb, workspaceId, sessionId)))
+          return null;
         throw new Error("session chain root is unavailable");
       }
       if (row.parentSessionId) {
@@ -122,7 +137,7 @@ export async function getAnySessionInGroup(
   viewer?: { subjectId: string | null; rootSessionId?: string | null },
 ): Promise<Session | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
+    const member = scopedDb
       .select(sessionRowWithSkillsColumns)
       .from(schema.sessions)
       .where(
@@ -141,9 +156,17 @@ export async function getAnySessionInGroup(
         ),
       )
       .limit(1);
-    if (!row) return null;
-    const [session] = await canonicalSessionRowsFromEventCursors(scopedDb, workspaceId, [row]);
-    return session ? await mapSessionWithControl(scopedDb, session) : null;
+    // Another member stands for the group when the one just read was deleted.
+    const gone = new Set<string>();
+    for (;;) {
+      const [row] = await member.execute();
+      if (!row) return null;
+      if (gone.has(row.id)) throw new Error(`Session ${row.id} is listed but cannot be read`);
+      const [canonical] = await canonicalSessionRowsFromEventCursors(scopedDb, workspaceId, [row]);
+      const session = canonical && (await mapSessionIfPresent(scopedDb, canonical));
+      if (session) return session;
+      gone.add(row.id);
+    }
   });
 }
 
@@ -382,12 +405,9 @@ export async function getSessionLineage(
       order by depth desc
     `)) as LineageIdRow[];
     const frontier = ancestorLineageRows[0];
-    if (
-      !frontier ||
-      frontier.cycle ||
-      frontier.parentSessionId !== null ||
-      Number(frontier.depth) >= 64
-    ) {
+    // Deleted since the check above.
+    if (!frontier) return null;
+    if (frontier.cycle || frontier.parentSessionId !== null || Number(frontier.depth) >= 64) {
       throw new Error(`session lineage for ${sessionId} has no valid workspace root`);
     }
     const ancestorRows = ancestorLineageRows.filter((row) => row.depth > 0);
@@ -420,20 +440,21 @@ export async function getSessionLineage(
     const omitUnreadSkills = (session: Session): Session | SessionWithoutSkills =>
       skills === "read" ? session : omitSessionSkills(session);
     const sessionsById = new Map(
-      canonicalRows.map((row) => {
+      canonicalRows.flatMap((row) => {
         const control = controls.get(row.id);
-        if (!control) throw new Error(`Effective control missing for session ${row.id}`);
-        return [
-          row.id,
-          omitUnreadSkills(
-            withRequiresActionSince(
-              mapSession(row, control, grouped.get(row.id) ?? []),
-              requiresActionSince,
-            ),
+        if (!control) return [];
+        const session = omitUnreadSkills(
+          withRequiresActionSince(
+            mapSession(row, control, grouped.get(row.id) ?? []),
+            requiresActionSince,
           ),
-        ] as const;
+        );
+        return [[row.id, session] as const];
       }),
     );
+    // Relatives missing by now usually went with the whole tree.
+    if (sessionsById.size < ids.length && !(await sessionExists(scopedDb, workspaceId, sessionId)))
+      return null;
 
     const ancestors = ancestorRows
       .map((row) => sessionsById.get(row.id))
