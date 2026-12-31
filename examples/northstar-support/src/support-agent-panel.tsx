@@ -183,7 +183,7 @@ function SupportAgentPanelView({
                   className="inline-flex h-9 shrink-0 items-center gap-2 rounded-xl bg-og-ink pl-3.5 pr-2 text-[13px] font-semibold text-white transition-colors hover:bg-black disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {starting ? <LoaderCircleIcon className="size-4 animate-spin" /> : null}
-                  {starting ? "Starting" : "Start"}
+                  <span>{starting ? "Starting" : "Start"}</span>
                   <ArrowUpIcon className="size-4 rounded-md bg-og-aqua p-0.5 text-og-ink" />
                 </button>
               </div>

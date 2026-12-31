@@ -18,6 +18,9 @@ type WithChildren = ReactElement<{ children?: ReactNode }>;
  * shared buttons and menu items are safe whatever icon their caller changes.
  * Adjacent text stays one label: in a flex row, two would gain a gap.
  * Text that is the only child needs none, as React sets it on the parent.
+ * It sees strings and numbers passed directly, or in one outer fragment. Text
+ * in a nested fragment or list, or returned by a component, needs its own
+ * `StableLabel` where the icon beside it changes.
  */
 export function stableLabels(children: ReactNode): ReactNode {
   if (Array.isArray(children)) {
