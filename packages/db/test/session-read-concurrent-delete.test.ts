@@ -20,6 +20,9 @@ import {
   listSessionsForSubject,
   setSessionAttention,
   setSessionPin,
+  SessionArchivedPinError,
+  SessionAttentionVersionConflictError,
+  SessionPinVersionConflictError,
   SessionCreateIdempotencyUnavailableError,
   type Database,
   type SessionListCursor,
@@ -78,7 +81,8 @@ function createInput(scope: Scope, name: string, parentSessionId?: string) {
     initialMessage: name,
     resources: [],
     metadata: {},
-    model: "scripted-model",
+    // One model per chat, so a row that takes another row's values shows.
+    model: `scripted-${name}`,
     reasoningEffort: "medium" as const,
     latencyMode: "standard" as const,
     sandboxBackend: "none" as const,
@@ -361,6 +365,65 @@ describe("a chat deleted while it is read is not found", () => {
           await whileDeleting(gap, scope, [doomed.id], () => single.read(scope, doomed.id, name)),
         ).toBeNull();
       }, 60_000);
+
+  // The member's row goes with the chat, so its version reads as zero.
+  const refusals = [
+    {
+      name: "a pin version",
+      error: SessionPinVersionConflictError,
+      write: (scope: Scope, sessionId: string, expectedVersion: number) =>
+        setSessionPin(db, { ...scope, sessionId, pinned: true, expectedVersion }),
+      prepare: async (scope: Scope, sessionId: string) => {
+        await setSessionPin(db, { ...scope, sessionId, pinned: true });
+        return (await setSessionPin(db, { ...scope, sessionId, pinned: false }))!.pinVersion!;
+      },
+    },
+    {
+      name: "an attention version",
+      error: SessionAttentionVersionConflictError,
+      write: (scope: Scope, sessionId: string, expectedVersion: number) =>
+        setSessionAttention(db, { ...scope, sessionId, unread: true, expectedVersion }),
+      prepare: async (scope: Scope, sessionId: string) =>
+        (await setSessionAttention(db, { ...scope, sessionId, activelyWorking: true }))!
+          .attentionVersion!,
+    },
+    {
+      name: "an archived chat",
+      error: SessionArchivedPinError,
+      write: (scope: Scope, sessionId: string) =>
+        setSessionPin(db, { ...scope, sessionId, pinned: true }),
+      prepare: async (_scope: Scope, sessionId: string) => {
+        await shared.admin`update sessions set archived_at = now() where id = ${sessionId}`;
+        return 0;
+      },
+    },
+  ];
+  for (const { name, error, write, prepare } of refusals)
+    test(`${name} is refused only while the chat exists`, async () => {
+      const scope = await workspace();
+      const doomed = await chat(scope, "doomed");
+      const version = await prepare(scope, doomed.id);
+      await expect(write(scope, doomed.id, version + 1)).rejects.toBeInstanceOf(error);
+      expect(
+        await whileDeleting("pin", scope, [doomed.id], () => write(scope, doomed.id, version)),
+      ).toBeNull();
+    }, 60_000);
+
+  test("a write PostgreSQL refuses for a chat that exists still fails", async () => {
+    const scope = await workspace();
+    const existing = await chat(scope, "existing");
+    await shared.admin`create policy test_refuse_pins on public.session_pins
+      as restrictive for insert with check (false)`;
+    try {
+      for (const write of [
+        setSessionPin(db, { ...scope, sessionId: existing.id, pinned: true }),
+        setSessionAttention(db, { ...scope, sessionId: existing.id, unread: true }),
+      ])
+        await expect(write).rejects.toMatchObject({ cause: { code: "42501" } });
+    } finally {
+      await shared.admin`drop policy test_refuse_pins on public.session_pins`;
+    }
+  }, 60_000);
 
   test("a group read finds another member when the one it read is deleted", async () => {
     const scope = await workspace();

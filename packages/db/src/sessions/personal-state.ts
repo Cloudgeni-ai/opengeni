@@ -271,9 +271,24 @@ export async function requireSessionArchivePersonalWorkspaceOwner(
 }
 
 /**
- * Run one member's change to a chat, or return null when the chat was deleted
- * before its row could be written: PostgreSQL then refuses the row, because
- * its policy and foreign key both need the chat.
+ * Refusals that a deletion halfway through can also cause. The member's row goes
+ * with the chat, so it then reads as version zero; and PostgreSQL refuses a new
+ * row, because its policy and foreign key both need the chat.
+ */
+function mayComeFromDeletedChat(error: unknown): boolean {
+  if (
+    error instanceof SessionPinVersionConflictError ||
+    error instanceof SessionAttentionVersionConflictError ||
+    error instanceof SessionArchivedPinError
+  )
+    return true;
+  const state = nestedPostgresSqlState(error);
+  return state === "42501" || state === "23503";
+}
+
+/**
+ * Run one member's change to a chat, or return null when it was refused and the
+ * chat turns out to be deleted. A refusal for a chat that still exists stands.
  */
 async function writePersonalState(
   scopedDb: Database,
@@ -283,8 +298,7 @@ async function writePersonalState(
   try {
     return await scopedDb.transaction(async (tx) => await write(tx as unknown as Database));
   } catch (error) {
-    const state = nestedPostgresSqlState(error);
-    if (state !== "42501" && state !== "23503") throw error;
+    if (!mayComeFromDeletedChat(error)) throw error;
     const [present] = await scopedDb
       .select({ id: schema.sessions.id })
       .from(schema.sessions)
