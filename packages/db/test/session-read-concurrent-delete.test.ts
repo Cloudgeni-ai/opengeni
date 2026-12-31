@@ -416,10 +416,10 @@ describe("a chat deleted while it is read is not found", () => {
       as restrictive for insert with check (false)`;
     try {
       for (const write of [
-        setSessionPin(db, { ...scope, sessionId: existing.id, pinned: true }),
-        setSessionAttention(db, { ...scope, sessionId: existing.id, unread: true }),
+        () => setSessionPin(db, { ...scope, sessionId: existing.id, pinned: true }),
+        () => setSessionAttention(db, { ...scope, sessionId: existing.id, unread: true }),
       ])
-        await expect(write).rejects.toMatchObject({ cause: { code: "42501" } });
+        await expect(write()).rejects.toMatchObject({ cause: { code: "42501" } });
     } finally {
       await shared.admin`drop policy test_refuse_pins on public.session_pins`;
     }
