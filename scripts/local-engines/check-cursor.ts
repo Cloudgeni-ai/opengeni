@@ -59,6 +59,60 @@ try {
     }
     assert.ok(closed);
   }
+  const usage = {
+    inputTokens: 80,
+    cacheReadTokens: 50,
+    cacheWriteTokens: 0,
+    outputTokens: 12,
+    reasoningTokens: 4,
+    totalTokens: 92,
+  };
+  const cost = { chargedCents: 0, rawCostCents: 0.42 };
+  const reports: unknown[] = [];
+  const check = cursorFactory(
+    root,
+    "fixture",
+    "test",
+    async (options) => {
+      assert.deepEqual(options.local?.settingSources, ["project"]);
+      assert.equal(options.systemPrompt, undefined);
+      assert.ok(options.local?.fs);
+      assert.deepEqual(options.tools, ["mcp"]);
+      assert.equal(options.cloud, undefined);
+      return {
+        close() {},
+        getUsage: async () => ({ usage, cost, runs: [{ runId: "row", usage, cost }] }),
+        send: async (_, opts) => {
+          const update = { type: "model-call-completed" as const, modelCallId: "same", usage };
+          for (let i = 0; i < 2; i++) opts.onDelta?.({ update });
+          return {
+            wait: async () => ({ id: "turn", status: "finished", result: "ok", usage }),
+            cancel: async () => {},
+          };
+        },
+      };
+    },
+    "project",
+  )("Host rules");
+  try {
+    const signal = new AbortController().signal;
+    const result = await check.send(
+      "test",
+      async () => "",
+      signal,
+      (e) => {
+        if ("usage" in e && e.call) reports.push(e.call);
+      },
+    );
+    assert.deepEqual(reports, [{ input: 80, read: 50, write: 0, output: 12, reasoning: 4 }]);
+    assert.equal(result.usage?.chargedUsd, 0);
+    assert.equal(result.usage?.rawCostUsd, 0.0042);
+    const later = await check.send("later", async () => "", signal);
+    assert.equal(later.usage?.chargedUsd, undefined);
+    assert.equal(later.usage?.rawCostUsd, undefined);
+  } finally {
+    check.close();
+  }
   const unavailable = cursorFactory(root, "fixture", "test", async () => {
     throw new Error("Custom system prompt is not enabled for this account.");
   })("Host rules");

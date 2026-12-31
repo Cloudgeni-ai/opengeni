@@ -1,59 +1,168 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  renameSync,
+} from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { toolImageEnvelope } from "../../packages/runtime/src/chat-tool-images.ts";
+import {
   Conflict,
   Session,
   digest,
+  pairedImageEnvelope,
+  hostMessages,
   requestSchema,
   type Factory,
   type Reply,
   type Request,
+  type Observe,
+  type Usage,
+  type Message,
 } from "./protocol.ts";
 
-function respond(res: ServerResponse, request: Request, { message, usage }: Reply) {
+function counts(usage: Usage | undefined) {
+  return usage
+    ? {
+        prompt_tokens: usage.input,
+        completion_tokens: usage.output,
+        total_tokens: usage.input + usage.output,
+        prompt_tokens_details: {
+          cached_tokens: usage.read,
+          cache_write_tokens: usage.write,
+          cache_write_tokens_5m: usage.fiveMinute,
+          cache_write_tokens_1h: usage.oneHour,
+        },
+        completion_tokens_details:
+          usage.reasoning === undefined ? undefined : { reasoning_tokens: usage.reasoning },
+        raw_cost_usd: usage.rawCostUsd,
+        charged_usd: usage.chargedUsd,
+        cache_read_input_tokens: usage.read,
+        cache_creation_input_tokens: usage.write,
+      }
+    : undefined;
+}
+function response(res: ServerResponse, request: Request, directory?: string) {
   const common = {
     id: `chatcmpl-${randomUUID()}`,
     created: Math.floor(Date.now() / 1000),
     model: request.model,
   };
-  const tokens = usage
-    ? {
-        prompt_tokens: usage.input,
-        completion_tokens: usage.output,
-        total_tokens: usage.input + usage.output,
-        prompt_tokens_details: { cached_tokens: usage.read },
-        cache_read_input_tokens: usage.read,
-        cache_creation_input_tokens: usage.write,
-      }
-    : undefined;
-  const calls = message.tool_calls;
-  const body = calls.length ? { tool_calls: calls } : { content: message.content };
-  const finish_reason = calls.length ? "tool_calls" : "stop";
-  if (!request.stream) {
-    res.writeHead(200, { "Content-Type": "application/json" }).end(
-      JSON.stringify({
-        ...common,
-        object: "chat.completion",
-        choices: [{ index: 0, message: { role: "assistant", ...body }, finish_reason }],
-        usage: tokens,
-      }),
-    );
-    return;
+  const started = performance.now();
+  let latest: Usage | undefined;
+  let finished = false;
+  // A provider call and a host reply are different units. Diagnostic records
+  // are never added to host accounting. Never persist content or credentials here.
+  function trace(kind: "call" | "reply" | "interrupted", usage: Usage | undefined) {
+    if (!directory) return;
+    const event = {
+      ...common,
+      kind,
+      elapsedMs: Math.round(performance.now() - started),
+      usage: usage ?? null,
+    };
+    try {
+      appendFileSync(join(directory, "usage.jsonl"), JSON.stringify(event) + "\n", { mode: 0o600 });
+    } catch {
+      console.error("Local engine diagnostic write failed.");
+    }
   }
-  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
-  const send = (choices: unknown[], counts?: unknown) =>
+  res.once("close", () => {
+    if (!finished) trace("interrupted", latest);
+  });
+  let sent = "";
+  const send = (choices: unknown[], usage?: Usage) => {
+    if (res.destroyed || res.writableEnded) return;
+    if (!res.headersSent)
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
     res.write(
-      `data: ${JSON.stringify({ ...common, object: "chat.completion.chunk", choices, usage: counts })}\n\n`,
+      `data: ${JSON.stringify({ ...common, object: "chat.completion.chunk", choices, usage: counts(usage) })}\n\n`,
     );
-  const delta = calls.length ? { tool_calls: calls.map((c, index) => ({ ...c, index })) } : body;
-  send([{ index: 0, delta: { role: "assistant", ...delta }, finish_reason: null }]);
-  send([{ index: 0, delta: {}, finish_reason }]);
-  if (tokens) send([], tokens);
-  res.end("data: [DONE]\n\n");
+  };
+  const observe: Observe = (event) => {
+    if ("usage" in event) {
+      latest = event.usage;
+      if (event.call) trace("call", event.call);
+    }
+    if (!request.stream) return;
+    if ("usage" in event) {
+      send([], event.usage);
+      return;
+    }
+    if (!event.text) return;
+    send([
+      {
+        index: 0,
+        delta: { ...(!sent ? { role: "assistant" } : {}), content: event.text },
+        finish_reason: null,
+      },
+    ]);
+    sent += event.text;
+  };
+  function finish({ message, usage }: Reply) {
+    const calls = message.tool_calls;
+    const body = calls.length
+      ? { tool_calls: calls, ...(message.content ? { content: message.content } : {}) }
+      : { content: message.content };
+    const finish_reason = calls.length ? "tool_calls" : "stop";
+    if (
+      request.stream &&
+      (typeof message.content !== "string" || !message.content.startsWith(sent))
+    )
+      throw new Conflict();
+    trace("reply", usage);
+    finished = true;
+    if (!request.stream) {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(
+        JSON.stringify({
+          ...common,
+          object: "chat.completion",
+          choices: [{ index: 0, message: { role: "assistant", ...body }, finish_reason }],
+          usage: counts(usage),
+        }),
+      );
+      return;
+    }
+    observe({ text: String(message.content).slice(sent.length) });
+    if (calls.length)
+      send([
+        {
+          index: 0,
+          delta: {
+            ...(!sent ? { role: "assistant" } : {}),
+            tool_calls: calls.map((c, index) => ({ ...c, index })),
+          },
+          finish_reason: null,
+        },
+      ]);
+    send([{ index: 0, delta: {}, finish_reason }]);
+    if (usage) send([], usage);
+    res.end("data: [DONE]\n\n");
+  }
+  return { observe, finish };
 }
 
+const savedSchema = z.object({
+  native: z.string().min(1),
+  length: z.number().int().positive(),
+  prefix: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+function restore(path: string, messages: Message[]) {
+  try {
+    const s = savedSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+    if (s.length <= messages.length && digest(messages.slice(0, s.length)) === s.prefix) return s;
+  } catch {
+    /* Native state is optional: the host transcript always wins. */
+  }
+  return undefined;
+}
 type Slot = { session: Session; scope: string; seen: Set<string> };
-export function bridge(key: string, models: Map<string, Factory>) {
+export function bridge(key: string, models: Map<string, Factory>, root?: string) {
   if (!/^[\da-f]{64}$/u.test(key) || !models.size)
     throw new Error("Set a random 32-byte hex key and at least one model");
   const auth = Buffer.from(`Bearer ${key}`);
@@ -70,6 +179,7 @@ export function bridge(key: string, models: Map<string, Factory>) {
     });
     let owned: Slot | undefined;
     let id: string | undefined;
+    let restoring: string | undefined;
     try {
       let raw = "";
       req.setEncoding("utf8");
@@ -78,7 +188,7 @@ export function bridge(key: string, models: Map<string, Factory>) {
       const factory = models.get(request.model);
       if (!factory) throw new Conflict();
       const tools = request.tool_choice === "none" ? [] : request.tools;
-      const messages = request.messages.slice();
+      const messages = request.messages.flatMap(hostMessages);
       const instructions = [];
       while (messages[0]?.role === "system" || messages[0]?.role === "developer")
         instructions.push(messages.shift()!.content);
@@ -88,19 +198,30 @@ export function bridge(key: string, models: Map<string, Factory>) {
       const lastIndex = messages.findLastIndex(
         (m) => m.role !== "system" && m.role !== "developer",
       );
-      const last = messages[lastIndex];
+      const receiptIndex = pairedImageEnvelope(messages[lastIndex], messages[lastIndex - 1])
+        ? lastIndex - 1
+        : lastIndex;
+      const last = messages[receiptIndex];
       if (!last || !["tool", "user"].includes(last.role)) throw new Conflict();
+      if (
+        last.role === "user" &&
+        messages[receiptIndex - 1]?.role === "tool" &&
+        typeof last.content !== "string" &&
+        last.content[0]?.type === "text" &&
+        last.content[0].text === toolImageEnvelope
+      )
+        throw new Conflict("Mismatched tool image receipt.");
       // A tool result must immediately follow its call, including on a cold
       // rebuild. Never turn a detached result into a fresh command.
       if (
         last.role === "tool" &&
-        !messages[lastIndex - 1]?.tool_calls.some((call) => call.id === last.tool_call_id)
+        !messages[receiptIndex - 1]?.tool_calls.some((call) => call.id === last.tool_call_id)
       )
         throw new Conflict();
       if (tools.length && !request.prompt_cache_key) throw new Conflict();
       // No-tools requests (titles, summaries) must not resume a user chat.
       id = tools.length ? request.prompt_cache_key : undefined;
-      const scope = digest([request.model, system, tools]);
+      const scope = digest([request.model, factory.identity, system, tools]);
       const fingerprint = digest(messages);
       let slot = id ? sessions.get(id) : undefined;
       const seen = slot?.seen ?? new Set<string>();
@@ -120,18 +241,46 @@ export function bridge(key: string, models: Map<string, Factory>) {
         }
       }
       controller.signal.throwIfAborted();
-      owned = slot ?? { session: new Session(factory, system), scope, seen };
+      const directory =
+        root && id && factory.identity
+          ? join(root, digest([key, id, scope]).slice(0, 32))
+          : undefined;
+      const state = directory ? join(directory, "resume.json") : undefined;
+      if (directory) mkdirSync(directory, { recursive: true, mode: 0o700 });
+      const saved = !slot && state ? restore(state, messages) : undefined;
+      if (saved?.length === messages.length) throw new Conflict();
+      if (saved) restoring = state;
+      // Only an immutable prior checkpoint can survive an interrupted send.
+      // A tool continuation always needs its exact recorded receipt.
+      if (state && (!factory.forksOnSend || last.role === "tool")) rmSync(state, { force: true });
+      owned = slot ?? { session: new Session(factory, system, saved, directory), scope, seen };
       if (id) sessions.set(id, owned);
-      const reply = await owned.session.step(messages, tools, controller.signal);
+      const output = response(res, request, directory);
+      const reply = await owned.session.step(messages, tools, controller.signal, output.observe);
+      controller.signal.throwIfAborted();
+      restoring = undefined;
+      const checkpoint = owned.session.checkpoint();
+      if (state && owned.session.waiting) rmSync(state, { force: true });
+      if (checkpoint && state) {
+        writeFileSync(state + ".tmp", JSON.stringify(checkpoint), { mode: 0o600 });
+        renameSync(state + ".tmp", state);
+      }
       seen.add(fingerprint);
-      respond(res, request, reply);
+      output.finish(reply);
     } catch (error) {
+      // A missing native transcript must not strand the session forever.
+      // No transparent second attempt: only a later host request may rebuild.
+      if (restoring && !controller.signal.aborted) rmSync(restoring, { force: true });
       if (owned) {
         owned.session.close();
         if (id) sessions.delete(id);
       }
       // Never send prompts, command lines, SDK errors, or secrets to logs.
       const conflict = error instanceof Conflict;
+      if (res.headersSent || res.destroyed) {
+        res.destroy();
+        return;
+      }
       const message = conflict
         ? error.message ||
           "Local engine failed or history conflicts. Check sign-in and the chat before retrying."

@@ -1,14 +1,61 @@
-import type { SDKAgent, AgentOptions, Run } from "@cursor/sdk";
+import type {
+  SDKAgent,
+  AgentOptions,
+  Run,
+  SDKUserMessage,
+  TokenUsage,
+  SendOptions,
+} from "@cursor/sdk";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { Conflict, interfaceTools, type Factory, type Invoke } from "./protocol.ts";
+import {
+  plus,
+  Conflict,
+  interfaceTools,
+  type Factory,
+  type Invoke,
+  type Payload,
+  type Usage,
+  digest,
+} from "./protocol.ts";
+
+export function cursorMessage(prompt: Payload): string | SDKUserMessage {
+  if (typeof prompt === "string") return prompt;
+  const images: NonNullable<SDKUserMessage["images"]> = [];
+  const text = prompt
+    .map((p) =>
+      p.type === "text" ? p.text : `[Image ${images.push({ data: p.data, mimeType: p.mimeType })}]`,
+    )
+    .join("\n");
+  return { text, images };
+}
 
 type Handle = {
   close: SDKAgent["close"];
-  send: (text: string, options: { signal: AbortSignal }) => Promise<Pick<Run, "wait" | "cancel">>;
+  send: (
+    text: string | SDKUserMessage,
+    options: SendOptions & { signal: AbortSignal },
+  ) => Promise<Pick<Run, "wait" | "cancel">>;
+  agentId?: string;
+  getUsage?: SDKAgent["getUsage"];
 };
-type Create = (options: AgentOptions) => Promise<Handle>;
-const start: Create = async (options) => (await import("@cursor/sdk")).Agent.create(options);
+function usageOf(
+  u: Omit<TokenUsage, "totalTokens" | "reasoningTokens"> & { reasoningTokens?: number | undefined },
+): Usage {
+  return {
+    input: u.inputTokens,
+    read: u.cacheReadTokens,
+    write: u.cacheWriteTokens,
+    output: u.outputTokens,
+    ...(u.reasoningTokens === undefined ? {} : { reasoning: u.reasoningTokens }),
+  };
+}
+type Create = (options: AgentOptions, resume?: string) => Promise<Handle>;
+type InstructionMode = "system" | "project";
+const start: Create = async (options, resume) => {
+  const { Agent } = await import("@cursor/sdk");
+  return resume ? Agent.resume(resume, options) : Agent.create(options);
+};
 async function open(
   create: Create,
   cwd: string,
@@ -16,34 +63,50 @@ async function open(
   apiKey: string,
   system: string,
   invoke: Invoke,
+  mode: InstructionMode,
+  resume?: string,
 ) {
-  const { JsonlLocalAgentStore } = await import("@cursor/sdk");
-  return create({
-    apiKey,
-    model: { id: model },
-    tools: ["mcp"],
-    ...(system ? { systemPrompt: system } : {}),
-    local: {
-      cwd,
-      store: new JsonlLocalAgentStore(join(cwd, "history")),
-      settingSources: [],
-      loadParentRules: false,
-      onToolApproval: async () => ({
-        kind: "rejected",
-        reason: "Only host tool requests are available.",
-      }),
-      customTools: Object.fromEntries(
-        interfaceTools.map((t) => [
-          t.name,
-          {
-            description: t.description,
-            inputSchema: t.inputSchema,
-            execute: (args: unknown) => invoke(t.name, args),
-          },
-        ]),
-      ),
+  const { JsonlLocalAgentStore, tempFs } = await import("@cursor/sdk");
+  // Opt-in project instructions keep the vendor system prompt. Never silently
+  // switch modes on an account error or read a caller's checkout settings.
+  const fs = tempFs(
+    mode === "project" && system
+      ? { "/.cursor/rules/host.mdc": `---\nalwaysApply: true\n---\n${system}` }
+      : {},
+  );
+  return create(
+    {
+      apiKey,
+      model: { id: model },
+      tools: ["mcp"],
+      ...(mode === "system" && system ? { systemPrompt: system } : {}),
+      local: {
+        cwd,
+        fs,
+        store: new JsonlLocalAgentStore(join(cwd, "history")),
+        settingSources: mode === "project" ? ["project"] : [],
+        loadParentRules: false,
+        onToolApproval: async () => ({
+          kind: "rejected",
+          reason: "Only host tool requests are available.",
+        }),
+        customTools: Object.fromEntries(
+          interfaceTools.map((t) => [
+            t.name,
+            {
+              description: t.description,
+              inputSchema: t.inputSchema,
+              execute: async (args: unknown) => {
+                const result = await invoke(t.name, args);
+                return typeof result === "string" ? result : { content: result };
+              },
+            },
+          ]),
+        ),
+      },
     },
-  });
+    resume,
+  );
 }
 
 export function cursorFactory(
@@ -51,67 +114,121 @@ export function cursorFactory(
   model: string,
   apiKey: string,
   create = start,
+  mode: InstructionMode = "system",
 ): Factory {
   if (!apiKey.trim()) throw new Error("A specific Cursor account is required");
-  return (system) => {
-    const cwd = mkdtempSync(join(root, "s-"));
-    let agent: Handle | undefined;
-    let active: Invoke | undefined;
-    let closed = false;
-    return {
-      async send(prompt, invoke, signal) {
-        active = invoke;
-        try {
-          agent ??= await open(create, cwd, model, apiKey, system, (name, args) => {
-            if (!active) throw new Error("No active turn");
-            return active(name, args);
-          });
-          if (closed) {
-            agent.close();
-            throw new Error("Chat closed");
-          }
-          signal.throwIfAborted();
-          const run = await agent.send(prompt, { signal });
-          const cancel = () => {
-            void run.cancel().catch(() => {});
-          };
-          signal.addEventListener("abort", cancel, { once: true });
+  return Object.assign(
+    (system: string, saved?: string, directory?: string) => {
+      const cwd = directory ?? mkdtempSync(join(root, "s-"));
+      let agent: Handle | undefined;
+      let active: Invoke | undefined;
+      let closed = false;
+      let completed = 0;
+      const settled = new Set<string>();
+      return {
+        checkpoint: () => agent?.agentId,
+        async send(prompt, invoke, signal, observe) {
+          active = invoke;
           try {
-            if (signal.aborted) cancel();
-            const result = await run.wait();
-            if (result.status !== "finished" || result.result === undefined)
-              throw new Error(result.error?.message ?? "Cursor did not complete");
-            const u = result.usage;
-            return {
-              text: result.result,
-              usage: u
-                ? {
-                    input: u.inputTokens,
-                    read: u.cacheReadTokens,
-                    write: u.cacheWriteTokens,
-                    output: u.outputTokens,
-                  }
-                : undefined,
-            };
-          } finally {
-            signal.removeEventListener("abort", cancel);
-          }
-        } catch (error) {
-          if (error instanceof Error && /custom system prompt is not enabled/i.test(error.message))
-            throw new Conflict(
-              "This Cursor account cannot use custom system prompts. Opengeni instructions were not dropped.",
+            agent ??= await open(
+              create,
+              cwd,
+              model,
+              apiKey,
+              system,
+              (name, args) => {
+                if (!active) throw new Error("No active turn");
+                return active(name, args);
+              },
+              mode,
+              saved,
             );
-          throw error;
-        } finally {
+            if (closed) {
+              agent.close();
+              throw new Error("Chat closed");
+            }
+            signal.throwIfAborted();
+            const calls = new Set<string>();
+            let sum: Usage = { input: 0, output: 0, read: 0, write: 0 };
+            const run = await agent.send(cursorMessage(prompt), {
+              signal,
+              onDelta: ({ update }) => {
+                if (update.type === "text-delta") observe?.({ text: update.text });
+                if (update.type !== "model-call-completed" || calls.has(update.modelCallId)) return;
+                calls.add(update.modelCallId);
+                const call = usageOf(update.usage);
+                sum = plus(sum, call);
+                observe?.({ usage: { ...sum }, call });
+              },
+            });
+            const cancel = () => {
+              void run.cancel().catch(() => {});
+            };
+            signal.addEventListener("abort", cancel, { once: true });
+            try {
+              if (signal.aborted) cancel();
+              const result = await run.wait();
+              if (result.usage) observe?.({ usage: usageOf(result.usage) });
+              if (result.status !== "finished" || result.result === undefined)
+                throw new Error(result.error?.message ?? "Cursor did not complete");
+              const u = result.usage;
+              // Local billing arrives asynchronously and uses different IDs. Do
+              // not assign a prior turn's or a whole conversation's cost here.
+              completed++;
+              const receipt =
+                !saved && u ? await agent.getUsage?.().catch(() => undefined) : undefined;
+              const pending = receipt?.runs.filter((r) => !settled.has(r.runId));
+              const row =
+                receipt?.runs.length === completed && pending?.length === 1
+                  ? pending[0]
+                  : undefined;
+              const matched =
+                row &&
+                u &&
+                row.usage.inputTokens === u.inputTokens &&
+                row.usage.outputTokens === u.outputTokens &&
+                row.usage.cacheReadTokens === u.cacheReadTokens &&
+                row.usage.cacheWriteTokens === u.cacheWriteTokens;
+              if (matched) settled.add(row.runId);
+              const cost = matched ? row.cost : undefined;
+              return {
+                text: result.result,
+                usage: u
+                  ? {
+                      ...usageOf(u),
+                      ...(cost
+                        ? {
+                            rawCostUsd: cost.rawCostCents / 100,
+                            chargedUsd: cost.chargedCents / 100,
+                          }
+                        : {}),
+                    }
+                  : undefined,
+              };
+            } finally {
+              signal.removeEventListener("abort", cancel);
+            }
+          } catch (error) {
+            if (
+              error instanceof Error &&
+              /custom system prompt is not enabled/i.test(error.message)
+            )
+              throw new Conflict(
+                "This Cursor account cannot use custom system prompts. Opengeni instructions were not dropped.",
+              );
+            throw error;
+          } finally {
+            active = undefined;
+          }
+        },
+        close() {
+          closed = true;
           active = undefined;
-        }
-      },
-      close() {
-        closed = true;
-        active = undefined;
-        agent?.close();
-        rmSync(cwd, { recursive: true, force: true });
-      },
-    };
-  };
+          agent?.close();
+          if (!directory) rmSync(cwd, { recursive: true, force: true });
+        },
+      } satisfies import("./protocol.ts").Engine;
+    },
+    { identity: digest(["cursor", apiKey, model, mode]) },
+  );
 }

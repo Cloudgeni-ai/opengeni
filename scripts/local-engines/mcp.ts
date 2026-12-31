@@ -24,6 +24,6 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     req.on("error", reject);
     req.end(JSON.stringify(params));
   });
-  return { content: [{ type: "text", text }] };
+  return { content: JSON.parse(text) };
 });
 await server.connect(new StdioServerTransport());

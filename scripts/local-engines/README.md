@@ -1,6 +1,6 @@
 # Local chat engine trial
 
-This development harness runs one person's Claude Code or Cursor Local conversations next to an ordinary local Opengeni stack. It does not enable Cursor Cloud, share credentials between users, or change an existing subscription connection. Local execution still sends prompts and tool results to the provider. Use synthetic text-only chats with no secrets.
+This development harness runs one person's Claude Code CLI or Cursor SDK Local conversations next to a local Opengeni stack. It does not launch Cursor Cloud Agents, share credentials between users, or change an existing subscription connection. Local execution still sends prompts, images and tool results to the provider. Use synthetic chats with no secrets, billing disabled and additional usage off in the provider account.
 
 ## Start on Linux
 
@@ -13,13 +13,13 @@ export LOCAL_CHAT_KEY="$(openssl rand -hex 32)"
 
 Only the API, worker and this process need the same random `LOCAL_CHAT_KEY`. Do not put provider credentials in the worker environment. In a separate shell for the harness, configure one or both engines:
 
-- Claude Code: install the official `claude` program. Sign in directly with `CLAUDE_CONFIG_DIR="$PWD/.agent/claude-profile" claude auth login` using a clean, dedicated profile. Check `claude auth status` with that same directory. The launcher gives the CLI the profile path, not a token or API key. Keep this profile private; Claude Code stores its own transcripts there.
-- Cursor: set `CURSOR_FIRST` in the harness environment only, from the chosen account's credential store. The account must allow custom system prompts. The trial refuses to discard the host instructions if Cursor rejects them. Verify the model, included allowance and charges with the account owner first.
+- Claude Code: install the official `claude` program. Sign in directly with `CLAUDE_CONFIG_DIR="$PWD/.agent/claude-profile" claude auth login --claudeai` using a clean, dedicated profile. The launcher checks `claude auth status --json` for a first-party Pro or Max account at startup and before each new send. It gives the CLI the profile path, not a token or API key. A sign-in check cannot verify remaining allowance or whether extra usage is enabled.
+- Cursor: set `CURSOR_FIRST` in the harness environment only, from the chosen account's credential store. Use a CLI/SDK key. The default `instructions: "system"` requires account access to custom prompts. The separate `instructions: "project"` option puts host instructions in an always-on rule in an in-memory project. This **keeps Cursor's own system prompt**. The two modes do not give the host equal priority. There is no automatic fallback.
 
 Choose model IDs and context limits supported by each account. Example configuration (remove unavailable entries):
 
 ```sh
-export LOCAL_CHAT_MODELS='[{"id":"primary","engine":"claude","model":"sonnet","contextWindowTokens":200000,"configDir":".agent/claude-profile"},{"id":"second","engine":"cursor","model":"composer-2","contextWindowTokens":128000,"apiKeyEnv":"CURSOR_FIRST"}]'
+export LOCAL_CHAT_MODELS='[{"id":"primary","engine":"claude","model":"claude-sonnet-5-5","contextWindowTokens":200000,"configDir":".agent/claude-profile"},{"id":"second","engine":"cursor","model":"composer-2.5","contextWindowTokens":128000,"apiKeyEnv":"CURSOR_FIRST","instructions":"project"}]'
 node --experimental-strip-types scripts/local-engines/start.ts
 ```
 
@@ -32,6 +32,13 @@ Run `bun test scripts/local-engines/bridge.test.ts apps/worker/test/prompt-cache
 ## Boundaries
 
 - Only two callbacks are advertised: `discover` and `invoke`. They cannot run a host tool. The latter returns a function call to the worker and waits for a matching tool result. The worker owns authorization, tool search, execution and persistence. Simultaneous callbacks are serialized. Native shell, file and agent tools are not offered.
-- The worker keeps its original conversation. The harness tracks a digest of the prior projection, sends only appended messages to warm engines, and rebuilds from the text history on a changed model, catalog, prefix or lost process. A cold reconstruction is not native role or reasoning replay and may lose cache reuse. Do not infer a cache hit from an engine resuming.
-- The harness retains a chat handle until shutdown or replacement. A suspended call can keep a process open while awaiting approval. Stop the harness to release abandoned calls. Its duplicate checks are in memory, not a durable execution ledger. If a turn failed ambiguously, check host receipts before continuing.
-- No image, audio or file-part support, streaming partial replies, native internal event history or subscription balance reporting. Usage is reported when a run finishes, not per intermediate request; interrupted runs may be missing usage. Do not use for billing. No guarantee of hosted approval timeouts, distributed failover or equivalent context limits.
+- The worker stores user messages, visible assistant output and host tool calls and results. Deltas stream while the request is open. Host Steer interrupts it and starts a new turn; it does not inject a second message into the same vendor run. The worker retains the cut-off text in the superseded event. Goals, timers and schedules stay in the host. Vendor reasoning, local schema lookups and internal summaries are not a second host chat.
+- User and host tool images travel as native blocks, including on cold replay. Only inline PNG, JPEG, GIF and WebP data URLs are accepted. Remote image URLs, audio and arbitrary file parts are unsupported. Cold reconstruction projects history into a labelled transcript with separate images, not native roles.
+- A matching account, model, instructions, tool catalog, loopback key, session and completed host prefix allow native resume. Claude forks from the completed session so a cut-off send cannot modify it. This copies local history and is not a storage strategy for a hosted fleet. Cursor writes to a local SDK store and rebuilds from host history after interruption. A missing native record can fail the current request; a later host retry can rebuild. Never infer a cache hit from resume alone.
+- An approval can keep a process open. If the process is lost, the host can supply the paired receipt on restart. During recovery an exact repeat of that last call returns the saved receipt until another action or a new user request. This does not guarantee exactly-once effects when an action ran but the host did not record the result. Check receipts before retrying ambiguous failures.
+
+## Measurements and cleanup
+
+The bridge returns counts since the last host reply, including cache reads and writes, reported write lifetimes and reasoning tokens. `usage.jsonl` separates native `call` records from `reply` totals and the last observed `interrupted` snapshot. Do not add these together. Interrupted counts can be partial or absent. A single host reply can include multiple provider calls. The local, billing-disabled registry uses explicit Claude model names for list comparisons and separates five-minute and one-hour writes. For Composer 2.5, verify the variant in the provider usage export before adding `verifiedVariant: "composer-2.5-fast"` or `"composer-2.5"` for a standard-rate comparison. This field does not select a model. Recheck after account or default changes. SDK counters and provider export totals can differ. Matched SDK receipts are separate from estimates. Missing receipts are not zero. These comparisons must not be used to debit a user or infer remaining subscription quota.
+
+Stop the harness before cleaning up. Its private `.agent/local-engines` directory holds checkpoints, SDK history, instructions and diagnostics. Claude keeps its own session files in the dedicated profile. Sign out with `claude auth logout` scoped to that profile, revoke any temporary Cursor key, then remove only the test directories you created. Do not commit them.

@@ -6,7 +6,21 @@ import { OpenGeniChatCompletionsModel } from "../../packages/runtime/src/model-p
 import { ReplayableJsonOpenAI } from "../../packages/runtime/src/replayable-json-body";
 import { promptCacheKeyForTurn } from "../../apps/worker/src/activities/agent-turn/prompt-cache-key";
 import { bridge } from "./bridge.ts";
-import { Session, interfaceTools, type Factory } from "./protocol.ts";
+import { Session, interfaceTools, type Factory, type Payload } from "./protocol.ts";
+import { claudeMessage, profileIdentity } from "./claude.ts";
+import { getSettings, resolveModelProvider } from "@opengeni/config";
+import { modelSupportsImageInputForTurn } from "../../apps/worker/src/activities/agent-turn/tool-policy";
+import { priceModelUsage } from "../../packages/core/src/billing/model-usage-settlement";
+import { normalizeModelCallUsage } from "@opengeni/runtime";
+import { comparisonPrice } from "./prices.ts";
+import { cursorMessage } from "./cursor.ts";
+import {
+  streamWithPreemption,
+  isPreemptedModelResponse,
+  preemptedResponseCutOffText,
+} from "../../packages/runtime/src/model-preemption";
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { resolve } from "node:path";
 
 const key = randomBytes(32).toString("hex");
 const identity = (baseUrl: string, sessionId = "session") =>
@@ -24,11 +38,357 @@ const identity = (baseUrl: string, sessionId = "session") =>
     sessionId,
   });
 const args = { name: "sample", arguments: { key: "abc" } };
+test("the actual launcher registers tested image inputs through the worker's catalog gate", async () => {
+  const entries = ["composer-2.5", "unknown"].map((model, i) => ({
+    engine: "cursor",
+    model,
+    id: `fixture${i}`,
+    apiKeyEnv: "CURSOR_FIRST",
+    instructions: "project",
+    contextWindowTokens: 128000,
+  }));
+  const proc = Bun.spawn(
+    ["node", "--experimental-strip-types", resolve(import.meta.dir, "start.ts")],
+    {
+      stdout: "pipe",
+      env: {
+        PATH: process.env.PATH,
+        LOCAL_CHAT_PORT: "0",
+        LOCAL_CHAT_MODELS: JSON.stringify(entries),
+        LOCAL_CHAT_KEY: key,
+        CURSOR_FIRST: "placeholder",
+      },
+    },
+  );
+  try {
+    const reader = proc.stdout.getReader();
+    let text = "";
+    while (!text.includes("\n")) {
+      const r = await reader.read();
+      if (r.done) throw Error("launcher failed");
+      text += new TextDecoder().decode(r.value);
+    }
+    expect(text).not.toContain("placeholder");
+    const settings = getSettings({
+      OPENGENI_ENV: "local",
+      OPENGENI_PRODUCT_ACCESS_MODE: "local",
+      OPENGENI_MODEL_PROVIDERS_JSON: text,
+      LOCAL_CHAT_KEY: key,
+    });
+    for (const [i, { id }] of entries.entries()) {
+      const model = resolveModelProvider(settings, `local-engines/${id}`)!.model;
+      expect(modelSupportsImageInputForTurn({ configured: model })).toBe(i === 0);
+      expect(model.capabilities.inputFileMediaTypes).toEqual([]);
+      expect(model.capabilities.hostedTools.webSearch.runnable).toBe(false);
+    }
+  } finally {
+    proc.kill();
+    await proc.exited;
+  }
+});
+test("accounts and model variants cannot silently share a price or identity", () => {
+  const p = {
+    loggedIn: true,
+    authMethod: "claude.ai",
+    apiProvider: "firstParty",
+    subscriptionType: "pro",
+    email: "alpha@example.test",
+    orgId: "a",
+  };
+  expect(profileIdentity(p)).not.toBe(profileIdentity({ ...p, email: "beta@example.test" }));
+  expect(() => profileIdentity({ ...p, authMethod: "api-key" })).toThrow();
+  expect(() => profileIdentity({ ...p, loggedIn: false })).toThrow();
+  expect(comparisonPrice("cursor", "composer-2.5")).toEqual({});
+  expect(comparisonPrice("cursor", "other", "composer-2.5-fast")).toEqual({});
+});
+function compare(engine: string, model: string, variant?: string) {
+  const id = "local-engines/trial";
+  const settings = getSettings({
+    OPENGENI_ENV: "local",
+    OPENGENI_PRODUCT_ACCESS_MODE: "local",
+    OPENGENI_MODEL_PROVIDERS_JSON: JSON.stringify([
+      {
+        id: "local-engines",
+        api: "chat",
+        baseUrl: "http://127.0.0.1:4021/v1",
+        apiKey: "fixture",
+        models: [{ id, upstreamModelId: "trial", ...comparisonPrice(engine, model, variant) }],
+      },
+    ]),
+  });
+  return priceModelUsage(settings, {
+    accountId: "test",
+    workspaceId: "test",
+    model: id,
+    chargesOpenGeniCredits: false,
+    countsTowardTokenCap: false,
+    sourceId: "test",
+    normalizedUsage: normalizeModelCallUsage({
+      inputTokens: 1000,
+      outputTokens: 100,
+      totalTokens: 1100,
+      inputTokensDetails: {
+        cached_tokens: 600,
+        cache_write_tokens: engine === "claude" ? 300 : 0,
+        ...(engine === "claude" ? { cache_write_tokens_1h: 300, cache_write_tokens_5m: 0 } : {}),
+      },
+    }),
+  });
+}
+test("standard list comparison survives usage normalization and settlement without debiting", () => {
+  expect(compare("claude", "claude-sonnet-5-5")).toMatchObject({
+    estimatedProviderCostMicros: 2460,
+    pricedCostMicros: 0,
+    listByClassApprox: true,
+    listByClassMicros: { uncachedInput: 200, cacheRead: 60, cacheWrite: 1200, output: 1000 },
+  });
+  expect(compare("cursor", "composer-2.5", "composer-2.5-fast")).toMatchObject({
+    estimatedProviderCostMicros: 3000,
+    pricedCostMicros: 0,
+    listByClassMicros: { uncachedInput: 1200, cacheRead: 300, cacheWrite: 0, output: 1500 },
+  });
+  expect(compare("cursor", "composer-2.5", "composer-2.5").estimatedProviderCostMicros).toBe(570);
+  expect(compare("cursor", "composer-2.5").estimatedProviderCostMicros).toBeNull();
+});
+test("progress before approval and terminal totals settle exactly once across the host tool", async () => {
+  const host = bridge(
+    key,
+    new Map<string, Factory>([
+      [
+        "fixture",
+        () => ({
+          async send(_, invoke, __, observe) {
+            observe!({ text: "Checking." });
+            observe!({
+              usage: { input: 120, output: 9, read: 100, write: 18, oneHour: 18, fiveMinute: 0 },
+            });
+            await invoke("invoke", args);
+            observe!({ text: "Fi" });
+            observe!({ text: "nished" });
+            return {
+              text: "Checking.\nFinished",
+              usage: { input: 265, output: 12, read: 220, write: 40, oneHour: 40, fiveMinute: 0 },
+            };
+          },
+          close() {},
+        }),
+      ],
+    ]),
+  );
+  try {
+    const baseURL = await host.listen(0);
+    const client = new ReplayableJsonOpenAI({ apiKey: key, baseURL, maxRetries: 0 });
+    const agent = new Agent({
+      name: "test",
+      model: new OpenGeniChatCompletionsModel(client, "fixture"),
+      modelSettings: { providerData: { prompt_cache_key: identity(baseURL) } },
+      tools: [
+        tool({
+          name: "sample",
+          description: "test",
+          parameters: z.object({ key: z.string() }),
+          needsApproval: true,
+          execute: async () => "receipt",
+        }),
+      ],
+    });
+    const runner = new Runner({ tracingDisabled: true });
+    const a = await runner.run(agent, "check", { stream: true });
+    for await (const _ of a) {
+    }
+    await a.completed;
+    expect(JSON.stringify(a.history)).toContain("Checking.");
+    expect(a.interruptions).toHaveLength(1);
+    expect(a.rawResponses.at(-1)?.usage.inputTokens).toBe(120);
+    a.state.approve(a.interruptions[0]!);
+    const b = await runner.run(agent, a.state, { stream: true });
+    for await (const _ of b) {
+    }
+    await b.completed;
+    expect(b.finalOutput).toBe("Finished");
+    expect(b.rawResponses.at(-1)?.usage.inputTokens).toBe(145);
+    expect(b.rawResponses.at(-1)?.usage.inputTokensDetails).toContainEqual(
+      expect.objectContaining({ cached_tokens: 120, cache_write_tokens_1h: 22 }),
+    );
+  } finally {
+    host.close();
+  }
+});
+
+test("host preemption cuts off text, aborts the engine and allows the new direction", async () => {
+  const aborted = Promise.withResolvers<void>();
+  let count = 0;
+  const host = bridge(
+    key,
+    new Map<string, Factory>([
+      [
+        "fixture",
+        () => ({
+          async send(_, __, signal, observe) {
+            if (count++) return { text: "New direction" };
+            observe?.({ text: "Partial" });
+            await new Promise<void>((done) =>
+              signal.addEventListener("abort", () => {
+                aborted.resolve();
+                done();
+              }),
+            );
+            throw Error("stopped");
+          },
+          close() {},
+        }),
+      ],
+    ]),
+  );
+  try {
+    const baseURL = await host.listen(0);
+    const client = new ReplayableJsonOpenAI({ apiKey: key, baseURL, maxRetries: 0 });
+    const model = new OpenGeniChatCompletionsModel(client, "fixture");
+    const steer = new AbortController();
+    const request = {
+      input: "old",
+      modelSettings: {},
+      tools: [],
+      handoffs: [],
+      outputType: "text" as const,
+      tracing: false as const,
+    };
+    let cutoff = "";
+    for await (const event of streamWithPreemption(request, steer.signal, (r) =>
+      model.getStreamedResponse(r),
+    )) {
+      if (event.type === "output_text_delta") steer.abort();
+      if (isPreemptedModelResponse(event)) cutoff = preemptedResponseCutOffText(event);
+    }
+    await aborted.promise;
+    expect(cutoff).toBe("Partial");
+    const events = [];
+    for await (const event of model.getStreamedResponse({ ...request, input: "new" }))
+      events.push(event);
+    expect(JSON.stringify(events)).toContain("New direction");
+  } finally {
+    host.close();
+  }
+});
+
+test("only completed matching native checkpoints survive restart; account and prefix changes rebuild", async () => {
+  mkdirSync(".agent", { recursive: true });
+  const root = mkdtempSync(resolve(".agent/resume-"));
+  const received: unknown[] = [];
+  const ask = async (account: string, messages: unknown[]) => {
+    const f: Factory = Object.assign(
+      (_: string, native?: string) => ({
+        async send(input: Payload) {
+          received.push({ native, input });
+          return { text: "ok" };
+        },
+        checkpoint: () => "saved",
+        close() {},
+      }),
+      { identity: account },
+    );
+    const host = bridge(key, new Map([["fixture", f]]), root);
+    try {
+      const url = await host.listen(0);
+      const r = await fetch(url + "/chat/completions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model: "fixture",
+          messages,
+          prompt_cache_key: identity(url),
+          tools: [{ type: "function", function: { name: "sample" } }],
+        }),
+      });
+      expect(r.status).toBe(200);
+      return (await r.json()).choices[0].message;
+    } finally {
+      host.close();
+    }
+  };
+  try {
+    const msgs = [{ role: "user", content: "first" }];
+    msgs.push(await ask("a", msgs), { role: "user", content: "second" });
+    await ask("a", msgs);
+    await ask("b", msgs);
+    await ask("a", [{ role: "user", content: "different" }]);
+    expect(received[1]).toEqual({ native: "saved", input: "second" });
+    expect(received[2]).toMatchObject({
+      input: expect.stringContaining("first"),
+      native: undefined,
+    });
+    expect(received[3]).toEqual({ native: undefined, input: "different" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a lost native transcript fails once, then rebuilds without a hidden retry or double counting", async () => {
+  mkdirSync(".agent", { recursive: true });
+  const root = mkdtempSync(resolve(".agent/lost-"));
+  const inputs: unknown[] = [];
+  const factory: Factory = Object.assign(
+    (_: string, saved?: string) => ({
+      async send(
+        input: Payload,
+        _invoke: unknown,
+        _signal: AbortSignal,
+        observe?: import("./protocol.ts").Observe,
+      ) {
+        inputs.push([input, saved]);
+        if (saved) throw new Error("missing");
+        const usage = { input: 100, read: 75, write: 20, output: 10 };
+        observe?.({ usage, call: usage });
+        return { text: "done", usage };
+      },
+      checkpoint: () => "native",
+      close() {},
+    }),
+    { identity: "account", forksOnSend: true },
+  );
+  async function ask(messages: unknown[]) {
+    const host = bridge(key, new Map([["fixture", factory]]), root);
+    try {
+      const url = await host.listen(0);
+      const r = await fetch(url + "/chat/completions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model: "fixture",
+          messages,
+          prompt_cache_key: identity(url),
+          tools: [{ type: "function", function: { name: "sample" } }],
+        }),
+      });
+      return { status: r.status, body: await r.json() };
+    } finally {
+      host.close();
+    }
+  }
+  try {
+    const history = [{ role: "user", content: "private prompt" }];
+    history.push((await ask(history)).body.choices[0].message, { role: "user", content: "second" });
+    expect((await ask(history)).status).toBe(422);
+    expect(inputs).toHaveLength(2);
+    expect((await ask(history)).status).toBe(200);
+    expect(inputs[2]).toEqual([expect.stringContaining("private prompt"), undefined]);
+    const log = readFileSync(resolve(root, readdirSync(root)[0]!, "usage.jsonl"), "utf8");
+    expect(log).not.toContain("private prompt");
+    expect(log).not.toContain(key);
+    const kinds = log
+      .trim()
+      .split("\n")
+      .map((s) => JSON.parse(s).kind);
+    expect(kinds).toEqual(["call", "reply", "interrupted", "call", "reply"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 for (const approved of [true, false])
   test(`runtime routes the external call through approval: ${approved}`, async () => {
     let executions = 0,
       instances = 0;
-    const results: string[] = [];
+    const results: Payload[] = [];
     const factory: Factory = () => {
       instances++;
       return {
@@ -79,7 +439,7 @@ for (const approved of [true, false])
       expect(second.finalOutput).toBe("Finished");
       expect(executions).toBe(approved ? 1 : 0);
       expect(results).toHaveLength(1);
-      expect(results[0]?.includes("RECEIPT-42")).toBe(approved);
+      expect(String(results[0]).includes("RECEIPT-42")).toBe(approved);
       const history = JSON.parse(JSON.stringify(second.history));
       const follow = await runner.run(agent, [...history, { role: "user", content: "Continue" }]);
       expect(follow.finalOutput).toBe("Follow-up");
@@ -91,11 +451,11 @@ for (const approved of [true, false])
   });
 
 test("identity, replay, tool binding, model switch and cold reconstruction", async () => {
-  const received: string[] = [];
+  const received: Payload[] = [];
   const factory: Factory = () => ({
     send: async (text, invoke) => {
       received.push(text);
-      if (text === "Read") return { text: await invoke("invoke", args) };
+      if (text === "Read") return { text: String(await invoke("invoke", args)) };
       return { text: "Continued" };
     },
     close() {},
@@ -129,6 +489,28 @@ test("identity, replay, tool binding, model switch and cold reconstruction", asy
       });
     expect((await request(input, "fixture", id, "wrong")).status).toBe(401);
     expect((await request(input, "fixture", "bad")).status).toBe(400);
+    expect(
+      (
+        await request([
+          {
+            role: "user",
+            content: [
+              { type: "image_url", image_url: { url: "https://example.test/external.png" } },
+            ],
+          },
+        ])
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request([
+          {
+            role: "user",
+            content: [{ type: "image_url", image_url: { url: "data:image/png;base64,invalid!" } }],
+          },
+        ])
+      ).status,
+    ).toBe(400);
     const response = await request(input);
     const call = (await response.json()).choices[0].message;
     expect((await request(input)).status).toBe(422);
@@ -156,8 +538,8 @@ test("large catalog remains lazy and host disclosures follow their receipt", asy
     () => ({
       async send(input, invoke) {
         expect(JSON.stringify([input, interfaceTools])).not.toContain("synthetic receipt");
-        expect(JSON.parse(await invoke("discover", { query: "" }))).toHaveLength(150);
-        expect(JSON.parse(await invoke("discover", { query: "example_3" }))).toEqual([
+        expect(JSON.parse(String(await invoke("discover", { query: "" })))).toHaveLength(150);
+        expect(JSON.parse(String(await invoke("discover", { query: "example_3" })))).toEqual([
           tools[3]!.function,
         ]);
         expect(await invoke("invoke", args)).toContain("Unavailable");
@@ -193,13 +575,13 @@ test("large catalog remains lazy and host disclosures follow their receipt", asy
     signal,
   );
   expect(final.message.content).toContain("additional schema");
-  expect(final.message.content.endsWith(";two")).toBe(true);
+  expect(String(final.message.content).endsWith(";two")).toBe(true);
   session.close();
 });
 
 test("process loss during approval continues from the stored result without reissuing the call", async () => {
   const failed = Promise.withResolvers<void>();
-  const received: string[] = [];
+  const received: Payload[] = [];
   const factory: Factory = () => ({
     async send(prompt, invoke) {
       received.push(prompt);
@@ -208,7 +590,8 @@ test("process loss during approval continues from the stored result without reis
         await failed.promise;
         throw new Error("terminated");
       }
-      return { text: "Recovered" };
+      const saved = await invoke("invoke", args);
+      return { text: "Recovered " + String(saved) };
     },
     close() {},
   });
@@ -234,8 +617,99 @@ test("process loss during approval continues from the stored result without reis
       call,
       { role: "tool", tool_call_id: call.tool_calls[0].id, content: "saved result" },
     ]);
-    expect(result.choices[0].message.content).toBe("Recovered");
+    expect(result.choices[0].message.content).toBe("Recovered saved result");
     expect(received[1]).toContain("saved result");
+    const again = await ask([
+      ...history,
+      call,
+      { role: "tool", tool_call_id: call.tool_calls[0].id, content: "saved result" },
+      result.choices[0].message,
+      { role: "user", content: "Run it again" },
+    ]);
+    expect(again.choices[0].message.tool_calls[0].function.name).toBe("sample");
+  } finally {
+    host.close();
+  }
+});
+
+test("user pixels, tool pixels and restored history through the real chat projection", async () => {
+  const data =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+  const image = `data:image/png;base64,${data}`;
+  const pixel = { type: "image" as const, data, mimeType: "image/png" };
+  const seen: Payload[] = [];
+  let instances = 0;
+  const factory: Factory = () => {
+    instances++;
+    return {
+      async send(input, invoke) {
+        seen.push(input);
+        if (seen.length === 1) seen.push(await invoke("invoke", args));
+        return { text: "Done" };
+      },
+      close() {},
+    };
+  };
+  const host = bridge(
+    key,
+    new Map([
+      ["fixture", factory],
+      ["second", factory],
+    ]),
+  );
+  try {
+    const baseURL = await host.listen(0);
+    const client = new ReplayableJsonOpenAI({ apiKey: key, baseURL, maxRetries: 0 });
+    const agent = new Agent({
+      name: "Test",
+      model: new OpenGeniChatCompletionsModel(client, "fixture"),
+      modelSettings: { providerData: { prompt_cache_key: identity(baseURL) } },
+      tools: [
+        tool({
+          name: "sample",
+          description: "Image",
+          parameters: z.object({ key: z.string() }),
+          execute: async () => [
+            { type: "image" as const, image: { data, mediaType: "image/png" } },
+          ],
+        }),
+      ],
+    });
+    const runner = new Runner({ tracingDisabled: true });
+    const result = await runner.run(agent, [
+      {
+        role: "user",
+        content: [
+          { type: "input_text", text: "Compare" },
+          { type: "input_image", image },
+          { type: "input_image", image },
+        ],
+      },
+    ]);
+    expect(result.finalOutput).toBe("Done");
+    expect(instances).toBe(1);
+    expect(seen[0]).toEqual([{ type: "text", text: "Compare" }, pixel, pixel]);
+    expect(seen[1]).toContainEqual(pixel);
+    expect(claudeMessage(seen[0]!).message.content[1]).toEqual({
+      type: "image",
+      source: { type: "base64", media_type: "image/png", data },
+    });
+    expect(cursorMessage(seen[0]!)).toEqual({
+      text: "Compare\n[Image 1]\n[Image 2]",
+      images: [
+        { mimeType: "image/png", data },
+        { mimeType: "image/png", data },
+      ],
+    });
+    agent.model = new OpenGeniChatCompletionsModel(client, "second");
+    await runner.run(agent, [
+      ...JSON.parse(JSON.stringify(result.history)),
+      { role: "user", content: "Continue" },
+    ]);
+    expect(instances).toBe(2);
+    expect(seen).toHaveLength(3);
+    expect(seen[2]?.slice(1)).toEqual([pixel, pixel, pixel]);
+    expect(JSON.stringify(seen[2]?.[0])).not.toContain(data);
   } finally {
     host.close();
   }

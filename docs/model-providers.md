@@ -326,6 +326,11 @@ access mode set to `local`, the worker sends the `local-engines` API-key chat
 provider at `http://127.0.0.1:<port>/v1` a per-workspace, per-session digest as
 `prompt_cache_key`. It is a conversation identifier, not a credential. No
 provider is installed by default. Do not register this in a hosted environment.
+The launcher declares inline image input for the tested model IDs. In local
+mode with billing disabled, the standard-rate comparisons use the reported
+Claude cache-write lifetimes or an explicitly verified Cursor price variant.
+These estimates do not authorize charges. See the trial README for the two
+Cursor instruction modes and the limits of interrupted usage reporting.
 
 #### LiteLLM or another private gateway
 

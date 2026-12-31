@@ -2,9 +2,10 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { bridge } from "./bridge.ts";
-import { claudeFactory } from "./claude.ts";
+import { signedInClaude } from "./claude.ts";
 import { cursorFactory } from "./cursor.ts";
 import type { Factory } from "./protocol.ts";
+import { comparisonPrice } from "./prices.ts";
 
 const common = {
   id: z.string().regex(/^[\w-]+$/u),
@@ -19,6 +20,8 @@ const choices = z
         .object({
           ...common,
           engine: z.literal("cursor"),
+          instructions: z.enum(["system", "project"]).default("system"),
+          verifiedVariant: z.enum(["composer-2.5-fast", "composer-2.5"]).optional(),
           apiKeyEnv: z.string().regex(/^CURSOR_[A-Z0-9_]+$/u),
         })
         .strict(),
@@ -33,18 +36,51 @@ for (const choice of choices) {
   factories.set(
     choice.id,
     choice.engine === "claude"
-      ? claudeFactory(root, choice.model, resolve(choice.configDir))
-      : cursorFactory(root, choice.model, process.env[choice.apiKeyEnv] ?? ""),
+      ? await signedInClaude(root, choice.model, resolve(choice.configDir))
+      : cursorFactory(
+          root,
+          choice.model,
+          process.env[choice.apiKeyEnv] ?? "",
+          undefined,
+          choice.instructions,
+        ),
   );
 }
-const app = bridge(process.env.LOCAL_CHAT_KEY ?? "", factories);
+const app = bridge(process.env.LOCAL_CHAT_KEY ?? "", factories, root);
 const baseUrl = await app.listen(Number(process.env.LOCAL_CHAT_PORT ?? 4021));
-const models = choices.map(({ id, engine, model, contextWindowTokens }) => ({
-  id: `local-engines/${id}`,
-  upstreamModelId: id,
-  label: `${engine === "claude" ? "Claude Code" : "Cursor Local"} · ${model} (${id})`,
-  contextWindowTokens,
-}));
+const off = { upstream: "unknown", runnable: false };
+const on = { upstream: "supported", runnable: true };
+const models = choices.map((choice) => {
+  const { id, engine, model, contextWindowTokens } = choice;
+  // The generic Chat registry defaults to text only. Advertise the input
+  // path for tested models without claiming hosted tools or file support.
+  const vision =
+    engine === "claude"
+      ? ["claude-sonnet-5-5", "claude-haiku-5-5"].includes(model)
+      : model === "composer-2.5";
+  return {
+    id: `local-engines/${id}`,
+    upstreamModelId: id,
+    capabilities: {
+      reasoning: { ...off, efforts: [], defaultEffort: null, required: false },
+      functionCalling: on,
+      structuredOutput: off,
+      hostedTools: { webSearch: off, xSearch: off, codeExecution: off, imageGeneration: off },
+      inputModalities: vision ? ["text", "image"] : ["text"],
+      inputFileMediaTypes: [],
+      outputModalities: ["text"],
+      transports: { sse: on, responsesWebSocket: off, realtimeAudio: off },
+      latencyModes: [{ id: "standard", ...on }],
+    },
+    ...comparisonPrice(
+      engine,
+      model,
+      choice.engine === "cursor" ? choice.verifiedVariant : undefined,
+    ),
+    label: `${engine === "claude" ? "Claude Code" : choice.instructions === "project" ? "Cursor Local · Project rules" : "Cursor Local"} · ${model} (${id})`,
+    contextWindowTokens,
+  };
+});
 console.log(
   JSON.stringify([
     {

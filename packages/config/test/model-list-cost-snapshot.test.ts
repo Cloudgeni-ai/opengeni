@@ -60,6 +60,40 @@ const nativeUsage = {
 };
 
 describe("forward list-price class snapshots", () => {
+  test("the loopback Claude Code trial prices actual TTLs, not a default or a session total", () => {
+    const id = "local-engines/one";
+    const settings = getSettings({
+      OPENGENI_ENV: "local",
+      OPENGENI_PRODUCT_ACCESS_MODE: "local",
+      OPENGENI_MODEL_PROVIDERS_JSON: JSON.stringify([
+        {
+          id: "local-engines",
+          api: "chat",
+          baseUrl: "http://127.0.0.1:4021/v1",
+          apiKey: "fixture",
+          models: [{ id, upstreamModelId: "one", listPricingModelId: "claude-sonnet-5-5" }],
+        },
+      ]),
+    });
+    const snapshot = calculateModelListUsageCostSnapshot(settings, id, nativeUsage, known);
+    expect(snapshot.listByClassMicros).toEqual({
+      uncachedInput: 200,
+      cacheRead: 10,
+      cacheWrite: 310,
+      output: 1000,
+    });
+    expect(
+      calculateModelListUsageCostSnapshot(
+        { ...settings, environment: "test" },
+        id,
+        nativeUsage,
+        known,
+      ).listByClassMicros?.cacheWrite,
+    ).toBe(250);
+    expect(
+      calculateModelListUsageCostSnapshot(settings, id, usage, known).listByClassMicros,
+    ).toBeNull();
+  });
   test("keeps debit/totals-only result shapes unchanged and requires request price provenance", () => {
     const totals = calculateModelListUsageCostBreakdown(base, "gpt-6.1-sol", usage);
     expect(totals).toEqual({ providerCostMicros: 1260, creditCostMicros: 1323 });
