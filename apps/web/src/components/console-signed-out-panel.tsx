@@ -1,7 +1,7 @@
 import { ArrowRightIcon, Loader2Icon, UserIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { StableLabel } from "@/components/managed-social-auth-buttons";
+import { StableLabel } from "@opengeni/react/app/components/stable-label";
 import { Button } from "@opengeni/react/ui/button";
 import { Notice } from "@opengeni/react/ui/notice";
 import {
