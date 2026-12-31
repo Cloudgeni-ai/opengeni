@@ -82,11 +82,14 @@ type SessionDiscoveryControlRow = {
  * missing ancestor stops below the limit, while a cycle cannot reach a root and
  * therefore runs into the hard `SESSION_ANCESTRY_LIMIT`. The externally
  * supplied target set is capped by `SESSION_DISCOVERY_CONTROL_TARGET_LIMIT`.
+ * `omitMissing` leaves out a target that is not in the workspace instead of
+ * throwing, as it does for `evaluateSessionControls`.
  */
 export async function evaluateSessionDiscoveryControls(
   db: Database,
   workspaceId: string,
   sessionIds: string[],
+  options: { omitMissing?: boolean } = {},
 ): Promise<Map<string, SessionDiscoveryControl>> {
   const uniqueIds = [...new Set(sessionIds)];
   if (uniqueIds.length === 0) return new Map();
@@ -258,10 +261,15 @@ export async function evaluateSessionDiscoveryControls(
   }
 
   const result = new Map<string, SessionDiscoveryControl>();
+  let omitted = 0;
   for (const row of rows) {
     const ancestryCount = Number(row.ancestryCount);
     const maxDepth = row.maxDepth === null ? null : Number(row.maxDepth);
     if (ancestryCount === 0) {
+      if (options.omitMissing) {
+        omitted += 1;
+        continue;
+      }
       throw new SessionMissingFromWorkspaceError(row.targetId);
     }
     if (!row.reachedRoot) {
@@ -297,7 +305,7 @@ export async function evaluateSessionDiscoveryControls(
       additionalBlockerCount: Math.max(0, blockerCount - 1),
     });
   }
-  if (result.size !== uniqueIds.length) {
+  if (result.size + omitted !== uniqueIds.length) {
     throw new SessionControlInvariantError("Session discovery control projection is incomplete");
   }
   return result;

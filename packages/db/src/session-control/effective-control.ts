@@ -458,6 +458,12 @@ export async function evaluateSessionControls(
     lock?: WorkspaceControlLockMode;
     /** Reuse a control row already locked before workspace/session/turn rows. */
     workspaceControl?: WorkspaceControlRow | undefined;
+    /**
+     * Leave out a session that is not in the workspace instead of throwing, for
+     * a reader whose sessions may be deleted while it reads. An incomplete
+     * ancestry still throws.
+     */
+    omitMissing?: boolean;
   } = {},
 ): Promise<Map<string, EffectiveSessionControl>> {
   const uniqueIds = [...new Set(sessionIds)];
@@ -470,9 +476,10 @@ export async function evaluateSessionControls(
     );
   }
   const lock = options.lock ?? "share";
+  const omitMissing = options.omitMissing === true;
   if (!options.workspaceControl && lock === "none" && uniqueIds.length > 1) {
     // Nothing is locked, so nothing has to wait for the control row either.
-    return await evaluateTargetControls(db, workspaceId, uniqueIds, (tx) =>
+    return await evaluateTargetControls(db, workspaceId, uniqueIds, omitMissing, (tx) =>
       lockWorkspaceInferenceControl(tx, workspaceId, lock),
     );
   }
@@ -482,6 +489,7 @@ export async function evaluateSessionControls(
     const sessionId = uniqueIds[0]!;
     const target = await loadSingleTargetControlRow(db, workspaceId, sessionId);
     if (!target) {
+      if (omitMissing) return new Map();
       throw new SessionMissingFromWorkspaceError(sessionId);
     }
     const stopping = target.hasChildren
@@ -501,6 +509,7 @@ export async function evaluateSessionControls(
       target.parentSessionId === null
         ? [target]
         : await loadTargetAncestryRows(db, workspaceId, uniqueIds);
+    if (omitMissing && ancestry.length === 0) return new Map();
     return new Map([
       [
         sessionId,
@@ -508,7 +517,13 @@ export async function evaluateSessionControls(
       ],
     ]);
   }
-  return await evaluateTargetControls(db, workspaceId, uniqueIds, async () => workspace);
+  return await evaluateTargetControls(
+    db,
+    workspaceId,
+    uniqueIds,
+    omitMissing,
+    async () => workspace,
+  );
 }
 
 /** Several sessions' controls; the reads don't need each other and go out together. */
@@ -516,6 +531,7 @@ async function evaluateTargetControls(
   db: Database,
   workspaceId: string,
   uniqueIds: string[],
+  omitMissing: boolean,
   readWorkspace: (db: Database) => Promise<WorkspaceControlRow>,
 ): Promise<Map<string, EffectiveSessionControl>> {
   const readFacts = <T>(readAncestry: (tx: Database) => Promise<T>) =>
@@ -541,12 +557,14 @@ async function evaluateTargetControls(
       else ancestryByTarget.set(row.targetId, [row]);
     }
     for (const sessionId of uniqueIds) {
+      const path = ancestryByTarget.get(sessionId) ?? [];
+      if (omitMissing && path.length === 0) continue;
       result.set(
         sessionId,
         projectEffectiveControl(
           workspace,
           sessionId,
-          ancestryByTarget.get(sessionId) ?? [],
+          path,
           stopping.get(sessionId) ?? NO_SETTLEMENT_ATTEMPTS,
           stoppingCommands.get(sessionId) ?? 0,
         ),
@@ -562,12 +580,14 @@ async function evaluateTargetControls(
     loadAncestryNodes(tx, workspaceId, uniqueIds),
   );
   for (const sessionId of uniqueIds) {
+    const path = ancestryRowsForTarget(sessionId, ancestry);
+    if (omitMissing && path.length === 0) continue;
     result.set(
       sessionId,
       projectEffectiveControl(
         workspace,
         sessionId,
-        ancestryRowsForTarget(sessionId, ancestry),
+        path,
         stopping.get(sessionId) ?? NO_SETTLEMENT_ATTEMPTS,
         stoppingCommands.get(sessionId) ?? 0,
       ),

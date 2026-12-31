@@ -37,6 +37,7 @@ import { projectSessionAdmissionBlock } from "../session-admission-block";
 import { sessionRetentionFromRow } from "../session-archive";
 import { type WorkspaceControlRow } from "../session-control/types";
 import { evaluateSessionControls } from "../session-control/effective-control";
+import { SessionMissingFromWorkspaceError } from "../session-control/errors";
 import { serializeEffectiveSessionControl } from "../session-control/discovery-control";
 import { withEffectiveSessionPolicy } from "../session-execution-policy";
 import { requireSessionSkills, sessionSkillsColumn } from "../session-skill-sets";
@@ -150,6 +151,10 @@ export async function readSessionSkills(
  * needs no probe of session_events (which would also make every session read
  * wait on that table's locks).
  * Activity (updatedAt, activityXid) is cursor-authoritative too (1878).
+ *
+ * The cursor goes with its session, so a session deleted after `rows` was read
+ * has none: that row is left out, as if it had been deleted before the read.
+ * A session that is still there without its cursor fails the read.
  */
 export async function canonicalSessionRowsFromEventCursors<
   Row extends Omit<SessionRow, "lastSequence">,
@@ -184,7 +189,12 @@ export async function canonicalSessionRowsFromEventCursors<
     sessionIdsWithQuestionsWithAgent(db, workspaceId, rows),
   ]);
   const cursorBySessionId = new Map(cursors.map((cursor) => [cursor.sessionId, cursor]));
-  const active = rows.map((row) => {
+  const withoutCursor = sessionIds.filter((id) => !cursorBySessionId.has(id));
+  const present = withoutCursor.length
+    ? await withoutDeletedSessions(db, workspaceId, rows, withoutCursor)
+    : rows;
+  if (present.length === 0) return [];
+  const active = present.map((row) => {
     const cursor = cursorBySessionId.get(row.id);
     if (!cursor || cursor.accountId !== row.accountId || cursor.workspaceId !== row.workspaceId) {
       throw new Error(`Session event cursor invariant failed for session ${row.id}`);
@@ -206,6 +216,24 @@ export async function canonicalSessionRowsFromEventCursors<
   return includeEffectivePolicy
     ? withEffectiveSessionPolicy(db, workspaceId, canonical)
     : canonical;
+}
+
+/** `rows` without those of `suspectIds` whose session is gone by now. */
+async function withoutDeletedSessions<Row extends { id: string }>(
+  db: Database,
+  workspaceId: string,
+  rows: readonly Row[],
+  suspectIds: string[],
+): Promise<Row[]> {
+  const remaining = await db
+    .select({ id: schema.sessions.id })
+    .from(schema.sessions)
+    .where(
+      and(eq(schema.sessions.workspaceId, workspaceId), anyOf(schema.sessions.id, suspectIds)),
+    );
+  const deleted = new Set(suspectIds);
+  for (const { id } of remaining) deleted.delete(id);
+  return rows.filter((row) => !deleted.has(row.id));
 }
 
 /**
@@ -310,6 +338,7 @@ export function sessionSubject(workspaceId: string, sessionId: string): string {
   return `workspaces.${workspaceId}.sessions.${sessionId}.events`;
 }
 
+/** Controls by session id; a session deleted since its row was read has none. */
 export async function sessionControlProjections(
   db: Database,
   workspaceId: string,
@@ -324,6 +353,7 @@ export async function sessionControlProjections(
   // Writers that already hold the prefix pass their locked row through.
   const controls = await evaluateSessionControls(db, workspaceId, sessionIds, {
     ...(workspaceControl ? { workspaceControl } : { lock: "none" as const }),
+    omitMissing: true,
   });
   return new Map(
     [...controls].map(([sessionId, control]) => [
@@ -360,7 +390,8 @@ async function sessionOrgAgentProjection(
   };
 }
 
-export async function mapSessionWithControl(
+/** The session with its control, or null when it was deleted since `row` was read. */
+export async function mapSessionIfPresent(
   db: Database,
   row: SessionRowWithSkills,
   mcpServers: SessionMcpServerMetadata[] = [],
@@ -374,10 +405,10 @@ export async function mapSessionWithControl(
   workspaceControl?: WorkspaceControlRow,
   tenancyViewer?: { subjectId: string },
   presentation: "full" | "model_gate" = "full",
-): Promise<Session> {
+): Promise<Session | null> {
   const controls = await sessionControlProjections(db, row.workspaceId, [row.id], workspaceControl);
   const control = controls.get(row.id);
-  if (!control) throw new Error(`Effective control missing for session ${row.id}`);
+  if (!control) return null;
   const [effective] = await withEffectiveSessionPolicy(
     db,
     row.workspaceId,
@@ -435,6 +466,15 @@ export async function mapSessionWithControl(
     : null;
   mapped.codexCurrentSelection = selections?.get(row.id) ?? null;
   return mapped;
+}
+
+/** {@link mapSessionIfPresent} for a session that has to be there, such as a locked one. */
+export async function mapSessionWithControl(
+  ...input: Parameters<typeof mapSessionIfPresent>
+): Promise<Session> {
+  const session = await mapSessionIfPresent(...input);
+  if (!session) throw new SessionMissingFromWorkspaceError(input[1].id);
+  return session;
 }
 
 function mapSessionTenancy(

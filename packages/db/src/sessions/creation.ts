@@ -544,22 +544,27 @@ async function createSessionInTransaction(
         input.workspaceId,
         [existing],
       );
-      if (!canonicalExisting) {
-        throw new Error(`Session event cursor missing for session ${existing.id}`);
+      // The original session can be deleted during this replay. Then the key has no
+      // session any more, exactly as for a retry that starts after the deletion.
+      if (canonicalExisting) {
+        if (input.scheduledSourceRunId)
+          await bindScheduledTaskRunSessionInTransaction(tx, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            runId: input.scheduledSourceRunId,
+            sessionId: existing.id,
+          });
+        await input.beforeCreateCommit?.(tx, existing.id, { created: false });
+        return {
+          session: await mapSessionWithControl(
+            tx,
+            canonicalExisting,
+            grouped.get(existing.id) ?? [],
+          ),
+          created: false,
+          denied: false,
+        };
       }
-      if (input.scheduledSourceRunId)
-        await bindScheduledTaskRunSessionInTransaction(tx, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          runId: input.scheduledSourceRunId,
-          sessionId: existing.id,
-        });
-      await input.beforeCreateCommit?.(tx, existing.id, { created: false });
-      return {
-        session: await mapSessionWithControl(tx, canonicalExisting, grouped.get(existing.id) ?? []),
-        created: false,
-        denied: false,
-      };
     }
     const existingDenial = await existingSpawnDenialForKey(
       tx,
@@ -1030,26 +1035,26 @@ async function createSessionInTransaction(
           input.workspaceId,
           [existing],
         );
-        if (!canonicalExisting) {
-          throw new Error(`Session event cursor missing for session ${existing.id}`);
+        // Deleted during this replay: report the failed insert below.
+        if (canonicalExisting) {
+          if (input.scheduledSourceRunId)
+            await bindScheduledTaskRunSessionInTransaction(tx, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              runId: input.scheduledSourceRunId,
+              sessionId: existing.id,
+            });
+          await input.beforeCreateCommit?.(tx, existing.id, { created: false });
+          return {
+            session: await mapSessionWithControl(
+              tx,
+              canonicalExisting,
+              grouped.get(existing.id) ?? [],
+            ),
+            created: false,
+            denied: false,
+          };
         }
-        if (input.scheduledSourceRunId)
-          await bindScheduledTaskRunSessionInTransaction(tx, {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            runId: input.scheduledSourceRunId,
-            sessionId: existing.id,
-          });
-        await input.beforeCreateCommit?.(tx, existing.id, { created: false });
-        return {
-          session: await mapSessionWithControl(
-            tx,
-            canonicalExisting,
-            grouped.get(existing.id) ?? [],
-          ),
-          created: false,
-          denied: false,
-        };
       }
       // A BEFORE guard trigger suppresses a losing source row instead of
       // aborting the transaction with 23505. The durable cross-outcome ledger

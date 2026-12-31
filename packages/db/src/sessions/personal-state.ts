@@ -10,6 +10,7 @@ import {
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
   membershipOutsidePersonalWorkspace,
 } from "../personal-workspace-membership";
+import { nestedPostgresSqlState } from "../persistence-errors";
 import {
   accountIdInRlsScope,
   subjectHasLiveWorkspaceAuthorityInScope,
@@ -25,7 +26,7 @@ import {
   mapSessionArchive,
   mapSessionAttention,
   mapSessionPin,
-  mapSessionWithControl,
+  mapSessionIfPresent,
   sessionRowArchive,
   sessionRowWithSkillsColumns,
 } from "./session-rows";
@@ -270,6 +271,36 @@ export async function requireSessionArchivePersonalWorkspaceOwner(
 }
 
 /**
+ * Run one member's change to a chat, or return null when the chat was deleted
+ * before its row could be written: PostgreSQL then refuses the row, because
+ * its policy and foreign key both need the chat.
+ */
+async function writePersonalState(
+  scopedDb: Database,
+  input: { workspaceId: string; sessionId: string },
+  write: (tx: Database) => Promise<Session | null>,
+): Promise<Session | null> {
+  try {
+    return await scopedDb.transaction(async (tx) => await write(tx as unknown as Database));
+  } catch (error) {
+    const state = nestedPostgresSqlState(error);
+    if (state !== "42501" && state !== "23503") throw error;
+    const [present] = await scopedDb
+      .select({ id: schema.sessions.id })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.id, input.sessionId),
+        ),
+      )
+      .limit(1);
+    if (present) throw error;
+    return null;
+  }
+}
+
+/**
  * Idempotently set a member's pin without mutating the session's lifecycle or
  * activity timestamps. A subject-scoped transaction advisory lock serializes
  * personal pin mutations across API replicas and fences list projections;
@@ -292,7 +323,7 @@ export async function setSessionPin(
     input.workspaceId,
     input.subjectId,
     async (scopedDb) =>
-      await scopedDb.transaction(async (tx) => {
+      await writePersonalState(scopedDb, input, async (tx) => {
         // An exclusive subject fence keeps list projections stable and
         // serializes with member removal before changing personal state. A stale
         // API grant cannot recreate a pin after removal commits.
@@ -312,8 +343,7 @@ export async function setSessionPin(
         const [session] = await canonicalSessionRowsFromEventCursors(tx, input.workspaceId, [
           storedSession,
         ]);
-        if (!session)
-          throw new Error(`Session event cursor missing for session ${input.sessionId}`);
+        if (!session) return null;
         const [existing] = await tx
           .select()
           .from(schema.sessionPins)
@@ -334,7 +364,7 @@ export async function setSessionPin(
           const mcpServers = await sessionMcpServerMetadataForSessions(tx, input.workspaceId, [
             session.id,
           ]);
-          return await mapSessionWithControl(
+          return await mapSessionIfPresent(
             tx as unknown as Database,
             session,
             mcpServers.get(session.id) ?? [],
@@ -409,7 +439,7 @@ export async function setSessionPin(
         const mcpServers = await sessionMcpServerMetadataForSessions(tx, input.workspaceId, [
           session.id,
         ]);
-        return await mapSessionWithControl(
+        return await mapSessionIfPresent(
           tx as unknown as Database,
           session,
           mcpServers.get(session.id) ?? [],
@@ -445,7 +475,7 @@ export async function setSessionAttention(
     input.workspaceId,
     input.subjectId,
     async (scopedDb) =>
-      await scopedDb.transaction(async (tx) => {
+      await writePersonalState(scopedDb, input, async (tx) => {
         await lockSessionPersonalStateExclusive(tx, input.workspaceId, input.subjectId);
         await requireSessionPersonalStateWriteAuthority(tx, input);
 
@@ -463,8 +493,7 @@ export async function setSessionAttention(
         const [session] = await canonicalSessionRowsFromEventCursors(tx, input.workspaceId, [
           storedSession,
         ]);
-        if (!session)
-          throw new Error(`Session event cursor missing for session ${input.sessionId}`);
+        if (!session) return null;
 
         const [existing] = await tx
           .select()
@@ -506,7 +535,7 @@ export async function setSessionAttention(
           const mcpServers = await sessionMcpServerMetadataForSessions(tx, input.workspaceId, [
             session.id,
           ]);
-          return await mapSessionWithControl(
+          return await mapSessionIfPresent(
             tx as unknown as Database,
             session,
             mcpServers.get(session.id) ?? [],
@@ -587,7 +616,7 @@ export async function setSessionAttention(
         const mcpServers = await sessionMcpServerMetadataForSessions(tx, input.workspaceId, [
           session.id,
         ]);
-        return await mapSessionWithControl(
+        return await mapSessionIfPresent(
           tx as unknown as Database,
           session,
           mcpServers.get(session.id) ?? [],
