@@ -476,19 +476,19 @@ describe("a chat that still exists but is damaged fails the read", () => {
     const child = await chat(scope, "child", parent.id);
     const healthy = await chat(scope, "healthy");
     const evaluators = [
-      (ids: string[]) =>
+      (targets: string[]) =>
         withWorkspaceRls(db, scope.workspaceId, async (tx) => [
           ...(
-            await evaluateSessionControls(tx, scope.workspaceId, ids, {
+            await evaluateSessionControls(tx, scope.workspaceId, targets, {
               lock: "none",
               omitMissing: true,
             })
           ).keys(),
         ]),
-      (ids: string[]) =>
+      (targets: string[]) =>
         withWorkspaceRls(db, scope.workspaceId, async (tx) => [
           ...(
-            await evaluateSessionDiscoveryControls(tx, scope.workspaceId, ids, {
+            await evaluateSessionDiscoveryControls(tx, scope.workspaceId, targets, {
               omitMissing: true,
             })
           ).keys(),
