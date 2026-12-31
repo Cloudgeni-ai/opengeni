@@ -34,12 +34,12 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
-    "@noble/hashes": "^1.8.0",
+    "@noble/hashes": "^2.5.1",
     "@opengeni/contracts": "workspace:*",
     "@opengeni/vaults": "workspace:*"
   },
   "devDependencies": {
-    "tsup": "^8.5.0",
+    "tsup": "^9.0.0",
     "typescript": "7.1.2"
   },
   "engines": {
