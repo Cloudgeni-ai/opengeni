@@ -188,6 +188,7 @@ async function reviewSnapshot(db: Database, input: ReviewScope) {
         turn: schema.sessionTurns,
         operation: schema.sessionAttemptCodemodeCalls,
         wait: schema.connectorActionWaits,
+        archivedAt: schema.sessions.archivedAt,
       })
       .from(schema.connectorActionRequests)
       .innerJoin(
@@ -195,6 +196,13 @@ async function reviewSnapshot(db: Database, input: ReviewScope) {
         and(
           eq(schema.sessionTurns.id, schema.connectorActionRequests.turnId),
           eq(schema.sessionTurns.workspaceId, input.workspaceId),
+        ),
+      )
+      .innerJoin(
+        schema.sessions,
+        and(
+          eq(schema.sessions.id, schema.connectorActionRequests.sessionId),
+          eq(schema.sessions.workspaceId, input.workspaceId),
         ),
       )
       .leftJoin(
@@ -476,7 +484,7 @@ export async function getToolActionReview(
   const { viewerSubjectId, viewerIsSignedInPerson, expectedTurnId, ...scope } = input;
   const record = await reviewSnapshot(db, scope);
   if (!record || (expectedTurnId !== undefined && record.turn.id !== expectedTurnId)) return null;
-  const { request, operation, turn, wait } = record;
+  const { request, operation, turn, wait, archivedAt } = record;
   let status: ToolReviewStatus =
     request.status === "uncertain"
       ? "unknown"
@@ -511,7 +519,8 @@ export async function getToolActionReview(
   // actions "cancelled" above.
   const waiting =
     status === "pending" &&
-    (wait !== null ||
+    // An archived chat refuses the decision until it is restored.
+    ((wait !== null && archivedAt === null) ||
       turn.status === "requires_action" ||
       (RESUMING_TURN_STATUSES.has(turn.status) &&
         (await decidableWhileResuming(db, scope, turn.id))));

@@ -23,6 +23,7 @@ import {
 } from "../connections/connector-actions";
 import { type Database, rawRows, retryRlsPersistence, withRlsContext } from "../database";
 import { workspaceHasDecisionCardsTx } from "../decision-cards/read";
+import { getSessionInboxRecipient } from "../inbox";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import {
   SessionApprovalForbiddenError,
@@ -82,7 +83,8 @@ async function answeredInChannelTx(
 /**
  * Let a pending email wait on its own and ask the person, in one transaction.
  * `waits` is false where it must hold the turn as before: cards are off, the
- * chat lives in Slack or Teams, the tool sends nothing, or it was decided already. Asking again changes nothing.
+ * chat lives in Slack or Teams or works for no person who could be asked, the
+ * tool sends nothing, or it was decided already. Asking again changes nothing.
  */
 export async function openConnectorActionWait(
   db: Database,
@@ -92,6 +94,7 @@ export async function openConnectorActionWait(
   approval: unknown,
 ): Promise<{ waits: boolean; events: SessionEvent[] }> {
   let waiting = false;
+  const person = await getSessionInboxRecipient(db, identity.workspaceId, identity.sessionId);
   const result = await mutateAndAppendSessionEventsForTurnAttempt(
     db,
     identity.workspaceId,
@@ -129,6 +132,7 @@ export async function openConnectorActionWait(
           return false;
         }
         if (
+          !person ||
           request.status !== "pending" ||
           request.inputRound !== 0 ||
           // Nothing could be sent later without the exact saved arguments.
@@ -357,7 +361,7 @@ export async function decideConnectorActionWait(
         dedupeKey: `connector-action-decided:${found.request.id}`,
         summary: approved
           ? "The person approved the email that was waiting. Opengeni sends it; don't send it yourself."
-          : "The person declined the email that was waiting. It was not sent.",
+          : "The person declined the email that was waiting. It was not sent. Don't write it again unless they ask; detail has their words, if they gave any.",
         ...waitUpdate(
           found.request,
           approved ? "approved" : "declined",
@@ -676,9 +680,12 @@ const FINISHED = {
     status: "uncertain",
     outcome: "uncertain",
     audit: "connector.action.execution_uncertain",
-    summary: "It is unknown whether the approved email was sent. Check before sending it again.",
+    summary:
+      "It is unknown whether the approved email was sent. Look in the account's sent mail before you write it again.",
   },
 } as const;
+const SENT_AS_CHANGED =
+  "The approved email was sent with the person's changes. detail has what was sent; build on that version.";
 
 /**
  * Record what became of a begun action and tell its agent, in one transaction.
@@ -725,7 +732,8 @@ export async function finishConnectorActionWait(
         ...scope,
         classification: input.state === "sent" ? "info" : "action_required",
         dedupeKey: `connector-action-finished:${request.id}`,
-        summary: finished.summary,
+        summary:
+          input.state === "sent" && request.approvedEdits ? SENT_AS_CHANGED : finished.summary,
         ...waitUpdate(request, input.state, request.approvedEdits !== null, input.detail),
         ...(await askingAuthority(db, scope, request.turnId)),
       },

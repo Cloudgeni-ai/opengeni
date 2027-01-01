@@ -60,10 +60,10 @@ export function waitingEmailApproval(
   );
 }
 
-/** What the provider answered when it refused, in its own words. */
-function refusal(result: unknown): string | undefined {
-  const answer = result as { isError?: boolean; content?: unknown } | null;
-  if (answer?.isError !== true || !Array.isArray(answer.content)) return undefined;
+/** What the provider answered, in its own words: what was sent, or why not. */
+function answerText(result: unknown): string | undefined {
+  const answer = result as { content?: unknown } | null;
+  if (!Array.isArray(answer?.content)) return undefined;
   const text = answer.content
     .flatMap((part: { type?: string; text?: string }) =>
       part.type === "text" && part.text ? [part.text] : [],
@@ -218,7 +218,7 @@ export function createWaitingEmails(input: {
         },
         input.signal ? { signal: input.signal } : {},
       );
-      detail = refusal(await call.execute());
+      detail = answerText(await call.execute());
     } catch (error) {
       detail = message(error);
     } finally {

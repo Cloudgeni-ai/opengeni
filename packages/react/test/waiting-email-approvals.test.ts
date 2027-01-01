@@ -7,8 +7,8 @@ const event = (type: string, payload: unknown, turnId: string | null = "turn-1")
   ({ id: String(++sequence), sequence, type, payload, turnId }) as unknown as SessionEvent;
 const ask = (type: string, id: string) =>
   event(type, { approvals: [{ id, name: "gmail__send_message" }] });
-const ids = (events: SessionEvent[], status: string) =>
-  decidableApprovals(projectPendingApprovals(events), status).map(({ id }) => id);
+const ids = (events: SessionEvent[], status: string, archived = false) =>
+  decidableApprovals(projectPendingApprovals(events), { status, archived }).map(({ id }) => id);
 
 test("an email that waits on its own outlives turns and other pauses, in an idle chat too", () => {
   const events = [
@@ -18,6 +18,8 @@ test("an email that waits on its own outlives turns and other pauses, in an idle
   ];
   expect(ids(events.slice(0, 2), "requires_action")).toEqual(["other", "email"]);
   expect(ids(events, "idle")).toEqual(["email"]);
+  // An archived chat refuses the decision.
+  expect(ids(events, "idle", true)).toEqual([]);
   const decided = event(
     "user.approvalDecision",
     { approvalId: "email", decision: "approve" },

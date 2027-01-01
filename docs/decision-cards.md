@@ -640,12 +640,15 @@ automations in the workspace that listen for approvals still run.
   the email counts as unknown and is never sent again by itself.
 - An approved email goes out when the chat can run: not while the chat is paused,
   waits on another question, or can't start a turn.
-- Stopping the chat leaves the email waiting, like a card. An archived chat
-  refuses the decision.
+- Stopping the chat leaves the email waiting, like a card. Approving it after
+  the Stop starts a turn that sends it, since that is a new choice by the person.
+  One approved before the Stop and not yet sent goes out with the chat's next
+  turn. An archived chat offers no decision until it is restored.
 - The agent takes an undecided email back with `withdraw` and its `cardId`
   (`session.approval.withdrawn`). After that an approval is refused.
-- With cards off, in a chat that lives in Slack or Teams, and for a tool that
-  sends nothing, the approval holds the turn as before.
+- With cards off, in a chat that lives in Slack or Teams or works for no person,
+  and for a tool that sends nothing, the approval holds the turn as before. An
+  email approved before cards were turned off is still sent.
 
 **Edited text.** A review names the fields the person may edit. The decision
 carries the edits and the review's `actionDigest`. In the transaction that

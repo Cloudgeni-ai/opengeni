@@ -151,12 +151,14 @@ export function projectPendingApprovals(events: SessionEvent[]): PendingApproval
   return [...pending, ...alone];
 }
 
-/** Those of a chat's undecided approvals that take a decision in its `status`. */
+/** Those of a chat's undecided approvals that take a decision now. */
 export function decidableApprovals(
   approvals: readonly PendingApproval[],
-  status: string | null | undefined,
+  chat: { status: string | null | undefined; archived?: boolean | undefined },
 ): PendingApproval[] {
-  return approvals.filter((approval) => approval.waitsAlone || approvalsDecidable(status));
+  return approvals.filter((approval) =>
+    approval.waitsAlone ? chat.archived !== true : approvalsDecidable(chat.status),
+  );
 }
 
 /**

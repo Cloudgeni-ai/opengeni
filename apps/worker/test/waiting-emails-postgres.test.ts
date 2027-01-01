@@ -64,13 +64,15 @@ async function chat() {
     workspaceExternalSource: "test",
     workspaceExternalId: `workspace-${suffix}`,
     workspaceName: "Waiting emails",
-    subjectId: `subject-${suffix}`,
+    subjectId: `user:${suffix}`,
   });
   const grant = access.workspaceGrants[0]!;
   const scope = { accountId: grant.accountId, workspaceId: grant.workspaceId! };
   await shared.admin`update workspaces set settings = settings || '{"decisionCardsEnabled": true}'::jsonb where id = ${scope.workspaceId}`;
   const session = await createSession(client.db, {
     ...scope,
+    subjectId: grant.subjectId,
+    createdBy: { kind: "subject", subjectId: grant.subjectId },
     initialMessage: "write to Anna",
     resources: [],
     metadata: {},
@@ -322,7 +324,13 @@ test("the agent goes on, and a later turn sends the version the person approved,
         email.sent[0]!.includes(body.toString("base64").slice(0, 28)),
     ).toBe(true);
     expect((await email.review(email.callId)).status).toBe("completed");
-    expect((await email.news()).map(({ state }) => state)).toEqual(["approved", "sent"]);
+    const news = await email.news();
+    expect(news.map(({ state }) => state)).toEqual(["approved", "sent"]);
+    // What Gmail named it, and the text that went out.
+    expect(news.at(-1)?.detail).toContain("sent-1");
+    expect(news.at(-1)?.detail).toContain("thread-1");
+    expect(news.at(-1)?.detail).toContain("changedByPerson");
+    expect(news.at(-1)?.detail).toContain("See you Monday instead.");
     expect(turn.warnings).toEqual([]);
   } finally {
     await turn.close();

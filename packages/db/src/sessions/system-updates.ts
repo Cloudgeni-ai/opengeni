@@ -41,7 +41,7 @@ import {
   type SessionGoalAutoResumedByExternalInput,
   autoResumeGoalPausedByCapInTransaction,
 } from "../session-goal-pacing";
-import { isStopHoldNewIntentKind, stopHoldSequenceTx } from "../session-input-hold";
+import { isStopHoldNewIntent, stopHoldSequenceTx } from "../session-input-hold";
 import { sessionRealtimeIsActiveInTransaction } from "../session-realtime";
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
 import { systemUpdateMayWakeSession } from "../system-update-wake-policy";
@@ -119,11 +119,10 @@ export type AddSessionSystemUpdateInput = {
 export type AddSessionSystemUpdateResult<RequireIdleSession extends boolean = boolean> =
   | { added: false; reason: "session_cancelled" }
   | (RequireIdleSession extends true
-      ?
-          | { added: false; reason: "session_not_idle" }
-          | { added: false; reason: "session_waiting_capacity" }
-          | { added: false; reason: "session_paused" }
-          | { added: false; reason: "workspace_paused" }
+      ? | { added: false; reason: "session_not_idle" }
+        | { added: false; reason: "session_waiting_capacity" }
+        | { added: false; reason: "session_paused" }
+        | { added: false; reason: "workspace_paused" }
       : never)
   | {
       added: boolean;
@@ -618,7 +617,7 @@ export async function addSessionSystemUpdateWithSourceMutation<
             goalStatus,
             sessionFailed: session.status === "failed",
           }) &&
-          (isStopHoldNewIntentKind(input.kind) ||
+          (isStopHoldNewIntent(input) ||
             (await stopHoldSequenceTx(
               tx as unknown as Database,
               input.workspaceId,

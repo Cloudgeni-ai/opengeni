@@ -248,7 +248,7 @@ export function usePaneApprovals({
     },
     [timelineBoxRef],
   );
-  const waitingApprovals = decidableApprovals(props.approvals, props.session.status).filter(
+  const waitingApprovals = decidableApprovals(props.approvals, props.session).filter(
     (approval) => !approvalSettled[approvalDecisionKey(approval)],
   );
   // The approval the card shows, so the row names what opening it focuses.

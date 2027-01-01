@@ -119,8 +119,9 @@ async function restoreToAnotherPersonsDraft(
 
 /** Pending machine input a Stop retires instead of holding: each one
  * continues the stopped work and would be stale on the next turn. That a
- * decision card closed by itself is no wait of the stopped work: the agent
- * still has to hear it, so that one is held. */
+ * decision card closed by itself, or that a waiting email was decided or sent,
+ * is no wait of the stopped work: the agent still has to hear it, so those are
+ * held. */
 const STOP_RETIRED_UPDATE_KINDS = [
   "agent_steer_instruction",
   "goal_continuation",
@@ -578,6 +579,7 @@ export async function stopSessionWorkstreamInTransaction(
         eq(schema.sessionSystemUpdates.state, "pending"),
         inArray(schema.sessionSystemUpdates.kind, [...STOP_RETIRED_UPDATE_KINDS]),
         sql`${schema.sessionSystemUpdates.payload} -> 'decisionCard' is null`,
+        sql`${schema.sessionSystemUpdates.payload} -> 'connectorAction' is null`,
       ),
     )
     .returning({

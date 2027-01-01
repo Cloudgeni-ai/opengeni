@@ -105,8 +105,6 @@ import {
   TEXT_CONTROL_SLOP,
 } from "./touch-target";
 
-/** One empty list, so the strip can say what happened with nothing waiting. */
-
 /* ----------------------------------------------------------------------------
    The web session page body at phone width: timeline (with the question card
    as its trailing state), the live approval strip and the composer, driven by
@@ -524,7 +522,7 @@ function SessionScreenBody({
   const status = controller.sessionStatus;
   const paused = queue.effectiveControl?.state === "paused";
   // Known without a layout, so the composer makes the card's room at once.
-  const shownApprovals = decidableApprovals(approvals, status);
+  const shownApprovals = decidableApprovals(approvals, { status, archived: controller.archived });
   const approvalsShown = shownApprovals.length > 0;
   const unsentShown = useUnsentToolReviews({ scope: controller.sessionId }).length > 0;
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";

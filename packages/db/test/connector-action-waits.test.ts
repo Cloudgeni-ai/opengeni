@@ -15,8 +15,10 @@ import {
   listApprovedConnectorActionWaits,
   openConnectorActionWait,
   listPauseApprovals,
+  peekSessionWork,
   prepareConnectorActionApproval,
   requestStillWaits,
+  stopSessionWorkstreamInTransaction,
   submitHumanPromptInTransaction,
   withdrawConnectorActionWaitInTransaction,
   withWorkspaceSubjectSessionActivityRls,
@@ -196,6 +198,17 @@ async function askedToSend(
       events: [],
     });
   };
+  const stop = async () =>
+    await withWorkspaceSubjectSessionActivityRls(client.db, scope.workspaceId, alice, (db) =>
+      db.transaction((tx) =>
+        stopSessionWorkstreamInTransaction(tx as unknown as typeof db, {
+          ...scope,
+          sessionId: session.id,
+          actor: { type: "human", subjectId: alice },
+          operationKey: crypto.randomUUID(),
+        }),
+      ),
+    );
   const review = async () =>
     (await getToolActionReview(client.db, {
       ...scope,
@@ -239,6 +252,7 @@ async function askedToSend(
     claim,
     send,
     endTurn,
+    stop,
     review,
     decide,
     updates,
@@ -431,4 +445,65 @@ test("an automation that listens for approvals hears of a waiting email", async 
   expect(facts.map(({ type, data }) => ({ type, data }))).toEqual([
     { type: "session.requiresAction", data: { tools: ["send_message"] } },
   ]);
+});
+
+test("an email approved after Stop starts a turn that sends it; a decline doesn't", async () => {
+  if (!shared) return;
+  for (const decision of ["approve", "reject"] as const) {
+    const chat = await askedToSend();
+    await chat.wait();
+    await chat.endTurn(chat.asking);
+    await chat.stop();
+    expect((await chat.review()).status).toBe("pending");
+    expect((await chat.decide(decision)).action).toBe("accepted");
+    if (decision === "reject") {
+      await expect(chat.claim()).rejects.toThrow("claim failed");
+      continue;
+    }
+    const work = await peekSessionWork(client.db, chat.scope.workspaceId, chat.session.id);
+    expect(JSON.stringify(work)).not.toContain('"none"');
+    const next = await chat.claim();
+    expect(await beginConnectorActionWait(client.db, next, chat.requestId)).not.toBeNull();
+  }
+});
+
+test("Stop keeps an approval the agent hasn't read, and the next turn sends the email", async () => {
+  if (!shared) return;
+  const chat = await askedToSend();
+  await chat.wait();
+  await chat.endTurn(chat.asking);
+  await chat.decide("approve");
+  await chat.stop();
+  expect(await chat.updates()).toMatchObject([{ state: "approved", delivery: "pending" }]);
+  await expect(chat.claim()).rejects.toThrow("claim failed");
+  await chat.send("Go on");
+  const next = await chat.claim();
+  expect((await listApprovedConnectorActionWaits(client.db, next)).ready).toHaveLength(1);
+});
+
+test("an archived chat offers no decision until it is restored", async () => {
+  if (!shared) return;
+  const chat = await askedToSend();
+  await chat.wait();
+  await chat.endTurn(chat.asking);
+  const archive = async (at: Date | null) =>
+    await chat.sql.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set archived_at = ${at} where id = ${chat.session.id}`;
+    });
+  await archive(new Date());
+  expect((await chat.review()).availableActions).toEqual([]);
+  await archive(null);
+  expect((await chat.review()).availableActions).toEqual(["approve", "reject"]);
+});
+
+test("a chat that works for no person holds the turn as before", async () => {
+  if (!shared) return;
+  const chat = await askedToSend();
+  await chat.sql.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set owner_subject_id = null, owner_organization_membership_id = null, created_by_subject_id = 'api_key:synthetic'
+      where id = ${chat.session.id}`;
+  });
+  expect(await chat.wait()).toBe(false);
 });

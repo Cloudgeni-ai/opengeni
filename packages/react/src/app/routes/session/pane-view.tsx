@@ -95,8 +95,6 @@ import type { PaneSending } from "./pane-sending";
 import type { PaneTools } from "./pane-tools";
 import type { PaneUsage } from "./pane-usage";
 
-/** One empty list, so a chat with nothing waiting never re-renders for it. */
-
 /** One object for every render: a new one would redraw the whole conversation. */
 const TURN_SUMMARY = { rolling: true };
 
@@ -425,10 +423,7 @@ export function SessionChatPaneView({
                         the person's own wasn't sent. */}
                                   <ApprovalSurface
                                     unsentEditsScope={props.session.id}
-                                    approvals={decidableApprovals(
-                                      props.approvals,
-                                      props.session.status,
-                                    )}
+                                    approvals={decidableApprovals(props.approvals, props.session)}
                                     selectedApprovalId={selectedApprovalId}
                                     onSelectedApprovalChange={setSelectedApprovalId}
                                     loadReview={loadToolReview}

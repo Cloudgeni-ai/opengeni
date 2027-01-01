@@ -1120,6 +1120,21 @@ describe("the agent's tool", () => {
     expect(items.map(({ status }) => status)).toEqual(["withdrawn"]);
   });
 
+  test("it takes back a waiting email by the id list gave", async () => {
+    const { agent } = await team();
+    const release = await agent();
+    await release.waitingEmail();
+    const [item] = await shared!.admin`
+      select id from opengeni_private.inbox_items where session_id = ${release.session.id}`;
+    const withdraw = { action: "withdraw", cardId: item!.id as string };
+    expect(JSON.stringify(await release.tool({ action: "list" }))).toContain(withdraw.cardId);
+    expect(await release.tool(withdraw)).toEqual({
+      ok: true,
+      cardId: withdraw.cardId,
+      withdrawn: true,
+    });
+  });
+
   test("it says what waiting costs, and the person's own priority stays", async () => {
     const { ada, agent, stack, http } = await team();
     const one = await agent();
