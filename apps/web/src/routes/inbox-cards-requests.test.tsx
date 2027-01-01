@@ -501,8 +501,8 @@ test("approved elsewhere first: the person hears once that their version wasn't 
   expect(page().textContent).toContain("The agent's version was approved first.");
   expect(page().textContent).not.toContain("Your answer wasn't used");
   expect(heading()).toBe(MERGE);
-  await press("Dismiss");
-  await until(() => named("Dismiss").length === 0);
+  await press("Close");
+  await until(() => named("Close").length === 0);
 });
 
 test("a teammate's own version was approved first: the agent's doesn't count as sent", async () => {

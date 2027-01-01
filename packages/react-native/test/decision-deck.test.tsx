@@ -1347,7 +1347,7 @@ describe("the stack of decision cards on a phone", () => {
     expect(text()).not.toContain(LOST);
   });
 
-  test("a double press on Dismiss puts away one of two notices", async () => {
+  test("a double press on Close puts away one of two notices", async () => {
     await open("answered-elsewhere");
     await tap("Merge");
     await flush(6_000);
