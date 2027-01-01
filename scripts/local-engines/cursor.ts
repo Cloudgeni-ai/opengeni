@@ -11,6 +11,7 @@ import { join } from "node:path";
 import {
   plus,
   Conflict,
+  Interrupted,
   Refused,
   interfaceTools,
   type Factory,
@@ -82,6 +83,8 @@ export function cursorRefusal(error: unknown, now = Date.now()): Refused | undef
 }
 type Create = (options: AgentOptions, resume?: string) => Promise<Handle>;
 type InstructionMode = "system" | "project";
+// How long a cancelled run may take to settle before the agent is given up.
+const SETTLE_MS = 5_000;
 const start: Create = async (options, resume) => {
   const { Agent } = await import("@cursor/sdk");
   return resume ? Agent.resume(resume, options) : Agent.create(options);
@@ -156,6 +159,7 @@ export function cursorFactory(
       let completed = 0;
       const settled = new Set<string>();
       return {
+        steerable: true,
         checkpoint: () => agent?.agentId,
         async send(prompt, invoke, signal, observe) {
           active = invoke;
@@ -191,13 +195,26 @@ export function cursorFactory(
                 observe?.({ usage: { ...sum }, call });
               },
             });
+            const stuck = Promise.withResolvers<never>();
+            stuck.promise.catch(() => {});
+            let timer: ReturnType<typeof setTimeout> | undefined;
             const cancel = () => {
+              timer = setTimeout(() => stuck.reject(new Error("Cursor did not stop")), SETTLE_MS);
               void run.cancel().catch(() => {});
             };
             signal.addEventListener("abort", cancel, { once: true });
             try {
               if (signal.aborted) cancel();
-              const result = await run.wait();
+              const result = await Promise.race([
+                run.wait().catch((error: unknown) => {
+                  if (signal.aborted) return undefined;
+                  throw error;
+                }),
+                stuck.promise,
+              ]);
+              // Cursor usually forgets the message a cancelled run was
+              // answering, so the host always sends it again.
+              if (signal.aborted || !result) throw new Interrupted(false);
               if (result.usage) observe?.({ usage: usageOf(result.usage) });
               if (result.status !== "finished" || result.result === undefined)
                 throw Object.assign(new Error(result.error?.message ?? "Cursor did not complete"), {
@@ -238,6 +255,7 @@ export function cursorFactory(
                   : undefined,
               };
             } finally {
+              clearTimeout(timer);
               signal.removeEventListener("abort", cancel);
             }
           } catch (error) {

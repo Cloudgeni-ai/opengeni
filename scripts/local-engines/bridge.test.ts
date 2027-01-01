@@ -308,6 +308,7 @@ test("steering stays in one engine conversation, mid-answer and while a tool run
         receipts.push(...(await Promise.all([invoke("invoke", args), invoke("invoke", args)])));
         return { text: String(added[0]) };
       },
+      steerable: true,
       add: (input) => void added.push(input),
       close() {},
     };
@@ -336,6 +337,103 @@ test("steering stays in one engine conversation, mid-answer and while a tool run
   expect(sent).toEqual(["Count", "Use the tool"]);
   expect(receipts[0]).toBe("done");
   expect(receipts[1]).toContain("Not run");
+  expect(instances).toBe(1);
+  session.close();
+});
+
+test("a steered chat is not closed as idle while it answers", async () => {
+  let sends = 0;
+  const factory: Factory = () => ({
+    async send(_input, _invoke, signal, observe) {
+      if (sends++) {
+        await Bun.sleep(150);
+        return { text: "Answered" };
+      }
+      observe!({ text: "1 2 3" });
+      await new Promise<void>((done) => signal.addEventListener("abort", () => done()));
+      await Bun.sleep(30);
+      throw new Interrupted(false);
+    },
+    steerable: true,
+    close() {},
+  });
+  const host = bridge(key, new Map([["fixture", factory]]), undefined, 50);
+  try {
+    const url = await host.listen(0);
+    const ask = (messages: unknown[], signal?: AbortSignal) =>
+      fetch(url + "/chat/completions", {
+        method: "POST",
+        ...(signal ? { signal } : {}),
+        headers: { authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model: "fixture",
+          stream: true,
+          prompt_cache_key: identity(url),
+          messages,
+          tools: [{ type: "function", function: { name: "sample" } }],
+        }),
+      });
+    const steer = new AbortController();
+    const first = await ask([{ role: "user", content: "Count" }], steer.signal);
+    await first.body!.getReader().read();
+    steer.abort();
+    const next = await ask([
+      { role: "user", content: "Count" },
+      { role: "user", content: "Stop" },
+    ]);
+    expect(await next.text()).toContain("Answered");
+    expect(sends).toBe(2);
+  } finally {
+    host.close();
+  }
+});
+
+test("an engine that forgets a stopped message gets it again, in the same conversation", async () => {
+  const sent: string[] = [];
+  let instances = 0;
+  const session = new Session(() => {
+    instances++;
+    return {
+      async send(input, invoke: Invoke, signal, observe) {
+        sent.push(JSON.stringify(input));
+        const stopped = new Promise<never>((_, reject) =>
+          signal.addEventListener("abort", () => reject(new Interrupted(false))),
+        );
+        stopped.catch(() => {});
+        if (sent.length === 1) {
+          observe!({ text: "1 2 3" });
+          await stopped;
+        }
+        if (sent.length === 2) await Promise.race([invoke("invoke", args).catch(() => stopped)]);
+        return { text: "Done" };
+      },
+      steerable: true,
+      close() {},
+    };
+  }, "");
+  const tools = [{ type: "function" as const, function: { name: "sample" } }];
+  const user = (content: string) => ({ role: "user" as const, content, tool_calls: [] });
+  const steer = new AbortController();
+  const history = [user("Count")];
+  await expect(session.step(history, tools, steer.signal, () => steer.abort())).rejects.toThrow();
+  await session.settled();
+  const signal = new AbortController().signal;
+  const next = [...history, user("Use the tool")];
+  expect(session.continues(next)).toBe(true);
+  const call = (await session.step(next, tools, signal)).message;
+  expect(sent[1]).toContain("Count");
+  expect(sent[1]).toContain("Use the tool");
+  const receipt = {
+    role: "tool" as const,
+    content: "receipt 4417",
+    tool_calls: [],
+    tool_call_id: call.tool_calls[0]!.id,
+  };
+  const steered = [...next, call, receipt, user("New direction")];
+  expect(session.continues(steered)).toBe(true);
+  expect((await session.step(steered, tools, signal)).message.content).toBe("Done");
+  expect(sent[2]).toContain("receipt 4417");
+  expect(sent[2]).toContain("New direction");
   expect(instances).toBe(1);
   session.close();
 });

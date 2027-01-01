@@ -376,6 +376,7 @@ export function claudeFactory(
             signal.removeEventListener("abort", interrupt);
           }
         },
+        steerable: true,
         add(prompt) {
           if (!turn || turn.interrupted) throw new Conflict();
           say(prompt);

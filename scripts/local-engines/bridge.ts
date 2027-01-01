@@ -346,6 +346,9 @@ export function bridge(
         const chat = id;
         clearTimeout(slot.idle);
         slot.idle = setTimeout(() => {
+          // A steered request settles after its successor has started, so this
+          // timer can outlive the idle time it was set for.
+          if (slot.session.running || slot.session.waiting) return;
           slot.session.close();
           if (sessions.get(chat) === slot) sessions.delete(chat);
         }, idleMs);

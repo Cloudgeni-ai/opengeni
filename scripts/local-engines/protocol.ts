@@ -106,9 +106,11 @@ export type Engine = {
     signal: AbortSignal,
     observe?: Observe,
   ) => Promise<{ text: string; usage?: Usage | undefined }>;
-  // Present when the engine can be steered. It then answers an aborted send
-  // with Interrupted and stays usable, and `add` gives a running turn another
-  // user message. Without it, an interruption closes the engine.
+  // The engine answers an aborted send with Interrupted and stays usable.
+  // Without it, an interruption closes the engine.
+  steerable?: boolean;
+  // Gives a running turn another user message. A steerable engine without it
+  // is interrupted instead, and gets the message as its next turn.
   add?: (prompt: Payload) => void;
   // False once the engine's process is gone.
   alive?: () => boolean;
@@ -415,7 +417,10 @@ export class Session {
   // continues from the request that was cut off, without the unfinished text.
   private interrupt(history: Message[]) {
     if (this.closed || this.settling) return;
-    if (!this.engine.add) return this.close();
+    if (!this.engine.steerable) return this.close();
+    this.drop(history);
+  }
+  private drop(history?: Message[]) {
     const { run } = this;
     this.exchange?.fail();
     this.exchange = undefined;
@@ -430,7 +435,7 @@ export class Session {
       )
       .then(
         (recorded) => {
-          if (recorded) this.mark(history);
+          if (recorded && history) this.mark(history);
         },
         () => this.close(),
       )
@@ -456,6 +461,8 @@ export class Session {
     return this.exchange?.lost === true;
   }
   follows(history: Message[]) {
+    // Nothing recorded yet: the first message was stopped and comes again.
+    if (!this.length) return true;
     return history.length > this.length && digest(history.slice(0, this.length)) === this.prefix;
   }
   // What a waiting run gets next: its receipt, then host notes and, when the
@@ -466,7 +473,8 @@ export class Session {
     const envelope = pairedImageEnvelope(rest[0], result) ? rest.shift() : undefined;
     const said = rest.filter((m) => m.role === "user");
     const notes = rest.filter((m) => m.role === "system" || m.role === "developer");
-    if (said.length + notes.length !== rest.length || (said.length && !this.engine.add)) return;
+    if (said.length + notes.length !== rest.length || (said.length && !this.engine.steerable))
+      return;
     return { result, envelope, notes, said };
   }
   continues(history: Message[]) {
@@ -483,6 +491,13 @@ export class Session {
     const stop = () => this.interrupt(history);
     try {
       signal.throwIfAborted();
+      if (this.exchange && !this.engine.add && this.continuation(history)?.said.length) {
+        // The receipt and the new message then go in together as a fresh turn.
+        this.drop();
+        await this.settling;
+        if (this.closed) throw new Conflict();
+        signal.throwIfAborted();
+      }
       if (this.exchange) {
         const next = this.continuation(history);
         if (!next) throw new Conflict();
