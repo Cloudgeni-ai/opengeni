@@ -106,16 +106,30 @@ export type Engine = {
     signal: AbortSignal,
     observe?: Observe,
   ) => Promise<{ text: string; usage?: Usage | undefined }>;
+  // Present when the engine can be steered. It then answers an aborted send
+  // with Interrupted and stays usable, and `add` gives a running turn another
+  // user message. Without it, an interruption closes the engine.
+  add?: (prompt: Payload) => void;
+  // False once the engine's process is gone.
+  alive?: () => boolean;
   close: () => void;
 };
 export type Factory = ((system: string, saved?: string, directory?: string) => Engine) & {
   identity?: string;
-  forksOnSend?: boolean;
 };
 export type Checkpoint = { native: string; length: number; prefix: string };
 export const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export class Conflict extends Error {}
+// The engine stopped a turn on request and kept its conversation. `recorded`
+// says whether that conversation includes the message the turn answered.
+export class Interrupted extends Error {
+  readonly recorded: boolean;
+  constructor(recorded: boolean) {
+    super("Interrupted");
+    this.recorded = recorded;
+  }
+}
 export const interfaceTools = [
   {
     name: "discover",
@@ -229,7 +243,7 @@ class Exchange {
   }[] = [];
   private stopped = false;
   private terminal = false;
-  private readonly tools: Request["tools"];
+  tools: Request["tools"];
   private replay: ReturnType<typeof recoveryReceipt>;
   constructor(tools: Request["tools"], delta: Message[]) {
     this.tools = tools;
@@ -270,6 +284,11 @@ class Exchange {
     if (this.pending.length === 1) this.deliver({ message });
     return result.promise;
   };
+  // The person redirected the run: requests the host has not seen do not run.
+  skipUnseen() {
+    for (const item of this.pending.splice(1))
+      item.result.resolve("Not run: the user sent a new message first.");
+  }
   next() {
     return this.available.promise;
   }
@@ -348,12 +367,14 @@ export function pairedImageEnvelope(m: Message | undefined, receipt: Message | u
 
 export class Session {
   private engine: Engine;
-  private controller = new AbortController();
+  private sending = new AbortController();
   private length = 0;
   private prefix = "";
   private exchange: Exchange | undefined;
   private busy = false;
   private closed = false;
+  private settling: Promise<void> | undefined;
+  private run: Promise<unknown> = Promise.resolve();
   constructor(factory: Factory, system: string, saved?: Checkpoint, directory?: string) {
     this.length = saved?.length ?? 0;
     this.prefix = saved?.prefix ?? "";
@@ -361,16 +382,51 @@ export class Session {
   }
   checkpoint(): Checkpoint | undefined {
     const native = this.engine.checkpoint?.();
-    return native && !this.exchange && !this.closed
+    return native && this.length && !this.exchange && !this.closed
       ? { native, prefix: this.prefix, length: this.length }
       : undefined;
   }
   close() {
     if (this.closed) return;
     this.closed = true;
-    this.controller.abort();
+    this.sending.abort();
     this.exchange?.fail();
     this.engine.close();
+  }
+  // Steer: stop the turn, keep the conversation. The host's history then
+  // continues from the request that was cut off, without the unfinished text.
+  private interrupt(history: Message[]) {
+    if (this.closed || this.settling) return;
+    if (!this.engine.add) return this.close();
+    const { run } = this;
+    this.exchange?.fail();
+    this.exchange = undefined;
+    this.sending.abort();
+    this.settling = run
+      .then(
+        () => true,
+        (error) => {
+          if (error instanceof Interrupted) return error.recorded;
+          throw error;
+        },
+      )
+      .then(
+        (recorded) => {
+          if (recorded) this.mark(history);
+        },
+        () => this.close(),
+      )
+      .finally(() => (this.settling = undefined));
+  }
+  private mark(history: Message[]) {
+    this.length = history.length;
+    this.prefix = digest(history);
+  }
+  async settled() {
+    await this.settling;
+  }
+  get open() {
+    return !this.closed && this.engine.alive?.() !== false;
   }
   get running() {
     return this.busy;
@@ -384,38 +440,55 @@ export class Session {
   follows(history: Message[]) {
     return history.length > this.length && digest(history.slice(0, this.length)) === this.prefix;
   }
+  // What a waiting run gets next: its receipt, then host notes and, when the
+  // person steered while the tool ran, their messages.
+  private continuation(history: Message[]) {
+    const [result, ...rest] = history.slice(this.length);
+    if (result?.role !== "tool") return;
+    const envelope = pairedImageEnvelope(rest[0], result) ? rest.shift() : undefined;
+    const said = rest.filter((m) => m.role === "user");
+    const notes = rest.filter((m) => m.role === "system" || m.role === "developer");
+    if (said.length + notes.length !== rest.length || (said.length && !this.engine.add)) return;
+    return { result, envelope, notes, said };
+  }
+  continues(history: Message[]) {
+    return this.follows(history) && (!this.exchange || !!this.continuation(history));
+  }
   async step(
     history: Message[],
     tools: Request["tools"],
     signal: AbortSignal,
     observer?: Observe,
   ): Promise<Reply> {
-    if (this.busy || this.closed) throw new Conflict();
+    if (this.busy || this.closed || this.settling) throw new Conflict();
     this.busy = true;
-    const stop = () => this.close();
-    signal.addEventListener("abort", stop, { once: true });
+    const stop = () => this.interrupt(history);
     try {
       signal.throwIfAborted();
-      const delta = history.slice(this.length);
       if (this.exchange) {
+        const next = this.continuation(history);
+        if (!next) throw new Conflict();
+        const { result, envelope, notes, said } = next;
+        this.exchange.tools = tools;
         this.exchange.attach(observer);
-        const [result, ...notes] = delta;
-        const envelope = pairedImageEnvelope(notes[0], result) ? notes.shift() : undefined;
-        if (!result || notes.some((n) => n.role !== "system" && n.role !== "developer"))
-          throw new Conflict();
         const text = notes.length
           ? JSON.stringify({ toolResult: result.content, hostMessages: notes })
           : result.content;
+        // Written before the receipt, so the engine reads both together.
+        for (const message of said) this.engine.add!(message.content);
+        if (said.length) this.exchange.skipUnseen();
         this.exchange.accept({
           ...result,
           content: envelope ? [...parts(text), ...parts(envelope.content)] : text,
         });
       } else {
+        const delta = history.slice(this.length);
         const input = prompt(delta);
         const exchange = (this.exchange = new Exchange(tools, delta));
         exchange.attach(observer);
-        void this.engine
-          .send(input, exchange.invoke, this.controller.signal, exchange.observe)
+        this.sending = new AbortController();
+        this.run = this.engine.send(input, exchange.invoke, this.sending.signal, exchange.observe);
+        (this.run as ReturnType<Engine["send"]>)
           .then(({ text, usage }) =>
             exchange.finish({
               message: { role: "assistant", content: text, tool_calls: [] },
@@ -424,11 +497,13 @@ export class Session {
           )
           .catch((error) => exchange.fail(error));
       }
-      const reply = await this.exchange.next();
+      const { exchange } = this;
+      signal.addEventListener("abort", stop, { once: true });
+      // The abort can land while the engine is starting, before the listener.
+      if (signal.aborted) stop();
+      const reply = await exchange.next();
       if (!reply.message.tool_calls.length) this.exchange = undefined;
-      const complete = [...history, ...hostMessages(reply.message)];
-      this.length = complete.length;
-      this.prefix = digest(complete);
+      this.mark([...history, ...hostMessages(reply.message)]);
       return reply;
     } finally {
       signal.removeEventListener("abort", stop);

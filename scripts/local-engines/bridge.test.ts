@@ -6,7 +6,14 @@ import { OpenGeniChatCompletionsModel } from "../../packages/runtime/src/model-p
 import { ReplayableJsonOpenAI } from "../../packages/runtime/src/replayable-json-body";
 import { promptCacheKeyForTurn } from "../../apps/worker/src/activities/agent-turn/prompt-cache-key";
 import { bridge } from "./bridge.ts";
-import { Session, interfaceTools, type Factory, type Payload } from "./protocol.ts";
+import {
+  Interrupted,
+  Session,
+  interfaceTools,
+  type Factory,
+  type Payload,
+  type Invoke,
+} from "./protocol.ts";
 import { claudeMessage, profileIdentity } from "./claude.ts";
 import { getSettings, resolveModelProvider } from "@opengeni/config";
 import { modelSupportsImageInputForTurn } from "../../apps/worker/src/activities/agent-turn/tool-policy";
@@ -271,6 +278,56 @@ test("host preemption cuts off text, aborts the engine and allows the new direct
   }
 });
 
+test("steering stays in one engine conversation, mid-answer and while a tool runs", async () => {
+  const sent: Payload[] = [];
+  const added: Payload[] = [];
+  const receipts: Payload[] = [];
+  let instances = 0;
+  const session = new Session(() => {
+    instances++;
+    return {
+      async send(input, invoke: Invoke, signal, observe) {
+        sent.push(input);
+        if (input === "Count") {
+          observe!({ text: "1 2 3" });
+          await new Promise<void>((done) => signal.addEventListener("abort", () => done()));
+          throw new Interrupted(true);
+        }
+        receipts.push(...(await Promise.all([invoke("invoke", args), invoke("invoke", args)])));
+        return { text: String(added[0]) };
+      },
+      add: (input) => void added.push(input),
+      close() {},
+    };
+  }, "");
+  const tools = [{ type: "function" as const, function: { name: "sample" } }];
+  const user = (content: string) => ({ role: "user" as const, content, tool_calls: [] });
+  const steer = new AbortController();
+  const history = [user("Count")];
+  await expect(session.step(history, tools, steer.signal, () => steer.abort())).rejects.toThrow();
+  await session.settled();
+  expect(session.open).toBe(true);
+  const next = [...history, user("Use the tool")];
+  expect(session.continues(next)).toBe(true);
+  const signal = new AbortController().signal;
+  const call = (await session.step(next, tools, signal)).message;
+  const receipt = {
+    role: "tool" as const,
+    content: "done",
+    tool_calls: [],
+    tool_call_id: call.tool_calls[0]!.id,
+  };
+  const steered = [...next, call, receipt, user("New direction")];
+  expect(session.continues(steered)).toBe(true);
+  const final = await session.step(steered, tools, signal);
+  expect(final.message.content).toBe("New direction");
+  expect(sent).toEqual(["Count", "Use the tool"]);
+  expect(receipts[0]).toBe("done");
+  expect(receipts[1]).toContain("Not run");
+  expect(instances).toBe(1);
+  session.close();
+});
+
 test("only completed matching native checkpoints survive restart; account and prefix changes rebuild", async () => {
   mkdirSync(".agent", { recursive: true });
   const root = mkdtempSync(resolve(".agent/resume-"));
@@ -344,7 +401,7 @@ test("a lost native transcript fails once, then rebuilds without a hidden retry 
       checkpoint: () => "native",
       close() {},
     }),
-    { identity: "account", forksOnSend: true },
+    { identity: "account" },
   );
   async function ask(messages: unknown[]) {
     const host = bridge(key, new Map([["fixture", factory]]), root);

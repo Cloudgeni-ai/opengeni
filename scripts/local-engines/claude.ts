@@ -1,8 +1,8 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -10,11 +10,13 @@ import { z } from "zod";
 import {
   plus,
   Conflict,
+  Interrupted,
   digest,
   parts,
   type Engine,
   type Factory,
   type Invoke,
+  type Observe,
   type Usage,
   type Payload,
 } from "./protocol.ts";
@@ -60,21 +62,13 @@ export async function signedInClaude(
     }
   };
   const expected = await account();
-  const factory = claudeFactory(root, model, configDir, executable);
-  return Object.assign(
-    (...args: Parameters<Factory>) => {
-      const engine = factory(...args);
-      return {
-        ...engine,
-        async send(...params: Parameters<Engine["send"]>) {
-          if ((await account()) !== expected)
-            throw new Conflict("Claude account changed. Restart with the intended profile.");
-          return engine.send(...params);
-        },
-      };
-    },
-    { identity: digest([factory.identity, expected]), forksOnSend: true },
-  );
+  const factory = claudeFactory(root, model, configDir, executable, async () => {
+    if ((await account()) !== expected)
+      throw new Conflict("Claude account changed. Restart with the intended profile.");
+  });
+  return Object.assign((...args: Parameters<Factory>) => factory(...args), {
+    identity: digest([factory.identity, expected]),
+  });
 }
 
 export function claudeMessage(input: Payload) {
@@ -83,7 +77,12 @@ export function claudeMessage(input: Payload) {
       ? p
       : { type: "image", source: { type: "base64", media_type: p.mimeType, data: p.data } },
   );
-  return { type: "user", message: { role: "user", content }, parent_tool_use_id: null };
+  return {
+    type: "user",
+    uuid: randomUUID(),
+    message: { role: "user", content },
+    parent_tool_use_id: null,
+  };
 }
 
 const counters = z.object({
@@ -111,6 +110,11 @@ function usageOf(u: z.infer<typeof counters>): Usage {
       : {}),
   };
 }
+const lifecycle = z.object({
+  type: z.literal("command_lifecycle"),
+  command_uuid: z.string(),
+  state: z.string(),
+});
 const resultSchema = z.object({
   type: z.literal("result"),
   subtype: z.literal("success"),
@@ -136,138 +140,254 @@ async function bind(path: string, invoke: Invoke) {
   return server;
 }
 
-// The CLI alone reads its signed-in profile. Never inherit API keys, provider
+// How long an interrupted turn may take to settle before the process is given up.
+const SETTLE_MS = 5_000;
+
+type Turn = {
+  invoke: Invoke;
+  observe: Observe | undefined;
+  // Every message written for this turn, by its id, with the CLI's last word on it.
+  messages: Map<string, string>;
+  started: boolean;
+  interrupted: boolean;
+  failed: boolean;
+  text: string | undefined;
+  usage: Usage;
+  streamed: Usage;
+  current: Usage | undefined;
+  done: ReturnType<typeof Promise.withResolvers<{ text: string; usage: Usage }>>;
+};
+
+// One CLI process per active chat. It holds the conversation: later messages,
+// interruptions and steering go to the same process, never to a copy. The CLI
+// alone reads its signed-in profile. Never inherit API keys, provider
 // endpoints, or worker credentials from the parent process.
 export function claudeFactory(
   root: string,
   model: string,
   configDir: string,
   executable = "claude",
+  verify?: () => Promise<void>,
 ): Factory {
   return Object.assign(
     (system: string, saved?: string, directory?: string) => {
       const cwd = directory ?? mkdtempSync(join(root, "c-"));
-      let committed = saved;
+      const id = saved ?? randomUUID();
       const instructions = join(cwd, "system.txt");
       if (system) writeFileSync(instructions, system, { mode: 0o600 });
-      return {
-        checkpoint: () => committed,
-        async send(prompt, invoke, signal, observe) {
-          // Keep the last completed conversation immutable. A preempted CLI
-          // process may already have written an uncommitted user or tool turn.
-          const id = randomUUID();
-          const socket = join(root, randomUUID() + ".sock");
-          const server = await bind(socket, invoke);
+      let child: ChildProcess | undefined;
+      let tools: Server | undefined;
+      let turn: Turn | undefined;
+      let closed = false;
+      let lost = false;
+      let completed = saved !== undefined;
+
+      const write = (value: unknown) => child!.stdin!.write(JSON.stringify(value) + "\n");
+      function say(input: Payload) {
+        const message = claudeMessage(input);
+        turn!.messages.set(message.uuid, "written");
+        write(message);
+      }
+      function stop() {
+        child?.kill();
+        tools?.closeAllConnections();
+        tools?.close();
+      }
+      // The process cannot be trusted to match the host any more.
+      function lose() {
+        lost = true;
+        stop();
+        turn?.done.reject(new Error("Claude Code did not complete"));
+        turn = undefined;
+      }
+      function settle() {
+        const ended = turn;
+        if (!ended) return;
+        const states = [...ended.messages.values()];
+        // A message added late can run as its own native turn. Wait for all.
+        if (!states.every((s) => s === "completed" || s === "cancelled")) return;
+        turn = undefined;
+        if (ended.interrupted) {
+          completed ||= ended.started;
+          ended.done.reject(new Interrupted(ended.started));
+        } else if (ended.failed || ended.text === undefined) {
+          turn = ended;
+          lose();
+        } else {
+          completed = true;
+          ended.done.resolve({ text: ended.text, usage: ended.usage });
+        }
+      }
+      function receive(line: string) {
+        const raw = JSON.parse(line);
+        const active = turn;
+        if (!active) return;
+        if (raw.type === "stream_event" && !raw.parent_tool_use_id) {
+          const e = raw.event;
+          if (e.type === "content_block_delta" && e.delta?.type === "text_delta")
+            active.observe?.({ text: e.delta.text });
+          if (e.type === "message_start") {
+            active.current = usageOf(counters.parse(e.message.usage));
+            active.observe?.({ usage: plus(active.streamed, active.current) });
+          }
+          if (
+            e.type === "message_delta" &&
+            active.current &&
+            typeof e.usage?.output_tokens === "number"
+          ) {
+            active.current.output = e.usage.output_tokens;
+            if (typeof e.usage.output_tokens_details?.thinking_tokens === "number")
+              active.current.reasoning = e.usage.output_tokens_details.thinking_tokens;
+          }
+          if (e.type === "message_stop" && active.current) {
+            active.streamed = plus(active.streamed, active.current);
+            active.observe?.({ usage: { ...active.streamed }, call: active.current });
+            active.current = undefined;
+          }
+          return;
+        }
+        const state = lifecycle.safeParse(raw);
+        if (state.success) {
+          const { command_uuid, state: value } = state.data;
+          if (!active.messages.has(command_uuid)) return;
+          if (value === "started") active.started = true;
+          active.messages.set(command_uuid, value);
+          settle();
+          return;
+        }
+        if (raw.type !== "result") return;
+        const result = resultSchema.safeParse(raw);
+        if (!result.success) {
+          active.failed = true;
+          return;
+        }
+        // total_cost_usd covers the whole process. Price each request once in
+        // the host from its token and cache lifetime fields.
+        active.text = active.text ? `${active.text}\n${result.data.result}` : result.data.result;
+        active.usage = plus(active.usage, usageOf(result.data.usage));
+      }
+      async function start() {
+        await verify?.();
+        // A Unix socket path is limited to about 100 bytes; the chat folder is longer.
+        const socket = join(root, randomUUID().slice(0, 8) + ".sock");
+        tools = await bind(socket, (name, args) => {
+          if (!turn) throw new Conflict();
+          return turn.invoke(name, args);
+        });
+        if (closed) {
+          stop();
+          throw new Error("Chat closed");
+        }
+        const config = {
+          mcpServers: {
+            opengeni: {
+              type: "stdio",
+              command: process.execPath,
+              args: ["--experimental-strip-types", mcpPath, socket],
+            },
+          },
+        };
+        child = spawn(
+          executable,
+          [
+            "-p",
+            "--model",
+            model,
+            "--verbose",
+            "--include-partial-messages",
+            "--replay-user-messages",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--mcp-config",
+            JSON.stringify(config),
+            "--allowedTools",
+            "mcp__opengeni__discover",
+            "mcp__opengeni__invoke",
+            "--setting-sources",
+            "",
+            "--disable-slash-commands",
+            "--permission-mode",
+            "dontAsk",
+            ...(system ? ["--system-prompt-file", instructions] : []),
+            ...(saved ? ["--resume", id] : ["--session-id", id]),
+          ],
+          { cwd, env: profileEnv(cwd, configDir), stdio: ["pipe", "pipe", "ignore"] },
+        );
+        child.once("error", lose);
+        child.once("close", lose);
+        child.stdin!.on("error", lose);
+        createInterface({ input: child.stdout! }).on("line", (line) => {
           try {
-            signal.throwIfAborted();
-            const config = {
-              mcpServers: {
-                opengeni: {
-                  type: "stdio",
-                  command: process.execPath,
-                  args: ["--experimental-strip-types", mcpPath, socket],
-                },
-              },
-            };
-            const child = spawn(
-              executable,
-              [
-                "-p",
-                "--model",
-                model,
-                "--verbose",
-                "--include-partial-messages",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--mcp-config",
-                JSON.stringify(config),
-                "--allowedTools",
-                "mcp__opengeni__discover",
-                "mcp__opengeni__invoke",
-                "--setting-sources",
-                "",
-                "--disable-slash-commands",
-                "--permission-mode",
-                "dontAsk",
-                ...(system ? ["--system-prompt-file", instructions] : []),
-                ...(committed ? ["--resume", committed, "--fork-session"] : []),
-                "--session-id",
-                id,
-              ],
-              {
-                cwd,
-                signal,
-                env: profileEnv(cwd, configDir),
-                stdio: ["pipe", "pipe", "ignore"],
-              },
-            );
-            const exit = new Promise<boolean>((resolve) => {
-              child.once("error", () => resolve(false));
-              child.once("close", (code) => resolve(code === 0));
+            receive(line);
+          } catch {
+            lose();
+          }
+        });
+      }
+      return {
+        checkpoint: () => (completed && !turn && !lost ? id : undefined),
+        async send(prompt, invoke, signal, observe) {
+          if (turn || closed || lost) throw new Conflict();
+          signal.throwIfAborted();
+          const zero = { input: 0, output: 0, read: 0, write: 0 };
+          const active: Turn = (turn = {
+            invoke,
+            observe,
+            messages: new Map(),
+            started: false,
+            interrupted: false,
+            failed: false,
+            text: undefined,
+            usage: { ...zero },
+            streamed: { ...zero },
+            current: undefined,
+            done: Promise.withResolvers(),
+          });
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const interrupt = () => {
+            active.interrupted = true;
+            timer = setTimeout(lose, SETTLE_MS);
+            write({
+              type: "control_request",
+              request_id: randomUUID(),
+              request: { subtype: "interrupt", cancel_queued: true },
             });
-            child.stdin.on("error", () => child.kill());
-            child.stdin.end(JSON.stringify(claudeMessage(prompt)) + "\n");
-            let answer: { text: string; usage: Usage } | undefined;
-            let accumulated: Usage = { input: 0, output: 0, read: 0, write: 0 };
-            let current: Usage | undefined;
-            try {
-              for await (const line of createInterface({ input: child.stdout })) {
-                const raw = JSON.parse(line);
-                if (raw.type === "stream_event" && !raw.parent_tool_use_id) {
-                  const e = raw.event;
-                  if (e.type === "content_block_delta" && e.delta?.type === "text_delta")
-                    observe?.({ text: e.delta.text });
-                  if (e.type === "message_start") {
-                    current = usageOf(counters.parse(e.message.usage));
-                    observe?.({ usage: plus(accumulated, current) });
-                  }
-                  if (
-                    e.type === "message_delta" &&
-                    current &&
-                    typeof e.usage?.output_tokens === "number"
-                  ) {
-                    current.output = e.usage.output_tokens;
-                    if (typeof e.usage.output_tokens_details?.thinking_tokens === "number")
-                      current.reasoning = e.usage.output_tokens_details.thinking_tokens;
-                  }
-                  if (e.type === "message_stop" && current) {
-                    accumulated = plus(accumulated, current);
-                    observe?.({ usage: { ...accumulated }, call: current });
-                    current = undefined;
-                  }
-                  continue;
-                }
-                const event = resultSchema.safeParse(raw);
-                if (!event.success) continue;
-                const { usage, result } = event.data;
-                answer = {
-                  text: result,
-                  // total_cost_usd includes earlier sends after --resume. Price
-                  // this request once in the host from its token and TTL fields.
-                  usage: usageOf(usage),
-                };
-              }
-            } catch {
-              child.kill();
+          };
+          try {
+            if (!child) await start();
+            if (signal.aborted) {
+              turn = undefined;
+              throw new Interrupted(false);
             }
-            if (!(await exit) || !answer) throw new Error("Claude Code did not complete");
-            committed = id;
-            return answer;
+            say(prompt);
+            signal.addEventListener("abort", interrupt, { once: true });
+            return await active.done.promise;
+          } catch (error) {
+            if (turn === active) turn = undefined;
+            if (!(error instanceof Interrupted)) lost = true;
+            throw error;
           } finally {
-            server.closeAllConnections();
-            server.close();
+            clearTimeout(timer);
+            signal.removeEventListener("abort", interrupt);
           }
         },
+        add(prompt) {
+          if (!turn || turn.interrupted) throw new Conflict();
+          say(prompt);
+        },
+        alive: () => !lost,
         close() {
+          closed = true;
+          lose();
           if (!directory) rmSync(cwd, { recursive: true, force: true });
         },
       } satisfies Engine;
     },
-    { identity: digest(["claude", configDir, model]), forksOnSend: true },
+    { identity: digest(["claude", configDir, model]) },
   );
 }

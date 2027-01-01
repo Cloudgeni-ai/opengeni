@@ -9,6 +9,7 @@ import {
   renameSync,
 } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as setTimeoutAsync } from "node:timers/promises";
 import { z } from "zod";
 import { toolImageEnvelope } from "../../packages/runtime/src/chat-tool-images.ts";
 import {
@@ -161,8 +162,27 @@ function restore(path: string, messages: Message[]) {
   }
   return undefined;
 }
-type Slot = { session: Session; scope: string; seen: Set<string> };
-export function bridge(key: string, models: Map<string, Factory>, root?: string) {
+type Slot = {
+  session: Session;
+  scope: string;
+  seen: Set<string>;
+  idle?: ReturnType<typeof setTimeout>;
+};
+// An idle chat gives its process back. The engine resumes the same saved
+// conversation on the next message, so this costs start-up time only.
+const IDLE_MS = 10 * 60_000;
+function save(session: Session, state: string) {
+  const checkpoint = session.checkpoint();
+  if (!checkpoint) return;
+  writeFileSync(state + ".tmp", JSON.stringify(checkpoint), { mode: 0o600 });
+  renameSync(state + ".tmp", state);
+}
+export function bridge(
+  key: string,
+  models: Map<string, Factory>,
+  root?: string,
+  idleMs: number = IDLE_MS,
+) {
   if (!/^[\da-f]{64}$/u.test(key) || !models.size)
     throw new Error("Set a random 32-byte hex key and at least one model");
   const auth = Buffer.from(`Bearer ${key}`);
@@ -179,7 +199,7 @@ export function bridge(key: string, models: Map<string, Factory>, root?: string)
     });
     let owned: Slot | undefined;
     let id: string | undefined;
-    let restoring: string | undefined;
+    let state: string | undefined;
     try {
       let raw = "";
       req.setEncoding("utf8");
@@ -221,19 +241,25 @@ export function bridge(key: string, models: Map<string, Factory>, root?: string)
       if (tools.length && !request.prompt_cache_key) throw new Conflict();
       // No-tools requests (titles, summaries) must not resume a user chat.
       id = tools.length ? request.prompt_cache_key : undefined;
-      const scope = digest([request.model, factory.identity, system, tools]);
+      // Engines only see discover and invoke, so a changed catalog is not a new chat.
+      const scope = digest([request.model, factory.identity, system]);
       const fingerprint = digest(messages);
       let slot = id ? sessions.get(id) : undefined;
       const seen = slot?.seen ?? new Set<string>();
       if (slot) {
+        clearTimeout(slot.idle);
+        // A steering request can arrive just before its predecessor's
+        // disconnect does. Give that a moment, then let the turn settle.
+        for (let i = 0; slot.session.running && i < 50; i++) await setTimeoutAsync(20);
+        await slot.session.settled();
         if (slot.session.running || seen.has(fingerprint)) throw new Conflict();
         if (slot.session.waiting && last.role === "tool" && !slot.session.follows(messages))
           throw new Conflict();
         if (
+          !slot.session.open ||
           slot.session.interrupted ||
           slot.scope !== scope ||
-          !slot.session.follows(messages) ||
-          (slot.session.waiting && last.role !== "tool")
+          !slot.session.continues(messages)
         ) {
           slot.session.close();
           sessions.delete(id!);
@@ -245,35 +271,30 @@ export function bridge(key: string, models: Map<string, Factory>, root?: string)
         root && id && factory.identity
           ? join(root, digest([key, id, scope]).slice(0, 32))
           : undefined;
-      const state = directory ? join(directory, "resume.json") : undefined;
+      state = directory ? join(directory, "resume.json") : undefined;
       if (directory) mkdirSync(directory, { recursive: true, mode: 0o700 });
       const saved = !slot && state ? restore(state, messages) : undefined;
       if (saved?.length === messages.length) throw new Conflict();
-      if (saved) restoring = state;
-      // Only an immutable prior checkpoint can survive an interrupted send.
-      // A tool continuation always needs its exact recorded receipt.
-      if (state && (!factory.forksOnSend || last.role === "tool")) rmSync(state, { force: true });
+      // The engine's conversation moves on with this send. Until it settles
+      // again, only the host's history can rebuild the chat.
+      if (state) rmSync(state, { force: true });
       owned = slot ?? { session: new Session(factory, system, saved, directory), scope, seen };
       if (id) sessions.set(id, owned);
       const output = response(res, request, directory);
       const reply = await owned.session.step(messages, tools, controller.signal, output.observe);
       controller.signal.throwIfAborted();
-      restoring = undefined;
-      const checkpoint = owned.session.checkpoint();
-      if (state && owned.session.waiting) rmSync(state, { force: true });
-      if (checkpoint && state) {
-        writeFileSync(state + ".tmp", JSON.stringify(checkpoint), { mode: 0o600 });
-        renameSync(state + ".tmp", state);
-      }
+      if (state) save(owned.session, state);
       seen.add(fingerprint);
       output.finish(reply);
     } catch (error) {
-      // A missing native transcript must not strand the session forever.
-      // No transparent second attempt: only a later host request may rebuild.
-      if (restoring && !controller.signal.aborted) rmSync(restoring, { force: true });
       if (owned) {
-        owned.session.close();
-        if (id) sessions.delete(id);
+        // A disconnect is a steer or a stop, and a steerable engine keeps its
+        // conversation. Anything else closes it; only the host may retry.
+        if (controller.signal.aborted) await owned.session.settled();
+        else owned.session.close();
+        if (owned.session.open) {
+          if (state) save(owned.session, state);
+        } else if (id && sessions.get(id) === owned) sessions.delete(id);
       }
       // Never send prompts, command lines, SDK errors, or secrets to logs.
       const conflict = error instanceof Conflict;
@@ -289,7 +310,17 @@ export function bridge(key: string, models: Map<string, Factory>, root?: string)
         .writeHead(conflict ? 422 : 400, { "Content-Type": "application/json" })
         .end(JSON.stringify({ error: { message } }));
     } finally {
-      if (!id) owned?.session.close();
+      const slot = owned;
+      if (!slot || !id) slot?.session.close();
+      else if (slot.session.open && !slot.session.running && !slot.session.waiting) {
+        const chat = id;
+        clearTimeout(slot.idle);
+        slot.idle = setTimeout(() => {
+          slot.session.close();
+          if (sessions.get(chat) === slot) sessions.delete(chat);
+        }, idleMs);
+        slot.idle.unref();
+      }
     }
   });
   return {
@@ -302,7 +333,10 @@ export function bridge(key: string, models: Map<string, Factory>, root?: string)
       return `http://127.0.0.1:${address.port}/v1`;
     },
     close() {
-      for (const slot of sessions.values()) slot.session.close();
+      for (const slot of sessions.values()) {
+        clearTimeout(slot.idle);
+        slot.session.close();
+      }
       sessions.clear();
       server.close();
       server.closeAllConnections();
