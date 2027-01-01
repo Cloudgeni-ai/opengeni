@@ -200,6 +200,7 @@ export const WORKER_SOURCE_FILES = [
   "apps/worker/src/activities/agent-turn/user-setup-card.ts",
   "apps/worker/src/activities/agent-turn/video-reference-sandbox.ts",
   "apps/worker/src/activities/agent-turn/waiting-cards-line.ts",
+  "apps/worker/src/activities/agent-turn/waiting-emails.ts",
   "apps/worker/src/activities/agent-turn/waiting-steer.ts",
   "apps/worker/src/activities/agent-turn/web-search.ts",
   "apps/worker/src/activities/agent-turn/worker-connectivity.ts",
