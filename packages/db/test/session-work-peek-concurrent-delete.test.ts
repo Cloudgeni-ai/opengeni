@@ -14,6 +14,7 @@ import {
   SessionMissingFromWorkspaceError,
   withWorkspaceRls,
 } from "../src/index";
+import { armedGoalContinuationIsWorkTx } from "../src/sessions/work-peek";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -29,7 +30,7 @@ afterAll(async () => {
   await client?.close();
   await adminClient?.close();
   await shared?.release();
-});
+}, 180_000);
 
 async function seedSession() {
   const id = crypto.randomUUID();
@@ -97,6 +98,40 @@ for (const observer of [true, false]) {
 }
 
 type Seeded = Awaited<ReturnType<typeof seedSession>>;
+
+test("an armed goal whose session is deleted during the check is no work", async () => {
+  const { grant, session } = await seedSession();
+  await shared.admin`
+    insert into session_goals (account_id, workspace_id, session_id, status, text,
+      continuation_wake_revision, continuation_observed_revision)
+    values (${grant.accountId}, ${grant.workspaceId}, ${session.id}, 'active', 'ship it', 1, 0)`;
+  const check = () =>
+    withWorkspaceRls(client.db, grant.workspaceId, (db) =>
+      armedGoalContinuationIsWorkTx(db, grant.workspaceId, session.id),
+    );
+  expect(await check()).toBe(true);
+  let checking: Promise<{ value: unknown } | { error: unknown }> | undefined;
+  // The check has read the goal and the session when it waits for this key.
+  await shared.admin.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${`workspace-control:${grant.workspaceId}`}, 0))`;
+    const [self] = await tx<{ pid: number }[]>`select pg_backend_pid() as pid`;
+    checking = check().then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const [waiting] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from pg_stat_activity
+        where ${self!.pid} = any(pg_blocking_pids(pid))`;
+      if (waiting!.count > 0) break;
+      if (Date.now() > deadline) throw new Error("the check never waited for workspace control");
+      await Bun.sleep(10);
+    }
+    await tx`delete from sessions where workspace_id = ${grant.workspaceId} and id = ${session.id}`;
+  });
+  expect(await checking!).toEqual({ value: false });
+}, 60_000);
 
 /** Put the chat on a turn that waits for a person's answer. */
 async function waitForAnswer({ grant, session }: Seeded) {

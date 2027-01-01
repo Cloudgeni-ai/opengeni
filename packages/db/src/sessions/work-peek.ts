@@ -16,7 +16,10 @@ import {
   sessionQuiescenceCandidateAttemptIdsSql,
 } from "../session-attempt-writers";
 import { SessionControlInvariantError } from "../session-control/errors";
-import { evaluateSessionControl } from "../session-control/effective-control";
+import {
+  evaluateSessionControl,
+  evaluateSessionControls,
+} from "../session-control/effective-control";
 import {
   type SessionInputHold,
   sessionInputHoldTx,
@@ -966,11 +969,13 @@ export async function armedGoalContinuationIsWorkTx(
   ) {
     return false;
   }
-  if (
-    (await evaluateSessionControl(db, workspaceId, sessionId, { lock: "share" })).state !== "active"
-  ) {
-    return false;
-  }
+  // The chat may have been deleted since it was read above: it then has no
+  // control, and no work.
+  const controls = await evaluateSessionControls(db, workspaceId, [sessionId], {
+    lock: "share",
+    omitMissing: true,
+  });
+  if (controls.get(sessionId)?.state !== "active") return false;
   if ((await sessionInputWaitStateTx(db, workspaceId, sessionId, session)).disposition !== "none") {
     return false;
   }
