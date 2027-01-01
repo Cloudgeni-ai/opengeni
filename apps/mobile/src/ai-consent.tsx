@@ -1,5 +1,6 @@
 import type { OpenGeniNativeSessionController } from "@opengeni/react-native";
 import { Button, fontStyle, useNativeTimelineTheme } from "@opengeni/react-native/timeline";
+import { useIsFocused } from "expo-router";
 import {
   createContext,
   useContext,
@@ -23,7 +24,7 @@ import { AppThemeProvider } from "@/theme";
 
 /*
  * The account's AI-provider permission (see ai-consent-gate.ts): one gate per
- * signed-in client, the question it asks drawn over whatever screen asked,
+ * signed-in client, the question it asks drawn over whatever screen is in front,
  * and the server's refusals (from any request) opening it again.
  */
 
@@ -146,11 +147,23 @@ export function AiConsentProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (status === "ready") void gate.refresh().catch(() => undefined);
   }, [gate, status]);
+  return <AiConsentContext.Provider value={gate}>{children}</AiConsentContext.Provider>;
+}
+
+/**
+ * Every page of the navigator, with the account's question drawn by the one in
+ * front. An iPhone shows nothing over a sheet unless the sheet itself presents
+ * it, so a question drawn outside the pages stayed unseen over the cards of a
+ * chat, and every later Send waited for its answer.
+ */
+export function AiConsentScreen({ children }: { children: ReactNode }) {
+  const gate = useAiConsent();
+  const front = useIsFocused();
   return (
-    <AiConsentContext.Provider value={gate}>
+    <>
       {children}
-      <AiConsentQuestion gate={gate} />
-    </AiConsentContext.Provider>
+      {front ? <AiConsentQuestion gate={gate} /> : null}
+    </>
   );
 }
 
