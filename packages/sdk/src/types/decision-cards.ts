@@ -269,6 +269,11 @@ export type UpdateDecisionCardRequest = {
   /** Theirs from now on: the agent no longer changes it. */
   priority?: DecisionCardPriority | undefined;
   /**
+   * Takes an account to connect or a paused goal out of the stack until it is asked
+   * for anew. An agent's card is dismissed with the answer `seen`.
+   */
+  dismissed?: true | undefined;
+  /**
    * @deprecated Use `priority`. Gives the card the priority that place now means:
    * 5 at the top, 1 at the bottom, the other card's beside it.
    */

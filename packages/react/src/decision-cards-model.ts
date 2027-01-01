@@ -117,6 +117,8 @@ export type DecisionCardMove =
       dictationRecordingIds?: string[] | undefined;
     }
   | { kind: "away"; until: string }
+  /** Closed without an answer. */
+  | { kind: "dismiss" }
   /** An answer to a question or an approval in its chat. */
   | RequestMove;
 
@@ -137,7 +139,7 @@ const askedBy = (card: DecisionCard): DecisionCardAsked => ({
 
 /** What the person wrote or said with a move; it is back on the card when the move doesn't count. */
 const wordsOf = (move: DecisionCardMove): string => {
-  if (move.kind === "away") return "";
+  if (move.kind === "away" || move.kind === "dismiss") return "";
   return (move.kind === "answer" ? move.text : move.words) ?? "";
 };
 
@@ -1393,7 +1395,7 @@ export class DecisionStackStore {
     const known = this.loaded?.cards.find((each) => each.id === card.id);
     if (known && !sameVersion(known, card)) {
       if (wordsOf(move)) this.setDraft(card.id, wordsOf(move));
-      if (move.kind === "away") {
+      if (move.kind === "away" || move.kind === "dismiss") {
         this.notice = { key: ++this.noticeKey, card: known, kind: "changed" };
       } else {
         const id = crypto.randomUUID();
@@ -1728,22 +1730,30 @@ export class DecisionStackStore {
       const card =
         move.kind === "away"
           ? await client.updateDecisionCard(target, { awayUntil: move.until })
-          : await client.answerDecisionCard(target, {
-              answerId: id,
-              revision: unsent.revision,
-              answer: move.answer,
-              ...(move.choiceId === undefined ? {} : { choiceId: move.choiceId }),
-              ...(move.text ? { text: move.text } : {}),
-              ...(move.fields ? { fields: move.fields } : {}),
-              ...(move.fieldsSaid ? { fieldsSaid: move.fieldsSaid } : {}),
-              ...(move.draft ? { draft: move.draft } : {}),
-              ...(move.dictationRecordingIds?.length
-                ? { dictationRecordingIds: move.dictationRecordingIds }
-                : {}),
-              ...(unsent.timeZone ? { timeZone: unsent.timeZone } : {}),
-            });
+          : move.kind === "dismiss"
+            ? unsent.request
+              ? await client.updateDecisionCard(target, { dismissed: true })
+              : await client.answerDecisionCard(target, {
+                  answerId: id,
+                  revision: unsent.revision,
+                  answer: "seen",
+                })
+            : await client.answerDecisionCard(target, {
+                answerId: id,
+                revision: unsent.revision,
+                answer: move.answer,
+                ...(move.choiceId === undefined ? {} : { choiceId: move.choiceId }),
+                ...(move.text ? { text: move.text } : {}),
+                ...(move.fields ? { fields: move.fields } : {}),
+                ...(move.fieldsSaid ? { fieldsSaid: move.fieldsSaid } : {}),
+                ...(move.draft ? { draft: move.draft } : {}),
+                ...(move.dictationRecordingIds?.length
+                  ? { dictationRecordingIds: move.dictationRecordingIds }
+                  : {}),
+                ...(unsent.timeZone ? { timeZone: unsent.timeZone } : {}),
+              });
       if (entry) this.forget(entry, true);
-      if (move.kind === "answer") dropDecisionCardDraft(unsent.cardId, this.options.subjectId);
+      if (move.kind !== "away") dropDecisionCardDraft(unsent.cardId, this.options.subjectId);
       this.replace(card);
       this.changed();
     } catch (error) {
@@ -2171,6 +2181,17 @@ export function decisionCardNo(
 }
 
 /**
+ * Whether a card can be closed without an answer: an agent's decision, an account to
+ * connect or a paused goal. An FYI has its own button for that, and a question or an
+ * approval is skipped or declined, since its agent stands still until it is settled.
+ */
+export function decisionCardDismissible(card: DecisionCard): boolean {
+  if (card.state !== "waiting") return false;
+  const kind = card.request?.kind;
+  return kind ? kind === "access" || kind === "goal_paused" : card.kind === "decision";
+}
+
+/**
  * Whether the no button is the one that stands out: the agent suggests it, and
  * the person has not picked a choice since. The buttons keep their places.
  */
@@ -2190,6 +2211,7 @@ export function decisionCardMoveWords(
   t: OpenGeniText,
 ): string {
   if (move.kind === "question" || move.kind === "approval") return move.said;
+  if (move.kind === "dismiss") return t("decisionCards.dismissed");
   if (move.kind === "away") {
     return t("decisionCards.bringItBackWhen", { when: decisionCardWhen(new Date(move.until), t) });
   }
@@ -2209,7 +2231,7 @@ export function decisionCardMoveWords(
  * changed first.
  */
 function saidWords(
-  card: Pick<DecisionCardAsked, "yesLabel">,
+  card: Pick<DecisionCardAsked, "kind" | "yesLabel">,
   given: DecisionCardGiven,
   t: OpenGeniText,
   whole = false,
@@ -2224,12 +2246,16 @@ function saidWords(
 }
 
 function answerWords(
-  card: Pick<DecisionCardAsked, "yesLabel">,
+  card: Pick<DecisionCardAsked, "kind" | "yesLabel">,
   given: DecisionCardGiven,
   t: OpenGeniText,
 ): string {
   // The server keeps only what they added.
-  if (given.answer === "seen") return buttonAndWords(seenLabel(card, t), given.said, t);
+  if (given.answer === "seen") {
+    return card.kind === "decision"
+      ? t("decisionCards.dismissed")
+      : buttonAndWords(seenLabel(card, t), given.said, t);
+  }
   const end = given.said.indexOf("\n\n");
   if (end < 0 || given.answer === "words") return given.said;
   const words = given.said.slice(end + 2).replaceAll("\n\n", ". ");
@@ -2240,7 +2266,7 @@ function answerWords(
 export type DecisionCardWay = "right" | "left" | "up" | "down";
 
 export function decisionCardWay(move: DecisionCardMove): DecisionCardWay {
-  if (move.kind === "away") return "down";
+  if (move.kind === "away" || move.kind === "dismiss") return "down";
   if (move.kind === "question") return move.no ? "left" : "right";
   if (move.kind === "approval") return move.decision === "approve" ? "right" : "left";
   if (move.answer === "words") return "up";

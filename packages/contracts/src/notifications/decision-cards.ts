@@ -285,7 +285,10 @@ export const DecisionCardAnswerKind = /* @__PURE__ */ defineSchema(() =>
     "choice",
     /** The person wrote or said something instead of pressing a button. */
     "words",
-    /** An FYI was read; nothing is sent to the agent. */
+    /**
+     * The person closed it without an answer. An FYI was read, and nothing is sent to
+     * the agent; a decision was dismissed, and the agent is told it got no answer.
+     */
     "seen",
   ]),
 );
@@ -553,6 +556,12 @@ export const UpdateDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
       /** Theirs from now on: the agent no longer changes it. */
       priority: DecisionCardPriority.optional(),
       /**
+       * Takes an account to connect or a paused goal out of the stack until it is asked
+       * for anew. A question or an approval is answered instead, and an agent's card
+       * is dismissed with the answer `seen`.
+       */
+      dismissed: z.literal(true).optional(),
+      /**
        * @deprecated Use `priority`. Gives the card the priority that place now
        * means: 5 at the top, 1 at the bottom, the other card's beside it.
        */
@@ -567,7 +576,10 @@ export const UpdateDecisionCardRequest = /* @__PURE__ */ defineSchema(() =>
     .strict()
     .refine(
       (value) =>
-        value.awayUntil !== undefined || value.priority !== undefined || value.place !== undefined,
+        value.awayUntil !== undefined ||
+        value.priority !== undefined ||
+        value.place !== undefined ||
+        value.dismissed !== undefined,
       { message: "Nothing to change" },
     ),
 );

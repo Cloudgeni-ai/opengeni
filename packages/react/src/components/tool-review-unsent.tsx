@@ -92,7 +92,7 @@ export function UnsentNotice({
             </DecisionButton>
           ) : null}
           <DecisionButton onClick={onDismiss ?? (() => dismissUnsentToolReview(entry.id))}>
-            {t("toolActionReview.edit.dismiss")}
+            {t("toolActionReview.unsent.close")}
           </DecisionButton>
         </DecisionActions>
       }

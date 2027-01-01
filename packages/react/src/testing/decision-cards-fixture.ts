@@ -1486,7 +1486,10 @@ export function createDecisionCardsFixture(options: {
         choice?.label ?? (request.answer === "no" ? (card.noLabel ?? "No") : card.yesLabel);
       const alone = request.answer === "words" || request.answer === "seen";
       // As the server writes it: the button, then what they added.
-      const said = [alone ? null : button, request.text].filter(Boolean).join("\n\n");
+      const dismissed = request.answer === "seen" && card.kind === "decision";
+      const said = dismissed
+        ? "Dismissed"
+        : [alone ? null : button, request.text].filter(Boolean).join("\n\n");
       const settled = set(card.id, {
         state: "with_agent",
         answers: [
@@ -1538,6 +1541,7 @@ export function createDecisionCardsFixture(options: {
       if (request.priority !== undefined) {
         return set(target.id, { priority: request.priority, priorityReason: null });
       }
+      if (request.dismissed) return set(target.id, { state: "withdrawn" });
       const until = request.awayUntil ?? null;
       return set(target.id, { state: until ? "away" : "waiting", awayUntil: until });
     },

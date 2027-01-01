@@ -323,6 +323,7 @@ export const questionsMessages = {
     "The agent's version was approved first. This is the one that was approved:",
   "toolActionReview.unsent.declined": "It was declined first.",
   "toolActionReview.unsent.copyMine": "Copy my version",
+  "toolActionReview.unsent.close": "Close",
   "toolActionReview.unsent.changed": "It had already been decided, changed or withdrawn.",
   "toolActionReview.failed": "Failed",
   "toolActionReview.hidden": "Hidden",

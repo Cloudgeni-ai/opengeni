@@ -1778,7 +1778,7 @@ describe("editing an email before approving it on React Native", () => {
     await press("Copy my version");
     expect(copied).toEqual(["Hi Anna"]);
     expect(button("Copied")).toBeDefined();
-    await press("Dismiss");
+    await press("Close");
     expect(text()).toBe("");
   });
 

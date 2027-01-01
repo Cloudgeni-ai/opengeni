@@ -98,7 +98,7 @@ export function UnsentNotice({
           primary={
             <DecisionButton
               kind="secondary"
-              label={t("toolActionReview.edit.dismiss")}
+              label={t("toolActionReview.unsent.close")}
               onPress={onDismiss ?? (() => dismissUnsentToolReview(entry.id))}
             />
           }

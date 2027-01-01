@@ -398,9 +398,13 @@ export async function updateStackRequest(
   db: Database,
   person: StackScope,
   request: StackRequestRow,
-  change: { awayUntil?: Date | null | undefined; priority?: DecisionCardPriority | undefined },
+  change: {
+    awayUntil?: Date | null | undefined;
+    priority?: DecisionCardPriority | undefined;
+    dismissed?: boolean | undefined;
+  },
 ): Promise<void> {
-  const { priority, awayUntil } = change;
+  const { priority, awayUntil, dismissed } = change;
   if (priority !== undefined) {
     await withWorkspaceSubjectRls(db, request.workspaceId, person.subjectId, (tx) =>
       setStackRequestPriorityInTransaction(tx, request, {
@@ -411,11 +415,12 @@ export async function updateStackRequest(
       }),
     );
   }
-  if (awayUntil === undefined) return;
+  if (awayUntil === undefined && !dismissed) return;
   const theirs = await updateInboxItemAttention(db, {
     ...person,
     itemId: request.id,
-    snoozedUntil: awayUntil?.toISOString() ?? null,
+    ...(awayUntil === undefined ? {} : { snoozedUntil: awayUntil?.toISOString() ?? null }),
+    ...(dismissed ? { dismissed } : {}),
   });
   if (!theirs) throw new DecisionCardNotFoundError();
 }

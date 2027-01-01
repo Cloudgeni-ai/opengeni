@@ -592,7 +592,7 @@ describe("a version that wasn't sent because the email was decided first", () =>
     expect(notice()?.textContent).toContain("From my phone");
     expect(notice()?.textContent).not.toContain("My own words");
     expect(button("Send email")).toBeUndefined();
-    await press("Dismiss");
+    await press("Close");
     expect(notice()).toBeNull();
   });
 
@@ -637,7 +637,7 @@ describe("a version that wasn't sent because the email was decided first", () =>
     await press("Send email");
     await first.waiting([]);
     expect(notice()?.textContent).toContain("The agent's version was approved first");
-    await press("Dismiss");
+    await press("Close");
     await mounted!.unmount();
     clearToolReviewDrafts();
     const second = await decidedFirst((id) =>

@@ -29,6 +29,7 @@ import {
   decisionCardWithoutAnswer,
   decisionCardAwayOptions,
   decisionCardChoice,
+  decisionCardDismissible,
   decisionCardEarlierWords,
   decisionCardFill,
   decisionCardCouldntWords,
@@ -1235,6 +1236,58 @@ describe("putting away", () => {
   });
 });
 
+describe("dismissing", () => {
+  test("a decision leaves without an answer, whatever was begun on it", async () => {
+    const api = server([card("a"), card("b")]);
+    const store = await open(api);
+    store.setDraft("a", "Not sure");
+    store.move(store.getSnapshot().current!, { kind: "dismiss" });
+    expect(store.getSnapshot().current?.id).toBe("b");
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.answers).toMatchObject([{ answer: "seen", revision: 1 }]);
+    expect(api.answers[0]!.text).toBeUndefined();
+    expect(api.updates).toEqual([]);
+  });
+
+  test("Undo brings it back with the words, and sends nothing", async () => {
+    const api = server([card("a")]);
+    const store = await open(api);
+    store.setDraft("a", "Not sure");
+    store.move(store.getSnapshot().current!, { kind: "dismiss" });
+    store.undo();
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(store.getSnapshot().current?.id).toBe("a");
+    expect(store.draft("a")).toBe("Not sure");
+    expect(api.answers).toEqual([]);
+  });
+
+  test("a paused goal is taken out of the stack; its chat isn't told", async () => {
+    const request = { kind: "goal_paused", sourceKey: "goal" } as DecisionCard["request"];
+    const api = server([card("g", { request })]);
+    const store = await open(api);
+    store.move(store.getSnapshot().current!, { kind: "dismiss" });
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(api.updates).toEqual([{ dismissed: true }]);
+    expect(api.answers).toEqual([]);
+  });
+
+  test("only what nobody stands still for can be dismissed", () => {
+    const of = (kind: string) =>
+      decisionCardDismissible(
+        card("a", { request: { kind, sourceKey: "s" } as DecisionCard["request"] }),
+      );
+    expect(["access", "goal_paused", "question", "approval"].map(of)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(decisionCardDismissible(card("a"))).toBe(true);
+    expect(decisionCardDismissible(card("a", { kind: "fyi" }))).toBe(false);
+    expect(decisionCardDismissible(card("a", { state: "with_agent" }))).toBe(false);
+  });
+});
+
 test("the count is what the person decides; a note to read is not one", async () => {
   const api = server([card("a"), card("b", { kind: "fyi" }), card("c")]);
   const store = await open(api);
@@ -1386,6 +1439,15 @@ describe("what a card says about itself", () => {
     said: "Not yet",
     createdAt: "2026-01-05T09:00:00.000Z",
     ...over,
+  });
+
+  test("a dismissed card says so in Earlier, not that it was read", () => {
+    const stack = { unsent: new Map(), given: new Map() };
+    const settled = card("a", {
+      state: "done",
+      answers: [answer({ answer: "seen", said: "Dismissed" })],
+    });
+    expect(decisionCardLastWords(settled, stack, "user:me", t)).toBe("You: Dismissed");
   });
 
   test("the advice leaves out what the agent didn't say", () => {

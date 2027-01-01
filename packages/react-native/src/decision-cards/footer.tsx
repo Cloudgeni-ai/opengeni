@@ -4,6 +4,7 @@
 import {
   decisionCardAwayDay,
   decisionCardAwayOptions,
+  decisionCardDismissible,
   decisionCardMonth,
   decisionCardLeansNo,
   decisionCardNo,
@@ -243,6 +244,15 @@ function LaterButton({ onPanel }: Pick<DecisionCardFooterProps, "onPanel">) {
   );
 }
 
+/** Closes the card without an answer, where that is one of the ways out. */
+function DismissButton({ card, onMove }: Pick<DecisionCardFooterProps, "card" | "onMove">) {
+  const t = useOpenGeniText();
+  if (!decisionCardDismissible(card)) return null;
+  return (
+    <CardButton label={t("decisionCards.dismiss")} onPress={() => onMove({ kind: "dismiss" })} />
+  );
+}
+
 /** What the person's own words are for on this card. */
 function wordsLabel(card: DecisionCard, t: ReturnType<typeof useOpenGeniText>): string {
   return t(
@@ -351,12 +361,13 @@ function RequestButtons({ card, onMove, onPanel, voice }: DecisionCardFooterProp
 }
 
 /** An app to connect, or a paused goal: what it needs is done in its chat. */
-function InChat({ card, onPanel }: DecisionCardFooterProps) {
+function InChat({ card, onMove, onPanel }: DecisionCardFooterProps) {
   const t = useOpenGeniText();
   const { onOpenChat } = useDecisionCardHost();
   return (
     <View style={LINE}>
       <LaterButton onPanel={onPanel} />
+      <DismissButton card={card} onMove={onMove} />
       <CardButton
         primary
         label={t("decisionCards.openChat")}
@@ -525,7 +536,10 @@ function Buttons(props: DecisionCardFooterProps) {
         {onLeave ? (
           <CardButton label={t("decisionCards.leaveIt")} onPress={onLeave} />
         ) : (
-          <LaterButton onPanel={onPanel} />
+          <>
+            <LaterButton onPanel={onPanel} />
+            <DismissButton card={card} onMove={onMove} />
+          </>
         )}
         <WordsPill
           label={wordsLabel(card, t)}

@@ -288,7 +288,7 @@ export function LostAnswer(props: { lost: DecisionCardLost; onDismiss: () => voi
           </DecisionButton>
         ) : null}
         <DecisionButton onClick={onceItStood(onDismiss)}>
-          {t("decisionCards.dismiss")}
+          {t("decisionCards.closeNotice")}
         </DecisionButton>
       </DecisionActions>
     </section>

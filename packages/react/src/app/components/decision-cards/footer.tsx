@@ -18,6 +18,7 @@ import { isRequestCard, questionMove, requestWordsMove } from "../../../decision
 import {
   decisionCardAwayDay,
   decisionCardAwayOptions,
+  decisionCardDismissible,
   decisionCardHeldBack,
   decisionCardMonth,
   decisionCardLeansNo,
@@ -156,6 +157,23 @@ function LaterButton({ onPanel }: Pick<DecisionCardFooterProps, "onPanel">) {
   );
 }
 
+/** Closes the card without an answer, where that is one of the ways out. */
+function DismissButton({ card, onMove }: Pick<DecisionCardFooterProps, "card" | "onMove">) {
+  const t = useOpenGeniText();
+  const act = useAct();
+  if (!decisionCardDismissible(card)) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      className={act}
+      onClick={() => onMove({ kind: "dismiss" })}
+    >
+      {t("decisionCards.dismiss")}
+    </Button>
+  );
+}
+
 /** Opens the field for the person's own words, or the microphone. */
 function WordsPill(
   props: Pick<DecisionCardFooterProps, "onPanel" | "voice"> & { label: string; begun?: string },
@@ -235,11 +253,12 @@ function RequestButtons({ card, onMove, onPanel, voice }: DecisionCardFooterProp
 }
 
 /** An app to connect, or a paused goal: what it needs is done in its chat. */
-function InChat({ card, onPanel }: DecisionCardFooterProps) {
+function InChat({ card, onMove, onPanel }: DecisionCardFooterProps) {
   const t = useOpenGeniText();
   return (
-    <div className="flex gap-2.5">
+    <div className="flex flex-wrap gap-2.5">
       <LaterButton onPanel={onPanel} />
+      <DismissButton card={card} onMove={onMove} />
       <Button asChild className={cn(useAct(), "grow")}>
         <Link {...decisionCardChat(card)}>{t("decisionCards.openChat")}</Link>
       </Button>
@@ -389,7 +408,10 @@ function Buttons(props: DecisionCardFooterProps) {
             {t("decisionCards.leaveIt")}
           </Button>
         ) : (
-          <LaterButton onPanel={onPanel} />
+          <>
+            <LaterButton onPanel={onPanel} />
+            <DismissButton card={card} onMove={onMove} />
+          </>
         )}
         <WordsPill label={wordsLabel(card, t)} begun={begun} onPanel={onPanel} voice={voice} />
       </div>
