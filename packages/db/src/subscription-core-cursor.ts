@@ -126,7 +126,7 @@ const modelsDueAt = new Map<string, number>();
  * known about its limits. A new generation makes a stored limit not count, so
  * a used-up account would look free. Both are saved or neither.
  */
-async function keepingStoredLimits<T extends { kind: string }>(
+export async function keepingStoredLimits<T extends { kind: string }>(
   db: Database,
   owner: Owner,
   connectionId: string,
