@@ -6,16 +6,19 @@ import {
   applySessionTurnSettlement,
   beginConnectorActionWait,
   claimSessionWorkForAttempt,
-  closeConnectorActionWaitsInTransaction,
   createDb,
   createSession,
   finishConnectorActionWait,
+  listStackRequests,
   getSessionTurn,
   getToolActionReview,
   listApprovedConnectorActionWaits,
   openConnectorActionWait,
+  listPauseApprovals,
   prepareConnectorActionApproval,
+  requestStillWaits,
   submitHumanPromptInTransaction,
+  withdrawConnectorActionWaitInTransaction,
   withWorkspaceSubjectSessionActivityRls,
   type Database,
   type DbClient,
@@ -163,6 +166,23 @@ async function askedToSend(
   });
   if (!prepared.managed || !prepared.requestId) throw new Error("the email was not held");
   const requestId = prepared.requestId;
+  const wait = async () =>
+    (
+      await openConnectorActionWait(client.db, asking, requestId, {
+        id: approvalId,
+        name: "gmail__send_message",
+        display: { title: "Send an email", toolName: "send_message", connectorName: "Gmail" },
+      })
+    ).waits;
+  /** What stands in the person's stack. */
+  const stack = async () =>
+    (
+      await listStackRequests(
+        client.db,
+        { accountId: scope.accountId, subjectId: alice },
+        new Set([scope.workspaceId]),
+      )
+    ).map(({ kind, sourceKey }) => ({ kind, sourceKey }));
   const endTurn = async (identity: typeof asking) => {
     const turn = (await getSessionTurn(client.db, scope.workspaceId, identity.turnId))!;
     await applySessionTurnSettlement(client.db, scope.workspaceId, {
@@ -214,6 +234,8 @@ async function askedToSend(
     asking,
     approvalId,
     requestId,
+    wait,
+    stack,
     claim,
     send,
     endTurn,
@@ -227,13 +249,27 @@ test("the turn ends, the email stays decidable, and the approved version is sent
   if (!shared) return;
   const chat = await askedToSend();
   const { asking, requestId, review, decide, updates } = chat;
-  expect(await openConnectorActionWait(client.db, asking, requestId)).toBe(true);
-  expect(await openConnectorActionWait(client.db, asking, requestId)).toBe(true);
+  expect(await chat.wait()).toBe(true);
+  expect(await chat.wait()).toBe(true);
   expect(await review()).toMatchObject({
     status: "pending",
     availableActions: ["approve", "reject"],
   });
+  const waiting = [{ kind: "approval" as const, sourceKey: chat.approvalId }];
+  expect(await chat.stack()).toEqual(waiting);
   await chat.endTurn(asking);
+  expect(await chat.stack()).toEqual(waiting);
+  const asked =
+    await shared.admin`select sequence from session_events where session_id = ${chat.session.id} and type = 'session.approval.waiting'`;
+  expect(asked).toHaveLength(1);
+  const pushed = {
+    workspaceId: chat.scope.workspaceId,
+    subjectId: chat.alice,
+    sessionId: chat.session.id,
+    sequence: asked[0]!.sequence as number,
+  };
+  expect(await requestStillWaits(client.db, pushed)).toBe(true);
+  expect((await listPauseApprovals(client.db, pushed))?.approvalIds).toEqual([chat.approvalId]);
   expect(await review()).toMatchObject({
     status: "pending",
     availableActions: ["approve", "reject"],
@@ -244,6 +280,8 @@ test("the turn ends, the email stays decidable, and the approved version is sent
   if (accepted.action !== "accepted") throw new Error(accepted.message);
   expect(accepted.event.type).toBe("user.approvalDecision");
   expect(JSON.stringify(accepted.event)).not.toContain("Monday");
+  expect(await chat.stack()).toEqual([]);
+  expect(await requestStillWaits(client.db, pushed)).toBe(false);
   // The same press again is the one recorded; the opposite is refused.
   expect(await decide("reject")).toMatchObject({ action: "conflict", reason: "already_decided" });
   expect(await updates()).toMatchObject([{ state: "approved", edited: true }]);
@@ -284,7 +322,7 @@ test("an email begun by a run that disappeared is reported as unknown and never 
   if (!shared) return;
   const chat = await askedToSend();
   const { asking, requestId } = chat;
-  await openConnectorActionWait(client.db, asking, requestId);
+  await chat.wait();
   expect((await chat.decide("approve")).action).toBe("accepted");
   // Approved while the asking turn still runs: that turn may send it.
   expect(await beginConnectorActionWait(client.db, asking, requestId)).not.toBeNull();
@@ -302,7 +340,7 @@ test("an email begun by a run that disappeared is reported as unknown and never 
 test("the person's own words reach the agent when they decline", async () => {
   if (!shared) return;
   const chat = await askedToSend();
-  await openConnectorActionWait(client.db, chat.asking, chat.requestId);
+  await chat.wait();
   await chat.endTurn(chat.asking);
   const declined = await chat.decide("reject", { message: "Ask Bo first." });
   if (declined.action !== "accepted") throw new Error(declined.message);
@@ -316,7 +354,7 @@ test("the person's own words reach the agent when they decline", async () => {
 test("only the account's owner can approve an email from their own account", async () => {
   if (!shared) return;
   const chat = await askedToSend({ personalAccount: true });
-  await openConnectorActionWait(client.db, chat.asking, chat.requestId);
+  await chat.wait();
   await chat.endTurn(chat.asking);
   await expect(chat.decide("approve", { subjectId: chat.bob })).rejects.toThrow(/own account/u);
   expect((await chat.review()).status).toBe("pending");
@@ -329,20 +367,24 @@ test("only the account's owner can approve an email from their own account", asy
   expect(await beginConnectorActionWait(client.db, next, chat.requestId)).not.toBeNull();
 });
 
-test("a closed wait leaves the card and refuses a late approval", async () => {
+test("an email the agent takes back refuses a late approval, and a decided one stays", async () => {
   if (!shared) return;
   const chat = await askedToSend();
-  await openConnectorActionWait(client.db, chat.asking, chat.requestId);
-  await withWorkspaceSubjectSessionActivityRls(
-    client.db,
-    chat.scope.workspaceId,
-    chat.alice,
-    (tx) =>
-      closeConnectorActionWaitsInTransaction(tx as Database, {
-        workspaceId: chat.scope.workspaceId,
-        sessionId: chat.session.id,
-      }),
-  );
+  await chat.wait();
+  const takeBack = async () =>
+    await withWorkspaceSubjectSessionActivityRls(
+      client.db,
+      chat.scope.workspaceId,
+      chat.alice,
+      (tx) =>
+        withdrawConnectorActionWaitInTransaction(tx as Database, {
+          workspaceId: chat.scope.workspaceId,
+          sessionId: chat.session.id,
+          approvalId: chat.approvalId,
+        }),
+    );
+  expect(await takeBack()).toBe(true);
+  expect(await takeBack()).toBe(false);
   expect(await chat.review()).toMatchObject({ status: "cancelled", availableActions: [] });
   expect(await chat.decide("approve")).toMatchObject({ action: "conflict", reason: "not_pending" });
   expect(await chat.updates()).toEqual([]);
@@ -352,8 +394,41 @@ test("without cards, and for a draft that sends nothing, the turn holds the acti
   if (!shared) return;
   for (const input of [{ cards: false }, { toolName: "create_draft" }]) {
     const chat = await askedToSend(input);
-    expect(await openConnectorActionWait(client.db, chat.asking, chat.requestId)).toBe(false);
+    expect(await chat.wait()).toBe(false);
     await chat.endTurn(chat.asking);
     expect((await chat.review()).status).toBe("cancelled");
   }
+});
+
+test("in a Slack thread, where approvals are answered, the turn holds the email as before", async () => {
+  if (!shared) return;
+  const chat = await askedToSend();
+  await chat.sql.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`insert into slack_interactions (account_id, workspace_id, connection_id, slack_team_id,
+        slack_channel_id, slack_thread_ts, route_key, triggering_provider_event_id,
+        owning_subject_id, visibility, session_reservation_id, session_id)
+      values (${chat.scope.accountId}, ${chat.scope.workspaceId}, ${crypto.randomUUID()}, 'T1', 'C1',
+        '1.0', ${crypto.randomUUID()}, ${crypto.randomUUID()}, ${chat.alice}, 'workspace',
+        ${chat.session.id}, ${chat.session.id})`;
+  });
+  expect(await chat.wait()).toBe(false);
+  expect(
+    await chat.sql`select 1 from session_events where session_id = ${chat.session.id} and type = 'session.approval.waiting'`,
+  ).toHaveLength(0);
+});
+
+test("an automation that listens for approvals hears of a waiting email", async () => {
+  if (!shared) return;
+  const chat = await askedToSend();
+  await chat.sql`insert into event_sources (account_id, workspace_id, kind, name, visibility,
+      owner_subject_id, created_by_subject_id)
+    values (${chat.scope.accountId}, ${chat.scope.workspaceId}, 'workspace', 'This workspace',
+      'private', ${chat.alice}, ${chat.alice})`;
+  expect(await chat.wait()).toBe(true);
+  const facts = await chat.sql`select type, data from workspace_activity_events
+    where session_id = ${chat.session.id} and type like 'session.%'`;
+  expect(facts.map(({ type, data }) => ({ type, data }))).toEqual([
+    { type: "session.requiresAction", data: { tools: ["send_message"] } },
+  ]);
 });

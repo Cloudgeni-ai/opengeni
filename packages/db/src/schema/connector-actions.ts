@@ -157,7 +157,7 @@ export const connectorActionWaits = pgTable(
     workspaceId: uuid("workspace_id").notNull(),
     sessionId: uuid("session_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    /** The chat was stopped or archived, or the agent took the action back. */
+    /** The agent took the action back before anyone decided it. */
     closedAt: timestamp("closed_at", { withTimezone: true }),
     /** Set once, before the provider is called: from then on it never runs again. */
     executionTurnId: uuid("execution_turn_id"),

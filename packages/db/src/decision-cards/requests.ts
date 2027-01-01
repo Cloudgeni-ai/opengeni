@@ -450,7 +450,7 @@ export async function requestAlertStands(
                 select 'approval', approval.value ->> 'id'
                 from jsonb_array_elements(case when jsonb_typeof(event.payload -> 'approvals') = 'array'
                   then event.payload -> 'approvals' else '[]'::jsonb end) approval
-                where event.type = 'session.requiresAction'
+                where event.type in ('session.requiresAction', 'session.approval.waiting')
                 union all
                 select 'access', event.payload ->> 'key'
                 where event.type = 'session.notification.posted'
@@ -526,7 +526,7 @@ export async function requestStillWaits(
     async (tx) => {
       const [found] = await rawRows<{ waits: boolean }>(
         tx,
-        sql`select case event.type
+        sql`select case replace(event.type, 'session.approval.waiting', 'session.requiresAction')
               when 'session.humanInput.requested' then not exists (
                 select 1 from ${sessionHumanInputRequests} request
                 where request.workspace_id = event.workspace_id

@@ -23,6 +23,8 @@ export const SESSION_EVENT_TYPES = [
   "session.realtime.started",
   "session.realtime.ended",
   "session.requiresAction",
+  "session.approval.waiting",
+  "session.approval.withdrawn",
   "session.humanInput.requested",
   "session.notification.posted",
   "session.notification.withdrawn",

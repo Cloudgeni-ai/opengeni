@@ -1,5 +1,9 @@
 import type { AttemptToolEnvironment } from "@opengeni/codemode";
-import type { AttemptToolCall, SessionEvent } from "@opengeni/contracts";
+import {
+  type AttemptToolCall,
+  type SessionEvent,
+  withPublicApprovalFields,
+} from "@opengeni/contracts";
 import type { ApprovedConnectorActionWait } from "@opengeni/db";
 import {
   ConnectorActionExecutionError,
@@ -7,14 +11,18 @@ import {
   type ConnectorActionPolicyPreparation,
   type ConnectorActionToolCall,
   connectorActionBlockedMessage,
+  prefixedMcpToolName,
+  withMcpToolDisplayMetadata,
 } from "@opengeni/runtime";
+import { withApprovalDisplayTitle } from "./approval-display-title";
 import { type SafeErrorDiagnostic, safeErrorDiagnostic } from "./errors/diagnostics";
 
 type Outcome = "sent" | "not_sent" | "unknown";
 
 /** The durable side, bound to one attempt (packages/db, connector-action-waits). */
 export type WaitingEmailLedger = {
-  open: (requestId: string) => Promise<boolean>;
+  /** Let it wait and ask the person. False where the call must hold the turn. */
+  open: (requestId: string, call: ConnectorActionToolCall) => Promise<boolean>;
   list: () => Promise<{ ready: ApprovedConnectorActionWait[]; lost: string[] }>;
   begin: (requestId: string) => Promise<ApprovedConnectorActionWait | null>;
   finish: (input: {
@@ -30,6 +38,27 @@ const TOOL_GONE =
   "The email account or its sending tool isn't available in this chat now, so it was not sent.";
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** The approval as a pause for the same call names it. */
+export function waitingEmailApproval(
+  servers: Parameters<typeof withMcpToolDisplayMetadata>[0],
+  call: ConnectorActionToolCall,
+): unknown {
+  const name = prefixedMcpToolName(call.serverId, call.toolName);
+  return withPublicApprovalFields(
+    withApprovalDisplayTitle(
+      withMcpToolDisplayMetadata(servers, {
+        name,
+        rawItem: {
+          type: "function_call",
+          callId: call.approvalId,
+          name,
+          arguments: JSON.stringify(call.arguments),
+        },
+      }),
+    ),
+  );
+}
 
 /** What the provider answered when it refused, in its own words. */
 function refusal(result: unknown): string | undefined {
@@ -103,7 +132,7 @@ export function createWaitingEmails(input: {
       waitsWithoutTurn: async (call, requestId) =>
         call.reviewContext?.kind === "gmail" &&
         (await input.available()) &&
-        (await ledger.open(requestId)),
+        (await ledger.open(requestId, call)),
       approvedEdits: async (call) => {
         const current = sending.get(call.approvalId);
         if (current) return current.email.approvedEdits;

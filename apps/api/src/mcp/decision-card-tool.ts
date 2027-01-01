@@ -52,6 +52,7 @@ import {
   settleDecisionCardInTransaction,
   type StackItem,
   type StackRequestRow,
+  withdrawConnectorActionWaitInTransaction,
   withdrawDecisionCardInTransaction,
   withWorkspaceSubjectRls,
   WORKSPACE_CONTENT_FLOW_REFUSED_MESSAGE,
@@ -242,7 +243,10 @@ export function registerDecisionCardTool(input: {
 
   /** Save a card with its chat event. False when `write` declined; the turn must still be ours. */
   const append = async (
-    event: { type: "session.card.posted" | "session.card.withdrawn"; payload: unknown },
+    event: {
+      type: "session.card.posted" | "session.card.withdrawn" | "session.approval.withdrawn";
+      payload: unknown;
+    },
     write: (tx: Database, eventSequence: number) => Promise<boolean>,
   ): Promise<boolean> => {
     const claims = attempt();
@@ -562,7 +566,24 @@ export function registerDecisionCardTool(input: {
     };
   };
 
-  const withdraw = async ({ key, because, chose }: Args) => {
+  /** An email of this chat that waits without its turn, by the id its tool result gave. */
+  const withdrawEmail = async (approvalId: string, because: string | undefined) => {
+    const withdrawn = await append(
+      {
+        type: "session.approval.withdrawn",
+        payload: { approvalId, ...(because ? { because } : {}) },
+      },
+      async (tx) =>
+        await withdrawConnectorActionWaitInTransaction(tx, { workspaceId, sessionId, approvalId }),
+    );
+    if (withdrawn) return { ok: true, cardId: approvalId, withdrawn };
+    throw new ToolArgumentError(
+      `No email of this chat waits undecided under ${approvalId}. If they approved it, it is sent or being sent.`,
+    );
+  };
+
+  const withdraw = async ({ key, cardId, because, chose }: Args) => {
+    if (!key && cardId) return await withdrawEmail(cardId, because);
     if (!key) throw new ToolArgumentError("withdraw needs key");
     const card = await ownCard(key);
     if (!card) throw new ToolArgumentError(`This chat has no card with the key ${key}`);

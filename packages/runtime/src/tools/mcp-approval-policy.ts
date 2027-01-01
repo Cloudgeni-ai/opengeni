@@ -26,7 +26,7 @@ import {
 import { attemptToolSource } from "./attempt-tool-catalog";
 import { connectorPolicyGoverns, prepareConnectorReview } from "./connector-action-gateway";
 import {
-  CONNECTOR_ACTION_WAITS_RESULT,
+  connectorActionWaitsResult,
   type ConnectorActionPolicyHooks,
   type ConnectorActionPolicyPreparation,
   type ConnectorActionToolCall,
@@ -311,7 +311,7 @@ function installMcpApprovalPolicy(
             }
             if (waitingCallIds.delete(callId)) {
               preparations.delete(callId);
-              return CONNECTOR_ACTION_WAITS_RESULT;
+              return connectorActionWaitsResult(callId);
             }
             if (policy.connectorBacked) {
               const approvalConfirmed =

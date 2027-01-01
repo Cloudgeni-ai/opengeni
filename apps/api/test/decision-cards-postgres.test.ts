@@ -36,6 +36,7 @@ import {
   listSessionEvents,
   listSkillRecords,
   listStackSkillChanges,
+  openConnectorActionWait,
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
   prepareConnectorActionApproval,
   readPlacedDecisionCards,
@@ -408,6 +409,34 @@ async function team() {
         allowed: true,
       });
     };
+    /** The agent asks to send an email, which waits without its turn. */
+    const waitingEmail = async () => {
+      const identity = {
+        ...scope,
+        sessionId: session.id,
+        turnId: claimed.turn.id,
+        attemptId,
+        executionGeneration: claimed.turn.executionGeneration,
+        initiator: claimed.turn.initiator,
+      };
+      const approvalId = `email-${crypto.randomUUID()}`;
+      const held = await prepareConnectorActionApproval(client.db, identity, {
+        approvalId,
+        connectionId: "session-mcp:gmail:synthetic",
+        serverId: "gmail",
+        toolName: "send_message",
+        arguments: { to: ["anna@example.test"], subject: "Friday", body: "See you Friday." },
+        approvalMode: "session_mcp",
+      });
+      if (!held.managed || !held.requestId) throw new Error("the email was not held");
+      const { waits } = await openConnectorActionWait(client.db, identity, held.requestId, {
+        id: approvalId,
+        name: "gmail__send_message",
+        display: { title: "Send an email", toolName: "send_message", connectorName: "Gmail" },
+      });
+      expect(waits).toBe(true);
+      return approvalId;
+    };
     /** The turn that runs was started by this person's message. */
     const worksFor = async (subjectId: string) =>
       await shared!.admin.begin(async (sql) => {
@@ -491,6 +520,7 @@ async function team() {
       replace,
       fullAccess,
       allow,
+      waitingEmail,
       worksFor,
       turnId: claimed.turn.id,
       attemptId,
@@ -1063,6 +1093,31 @@ describe("the agent's tool", () => {
         card: card("Send it?", { yesLabel: null, draft: { text: "Hello" } }),
       }),
     ).rejects.toThrow("yes button");
+  });
+
+  test("it takes back an email that waits for them, once", async () => {
+    const { ada, agent } = await team();
+    await registerPhone(ada);
+    const release = await agent();
+    const cardId = await release.waitingEmail();
+    const pushes = await shared!.admin`
+      select payload ->> 'body' as body from opengeni_private.native_push_deliveries
+      where payload ->> 'sessionId' = ${release.session.id}`;
+    expect(pushes.map(({ body }) => body)).toEqual([
+      expect.stringMatching(/^Needs your approval: Send an email/u),
+    ]);
+    const withdraw = { action: "withdraw", cardId, because: "Anna called" };
+    expect(await release.tool(withdraw)).toEqual({ ok: true, cardId, withdrawn: true });
+    await expect(release.tool(withdraw)).rejects.toThrow("No email of this chat waits undecided");
+    const events = await shared!.admin`
+      select payload from session_events
+      where session_id = ${release.session.id} and type = 'session.approval.withdrawn'`;
+    expect(events.map(({ payload }) => payload)).toEqual([
+      { approvalId: cardId, because: "Anna called" },
+    ]);
+    const items = await shared!.admin`
+      select status from opengeni_private.inbox_items where session_id = ${release.session.id}`;
+    expect(items.map(({ status }) => status)).toEqual(["withdrawn"]);
   });
 
   test("it says what waiting costs, and the person's own priority stays", async () => {

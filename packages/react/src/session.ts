@@ -145,6 +145,7 @@ export type {
 
 export {
   approvalsDecidable,
+  decidableApprovals,
   approvalsFromRequiresAction,
   projectPendingApprovals,
 } from "./approvals";

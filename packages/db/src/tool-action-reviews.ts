@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { parseVerifiedAttemptToolCatalog } from "@opengeni/codemode";
 import {
   approvalIdentifier,
@@ -434,7 +434,10 @@ export async function listPauseApprovals(
             eq(schema.sessionEvents.workspaceId, input.workspaceId),
             eq(schema.sessionEvents.sessionId, input.sessionId),
             eq(schema.sessionEvents.sequence, input.sequence),
-            eq(schema.sessionEvents.type, "session.requiresAction"),
+            inArray(schema.sessionEvents.type, [
+              "session.requiresAction",
+              "session.approval.waiting",
+            ]),
           ),
         )
         .limit(1),

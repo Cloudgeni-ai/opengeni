@@ -25,6 +25,9 @@ import {
      turn. A `turn.cancelled` for a *different* turn (deleting a queued turn
      while the session waits on an approval) leaves the set alone.
 
+   `session.approval.waiting` is an email that waits while the agent goes on:
+   only its decision, or the agent taking it back, ends it.
+
    Pure function — same events in, same approvals out — so approve-then-reload
    projects to an empty set instead of a zombie Approve button.
    -------------------------------------------------------------------------- */
@@ -41,6 +44,8 @@ export type PendingApproval = {
    * Approving answers them; declining ends the call.
    */
   elicitation?: McpElicitation;
+  /** It waits on its own: no turn is paused for it, and the chat may be idle. */
+  waitsAlone?: true;
   /** The raw approval entry from the `session.requiresAction` payload. */
   raw?: unknown;
 };
@@ -97,6 +102,7 @@ export function approvalsFromRequiresAction(payload: unknown): PendingApproval[]
 /** The approvals still awaiting a decision after replaying `events` in order. */
 export function projectPendingApprovals(events: SessionEvent[]): PendingApproval[] {
   let pending: PendingApproval[] = [];
+  let alone: PendingApproval[] = [];
   let owningTurnId: string | null = null;
   for (const event of events) {
     switch (event.type) {
@@ -105,6 +111,15 @@ export function projectPendingApprovals(events: SessionEvent[]): PendingApproval
         owningTurnId = event.turnId ?? null;
         break;
       }
+      case "session.approval.waiting": {
+        const asked = approvalsFromRequiresAction(event.payload);
+        alone = [
+          ...alone.filter((waiting) => !asked.some(({ id }) => id === waiting.id)),
+          ...asked.map((approval) => ({ ...approval, waitsAlone: true as const })),
+        ];
+        break;
+      }
+      case "session.approval.withdrawn":
       case "user.approvalDecision": {
         const payload =
           event.payload && typeof event.payload === "object"
@@ -112,6 +127,7 @@ export function projectPendingApprovals(events: SessionEvent[]): PendingApproval
             : {};
         if (typeof payload.approvalId === "string") {
           pending = pending.filter((approval) => approval.id !== payload.approvalId);
+          alone = alone.filter((approval) => approval.id !== payload.approvalId);
         }
         break;
       }
@@ -132,7 +148,15 @@ export function projectPendingApprovals(events: SessionEvent[]): PendingApproval
         break;
     }
   }
-  return pending;
+  return [...pending, ...alone];
+}
+
+/** Those of a chat's undecided approvals that take a decision in its `status`. */
+export function decidableApprovals(
+  approvals: readonly PendingApproval[],
+  status: string | null | undefined,
+): PendingApproval[] {
+  return approvals.filter((approval) => approval.waitsAlone || approvalsDecidable(status));
 }
 
 /**

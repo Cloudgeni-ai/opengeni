@@ -10,7 +10,7 @@ import {
   decodeReviewArguments,
   editableEmailToolSends,
 } from "@opengeni/contracts";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   approvalEditsDigest,
   approvedActionEditsInTransaction,
@@ -21,7 +21,7 @@ import {
   boundedConnectorActionText,
   insertConnectorActionAudit,
 } from "../connections/connector-actions";
-import { type Database, retryRlsPersistence, withRlsContext } from "../database";
+import { type Database, rawRows, retryRlsPersistence, withRlsContext } from "../database";
 import { workspaceHasDecisionCardsTx } from "../decision-cards/read";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import {
@@ -31,6 +31,7 @@ import {
 import * as schema from "../schema";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { sameSessionCausalAuthorityTx } from "./background-command-settlement";
+import { mutateAndAppendSessionEventsForTurnAttempt } from "./event-append";
 import { mapEvent } from "./event-rows";
 import { addSessionSystemUpdateWithSourceMutation } from "./system-updates";
 import { sessionEventPayloadRecord } from "./turn-metadata";
@@ -62,24 +63,48 @@ async function lockAttempt(tx: Database, identity: ConnectorActionAttemptIdentit
   await assertConnectorActionAttempt(tx, identity);
 }
 
+/** Whether the chat is a Slack or Teams thread, where approvals are asked and answered. */
+async function answeredInChannelTx(
+  tx: Database,
+  { workspaceId, sessionId }: Pick<SessionScope, "workspaceId" | "sessionId">,
+): Promise<boolean> {
+  const [found] = await rawRows<{ channel: boolean }>(
+    tx,
+    sql`select exists (select 1 from slack_interactions thread
+          where thread.workspace_id = ${workspaceId}::uuid and thread.session_id = ${sessionId}::uuid)
+        or exists (select 1 from teams_bot_routes thread
+          where thread.workspace_id = ${workspaceId}::uuid and thread.session_id = ${sessionId}::uuid)
+        as channel`,
+  );
+  return found?.channel === true;
+}
+
 /**
- * Let a pending email wait on its own. False where it must hold the turn as
- * before: cards are off, the tool sends nothing, or it was decided already.
- * Opening the same wait again changes nothing.
+ * Let a pending email wait on its own and ask the person, in one transaction.
+ * `waits` is false where it must hold the turn as before: cards are off, the
+ * chat lives in Slack or Teams, the tool sends nothing, or it was decided already. Asking again changes nothing.
  */
 export async function openConnectorActionWait(
   db: Database,
   identity: ConnectorActionAttemptIdentity,
   requestId: string,
-): Promise<boolean> {
-  return await retryRlsPersistence(
+  /** The approval as a pause would name it, for the inbox and the phone. */
+  approval: unknown,
+): Promise<{ waits: boolean; events: SessionEvent[] }> {
+  let waiting = false;
+  const result = await mutateAndAppendSessionEventsForTurnAttempt(
     db,
-    { accountId: identity.accountId, workspaceId: identity.workspaceId },
-    { stage: "connector_action_wait_open", correlationId: requestId },
-    async (scoped) =>
-      await scoped.transaction(async (raw) => {
-        const tx = raw as unknown as Database;
-        await lockAttempt(tx, identity);
+    identity.workspaceId,
+    identity.sessionId,
+    identity.turnId,
+    identity.executionGeneration,
+    identity.attemptId,
+    [{ type: "session.approval.waiting", payload: { approvals: [approval] } }],
+    {
+      rowProjection: "event",
+      mutate: async (tx, fence) => {
+        waiting = false;
+        if (!fence.allowed) return false;
         const [request] = await tx
           .select()
           .from(requests)
@@ -99,14 +124,18 @@ export async function openConnectorActionWait(
           .from(waits)
           .where(eq(waits.requestId, requestId))
           .limit(1);
-        if (open) return true;
+        if (open) {
+          waiting = true;
+          return false;
+        }
         if (
           request.status !== "pending" ||
           request.inputRound !== 0 ||
           // Nothing could be sent later without the exact saved arguments.
           !decodeReviewArguments(request.reviewArguments) ||
           !editableEmailToolSends(request.toolName) ||
-          !(await workspaceHasDecisionCardsTx(tx, identity.workspaceId))
+          !(await workspaceHasDecisionCardsTx(tx, identity.workspaceId)) ||
+          (await answeredInChannelTx(tx, identity))
         )
           return false;
         await tx.insert(waits).values({
@@ -115,9 +144,12 @@ export async function openConnectorActionWait(
           workspaceId: identity.workspaceId,
           sessionId: identity.sessionId,
         });
+        waiting = true;
         return true;
-      }),
+      },
+    },
   );
+  return { waits: waiting, events: result.events };
 }
 
 /** Whether a person can still decide this action, though its turn went on. */
@@ -710,22 +742,28 @@ export async function finishConnectorActionWait(
   }
 }
 
-/** Close every undecided or unsent action of a chat that takes no more work. */
-export async function closeConnectorActionWaitsInTransaction(
+/**
+ * The agent takes back an email nobody has decided yet: its card leaves and a
+ * late approval is refused. False when it was decided or taken back already.
+ */
+export async function withdrawConnectorActionWaitInTransaction(
   tx: Database,
-  input: { workspaceId: string; sessionId: string },
-): Promise<number> {
+  input: { workspaceId: string; sessionId: string; approvalId: string },
+): Promise<boolean> {
+  const found = await latestWait(tx, input);
+  if (!found) return false;
+  // The request before the wait, as a decision locks them.
+  const [request] = await tx
+    .select({ status: requests.status })
+    .from(requests)
+    .where(eq(requests.id, found.request.id))
+    .for("update")
+    .limit(1);
+  if (request?.status !== "pending") return false;
   const closed = await tx
     .update(waits)
     .set({ closedAt: new Date() })
-    .where(
-      and(
-        eq(waits.workspaceId, input.workspaceId),
-        eq(waits.sessionId, input.sessionId),
-        isNull(waits.closedAt),
-        isNull(waits.executionStartedAt),
-      ),
-    )
+    .where(and(eq(waits.requestId, found.request.id), isNull(waits.closedAt)))
     .returning({ requestId: waits.requestId });
-  return closed.length;
+  return closed.length > 0;
 }

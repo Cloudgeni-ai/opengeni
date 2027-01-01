@@ -216,7 +216,7 @@ import {
 } from "../unattended";
 import { sessionOffersVideoSkill, type TurnStartReads } from "../turn-start-reads";
 import { userSetupCardPoster } from "../user-setup-card";
-import { createWaitingEmails } from "../waiting-emails";
+import { createWaitingEmails, waitingEmailApproval } from "../waiting-emails";
 import { turnWebSearchPlan, webSearchToolDefinitions } from "../web-search";
 import { withTaskToolsForTurn } from "./agent-tasks";
 import {
@@ -903,8 +903,16 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   })
     ? createWaitingEmails({
         ledger: {
-          open: async (requestId) =>
-            await openConnectorActionWait(db, connectorActionIdentity, requestId),
+          open: async (requestId, call) => {
+            const { waits, events } = await openConnectorActionWait(
+              db,
+              connectorActionIdentity,
+              requestId,
+              waitingEmailApproval(eventing.preparedTools?.mcpServers ?? [], call),
+            );
+            await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, events);
+            return waits;
+          },
           list: async () => await listApprovedConnectorActionWaits(db, connectorActionIdentity),
           begin: async (requestId) =>
             await beginConnectorActionWait(db, connectorActionIdentity, requestId),

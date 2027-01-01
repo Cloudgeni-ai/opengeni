@@ -28,7 +28,10 @@ import { buildOpenGeniAgent, prepareAgentTools } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
-import { createWaitingEmails } from "../src/activities/agent-turn/waiting-emails";
+import {
+  createWaitingEmails,
+  waitingEmailApproval,
+} from "../src/activities/agent-turn/waiting-emails";
 
 // A model's email through the real approval ledger, tool gateway and Gmail
 // adapter; only Google itself is a stand-in.
@@ -140,7 +143,15 @@ async function chat() {
     let tools: Awaited<ReturnType<typeof prepareAgentTools>> | undefined;
     const waiting = createWaitingEmails({
       ledger: {
-        open: (requestId) => openConnectorActionWait(client.db, identity, requestId),
+        open: async (requestId, call) =>
+          (
+            await openConnectorActionWait(
+              client.db,
+              identity,
+              requestId,
+              waitingEmailApproval(tools?.mcpServers ?? [], call),
+            )
+          ).waits,
         list: () => listApprovedConnectorActionWaits(client.db, identity),
         begin: (requestId) => beginConnectorActionWait(client.db, identity, requestId),
         finish: (outcome) =>

@@ -546,7 +546,7 @@ export {
   listApprovedConnectorActionWaits,
   beginConnectorActionWait,
   finishConnectorActionWait,
-  closeConnectorActionWaitsInTransaction,
+  withdrawConnectorActionWaitInTransaction,
 } from "./connector-action-waits";
 export {
   type AddSessionSystemUpdateInput,

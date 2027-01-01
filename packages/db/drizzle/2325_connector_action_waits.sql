@@ -14,7 +14,7 @@ CREATE TABLE connector_action_waits (
   workspace_id uuid NOT NULL,
   session_id uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  -- The chat was stopped or archived, or the agent took the email back.
+  -- The agent took the email back before anyone decided it.
   closed_at timestamptz,
   -- Set once, before the provider is called: from then on it never runs again.
   execution_turn_id uuid,

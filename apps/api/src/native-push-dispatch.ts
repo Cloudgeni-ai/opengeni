@@ -206,6 +206,10 @@ function replyReadCheck(db: Database): (delivery: ClaimedNativePushDelivery) => 
   };
 }
 
+/** An approval a turn is paused for, or an email that waits while the agent goes on. */
+const asksApproval = ({ eventType }: { eventType?: string | undefined }): boolean =>
+  eventType === "session.requiresAction" || eventType === "session.approval.waiting";
+
 /**
  * Mark an iPhone approval push that must not offer Approve: the action
  * reaches people the notification doesn't show, or can be changed on its
@@ -223,7 +227,7 @@ function approveOnCardMark(
     const { payload } = delivery;
     if (
       delivery.platform !== "ios" ||
-      payload.eventType !== "session.requiresAction" ||
+      !asksApproval(payload) ||
       (payload as NativePushPayload).approveOnCard ||
       // An MCP server's question offers no action in any case.
       payload.serverQuestionKind
@@ -309,10 +313,9 @@ async function decisionCardPushCheck(
       true,
     );
     if (!waits) return { refusal: REQUEST_ALREADY_ANSWERED };
-    const marked: NativePushPayload =
-      payload.eventType === "session.requiresAction"
-        ? { ...payload, approveOnCard: true }
-        : payload;
+    const marked: NativePushPayload = asksApproval(payload)
+      ? { ...payload, approveOnCard: true }
+      : payload;
     return { delivery: { ...delivery, payload: marked } };
   }
   if (!payload.cardId || !payload.cardAlertKey) return { delivery };
@@ -567,7 +570,7 @@ export function nativePushCategory(
 ): "og.approval" | "og.question" | undefined {
   if (payload.secretQuestion || payload.secretUseApproval) return undefined;
   if (payload.serverQuestionKind || payload.approveOnCard) return undefined;
-  if (payload.eventType === "session.requiresAction") return "og.approval";
+  if (asksApproval(payload)) return "og.approval";
   if (payload.eventType === "session.humanInput.requested") return "og.question";
   return undefined;
 }

@@ -623,6 +623,29 @@ draft").
   may have changed: the card waits again and says so.
 - A message into the waiting chat replaces the turn, which lets go of its
   approvals and questions, as today. They leave the stack at the same moment.
+  An email that waits on its own (below) stays.
+
+**An email doesn't hold the agent.** Where the workspace has decision cards, a
+Gmail call that sends an email returns at once: it isn't sent, it waits for the
+person, and the agent goes on. `connector_action_waits` marks such a request, and
+`session.approval.waiting` puts it in the stack and on the phone. The chat does
+not pause, so there is no `session.requiresAction` and no webhook of that type;
+automations in the workspace that listen for approvals still run.
+
+- The decision and the update that wakes the chat commit together. The worker
+  then sends the stored email, with the person's edits, before the next model
+  request of that chat, and tells the agent what happened. The model never writes
+  the email again.
+- One attempt takes the email before Gmail is called. If that attempt disappears,
+  the email counts as unknown and is never sent again by itself.
+- An approved email goes out when the chat can run: not while the chat is paused,
+  waits on another question, or can't start a turn.
+- Stopping the chat leaves the email waiting, like a card. An archived chat
+  refuses the decision.
+- The agent takes an undecided email back with `withdraw` and its `cardId`
+  (`session.approval.withdrawn`). After that an approval is refused.
+- With cards off, in a chat that lives in Slack or Teams, and for a tool that
+  sends nothing, the approval holds the turn as before.
 
 **Edited text.** A review names the fields the person may edit. The decision
 carries the edits and the review's `actionDigest`. In the transaction that
