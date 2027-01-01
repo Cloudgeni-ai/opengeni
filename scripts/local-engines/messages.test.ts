@@ -297,6 +297,10 @@ test("an ended limit is not reported, and a refusal speaks for the account", () 
     ],
     now,
   );
+  // No percentage is no news: the host keeps what it knows.
+  expect(
+    limitHeaders([{ status: "allowed", rateLimitType: "seven_day", resetsAt: 9_000 }], now),
+  ).toEqual({});
   expect(headers["anthropic-ratelimit-unified-status"]).toBe("rejected");
   expect(headers["anthropic-ratelimit-unified-representative-claim"]).toBe("five_hour");
   expect(headers["anthropic-ratelimit-unified-7d-utilization"]).toBe("0.2");

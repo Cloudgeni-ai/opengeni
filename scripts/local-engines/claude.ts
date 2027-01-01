@@ -114,6 +114,9 @@ export function limitHeaders(seen: Iterable<RateLimit>, now = Date.now()): Recor
   for (const info of seen) {
     const { rateLimitType: type, resetsAt, utilization, overageStatus, overageResetsAt } = info;
     if (!type || (resetsAt && resetsAt * 1000 <= now)) continue;
+    // Claude Code usually says only "allowed". Passing that on would replace the
+    // percentages the host already read for this account with nothing.
+    if (info.status !== "rejected" && utilization === undefined) continue;
     // The latest event, or a refusal, speaks for the account.
     if (out[`${p}status`] !== "rejected" || info.status === "rejected") {
       out[`${p}status`] = info.status;
