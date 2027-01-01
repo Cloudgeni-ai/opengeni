@@ -375,11 +375,22 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
       const request = await getStackRequest(deps.db, { ...person, workspaceId, id: cardId });
       if (request) {
         await requireOpenChat(deps, grant, request.sessionId);
+        const { dismissed } = change;
+        if (dismissed && request.kind !== "access" && request.kind !== "goal_paused") {
+          throw new HTTPException(422, { message: "Answer this one instead of dismissing it" });
+        }
         const priority = change.priority ?? (await priorityOfPlace(deps, person, change.place));
-        await updateStackRequest(deps.db, person, request, { awayUntil, priority });
+        await updateStackRequest(deps.db, person, request, { awayUntil, priority, dismissed });
+        // Gone from the stack, so there is nothing to read again.
+        if (dismissed) {
+          return c.json({ ...presentStackRequest(request), state: "withdrawn" });
+        }
         const changed = await getStackRequest(deps.db, { ...person, workspaceId, id: cardId });
         if (!changed) throw new DecisionCardNotFoundError();
         return c.json(presentStackRequest(changed));
+      }
+      if (change.dismissed) {
+        throw new HTTPException(422, { message: "Answer this one instead of dismissing it" });
       }
       const readSkillChange = async () => {
         const found = await getStackSkillChange(deps.db, { ...person, workspaceId, id: cardId });

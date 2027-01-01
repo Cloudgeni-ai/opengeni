@@ -126,7 +126,10 @@ export const decisionCardsMessages = {
   "decisionCards.lostWithdrawnBecause": "The agent no longer needed it. {because}",
   "decisionCards.lostYouAnswered": "You had already answered it on another device: “{said}”",
   "decisionCards.copyWords": "Copy my words",
+  "decisionCards.closeNotice": "Close",
+  /** Closes a card without an answer. */
   "decisionCards.dismiss": "Dismiss",
+  "decisionCards.dismissed": "Dismissed",
   /** Above the buttons of a card that goes on below its edge; a press scrolls down. */
   "decisionCards.moreBelow": "More below",
   "decisionCards.moreChoicesBelow_one": "{count} more choice below",

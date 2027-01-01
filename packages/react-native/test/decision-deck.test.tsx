@@ -1240,6 +1240,15 @@ describe("the stack of decision cards on a phone", () => {
     expect(button("7 cards are waiting. Show all cards")).toBeDefined();
   });
 
+  test("Dismiss takes the card away and tells the agent it got no answer", async () => {
+    await open();
+    await tap("Dismiss");
+    expect(text()).toContain(USAGE);
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "seen" }]);
+    expect(button("7 cards are waiting. Show all cards")).toBeDefined();
+  });
+
   test("words that were begun are still there after Later, a button and Undo", async () => {
     await open();
     const field = () => mounted.container.querySelector("textarea")!.value;
@@ -1333,12 +1342,12 @@ describe("the stack of decision cards on a phone", () => {
     await setKeyboard(undefined);
     await flush(60_000);
     expect(text()).toContain(LOST);
-    await tap("Dismiss");
+    await tap("Close");
     await flush(600);
     expect(text()).not.toContain(LOST);
   });
 
-  test("a double press on Dismiss puts away one of two notices", async () => {
+  test("a double press on Close puts away one of two notices", async () => {
     await open("answered-elsewhere");
     await tap("Merge");
     await flush(6_000);
@@ -1346,13 +1355,13 @@ describe("the stack of decision cards on a phone", () => {
     await flush(6_000);
     const next = store.getSnapshot().lost[1]!;
     expect(next.asked.title).toBe(USAGE);
-    await tap("Dismiss");
+    await tap("Close");
     expect(store.getSnapshot().lost).toEqual([next]);
     await flush(DECISION_CARD_IN_PLACE_MS - 1);
-    await tap("Dismiss");
+    await tap("Close");
     expect(store.getSnapshot().lost).toEqual([next]);
     await flush(1);
-    await tap("Dismiss");
+    await tap("Close");
     expect(store.getSnapshot().lost).toEqual([]);
   });
 
@@ -1460,7 +1469,7 @@ describe("the stack of decision cards on a phone", () => {
     expect(topCard().textContent).not.toContain(USAGE);
     expect(text()).toContain(LOST);
 
-    await tap("Dismiss");
+    await tap("Close");
     await flush(300);
     expect(page().getAttribute("data-scrolls")).toBeNull();
   });
@@ -1801,9 +1810,9 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(text()).not.toContain("Your answer wasn't used");
     expect(announced.filter((each) => each.includes("wasn't sent"))).toHaveLength(1);
     await flush(DECISION_CARD_IN_PLACE_MS);
-    await tapNow("Dismiss");
+    await tapNow("Close");
     await flush(600);
-    expect(button("Dismiss")).toBeUndefined();
+    expect(button("Close")).toBeUndefined();
   });
 
   test("a teammate's own version was approved first: the agent's doesn't count as sent", async () => {

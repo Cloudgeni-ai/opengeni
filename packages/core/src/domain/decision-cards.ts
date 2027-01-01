@@ -227,7 +227,10 @@ export function decisionCardAnswerWords(
         draft,
       };
     case "seen":
-      if (card.kind !== "fyi") throw refuse("A decision needs an answer");
+      if (card.kind !== "fyi") {
+        if (given.fields || words) throw refuse("Dismiss a card without an answer");
+        return { said: "Dismissed", text: "Dismissed", how: "", draft };
+      }
       return { said: words, text: words, how: "after reading it", draft };
     case "choice": {
       const choice = content.choices.find((each) => each.id === given.choiceId);
@@ -253,13 +256,19 @@ export function decisionCardAnswerWords(
  * (`answeredDecisionCardTitle` in @opengeni/react), so they change together.
  */
 export function decisionCardAnswerContext(
-  card: Pick<PlacedDecisionCardRow, "title" | "key" | "assumed">,
+  card: Pick<PlacedDecisionCardRow, "kind" | "title" | "key" | "assumed">,
   how: string,
   given: Partial<Pick<DecisionCardAnswerGiven, "answer" | "fields" | "fieldsSaid">> & {
     draft?: DecisionCardDraftVersion | null | undefined;
   } = {},
 ): string {
   const read = given.fieldsSaid?.trim();
+  if (given.answer === "seen" && card.kind === "decision") {
+    const dismissed = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They dismissed it without an answer, which is neither a yes nor a no.`;
+    return card.assumed
+      ? `${dismissed} You had already gone on with this, without an answer: ${JSON.stringify(card.assumed.pick)}. That stands. Don't ask again unless something important changes.`
+      : `${dismissed} Don't do what needed their yes, and don't ask again unless something important changes.`;
+  }
   const controls = given.fields
     ? `${read ? ` Sent with the answer, as they read it: ${read}.` : ""} The controls' values: ${JSON.stringify(given.fields)}.`
     : "";

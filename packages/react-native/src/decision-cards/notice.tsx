@@ -345,7 +345,7 @@ export function LostAnswer(props: {
   const onceItStood = useOnceItStood();
   const beside = width >= BESIDE_FROM * Math.max(1, fontScale);
   const dismiss = (
-    <DecisionButton label={t("decisionCards.dismiss")} onPress={onceItStood(onDismiss)} />
+    <DecisionButton label={t("decisionCards.closeNotice")} onPress={onceItStood(onDismiss)} />
   );
   const copy =
     words && onCopy ? (

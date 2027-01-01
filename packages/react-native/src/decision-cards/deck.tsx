@@ -363,8 +363,8 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     (card: DecisionCard, move: DecisionCardMove): boolean => {
       const answer = sealed.current(card, move);
       if (!answer) return false;
-      if (move.kind === "away") {
-        // Put away, nothing leaves for the agent.
+      if (move.kind === "away" || (move.kind === "dismiss" && card.request)) {
+        // Nothing leaves for the agent.
         letGo();
         return answer();
       }

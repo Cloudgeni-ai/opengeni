@@ -257,6 +257,12 @@ dates. Screens only draw it.
   screen and says so. The store binds an answer, a pick and spoken words to the
   version of the card the person had in front of them, and sends none of them
   for another; what they wrote or said stays on the card, unsent.
+- Dismiss, beside Later, closes a decision without an answer. It is the answer
+  `seen`: the chat reads "Dismissed", and the agent is told that it is neither a
+  yes nor a no, and not to ask again unless something important changes. On an
+  account to connect and a paused goal it is `dismissed: true` in the `PATCH`,
+  which tells no agent. A question is skipped and an approval declined instead
+  (422), since a chat stands still until they are settled.
 - An answer that didn't count is always told: which card, what the person
   answered, what happened instead, and their own words to copy. It stays until
   they dismiss it. Where both don't fit, the next card waits behind it.

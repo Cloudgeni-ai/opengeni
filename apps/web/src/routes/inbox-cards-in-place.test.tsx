@@ -238,10 +238,10 @@ test("on a short screen the page scrolls to the card under a notice, and a key b
     expect(laterOpen()).toBe(true);
     await key("Escape");
 
-    const dismiss = [
+    const closeNotice = [
       ...document.querySelectorAll<HTMLElement>("section[data-lost-answer] button"),
-    ].find((each) => each.textContent === "Dismiss")!;
-    await press(dismiss);
+    ].find((each) => each.textContent === "Close")!;
+    await press(closeNotice);
     await until(() => page.dataset.scrolls === undefined);
   } finally {
     for (const [name, descriptor] of before) {
@@ -251,7 +251,7 @@ test("on a short screen the page scrolls to the card under a notice, and a key b
   }
 });
 
-test("a double press on Dismiss puts away one of two notices, and the next stays to be read", async () => {
+test("a double press on Close puts away one of two notices, and the next stays to be read", async () => {
   const { store } = await open("answered-elsewhere");
   for (const count of [1, 2]) {
     clock += IN_PLACE;
@@ -260,19 +260,19 @@ test("a double press on Dismiss puts away one of two notices, and the next stays
     await until(() => store.getSnapshot().lost.length === count);
   }
   const next = store.getSnapshot().lost[1]!;
-  const dismiss = () =>
+  const closeNotice = () =>
     [...document.querySelectorAll<HTMLElement>("section[data-lost-answer] button")].find(
-      (each) => each.textContent === "Dismiss",
+      (each) => each.textContent === "Close",
     )!;
   clock += DECISION_CARD_IN_PLACE_MS;
-  await press(dismiss());
+  await press(closeNotice());
   expect(store.getSnapshot().lost).toEqual([next]);
-  await press(dismiss(), 300);
+  await press(closeNotice(), 300);
   expect(store.getSnapshot().lost).toEqual([next]);
   expect(document.querySelector("section[data-lost-answer]")!.textContent).toContain(
     next.asked.title,
   );
   clock += DECISION_CARD_IN_PLACE_MS;
-  await press(dismiss());
+  await press(closeNotice());
   expect(store.getSnapshot().lost).toEqual([]);
 });

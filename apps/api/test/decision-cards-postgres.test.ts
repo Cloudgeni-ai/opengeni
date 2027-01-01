@@ -599,6 +599,23 @@ describe("a card from post to answer", () => {
     expect(past.status).toBe(422);
   });
 
+  test("a dismissed decision tells the agent it got neither a yes nor a no", async () => {
+    const { agent, answer, stack } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    const withWords = await answer(release, cardId, { answer: "seen", text: "Hm" });
+    expect(withWords.status).toBe(422);
+    expect((await answer(release, cardId, { answer: "seen" })).status).toBe(200);
+    const messages = await release.messages();
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.payload).toMatchObject({ text: "Dismissed" });
+    expect(JSON.stringify(messages[0]!.payload)).toContain("neither a yes nor a no");
+    expect((await stack())[0]).toMatchObject({
+      state: "with_agent",
+      answers: [{ answer: "seen", said: "Dismissed" }],
+    });
+  });
+
   test("an FYI marked read says nothing to the agent", async () => {
     const { agent, answer, stack } = await team();
     const release = await agent();
@@ -1933,6 +1950,26 @@ describe("a card that says what its agent goes on with", () => {
     expect((await answer(release, cardId, { answer: "choice", choiceId: "s" })).status).toBe(409);
   });
 
+  test("a dismissed card the agent had gone on with leaves that standing", async () => {
+    const { agent, answer } = await team();
+    const release = await agent();
+    const assume = { pick: "The small box", choiceId: "s", at: soon() };
+    const { cardId } = await release.tool({
+      action: "post",
+      key: "box",
+      card: boxes({ assume }),
+    });
+    await timePasses(release, cardId);
+    expect((await answer(release, cardId, { answer: "seen" })).status).toBe(200);
+    const [message] = await release.messages();
+    const { modelContext } = message!.payload as { modelContext: string };
+    expect(modelContext).toContain("neither a yes nor a no");
+    expect(modelContext).toContain(
+      'gone on with this, without an answer: "The small box". That stands.',
+    );
+    expect(modelContext).not.toContain("Don't do what needed their yes");
+  });
+
   test("what the controls in a card's own HTML say goes along with the answer", async () => {
     const { agent, stack, answer } = await team();
     const sales = await agent();
@@ -2334,6 +2371,28 @@ describe("questions and approvals in the stack", () => {
     await shared!.admin`select opengeni_private.open_inbox_item_v1(
       ${of.session.accountId}::uuid, ${of.workspaceId}::uuid, ${of.session.id}::uuid, ${subjectId},
       ${item.kind}, ${item.sourceKey}, ${item.title}, '', 'normal', '[]'::jsonb)`;
+
+  test("a paused goal can be dismissed from the stack, an agent's card only by an answer", async () => {
+    const { ada, agent, http, stack } = await team();
+    const [release, paused] = [await agent(), await agent()];
+    await inboxItem(paused, ada, { kind: "goal_paused", sourceKey: "goal", title: "Paused" });
+    const { cardId } = await release.tool({ action: "post", key: "r", card: card("Ship?") });
+    const path = (id: string) => `/v1/workspaces/${release.workspaceId}/decision-cards/${id}`;
+    const withRequests = async () =>
+      (await http(ada, "GET", "/v1/decision-cards?requests=true")).json.cards as {
+        id: string;
+        request?: { kind: string };
+      }[];
+    const goal = (await withRequests()).find((each) => each.request?.kind === "goal_paused")!;
+    expect(await http(ada, "PATCH", path(goal.id), { dismissed: true })).toMatchObject({
+      status: 200,
+      json: { state: "withdrawn" },
+    });
+    expect((await withRequests()).map((each) => each.id)).toEqual([cardId]);
+    expect((await http(ada, "PATCH", path(cardId), { dismissed: true })).status).toBe(422);
+    expect((await stack())[0]).toMatchObject({ state: "waiting" });
+    expect(await release.messages()).toHaveLength(0);
+  });
 
   test("stand among the cards in one order, only for a client that asks for them", async () => {
     const { ada, agent, stack, wholeStack } = await team();
