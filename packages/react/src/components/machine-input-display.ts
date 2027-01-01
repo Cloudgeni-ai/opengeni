@@ -38,6 +38,36 @@ const UNANSWERED_CARD =
 export const isUnansweredCard = (member: Pick<MachineInputMember, "kind" | "summary">): boolean =>
   member.kind === "session_wait_timeout" && UNANSWERED_CARD.test(member.summary);
 
+/**
+ * How the notices about an email that waited for the person open
+ * (`packages/db/src/sessions/connector-action-waits.ts`), and what the chat
+ * calls each. Only the opening is shown; the rest tells the agent what to do.
+ */
+const WAITING_EMAIL = [
+  ["The person approved the email that was waiting.", "machineInputDisplay.emailApproved"],
+  [
+    "The person declined the email that was waiting. It was not sent.",
+    "machineInputDisplay.emailDeclined",
+  ],
+  ["The approved email was sent with the person's changes.", "machineInputDisplay.emailSent"],
+  ["The approved email was sent.", "machineInputDisplay.emailSent"],
+  ["The approved email was not sent.", "machineInputDisplay.emailNotSent"],
+  ["It is unknown whether the approved email was sent.", "machineInputDisplay.emailUnknown"],
+] as const;
+
+const waitingEmailNotice = (summary: string) =>
+  WAITING_EMAIL.find(([opening]) => summary.startsWith(opening));
+
+/** What became of a waiting email, or null for any other notice. */
+export const waitingEmailLabel = (
+  t: OpenGeniText,
+  member: Pick<MachineInputMember, "kind" | "summary">,
+): string | null => {
+  const notice =
+    member.kind === "session_wait_timeout" ? waitingEmailNotice(member.summary) : undefined;
+  return notice ? t(notice[1]) : null;
+};
+
 /** What happened, in a few words, for one member on its own. */
 export const machineInputMemberLabel = (
   t: OpenGeniText,
@@ -45,7 +75,7 @@ export const machineInputMemberLabel = (
 ): string =>
   isUnansweredCard(member)
     ? t("machineInputDisplay.nobodyAnswered")
-    : MACHINE_INPUT_META(t)[member.kind];
+    : (waitingEmailLabel(t, member) ?? MACHINE_INPUT_META(t)[member.kind]);
 
 /**
  * Collapsed landmark label for a coalesced machine-input batch.
@@ -62,6 +92,9 @@ export function machineInputBatchLabel(
   const named = titleFor ? namedAgentBatchLabel(t, members, titleFor) : null;
   if (named) return named;
   if (members.every(isUnansweredCard)) return t("machineInputDisplay.nobodyAnswered");
+  // Approved and then sent, in one batch: each is news of its own.
+  const emails = members.map((member) => waitingEmailLabel(t, member));
+  if (emails.every((label) => label !== null)) return [...new Set(emails)].join(" · ");
   const counts = new Map<MachineInputMember["kind"], number>();
   for (const member of members) {
     counts.set(member.kind, (counts.get(member.kind) ?? 0) + 1);
@@ -199,6 +232,8 @@ function namedAgentBatchLabel(
 export function cleanMachineInputSummary(summary: string): string {
   const [, title, pick] = UNANSWERED_CARD.exec(summary) ?? [];
   if (title && pick) return `${JSON.parse(title) as string} · ${pick}`;
+  const email = waitingEmailNotice(summary);
+  if (email) return email[0];
   return withoutInternalIds(
     summary
       .replace(/^\[[A-Z][A-Z _-]*(?:\s+\d+\/\d+)?\]\s*/, "")

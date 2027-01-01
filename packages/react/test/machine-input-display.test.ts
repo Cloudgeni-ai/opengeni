@@ -192,6 +192,31 @@ describe("a decision card nobody answered in time", () => {
   });
 });
 
+describe("an email that waited for the person", () => {
+  const email = (summary: string, id = "e") => member("session_wait_timeout", summary, id);
+  const approved = email(
+    "The person approved the email that was waiting. Opengeni sends it; don't send it yourself.",
+  );
+
+  test("the chat says what became of it, without what its agent was told", () => {
+    expect(machineInputBatchLabel(englishText, [approved])).toBe("Email approved");
+    expect(cleanMachineInputSummary(approved.summary)).toBe(
+      "The person approved the email that was waiting.",
+    );
+    const sent = email(
+      "The approved email was sent with the person's changes. detail has what was sent; build on that version.",
+      "s",
+    );
+    expect(machineInputMemberLabel(englishText, sent)).toBe("Email sent");
+    expect(machineInputBatchLabel(englishText, [approved, sent])).toBe(
+      "Email approved · Email sent",
+    );
+    expect(machineInputMemberLabel(englishText, email("The approved email was not sent."))).toBe(
+      "Email not sent",
+    );
+  });
+});
+
 describe("agent member presentation", () => {
   const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
