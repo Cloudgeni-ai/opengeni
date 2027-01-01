@@ -1,3 +1,4 @@
+import { CURSOR_SUBSCRIPTION_PROVIDER_ID } from "./cursor-subscription-ids";
 import { ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID } from "@opengeni/antigravity-subscription/constants";
 import { CODEX_PROVIDER_ID } from "@opengeni/codex/constants";
 import { CLAUDE_SUBSCRIPTION_PROVIDER_ID } from "@opengeni/contracts/claude-subscription-model-ids";
@@ -69,6 +70,7 @@ export const RESERVED_MODEL_PROVIDER_IDS = new Set<string>([
   XAI_SUBSCRIPTION_PROVIDER_ID,
   OPENGENI_GATEWAY_PROVIDER_ID,
   ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
+  CURSOR_SUBSCRIPTION_PROVIDER_ID,
   WORKSPACE_GATEWAY_PROVIDER_ID,
   ORGANIZATION_GATEWAY_PROVIDER_ID,
   OPENROUTER_PROVIDER_ID,

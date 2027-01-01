@@ -69,6 +69,7 @@ import {
   AntigravitySubscriptionReloginRequired,
 } from "@opengeni/antigravity-subscription";
 
+import { CursorSubscriptionReloginRequired } from "./cursor-subscription";
 import { AppendOnlyOpenAIResponsesModel } from "./append-only-responses-model";
 import { recordModelPreparationMeasurement } from "./model-preparation-diagnostics";
 import {
@@ -986,6 +987,14 @@ export class MultiProviderModelProvider implements ModelProvider {
           "Google Antigravity is unavailable for this account or model. Check your subscription in Models.",
         );
       }
+      if (
+        modelName.startsWith("cursor/") &&
+        (!this.settings.cursorSubscriptionEnabled ||
+          resolved?.provider.kind !== "cursor-subscription")
+      )
+        throw new CursorSubscriptionReloginRequired(
+          "Cursor is unavailable for this account or model. Check your subscription in Models.",
+        );
       if (resolved) {
         // Fail-loud floor (defense in depth): a `codex/<slug>` id must only ever
         // resolve through the synthetic codex-subscription provider (which installs

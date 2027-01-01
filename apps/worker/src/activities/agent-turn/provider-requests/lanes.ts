@@ -17,12 +17,14 @@ import {
   REMOTE_COMPACTION_V2_IMPLEMENTATION,
   withAnthropicApiKeyRefusals,
   withBedrockCaller,
+  cursorSubscriptionRequestStorage,
   withClaudeUsageObserver,
 } from "@opengeni/runtime";
 import { xaiSubscriptionRequestStorage } from "@opengeni/xai-subscription";
 import type { RunAgentTurnInput, TurnActivityServices as ActivityServices } from "../../types";
 import type { antigravityRequestContexts } from "../antigravity-core";
 import type { ClaimTurnOk } from "../claim";
+import type { cursorRequestContexts } from "../cursor-core";
 import {
   type ClaudeCoreRequestAuthorization,
   claudeCoreRequestPreparer,
@@ -47,6 +49,7 @@ export function createProviderRequestLanes({
   codexContext,
   responsesTurn,
   antigravity,
+  cursor,
   xaiCoreAuthorization,
 }: {
   input: RunAgentTurnInput;
@@ -61,6 +64,7 @@ export function createProviderRequestLanes({
   codexContext: CodexRequestContext | null;
   responsesTurn: ReturnType<typeof createResponsesTurn>;
   antigravity: ReturnType<typeof antigravityRequestContexts> | null;
+  cursor: ReturnType<typeof cursorRequestContexts> | null;
   xaiCoreAuthorization: XaiCoreRequestAuthorization | null;
 }) {
   // A core-placed Claude turn: every physical request carries the core
@@ -155,7 +159,9 @@ export function createProviderRequestLanes({
           ? xaiSubscriptionRequestStorage.run(providerTurn.xaiRequestContext, fn)
           : antigravity
             ? antigravitySubscriptionRequestStorage.run(antigravity.main, fn)
-            : withCodex(fn),
+            : cursor
+              ? cursorSubscriptionRequestStorage.run(cursor.main, fn)
+              : withCodex(fn),
       ),
     );
   let codexSessionTitleRequestSequence = 0;
@@ -183,7 +189,9 @@ export function createProviderRequestLanes({
             ? codexRequestStorage.run(codexSessionTitleContext, fn)
             : antigravity
               ? antigravitySubscriptionRequestStorage.run(antigravity.title, fn)
-              : fn(),
+              : cursor
+                ? cursorSubscriptionRequestStorage.run(cursor.title, fn)
+                : fn(),
       ),
     );
   const withCodexRemoteCompaction = <T>(fn: () => Promise<T>): Promise<T> =>

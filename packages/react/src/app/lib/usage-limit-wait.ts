@@ -8,6 +8,7 @@ const WAIT_EVENT_PROVIDERS: Readonly<Record<string, string>> = {
   "claude-subscription": "claude",
   "supergrok-subscription": "xai",
   "antigravity-subscription": "antigravity",
+  "cursor-subscription": "cursor",
 };
 
 /** The subscription a capacity-wait event waits for, or null when it names none (an API key). */

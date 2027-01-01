@@ -17,6 +17,7 @@ import {
   listEnrollments,
   listOwnSubscriptionCoreConnections,
   readAntigravityAccountIds,
+  readCursorAccountIds,
   listSelfUserResourceAuthorities,
   nestedPostgresSqlState,
   revokeSelfUserResourceGrant,
@@ -48,7 +49,7 @@ import {
 } from "./session-tenancy";
 
 type UserResourceGrantDependencies = Pick<AppDependencies, "db" | "sessionAuthorization"> & {
-  settings?: Pick<Settings, "antigravitySubscriptionEnabled">;
+  settings?: Pick<Settings, "antigravitySubscriptionEnabled" | "cursorSubscriptionEnabled">;
   workflowClient?: Pick<AppDependencies["workflowClient"], "requestSessionWorkflowWakeDispatch">;
 };
 
@@ -65,15 +66,21 @@ async function enabledAuthorities(
 ) {
   if (
     resourceKind !== "subscription_connection" ||
-    deps.settings?.antigravitySubscriptionEnabled ||
+    (deps.settings?.antigravitySubscriptionEnabled && deps.settings.cursorSubscriptionEnabled) ||
     !rows.length
   )
     return rows;
-  const hidden = await readAntigravityAccountIds(deps.db, {
+  const owner = {
     accountId: authorization.grant.accountId,
     workspaceId,
     subjectId: authorization.grant.subjectId,
-  });
+  };
+  const hidden = new Set([
+    ...(deps.settings?.antigravitySubscriptionEnabled
+      ? []
+      : await readAntigravityAccountIds(deps.db, owner)),
+    ...(deps.settings?.cursorSubscriptionEnabled ? [] : await readCursorAccountIds(deps.db, owner)),
+  ]);
   return rows.filter((authority) => !hidden.has(authority.resourceId));
 }
 
@@ -213,7 +220,7 @@ export async function issueManagedHumanUserResourceGrant(
 
   if (
     request.resourceKind === "subscription_connection" &&
-    !deps.settings?.antigravitySubscriptionEnabled
+    !(deps.settings?.antigravitySubscriptionEnabled && deps.settings.cursorSubscriptionEnabled)
   ) {
     const allowed = await listOwnAuthorities(
       deps,

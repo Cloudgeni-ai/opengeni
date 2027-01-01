@@ -115,6 +115,12 @@ export {
   type ModelProviderFailureClass,
   type ModelProviderFailureEvidence,
 } from "./model-provider-failure";
+export {
+  CursorSubscriptionReloginRequired,
+  cursorAccountRefusal,
+  cursorSubscriptionRequestStorage,
+  type CursorSubscriptionRequestContext,
+} from "./cursor-subscription";
 export { currentBedrockCaller, startBedrockModelDiscovery, withBedrockCaller } from "./bedrock";
 export {
   assumeAwsRole,

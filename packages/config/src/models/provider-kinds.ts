@@ -32,6 +32,7 @@ export const RegistryProviderKind = z.enum([
   "codex-subscription",
   "xai-subscription",
   "antigravity-subscription",
+  "cursor-subscription",
   "vercel-gateway-managed",
   "vercel-gateway-workspace",
   "vercel-gateway-organization",

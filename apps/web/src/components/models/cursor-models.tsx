@@ -14,7 +14,7 @@ import { apiErrorAdvice, userFacingError } from "@opengeni/react/ui/api-error";
 import { Button } from "@opengeni/react/ui/button";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
-import { formatAbsoluteTime } from "@opengeni/react/ui/relative-time";
+import { formatAbsoluteTime, inSentence } from "@opengeni/react/ui/relative-time";
 import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
@@ -74,12 +74,12 @@ export function useCursorAccounts(workspaceId: string, canManageConnections: boo
 type Accounts = ReturnType<typeof useCursorAccounts>;
 
 /** Cursor says only that an account is out, sometimes with the time it is back. */
-export function cursorUsageText(account: CursorAccount, now: number = Date.now()): string {
+export function cursorUsageText(account: CursorAccount, now: number = Date.now()): string | null {
   const limit = subscriptionLimit([], account.usage?.exhaustedUntil ?? null, now);
-  if (!limit.reached) return "Limit not reached";
+  if (!limit.reached) return null;
   return limit.until === null
     ? "Limit reached"
-    : `Limit reached until ${formatAbsoluteTime(limit.until, { now })}`;
+    : `Limit reached until ${inSentence(formatAbsoluteTime(limit.until, { now }))}`;
 }
 
 function statusOf(account: CursorAccount) {
@@ -108,6 +108,7 @@ export function CursorAccountRows({
     );
   return pool.accounts.map((account) => {
     const status = statusOf(account);
+    const limited = cursorUsageText(account);
     return (
       <SubscriptionAccountRow
         key={account.id}
@@ -119,9 +120,9 @@ export function CursorAccountRows({
           usage:
             status === "needs_reconnect" ? null : status === "disabled" ? (
               <StatusBadge status="disabled" variant="dot" />
-            ) : (
-              <span className="text-sm text-fg-muted">{cursorUsageText(account)}</span>
-            ),
+            ) : limited ? (
+              <span className="text-xs leading-4.5 text-fg-muted">{limited}</span>
+            ) : null,
         }}
         indicator={
           status === "needs_reconnect" ? { kind: "attention", label: "Sign in again" } : "open"
@@ -150,17 +151,18 @@ export function CursorAccountPage({
       provider="cursor"
       providerName={CURSOR_NAME}
       connectionKind={null}
+      choosesPrimary={false}
       plan={() => CURSOR_NAME}
       renderUsage={(account) => (
         <DetailSection title="Usage">
-          <p className="m-0 text-sm leading-5">{cursorUsageText(account)}</p>
+          <p className="m-0 text-sm leading-5">{cursorUsageText(account) ?? "No limit reached"}</p>
           <p className="m-0 mt-1 text-sm leading-5 text-fg-muted">
             Cursor only tells Opengeni when an account has run out. Automatic choice then uses
             another of your Cursor accounts.
           </p>
           {account.expiresAt ? (
             <p className="m-0 mt-3 text-sm leading-5 text-fg-muted">
-              {`Sign in again by ${formatAbsoluteTime(Date.parse(account.expiresAt))}.`}
+              {`Sign in again by ${inSentence(formatAbsoluteTime(Date.parse(account.expiresAt)))}.`}
             </p>
           ) : null}
         </DetailSection>
@@ -262,8 +264,8 @@ export function CursorConnectPage({
         const navigation = reserveBrowserConnectNavigation(window);
         try {
           const started = await client.cursorConnectStart(workspaceId, accountId);
-          setAttempt({ ...started, until: Date.now() + SIGN_IN_MS });
           navigation.navigation.openPopup(started.authorizationUrl);
+          setAttempt({ ...started, until: Date.now() + SIGN_IN_MS });
           return false;
         } catch (error) {
           navigation.close();
@@ -272,25 +274,27 @@ export function CursorConnectPage({
       }}
       onSubmitted={onClose}
     >
-      {planNote}
-      {attempt ? (
-        <div
-          role="status"
-          className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm leading-5"
-        >
-          <span>Waiting for you to approve in Cursor…</span>
-          <Button asChild variant="link" size="sm">
-            <a href={attempt.authorizationUrl} target="_blank" rel="noopener noreferrer">
-              Open Cursor again
-            </a>
-          </Button>
-        </div>
-      ) : null}
-      {problem ? <ErrorMessage variant="inline" announce title={problem} /> : null}
-      <p className="m-0 text-sm leading-5 text-fg-muted">
-        Only you can use this subscription. Opengeni gets its own key, which you can revoke in
-        Cursor&apos;s settings.
-      </p>
+      <div className="grid gap-3">
+        {planNote}
+        {attempt ? (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm leading-5"
+          >
+            <span>Waiting for you to approve in Cursor…</span>
+            <Button asChild variant="link" size="sm">
+              <a href={attempt.authorizationUrl} target="_blank" rel="noopener noreferrer">
+                Open Cursor again
+              </a>
+            </Button>
+          </div>
+        ) : null}
+        {problem ? <ErrorMessage variant="inline" announce title={problem} /> : null}
+        <p className="m-0 text-sm leading-5 text-fg-muted">
+          Only you can use this subscription. Opengeni gets its own key, which you can revoke in
+          Cursor&apos;s settings.
+        </p>
+      </div>
     </ModelsFormPage>
   );
 }

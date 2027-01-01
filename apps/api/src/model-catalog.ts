@@ -51,9 +51,11 @@ export function projectClientModel(model: ConfiguredModel): ClientModel {
       : model.credentialSource.kind === "connected_subscription"
         ? model.credentialSource.provider === "antigravity"
           ? "antigravity"
-          : model.credentialSource.provider === "xai"
-            ? "supergrok"
-            : "codex"
+          : model.credentialSource.provider === "cursor"
+            ? "cursor"
+            : model.credentialSource.provider === "xai"
+              ? "supergrok"
+              : "codex"
         : model.credentialSource.kind === "workspace_connection"
           ? "workspace_gateway"
           : anonymousProvider
@@ -76,13 +78,15 @@ export function projectClientModel(model: ConfiguredModel): ClientModel {
               ? { provider: "workspace-opper", providerLabel: "Your Opper" }
               : source === "antigravity"
                 ? { provider: "antigravity-subscription", providerLabel: "Google Antigravity" }
-                : source === "codex"
-                  ? { provider: "codex", providerLabel: "Codex" }
-                  : source === "supergrok"
-                    ? { provider: "supergrok", providerLabel: "SuperGrok" }
-                    : source === "workspace_gateway"
-                      ? { provider: "workspace-gateway", providerLabel: "Your Gateway" }
-                      : { provider: "opengeni", providerLabel: "Opengeni" };
+                : source === "cursor"
+                  ? { provider: "cursor-subscription", providerLabel: "Cursor" }
+                  : source === "codex"
+                    ? { provider: "codex", providerLabel: "Codex" }
+                    : source === "supergrok"
+                      ? { provider: "supergrok", providerLabel: "SuperGrok" }
+                      : source === "workspace_gateway"
+                        ? { provider: "workspace-gateway", providerLabel: "Your Gateway" }
+                        : { provider: "opengeni", providerLabel: "Opengeni" };
   return ClientModel.parse({
     id: model.id,
     label: model.label,

@@ -152,6 +152,7 @@ const SUBSCRIPTION_RAILS: ReadonlySet<BillingClass> = new Set([
   "claude_subscription",
   "supergrok_subscription",
   "antigravity_subscription",
+  "cursor_subscription",
 ]);
 
 /**

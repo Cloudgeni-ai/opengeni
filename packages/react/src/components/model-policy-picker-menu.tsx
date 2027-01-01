@@ -240,6 +240,7 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
                 href={props.connectModelsHref}
                 claude={props.claudeSubscriptionAvailable === true}
                 antigravity={props.antigravitySubscriptionAvailable === true}
+                cursor={props.cursorSubscriptionAvailable === true}
                 messages={messages}
               />
             ) : (
@@ -273,12 +274,14 @@ const CONNECT_MODEL_OPTIONS = (
   t: OpenGeniText,
   claude: boolean,
   antigravity: boolean,
+  cursor: boolean,
 ): Array<{
   billingClass:
     | "codex_subscription"
     | "claude_subscription"
     | "supergrok_subscription"
     | "antigravity_subscription"
+    | "cursor_subscription"
     | "byok"
     | "external";
   title: string;
@@ -308,6 +311,9 @@ const CONNECT_MODEL_OPTIONS = (
         },
       ]
     : []),
+  ...(cursor
+    ? [{ billingClass: "cursor_subscription" as const, title: "Cursor", detail: "Composer" }]
+    : []),
   {
     billingClass: "byok",
     title: t("modelPolicyPickerMenu.aiGateway"),
@@ -320,6 +326,7 @@ function ConnectModelsPanel(props: {
   href: string | undefined;
   claude: boolean;
   antigravity: boolean;
+  cursor: boolean;
   messages: ReturnType<typeof defaultModelPolicyPickerMessages>;
 }) {
   const t = useOpenGeniText();
@@ -334,7 +341,7 @@ function ConnectModelsPanel(props: {
         </p>
       </div>
       <div className="grid grid-cols-2 gap-1">
-        {CONNECT_MODEL_OPTIONS(t, props.claude, props.antigravity).map((option) => {
+        {CONNECT_MODEL_OPTIONS(t, props.claude, props.antigravity, props.cursor).map((option) => {
           const content = (
             <>
               <span className="flex size-8 shrink-0 items-center justify-center rounded-og-md bg-og-surface-2 text-og-fg">

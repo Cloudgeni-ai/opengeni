@@ -105,6 +105,12 @@ export function registryModelResidency(
         "subscription",
         "Google Antigravity subscriptions do not expose a regional endpoint.",
       );
+    case "cursor-subscription":
+      return builtInResidencyRule(
+        "global",
+        "subscription",
+        "Cursor subscriptions do not expose a regional endpoint.",
+      );
     case "claude-subscription-workspace":
     case "claude-subscription-organization":
     case "claude-subscription":

@@ -3,13 +3,12 @@
  * browser sign-in mints a personal key that expires and that its owner can
  * revoke. It never renews: an expired or refused key needs a new sign-in.
  */
+import { CURSOR_SUBSCRIPTION_PROVIDER_ID } from "@opengeni/config";
 import { DEFAULT_IDLE_CUTOFF_MS, type SubscriptionCoreAdapter } from "@opengeni/subscriptions";
 import { subscriptionCoreDefaultErrors } from "./subscription-core/errors";
 import type { SubscriptionCoreProvider } from "./subscription-core/provider";
 
 export const SUBSCRIPTION_CORE_CURSOR_PROVIDER = "cursor";
-export const CURSOR_SUBSCRIPTION_PROVIDER_ID = "cursor-subscription";
-export const CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX = "cursor/";
 
 export type CursorCredential = { apiKey: string; expiresAtMs: number };
 

@@ -28,7 +28,9 @@ import {
 import {
   configuredProviders,
   parseCodexCatalogModels,
+  cursorSubscriptionOffersModel,
   withAntigravitySubscriptionCatalogProvider,
+  withCursorSubscriptionCatalogProvider,
   withCodexCatalogProvider,
   withXaiSubscriptionCatalogProvider,
 } from "./configured-providers";
@@ -166,6 +168,9 @@ export function settingsForTurnExecutionPolicy(settings: Settings, modelId: stri
     )
       ? settings
       : withAntigravitySubscriptionCatalogProvider(settings);
+  }
+  if (cursorSubscriptionOffersModel(settings, modelId)) {
+    return withCursorSubscriptionCatalogProvider(settings, [modelId]);
   }
   if (settings.codexSubscriptionEnabled && modelId.startsWith(CODEX_MODEL_ID_PREFIX)) {
     return withCodexCatalogProvider(settings);

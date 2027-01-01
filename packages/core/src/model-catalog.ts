@@ -28,6 +28,7 @@ import {
   withWorkspaceOpperCatalogProvider,
   withXaiSubscriptionCatalogProvider,
   withAntigravitySubscriptionCatalogProvider,
+  withCursorSubscriptionCatalogProvider,
   WORKSPACE_GATEWAY_MODEL_ID_PREFIX,
   WORKSPACE_OPENROUTER_MODEL_ID_PREFIX,
   WORKSPACE_OPENROUTER_PROVIDER_ID,
@@ -798,6 +799,7 @@ export type WorkspaceModelSelectionInput = {
   xaiSubscriptionActive?: boolean;
   /** Product ids admitted by this person's verified subscription and account policy. */
   antigravityModelIds?: readonly string[];
+  cursorModelIds?: readonly string[];
   workspaceGatewayConnectionActive?: boolean;
   workspaceOpenRouterConnectionActive?: boolean;
   workspaceOpperConnectionActive?: boolean;
@@ -902,6 +904,7 @@ function credentialReadinessFor(input: {
   codexSubscriptionActive: boolean;
   xaiSubscriptionActive: boolean;
   antigravitySubscriptionActive: boolean;
+  cursorSubscriptionActive: boolean;
   workspaceGatewayConnectionActive: boolean;
   workspaceOpenRouterConnectionActive: boolean;
   workspaceOpperConnectionActive: boolean;
@@ -917,14 +920,16 @@ function credentialReadinessFor(input: {
     const active =
       source.provider === "antigravity"
         ? input.antigravitySubscriptionActive
-        : source.provider === "xai"
-          ? input.xaiSubscriptionActive
-          : source.provider === "claude"
-            ? (input.model.providerId === claudeProviderId("claude_subscription", "workspace")
-                ? input.workspaceClaudeConnections
-                : input.claudeConnections
-              )?.claude_subscription?.active === true
-            : input.codexSubscriptionActive;
+        : source.provider === "cursor"
+          ? input.cursorSubscriptionActive
+          : source.provider === "xai"
+            ? input.xaiSubscriptionActive
+            : source.provider === "claude"
+              ? (input.model.providerId === claudeProviderId("claude_subscription", "workspace")
+                  ? input.workspaceClaudeConnections
+                  : input.claudeConnections
+                )?.claude_subscription?.active === true
+              : input.codexSubscriptionActive;
     return active
       ? { status: "ready", reason: null, basis: "connection", checkedAt: null }
       : {
@@ -1144,9 +1149,9 @@ export function resolveWorkspaceModelSelection(
   const xaiSettings = input.settings.supergrokSubscriptionEnabled
     ? withXaiSubscriptionCatalogProvider(codexSettings)
     : codexSettings;
-  const subscriptionSettings = withAntigravitySubscriptionCatalogProvider(
-    xaiSettings,
-    input.antigravityModelIds ?? [],
+  const subscriptionSettings = withCursorSubscriptionCatalogProvider(
+    withAntigravitySubscriptionCatalogProvider(xaiSettings, input.antigravityModelIds ?? []),
+    input.cursorModelIds ?? [],
   );
   const directCatalogSettings = (settings: Settings) => {
     const direct = withOrganizationDirectCatalogProviders(settings, input.organizationDirect ?? {});
@@ -1243,6 +1248,7 @@ export function resolveWorkspaceModelSelection(
         codexSubscriptionActive: input.codexSubscriptionActive,
         xaiSubscriptionActive: input.xaiSubscriptionActive === true,
         antigravitySubscriptionActive: input.antigravityModelIds?.includes(model.id) === true,
+        cursorSubscriptionActive: input.cursorModelIds?.includes(model.id) === true,
         workspaceGatewayConnectionActive: input.workspaceGatewayConnectionActive === true,
         workspaceOpenRouterConnectionActive: input.workspaceOpenRouterConnectionActive === true,
         workspaceOpperConnectionActive: input.workspaceOpperConnectionActive === true,

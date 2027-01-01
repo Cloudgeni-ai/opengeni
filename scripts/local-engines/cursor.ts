@@ -11,6 +11,7 @@ import { join } from "node:path";
 import {
   plus,
   Conflict,
+  Refused,
   interfaceTools,
   type Factory,
   type Invoke,
@@ -49,6 +50,35 @@ function usageOf(
     output: u.outputTokens,
     ...(u.reasoningTokens === undefined ? {} : { reasoning: u.reasoningTokens }),
   };
+}
+/** Cursor's own typed refusals. Anything else says nothing about the account. */
+export function cursorRefusal(error: unknown, now = Date.now()): Refused | undefined {
+  for (let e = error, depth = 0; e instanceof Error && depth < 6; e = e.cause, depth++) {
+    const { name, code, protoErrorCode, status, retryAfterMs, rateLimit } = e as Error & {
+      code?: unknown;
+      protoErrorCode?: unknown;
+      status?: number;
+      retryAfterMs?: number;
+      rateLimit?: { reset?: number };
+    };
+    const codes = `${String(code)} ${String(protoErrorCode)}`.toUpperCase();
+    if (
+      name === "AuthenticationError" ||
+      status === 401 ||
+      /\b(?:AUTH_TOKEN_(?:EXPIRED|NOT_FOUND)|NOT_LOGGED_IN|UNAUTHENTICATED)\b/u.test(codes)
+    )
+      return new Refused("sign_in");
+    const spent = /USAGE_LIMIT/u.test(codes);
+    if (spent || name === "RateLimitError" || status === 429 || /RATE_LIMIT/u.test(codes)) {
+      const reset = rateLimit?.reset === undefined ? undefined : rateLimit.reset * 1000;
+      const until = retryAfterMs === undefined ? reset : now + retryAfterMs;
+      return new Refused(
+        spent ? "limit" : "busy",
+        until !== undefined && until > now ? until : undefined,
+      );
+    }
+  }
+  return undefined;
 }
 type Create = (options: AgentOptions, resume?: string) => Promise<Handle>;
 type InstructionMode = "system" | "project";
@@ -170,7 +200,9 @@ export function cursorFactory(
               const result = await run.wait();
               if (result.usage) observe?.({ usage: usageOf(result.usage) });
               if (result.status !== "finished" || result.result === undefined)
-                throw new Error(result.error?.message ?? "Cursor did not complete");
+                throw Object.assign(new Error(result.error?.message ?? "Cursor did not complete"), {
+                  code: result.error?.code,
+                });
               const u = result.usage;
               // Local billing arrives asynchronously and uses different IDs. Do
               // not assign a prior turn's or a whole conversation's cost here.
@@ -216,7 +248,7 @@ export function cursorFactory(
               throw new Conflict(
                 "This Cursor account cannot use custom system prompts. Opengeni instructions were not dropped.",
               );
-            throw error;
+            throw cursorRefusal(error) ?? error;
           } finally {
             active = undefined;
           }

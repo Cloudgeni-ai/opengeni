@@ -1,3 +1,4 @@
+import { CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX } from "./cursor-subscription-ids";
 import { ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/antigravity-subscription/constants";
 import {
   BEDROCK_CHAT_PROVIDER_ID,
@@ -95,7 +96,8 @@ export function validateModelCatalogSettings(
       provider.kind === "vercel-gateway-managed" ||
       provider.kind === "claude-subscription" ||
       provider.kind === "xai-subscription" ||
-      provider.kind === "antigravity-subscription"
+      provider.kind === "antigravity-subscription" ||
+      provider.kind === "cursor-subscription"
     ) {
       throw new Error(
         `OPENGENI_MODEL_PROVIDERS_JSON provider kind ${provider.kind} is reserved for a reviewed Opengeni credential broker`,
@@ -111,6 +113,15 @@ export function validateModelCatalogSettings(
       throw new Error(
         "The antigravity/ model prefix is reserved for Google Antigravity subscriptions",
       );
+    }
+    if (
+      provider.models.some((model) =>
+        [model.id, ...(model.aliases ?? [])].some((id) =>
+          id.startsWith(CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX),
+        ),
+      )
+    ) {
+      throw new Error("The cursor/ model prefix is reserved for Cursor subscriptions");
     }
     if (RESERVED_MODEL_PROVIDER_IDS.has(provider.id)) {
       throw new Error(

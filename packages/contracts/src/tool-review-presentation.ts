@@ -1593,6 +1593,7 @@ const APP_ACTION_CODED_FIELDS: Readonly<
       workspace_gateway: "The workspace's Vercel AI Gateway",
       supergrok_subscription: "A connected SuperGrok account",
       antigravity_subscription: "Your connected Antigravity account",
+      cursor_subscription: "Your connected Cursor account",
     },
   },
 };

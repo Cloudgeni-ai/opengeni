@@ -14,6 +14,7 @@ import { z } from "zod";
 import { toolImageEnvelope } from "../../packages/runtime/src/chat-tool-images.ts";
 import {
   Conflict,
+  Refused,
   Session,
   digest,
   pairedImageEnvelope,
@@ -26,7 +27,7 @@ import {
   type Usage,
   type Message,
 } from "./protocol.ts";
-import { cursorLogins } from "./cursor-login.ts";
+import { cursorLogins, INCLUDED_CURSOR_MODEL } from "./cursor-login.ts";
 
 function counts(usage: Usage | undefined) {
   return usage
@@ -184,8 +185,10 @@ export function bridge(
   root?: string,
   idleMs: number = IDLE_MS,
   logins = cursorLogins(),
+  /** Runs a Cursor model on the account whose key the request carries. */
+  cursor?: (apiKey: string, model: string) => Factory,
 ) {
-  if (!/^[\da-f]{64}$/u.test(key) || !models.size)
+  if (!/^[\da-f]{64}$/u.test(key) || (!models.size && !cursor))
     throw new Error("Set a random 32-byte hex key and at least one model");
   const auth = Buffer.from(`Bearer ${key}`);
   const sessions = new Map<string, Slot>();
@@ -218,7 +221,11 @@ export function bridge(
       req.setEncoding("utf8");
       for await (const chunk of req) raw += chunk;
       const request = requestSchema.parse(JSON.parse(raw));
-      const factory = models.get(request.model);
+      const account = req.headers["x-cursor-key"];
+      const factory =
+        typeof account === "string" && account && INCLUDED_CURSOR_MODEL.test(request.model)
+          ? cursor?.(account, request.model)
+          : models.get(request.model);
       if (!factory) throw new Conflict();
       const tools = request.tool_choice === "none" ? [] : request.tools;
       const messages = request.messages.flatMap(hostMessages);
@@ -313,6 +320,16 @@ export function bridge(
       const conflict = error instanceof Conflict;
       if (res.headersSent || res.destroyed) {
         res.destroy();
+        return;
+      }
+      if (error instanceof Refused) {
+        const wait = error.until && Math.max(1, Math.ceil((error.until - Date.now()) / 1000));
+        res
+          .writeHead(error.reason === "sign_in" ? 401 : 429, {
+            "Content-Type": "application/json",
+            ...(wait ? { "Retry-After": String(wait) } : {}),
+          })
+          .end(JSON.stringify({ error: { message: error.message, code: error.reason } }));
         return;
       }
       const message = conflict

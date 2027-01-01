@@ -1,3 +1,4 @@
+import { CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX } from "./cursor-subscription-ids";
 import { ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/antigravity-subscription/constants";
 import { CODEX_MODEL_ID_PREFIX } from "@opengeni/codex/constants";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
@@ -161,6 +162,7 @@ export function deriveConfiguredModels(settings: Settings): ConfiguredModel[] {
     id.startsWith(CODEX_MODEL_ID_PREFIX) ||
     id.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX) ||
     id.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX) ||
+    id.startsWith(CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX) ||
     // `bedrock/` ids belong to Bedrock (or a registry provider that lists
     // them); the built-in OpenAI provider never claims one.
     id.startsWith(BEDROCK_MODEL_ID_PREFIX) ||

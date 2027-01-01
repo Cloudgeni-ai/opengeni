@@ -77,7 +77,7 @@ export const ModelCredentialSourceV1 = /* @__PURE__ */ defineModelContractSchema
     z
       .object({
         kind: z.literal("connected_subscription"),
-        provider: z.enum(["codex", "xai", "claude", "antigravity"]),
+        provider: z.enum(["codex", "xai", "claude", "antigravity", "cursor"]),
       })
       .strict(),
     z

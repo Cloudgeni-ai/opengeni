@@ -737,6 +737,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   billingState.isXaiTurn = billingIdentity.xaiSubscription;
   billingState.isAntigravityTurn =
     verifiedExecutionPolicy.provider.kind === "antigravity-subscription";
+  billingState.isCursorTurn = verifiedExecutionPolicy.provider.kind === "cursor-subscription";
   billingState.isClaudeTurn =
     verifiedExecutionPolicy.provider.kind === "claude-subscription-workspace" ||
     verifiedExecutionPolicy.provider.kind === "claude-subscription-organization" ||

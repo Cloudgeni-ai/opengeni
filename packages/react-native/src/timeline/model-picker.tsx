@@ -52,6 +52,7 @@ const GROUP_ICON: Record<PickerBillingClass, NativeIconName> = {
   claude_subscription: "sparkles",
   supergrok_subscription: "sparkles",
   antigravity_subscription: "sparkles",
+  cursor_subscription: "sparkles",
   byok: "key-round",
   organization_byok: "key-round",
 };

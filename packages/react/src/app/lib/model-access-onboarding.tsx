@@ -16,6 +16,7 @@ import {
   projectPickerRows,
   sortPickerRows,
   type PickerModelRow,
+  isPersonalPlanModelId,
 } from "../../model-policy";
 
 /**
@@ -27,6 +28,7 @@ const CONNECTED_BILLING_CLASSES = new Set([
   "codex_subscription",
   "supergrok_subscription",
   "antigravity_subscription",
+  "cursor_subscription",
   "byok",
   "external",
 ]);
@@ -124,8 +126,8 @@ export function composerFallbackModel(input: {
   rows: readonly PickerModelRow[];
   defaultSelection: DefaultModelSelection | null;
 }): { id: string; effort: ReasoningEffort } | null {
-  // Losing access to a personal Gemini account requires an explicit new choice.
-  if (input.selectedModel?.startsWith("antigravity/")) return null;
+  // Losing access to a personal account requires an explicit new choice.
+  if (isPersonalPlanModelId(input.selectedModel)) return null;
   const resolved = input.defaultSelection;
   if (resolved) {
     const row = findPickerRow([...input.rows], resolved.model);

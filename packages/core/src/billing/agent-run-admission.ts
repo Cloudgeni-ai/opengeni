@@ -1,5 +1,6 @@
 import {
   canonicalizeConfiguredModelId,
+  personalOnlySubscriptionName,
   resolveModelProviderForTurn,
   configuredStaticUsageLimits,
   type Settings,
@@ -95,7 +96,7 @@ export async function agentRunAdmissionDenial(
     subjectId: input.initiatingHumanSubjectId ?? null,
     ...(input.acceptedTurn ? { acceptedTurn: input.acceptedTurn } : {}),
   });
-  if (input.model.startsWith("antigravity/") && coreFunding !== true)
+  if (personalOnlySubscriptionName(input.model) && coreFunding !== true)
     return "subscription_unavailable";
   const funding = modelFundingForAdmission(
     services.settings,

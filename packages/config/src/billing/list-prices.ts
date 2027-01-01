@@ -418,6 +418,10 @@ function reviewedProviderModelPricing(
     case "xai-subscription":
       if (upstream.startsWith("grok-")) priceId = upstream;
       break;
+    case "cursor-subscription":
+      // Cursor serves a model in two speeds at different prices, and the
+      // reply does not say which one ran.
+      break;
     case "antigravity-subscription":
       // Each Gemini family is one model whose levels are reasoning efforts;
       // the API bills every level at the family's rate. Only reviewed

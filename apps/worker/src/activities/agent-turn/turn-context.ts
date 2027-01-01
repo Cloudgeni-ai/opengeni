@@ -132,6 +132,7 @@ export type BillingState = {
   isCodexTurn: boolean;
   isXaiTurn: boolean;
   isAntigravityTurn: boolean;
+  isCursorTurn: boolean;
   isClaudeTurn: boolean;
   isExternallyBilledTurn: boolean;
   chargesOpenGeniCredits: boolean;
@@ -361,6 +362,7 @@ export type ProviderTurnState = {
    */
   xaiSubscriptionCore: SubscriptionCoreTurn | null;
   antigravitySubscriptionCore: SubscriptionCoreTurn | null;
+  cursorSubscriptionCore: SubscriptionCoreTurn | null;
   // The latest usage-header snapshot scraped for free off this turn's
   // `/codex/responses` responses (a turn issues many model calls; latest wins).
   // Flushed ONCE into the P2 usage cache for the serving account in the turn
@@ -411,6 +413,7 @@ export function createTurnContext(input: {
       isCodexTurn: false,
       isXaiTurn: false,
       isAntigravityTurn: false,
+      isCursorTurn: false,
       isClaudeTurn: false,
       isExternallyBilledTurn: false,
       chargesOpenGeniCredits: true,
@@ -500,6 +503,7 @@ export function createTurnContext(input: {
       xaiRequestContext: null,
       xaiSubscriptionCore: null,
       antigravitySubscriptionCore: null,
+      cursorSubscriptionCore: null,
       latestCodexUsage: null,
       lastCodexRequestOpaqueArtifacts: [],
     },
@@ -514,6 +518,7 @@ export function subscriptionCoreTurnOf(
     providerTurn.codexSubscriptionCore ??
     providerTurn.xaiSubscriptionCore ??
     providerTurn.antigravitySubscriptionCore ??
+    providerTurn.cursorSubscriptionCore ??
     providerTurn.claudeSubscriptionCore ??
     null
   );
@@ -524,4 +529,9 @@ export type SubscriptionCorePlacedFields = Pick<
   ProviderTurnState,
   "codexSubscriptionCore" | "xaiSubscriptionCore"
 > &
-  Partial<Pick<ProviderTurnState, "claudeSubscriptionCore" | "antigravitySubscriptionCore">>;
+  Partial<
+    Pick<
+      ProviderTurnState,
+      "claudeSubscriptionCore" | "antigravitySubscriptionCore" | "cursorSubscriptionCore"
+    >
+  >;

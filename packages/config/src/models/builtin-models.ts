@@ -337,6 +337,8 @@ export function registryCredentialSource(provider: InternalRegistryProvider): Cr
       return { kind: "connected_subscription", provider: "xai" };
     case "antigravity-subscription":
       return { kind: "connected_subscription", provider: "antigravity" };
+    case "cursor-subscription":
+      return { kind: "connected_subscription", provider: "cursor" };
     case "claude-subscription-workspace":
     case "claude-subscription-organization":
     case "claude-subscription":
@@ -381,6 +383,7 @@ export function registryBilling(provider: InternalRegistryProvider): BillingAttr
     case "codex-subscription":
     case "xai-subscription":
     case "antigravity-subscription":
+    case "cursor-subscription":
     case "claude-subscription-workspace":
     case "claude-subscription-organization":
     case "claude-subscription":

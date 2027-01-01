@@ -20,7 +20,7 @@ import { modelSupportsImageInputForTurn } from "../../apps/worker/src/activities
 import { priceModelUsage } from "../../packages/core/src/billing/model-usage-settlement";
 import { normalizeModelCallUsage } from "@opengeni/runtime";
 import { comparisonPrice } from "./prices.ts";
-import { cursorMessage } from "./cursor.ts";
+import { cursorMessage, cursorRefusal } from "./cursor.ts";
 import {
   streamWithPreemption,
   isPreemptedModelResponse,
@@ -769,5 +769,56 @@ test("user pixels, tool pixels and restored history through the real chat projec
     expect(JSON.stringify(seen[2]?.[0])).not.toContain(data);
   } finally {
     host.close();
+  }
+});
+
+test("each request names its own Cursor account, and a refused account says why", async () => {
+  const used: string[] = [];
+  let refuse: Error | undefined;
+  const app = bridge(key, new Map(), undefined, undefined, undefined, (apiKey, model) =>
+    Object.assign(
+      () => ({
+        async send() {
+          used.push(`${apiKey}:${model}`);
+          if (refuse) throw cursorRefusal(refuse) ?? refuse;
+          return { text: "ok", usage: undefined };
+        },
+        close() {},
+      }),
+      { identity: apiKey },
+    ),
+  );
+  const url = await app.listen(0);
+  const ask = (account: string | undefined, model = "composer-2.5") =>
+    fetch(`${url}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        ...(account ? { "X-Cursor-Key": account } : {}),
+      },
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }] }),
+    });
+  try {
+    expect((await ask("one")).status).toBe(200);
+    expect((await ask("two")).status).toBe(200);
+    expect(used).toEqual(["one:composer-2.5", "two:composer-2.5"]);
+    // No account, or a model that could bill, never reaches Cursor.
+    expect((await ask(undefined)).status).toBe(422);
+    expect((await ask("one", "gpt-6")).status).toBe(422);
+    expect(used).toHaveLength(2);
+    refuse = Object.assign(new Error("private detail"), {
+      name: "RateLimitError",
+      retryAfterMs: 90_000,
+    });
+    const limited = await ask("one");
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThanOrEqual(89);
+    expect(await limited.text()).not.toContain("private detail");
+    refuse = Object.assign(new Error("private detail"), { name: "AuthenticationError" });
+    expect((await ask("one")).status).toBe(401);
+    refuse = new Error("network");
+    expect((await ask("one")).status).toBe(422);
+  } finally {
+    app.close();
   }
 });

@@ -1,3 +1,8 @@
+import {
+  CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
+  cursorSubscriptionOffersModel,
+  type Settings,
+} from "@opengeni/config";
 import { withRlsContext, type Database } from "./database";
 import { encryptEnvironmentValue } from "./environment-crypto";
 import {
@@ -9,9 +14,16 @@ import {
   connectSubscriptionCoreConnection,
   type SubscriptionCoreReconnectTarget,
 } from "./subscription-core/connections";
+import { buildSubscriptionCoreTurnTokenResolver } from "./subscription-core/turn-token-resolver";
+import type {
+  SubscriptionCoreLeaseRef,
+  SubscriptionCoreRefreshDeps,
+  SubscriptionCoreTurnIdentity,
+} from "./subscription-core/turns";
 import {
-  CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
+  CursorReloginRequired,
   SUBSCRIPTION_CORE_CURSOR,
+  cursorVerifiedModelIds,
   type CursorCredential,
 } from "./subscription-core-cursor-adapter";
 
@@ -26,6 +38,20 @@ export type CursorSignIn = {
   /** The account's own model ids, without the product prefix. */
   models: string[];
 };
+
+export const CURSOR_CREDENTIAL_LEASE_TTL_MS = 5 * 60_000;
+
+/** Ids only: used to hide disabled accounts in the generic grants surface. */
+export async function readCursorAccountIds(db: Database, owner: Owner) {
+  return await withRlsContext(db, owner, async (tx) => {
+    const versions = await readSubscriptionCorePersonalConnectionVersionsInTransaction(
+      tx,
+      SUBSCRIPTION_CORE_CURSOR,
+      owner,
+    );
+    return new Set(versions.keys());
+  });
+}
 
 export async function readCursorAccounts(db: Database, owner: Owner) {
   return await withRlsContext(db, owner, async (tx) => {
@@ -75,4 +101,37 @@ export async function connectSubscriptionCoreCursorConnection(
     accountEmail: signIn.email,
     label: signIn.email,
   });
+}
+
+/** The leased account's key for one turn. It never renews. */
+export function buildSubscriptionCoreCursorTokenResolver(
+  db: Database,
+  settings: Settings,
+  identity: SubscriptionCoreTurnIdentity,
+  lease: SubscriptionCoreLeaseRef,
+  deps: SubscriptionCoreRefreshDeps & { modelId: string },
+) {
+  const { modelId, ...refresh } = deps;
+  const provider = SUBSCRIPTION_CORE_CURSOR;
+  if (!cursorSubscriptionOffersModel(settings, modelId)) throw provider.errors.accessLost();
+  return buildSubscriptionCoreTurnTokenResolver(
+    db,
+    settings,
+    provider,
+    identity,
+    lease,
+    {
+      snapshot(credential) {
+        if (
+          credential.ownership !== "personal" ||
+          !cursorVerifiedModelIds(credential.providerState).includes(modelId)
+        )
+          throw provider.errors.accessLost();
+        const { apiKey } = credential.credential as CursorCredential;
+        return { apiKey, credentialVersion: credential.refreshGeneration };
+      },
+      relogin: () => new CursorReloginRequired(),
+    },
+    refresh,
+  );
 }

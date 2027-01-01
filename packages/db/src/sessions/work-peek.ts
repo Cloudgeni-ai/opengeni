@@ -95,7 +95,7 @@ export type SessionWorkPeek =
   | {
       kind: "capacity-wait";
       ref: {
-        provider?: "codex" | "xai" | "claude" | "antigravity" | "api_key";
+        provider?: "codex" | "xai" | "claude" | "antigravity" | "cursor" | "api_key";
         waiterId: string;
         generation: number;
         nextCheckAt: string;

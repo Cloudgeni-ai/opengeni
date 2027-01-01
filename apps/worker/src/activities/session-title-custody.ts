@@ -13,6 +13,7 @@ import { XAI_CLIENT_VERSION, xaiSubscriptionRequestStorage } from "@opengeni/xai
 import { antigravitySubscriptionRequestStorage } from "@opengeni/antigravity-subscription";
 import {
   antigravityVerifiedModelIds,
+  cursorVerifiedModelIds,
   subscriptionCoreAntigravityProvider,
   buildSubscriptionCoreCodexConnectionTokenResolver,
   readSubscriptionCoreTurnIdentity,
@@ -28,7 +29,8 @@ import {
   type SubscriptionCoreProvider,
 } from "@opengeni/db";
 import { assertAntigravityAuthority, assertAntigravityModel } from "./agent-turn/antigravity-core";
-import { withClaudeUsageObserver } from "@opengeni/runtime";
+import { assertCursorAuthority, assertCursorModel } from "./agent-turn/cursor-core";
+import { cursorSubscriptionRequestStorage, withClaudeUsageObserver } from "@opengeni/runtime";
 import {
   createCoreSubscriptionRequests,
   type CoreSubscriptionRequests,
@@ -85,6 +87,19 @@ export async function withSessionTitleCustody<T>(
     )
       throw subscriptionCoreProvider("antigravity").errors.accessLost();
   }
+  if (
+    operation.provider === "cursor" ||
+    input.providerId === "cursor-subscription" ||
+    input.productModelId.startsWith("cursor/")
+  ) {
+    assertCursorModel(settings, input.productModelId, input.upstreamModelId);
+    if (
+      operation.provider !== "cursor" ||
+      input.providerId !== "cursor-subscription" ||
+      !operation.connectionId
+    )
+      throw subscriptionCoreProvider("cursor").errors.accessLost();
+  }
   if (!operation.connectionId) return run(settings, null, async () => {});
   const provider =
     operation.provider === "antigravity"
@@ -97,6 +112,7 @@ export async function withSessionTitleCustody<T>(
   if (!identity || !operation.holderId) throw provider.errors.accessLost();
   if (operation.provider === "antigravity")
     assertAntigravityAuthority(identity, operation.connectionId);
+  if (operation.provider === "cursor") assertCursorAuthority(identity, operation.connectionId);
   const scope = { kind: "turn" as const, identity };
   const ref = {
     operationId: operation.id,
@@ -295,6 +311,28 @@ export async function withSessionTitleCustody<T>(
         () => invoke({ ...settings, openaiMaxRetries: 0 }),
       );
     }
+    if (operation.provider === "cursor")
+      return await cursorSubscriptionRequestStorage.run(
+        {
+          getToken: async () => {
+            const value = await token.getToken();
+            const { apiKey } = value.credential as { apiKey?: unknown };
+            if (
+              typeof apiKey !== "string" ||
+              !cursorVerifiedModelIds(value.providerState).includes(input.productModelId)
+            )
+              throw provider.errors.accessLost();
+            return { apiKey };
+          },
+          nextRequestId,
+          beforeProviderDispatch: async (request) => {
+            await assertDispatch();
+            await lane.reserve(request);
+          },
+          onProviderRequestSettled: lane.observe,
+        },
+        () => invoke({ ...settings, openaiMaxRetries: 0 }),
+      );
     if (operation.provider === "xai") {
       const map = (value: Awaited<ReturnType<typeof token.getToken>>) => {
         const credential = value.credential as { accessToken?: unknown };

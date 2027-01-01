@@ -11,6 +11,7 @@ import { classifyClaudeProviderError } from "./codex-credentials";
 import { agentRunFailurePayload } from "./failure-payload";
 import {
   classifyAntigravityProviderError,
+  classifyCursorProviderError,
   isClaudeSubscriptionTransportError,
 } from "./provider-errors";
 import { sandboxRouteTransitionCode } from "./sandbox-failures";
@@ -28,10 +29,14 @@ export function shouldRecoverCompactionProviderFailure(error: unknown): boolean 
   // exact lease as ordinary responses; never turn them into a lost summary.
   if (
     classifyAntigravityProviderError(error) ||
+    classifyCursorProviderError(error) ||
     causeChain(error).some((cause) => {
       const code = (cause as { code?: unknown }).code;
       return (
-        code === "antigravity_credential_lease_lost" || code === "antigravity_stream_interrupted"
+        code === "antigravity_credential_lease_lost" ||
+        code === "antigravity_stream_interrupted" ||
+        code === "cursor_credential_lease_lost" ||
+        code === "cursor_stream_interrupted"
       );
     })
   )

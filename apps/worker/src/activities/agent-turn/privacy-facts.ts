@@ -181,7 +181,7 @@ export function providerDataPolicyFamily(route: PrivacyFactsRoute): ProviderData
   if (kind === "codex-subscription") return "codex_subscription";
   if (kind === "xai-subscription") return "xai_subscription";
   // A personal plan is not Vertex AI or the Gemini API.
-  if (kind === "antigravity-subscription") return "unknown";
+  if (kind === "antigravity-subscription" || kind === "cursor-subscription") return "unknown";
   if (kind.startsWith("claude-subscription-")) return "claude_subscription";
   if (kind.startsWith("anthropic-")) return "anthropic_api";
   if (kind.startsWith("vercel-gateway-")) return "vercel_ai_gateway";
@@ -242,7 +242,9 @@ function credentialSourceText(route: PrivacyFactsRoute): string {
               ? "Claude"
               : source.provider === "antigravity"
                 ? "Antigravity"
-                : "a";
+                : source.provider === "cursor"
+                  ? "Cursor"
+                  : "a";
       return `A connected ${name} subscription; that account's own settings and terms with the provider apply.`;
     }
     case "workspace_connection":

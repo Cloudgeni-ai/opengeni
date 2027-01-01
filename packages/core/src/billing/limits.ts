@@ -1,5 +1,7 @@
 import {
   antigravitySubscriptionOffersModel,
+  cursorSubscriptionOffersModel,
+  personalOnlySubscriptionName,
   configuredStaticUsageLimits,
   canonicalizeConfiguredModelId,
   resolveModelProviderForTurn,
@@ -156,13 +158,21 @@ export function modelFundingForAdmission(
 const CORE_ROUTED_FUNDING: Partial<Record<string, (settings: Settings) => boolean>> = {
   xai: (settings) => settings.supergrokSubscriptionEnabled,
   antigravity: (settings) => settings.antigravitySubscriptionEnabled,
+  cursor: (settings) => settings.cursorSubscriptionEnabled,
   claude: (settings) => settings.claudeSubscriptionEnabled,
 };
 
+function personalOnlyModelNotOffered(settings: Settings, model: string): boolean {
+  return (
+    personalOnlySubscriptionName(model) !== null &&
+    !antigravitySubscriptionOffersModel(settings, model) &&
+    !cursorSubscriptionOffersModel(settings, model)
+  );
+}
+
 /** The connected subscription this model runs on, while the deployment offers it. */
 export function connectedSubscriptionProvider(settings: Settings, model: string): string | null {
-  if (model.startsWith("antigravity/") && !antigravitySubscriptionOffersModel(settings, model))
-    return null;
+  if (personalOnlyModelNotOffered(settings, model)) return null;
   const source = resolveModelProviderForTurn(settings, model)?.model.credentialSource;
   if (source?.kind !== "connected_subscription") return null;
   const enabled =
@@ -184,11 +194,7 @@ export async function coreRoutedSubscriptionFunding(
   },
 ): Promise<boolean | undefined> {
   if (!input.model) return undefined;
-  if (
-    input.model.startsWith("antigravity/") &&
-    !antigravitySubscriptionOffersModel(settings, input.model)
-  )
-    return false;
+  if (personalOnlyModelNotOffered(settings, input.model)) return false;
   const source = resolveModelProviderForTurn(settings, input.model)?.model.credentialSource;
   if (source?.kind !== "connected_subscription") return undefined;
   if (!CORE_ROUTED_FUNDING[source.provider]?.(settings)) return undefined;
@@ -273,11 +279,12 @@ export async function checkLimit(
         ...(input.acceptedTurn ? { acceptedTurn: input.acceptedTurn } : {}),
       })
     : undefined;
-  if (input.model?.startsWith("antigravity/") && coreFunding !== true) {
+  const personalOnly = personalOnlySubscriptionName(input.model);
+  if (personalOnly && coreFunding !== true) {
     return {
       allowed: false,
       code: "subscription_unavailable",
-      message: "Your Antigravity subscription cannot serve this model here.",
+      message: `Your ${personalOnly} subscription cannot serve this model here.`,
     };
   }
   const { fundedWithoutCredits, countsTowardTokenCap, byok, ownSubscription } =

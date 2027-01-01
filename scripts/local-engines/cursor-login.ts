@@ -15,7 +15,7 @@ export type LoginState =
   | { status: "connected"; account: CursorAccount };
 
 // Cursor's own models draw on the plan's included usage. Others can bill.
-const INCLUDED = /^composer-/u;
+export const INCLUDED_CURSOR_MODEL = /^composer-/u;
 
 /** Cursor's browser sign-in: it mints a personal key that the owner can revoke. */
 export const cursorLogin: Login = async (onUrl, signal) => {
@@ -27,17 +27,14 @@ export const cursorLogin: Login = async (onUrl, signal) => {
     signal,
     apiKeyName: "Opengeni",
   });
-  const [me, models] = await Promise.all([
-    Cursor.me({ apiKey }),
-    Cursor.models.list({ apiKey }),
-  ]);
+  const [me, models] = await Promise.all([Cursor.me({ apiKey }), Cursor.models.list({ apiKey })]);
   if (me.userId === undefined || !me.userEmail) throw new Error("Not a personal account");
   return {
     apiKey,
     expiresAtMs: apiKeyExpiresAtMs,
     userId: String(me.userId),
     email: me.userEmail,
-    models: models.map((model) => model.id).filter((id) => INCLUDED.test(id)),
+    models: models.map((model) => model.id).filter((id) => INCLUDED_CURSOR_MODEL.test(id)),
   };
 };
 

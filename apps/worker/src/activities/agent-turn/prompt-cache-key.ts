@@ -82,17 +82,18 @@ export function promptCacheKeyForTurn(input: {
   workspaceId: string;
   sessionId: string;
 }): string | undefined {
-  // The opt-in local chat harness needs separate identities even for two
+  // The local engine service needs separate identities even for two
   // sessions with byte-identical prompts. Never send it a raw session id.
   const provider = input.resolvedModel?.provider;
   if (
-    input.settings.environment === "local" &&
-    input.settings.productAccessMode === "local" &&
-    provider?.id === "local-engines" &&
-    provider.builtin === false &&
-    provider.kind === "api-key" &&
-    provider.api === "chat" &&
-    /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(provider.baseUrl ?? "")
+    provider?.kind === "cursor-subscription" ||
+    (input.settings.environment === "local" &&
+      input.settings.productAccessMode === "local" &&
+      provider?.id === "local-engines" &&
+      provider.builtin === false &&
+      provider.kind === "api-key" &&
+      provider.api === "chat" &&
+      /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(provider.baseUrl ?? ""))
   ) {
     return createHash("sha256")
       .update(JSON.stringify(["local-engine-v1", input.workspaceId, input.sessionId]))

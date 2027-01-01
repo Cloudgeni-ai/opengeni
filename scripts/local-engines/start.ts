@@ -46,7 +46,16 @@ for (const choice of choices) {
         ),
   );
 }
-const app = bridge(process.env.LOCAL_CHAT_KEY ?? "", factories, root);
+// Opengeni keeps the accounts and sends the chosen one with each request. Most
+// accounts cannot replace Cursor's own instructions, so ours are project rules.
+const app = bridge(
+  process.env.LOCAL_CHAT_KEY ?? "",
+  factories,
+  root,
+  undefined,
+  undefined,
+  (apiKey, model) => cursorFactory(root, model, apiKey, undefined, "project"),
+);
 const baseUrl = await app.listen(Number(process.env.LOCAL_CHAT_PORT ?? 4021));
 const off = { upstream: "unknown", runnable: false };
 const on = { upstream: "supported", runnable: true };

@@ -1,3 +1,4 @@
+import { CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX } from "./cursor-subscription-ids";
 import { ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/antigravity-subscription/constants";
 import { CODEX_MODEL_ID_PREFIX } from "@opengeni/codex/constants";
 import { isDirectModelProviderId } from "@opengeni/contracts";
@@ -324,7 +325,8 @@ export const ModelCatalogDocument = z
         document.defaultModel.startsWith(CODEX_MODEL_ID_PREFIX)
       ) &&
       !document.defaultModel.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX) &&
-      !document.defaultModel.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX)
+      !document.defaultModel.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX) &&
+      !document.defaultModel.startsWith(CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX)
     ) {
       context.addIssue({
         code: "custom",

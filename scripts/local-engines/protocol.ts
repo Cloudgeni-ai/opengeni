@@ -121,6 +121,24 @@ export type Checkpoint = { native: string; length: number; prefix: string };
 export const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export class Conflict extends Error {}
+/** The provider refused the account itself: a used-up plan, too many requests at
+ * once, or a sign-in that ended. */
+export class Refused extends Conflict {
+  readonly reason: "limit" | "busy" | "sign_in";
+  /** When the limit ends, when the provider said so. */
+  readonly until: number | undefined;
+  constructor(reason: "limit" | "busy" | "sign_in", until?: number) {
+    super(
+      reason === "sign_in"
+        ? "This account needs a new sign-in."
+        : reason === "limit"
+          ? "This account has reached its usage limit."
+          : "This account is being used too often.",
+    );
+    this.reason = reason;
+    this.until = until;
+  }
+}
 // The engine stopped a turn on request and kept its conversation. `recorded`
 // says whether that conversation includes the message the turn answered.
 export class Interrupted extends Error {

@@ -55,6 +55,7 @@ import type {
 import { type BuildTurnAgentOk, buildTurnAgent } from "./agent-build";
 import { antigravityRequestContexts, selectAntigravityTurnCapacity } from "./antigravity-core";
 import { claimTurnAttempt } from "./claim";
+import { cursorRequestContexts, selectCursorTurnCapacity } from "./cursor-core";
 import {
   type ClaudeCoreRequestAuthorization,
   buildClaudeCoreRequestAuthorization,
@@ -672,6 +673,8 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               if ("exit" in xaiCapacity) return xaiCapacity.exit;
               const antigravityCapacity = await selectAntigravityTurnCapacity(capacityDeps);
               if ("exit" in antigravityCapacity) return antigravityCapacity.exit;
+              const cursorCapacity = await selectCursorTurnCapacity(capacityDeps);
+              if ("exit" in cursorCapacity) return cursorCapacity.exit;
               const claudeCapacity = await selectClaudeTurnCapacity(capacityDeps);
               if ("exit" in claudeCapacity) return claudeCapacity.exit;
             }
@@ -893,6 +896,24 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                 requestIdPrefix,
               })
             : null;
+          if (
+            billingState.isCursorTurn !==
+            (resolvedModel?.provider.kind === "cursor-subscription")
+          )
+            throw new Error("Cursor subscription route does not match the accepted turn");
+          const cursor = billingState.isCursorTurn
+            ? cursorRequestContexts({
+                db,
+                settings: runSettings,
+                core: providerTurn.cursorSubscriptionCore,
+                lease: leases.cursor,
+                execution: {
+                  attemptId: input.attemptId,
+                  executionGeneration: attempt.executionGeneration!,
+                },
+                requestIdPrefix,
+              })
+            : null;
           const { xaiCoreAuthorization } = createXaiCoreAuthorization({
             input,
             db,
@@ -929,6 +950,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             codexContext,
             responsesTurn,
             antigravity,
+            cursor,
             xaiCoreAuthorization,
           });
           // The agent revision in this chat's system prompt, read once so every

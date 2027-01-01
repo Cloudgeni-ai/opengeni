@@ -27,7 +27,7 @@ export const SubscriptionPersonalAuthorityV2 = /* @__PURE__ */ defineSchema(() =
         .array(
           z
             .object({
-              provider: z.enum(["codex", "claude", "xai", "antigravity"]),
+              provider: z.enum(["codex", "claude", "xai", "antigravity", "cursor"]),
               ownerMembershipId: CanonicalUuid,
               authorityGeneration: PositiveSafeInteger,
               /**

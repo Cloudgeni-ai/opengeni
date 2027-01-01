@@ -1,5 +1,6 @@
 import {
   antigravitySubscriptionOffersModel,
+  cursorSubscriptionOffersModel,
   canonicalizeConfiguredModelId,
   CLAUDE_CONNECTION_KINDS,
   providerSendsDeclaredReasoning,
@@ -150,6 +151,7 @@ function offeredInsteadOf(
   if (
     !resolved ||
     resolved.provider.kind === "antigravity-subscription" ||
+    resolved.provider.kind === "cursor-subscription" ||
     providerSendsDeclaredReasoning(resolved.provider)
   ) {
     return null;
@@ -579,6 +581,24 @@ export async function loadAntigravityModelIds(
   return allowedModelIds.filter((id) => antigravitySubscriptionOffersModel(settings, id));
 }
 
+/** The models the person's own Cursor accounts listed. An unknown entitlement is empty. */
+export async function loadCursorModelIds(
+  db: Database,
+  settings: Pick<Settings, "cursorSubscriptionEnabled">,
+  context: SubscriptionReadinessContext,
+): Promise<string[]> {
+  if (!settings.cursorSubscriptionEnabled || !context.subjectId?.startsWith("user:")) return [];
+  const { ready, allowedModelIds } = await readSubscriptionCoreReadiness(db, {
+    provider: "cursor",
+    accountId: context.accountId,
+    workspaceId: context.workspaceId,
+    subjectId: context.subjectId,
+    acceptedPersonalAuthority: context.acceptedPersonalAuthority,
+  });
+  if (!ready || !allowedModelIds) return [];
+  return allowedModelIds.filter((id) => cursorSubscriptionOffersModel(settings, id));
+}
+
 /** The connection restrictions with SuperGrok's replaced by the core's answer. */
 export function withCoreRoutedXaiRestriction(
   restrictions: ConnectionModelRestrictions,
@@ -743,6 +763,7 @@ export async function loadWorkspaceModelSelectionInput(
         { observeAvailability: options.observeAvailability !== false },
       ),
       loadAntigravityModelIds(db, settings, context),
+      loadCursorModelIds(db, settings, context),
     ]);
   })();
   // Transaction handles share one backend and LOCAL scope. Preserve the old
@@ -762,6 +783,7 @@ export async function loadWorkspaceModelSelectionInput(
     policy,
     { active: codexSubscriptionActive, observations },
     antigravityModelIds,
+    cursorModelIds,
   ] = inputResult.value;
   const { workspaceConnections, workspaceCustomModels, organizationProviders } =
     catalogResult.value;
@@ -794,6 +816,7 @@ export async function loadWorkspaceModelSelectionInput(
     observations,
     xaiSubscriptionActive,
     antigravityModelIds,
+    cursorModelIds,
     workspaceGatewayConnectionActive: workspaceConnectionActive("vercel_gateway"),
     workspaceGatewayCustomModels: workspaceCustomModels.vercel_gateway,
     workspaceOpenRouterConnectionActive: workspaceConnectionActive("openrouter"),

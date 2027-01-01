@@ -9,6 +9,7 @@ import type { SubscriptionCorePlacedFields, SubscriptionCoreTurn } from "./turn-
 import { XAI_CORE_TURN_PROVIDER } from "./xai-core";
 import { CLAUDE_CORE_TURN_PROVIDER } from "./claude-core";
 import { ANTIGRAVITY_CORE_TURN_PROVIDER } from "./antigravity-core";
+import { CURSOR_CORE_TURN_PROVIDER } from "./cursor-core";
 
 export function placedSubscriptionCore(
   providerTurn: SubscriptionCorePlacedFields,
@@ -24,6 +25,8 @@ export function placedSubscriptionCore(
       core: providerTurn.antigravitySubscriptionCore,
       provider: ANTIGRAVITY_CORE_TURN_PROVIDER,
     };
+  if (providerTurn.cursorSubscriptionCore)
+    return { core: providerTurn.cursorSubscriptionCore, provider: CURSOR_CORE_TURN_PROVIDER };
   return null;
 }
 

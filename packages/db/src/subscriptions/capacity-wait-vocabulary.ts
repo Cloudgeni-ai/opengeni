@@ -190,6 +190,38 @@ export const SUBSCRIPTION_CORE_WAIT_VOCABULARY: {
     cancelledBy: "antigravity_capacity_reconcile",
     recheckBeforeReset: false,
   },
+  cursor: {
+    label: "Cursor",
+    waitingEventType: "turn.capacity_waiting",
+    waitingPayload: {
+      provider: "cursor-subscription",
+      recovery: "provider_capacity",
+      retryable: true,
+    },
+    statusReason: "cursor_capacity",
+    closeToolsReason: "cursor_capacity_wait",
+    resumedEvent: (waiter) => ({
+      type: "turn.recovery.requested",
+      payload: {
+        reason: "cursor_capacity_available",
+        provider: "cursor-subscription",
+        waiterId: waiter.waiterId,
+        generation: waiter.generation,
+        wakeRevision: waiter.wakeRevision,
+      },
+    }),
+    supersededEvent: (waiter, reason) => ({
+      type: "turn.superseded",
+      payload: {
+        provider: "cursor-subscription",
+        waiterId: waiter.waiterId,
+        generation: waiter.generation,
+        reason,
+      },
+    }),
+    cancelledBy: "cursor_capacity_reconcile",
+    recheckBeforeReset: false,
+  },
   api_key: {
     label: "API key",
     waitingEventType: "turn.capacity_waiting",

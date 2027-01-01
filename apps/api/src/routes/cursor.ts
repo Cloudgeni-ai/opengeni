@@ -1,3 +1,4 @@
+import { CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/config";
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
 import {
   CursorAccount,
@@ -9,7 +10,6 @@ import {
 import { humanizeModelSlug } from "@opengeni/contracts/model-display";
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
-  CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
   connectSubscriptionCoreCursorConnection,
   decryptEnvironmentValue,
   disconnectSubscriptionCoreConnection,
