@@ -251,8 +251,8 @@ test("the turn ends, the email stays decidable, and the approved version is sent
   // The approval alone starts the chat's next turn.
   const running = await chat.claim();
   expect(running.turnId).not.toBe(asking.turnId);
-  expect(await listApprovedConnectorActionWaits(client.db, running)).toEqual({
-    ready: [requestId],
+  expect(await listApprovedConnectorActionWaits(client.db, running)).toMatchObject({
+    ready: [{ requestId, approvedEdits: fields, announced: true }],
     lost: [],
   });
   const begun = await Promise.all([

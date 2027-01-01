@@ -137,10 +137,14 @@ export async function resumeStoredWork(run: TurnStream): Promise<RunAgentTurnRes
     control.activityStatus = "requires_action";
     return claimedResult({ status: "requires_action" });
   }
+  // Before the model input is prepared, so the agent reads what became of them.
+  const emailNews = (await eventing.sendApprovedEmails?.()) ?? false;
   if (
     !(await attachPendingUpdatesBeforePreparingModelInput({
       shouldAttach:
-        trigger.type === "user.approvalDecision" || trigger.type === "user.humanInputResponse",
+        emailNews ||
+        trigger.type === "user.approvalDecision" ||
+        trigger.type === "user.humanInputResponse",
       attachPendingUpdates: attachPendingUpdatesAfterOpenSuffix,
       prepareModelInput: () =>
         prepareHistoryWithStartupPhase({

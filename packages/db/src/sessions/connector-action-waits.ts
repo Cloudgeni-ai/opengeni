@@ -4,12 +4,13 @@ import {
   LIMITED_CREDENTIAL_CONTEXT_KEY,
   type SessionEvent,
   type SessionStatus,
+  type ToolReviewContext,
   type ToolReviewEditedFields,
   type ToolReviewEdits,
   decodeReviewArguments,
   editableEmailToolSends,
 } from "@opengeni/contracts";
-import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import {
   approvalEditsDigest,
   approvedActionEditsInTransaction,
@@ -42,6 +43,7 @@ import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
 
 const requests = schema.connectorActionRequests;
 const waits = schema.connectorActionWaits;
+const updates = schema.sessionSystemUpdates;
 
 type SessionScope = { accountId: string; workspaceId: string; sessionId: string };
 type RequestRow = typeof requests.$inferSelect;
@@ -468,7 +470,29 @@ export type ApprovedConnectorActionWait = {
   toolName: string;
   arguments: Record<string, unknown>;
   approvedEdits: ToolReviewEditedFields | null;
+  /** What the person was shown, to check again right before it is sent. */
+  reviewContext: ToolReviewContext | null;
+  /** The chat already read the decision: the turn that runs on the asking accounts is here or past. */
+  announced: boolean;
 };
+
+function approvedWait(
+  request: RequestRow,
+  args: Record<string, unknown>,
+  announced: boolean,
+): ApprovedConnectorActionWait {
+  return {
+    requestId: request.id,
+    approvalId: request.approvalId,
+    connectionId: request.connectionId,
+    serverId: request.serverId,
+    toolName: request.toolName,
+    arguments: args,
+    approvedEdits: request.approvedEdits,
+    reviewContext: request.reviewContext,
+    announced,
+  };
+}
 
 /**
  * Approved actions this attempt should run, oldest first. One that an earlier
@@ -477,7 +501,7 @@ export type ApprovedConnectorActionWait = {
 export async function listApprovedConnectorActionWaits(
   db: Database,
   identity: ConnectorActionAttemptIdentity,
-): Promise<{ ready: string[]; lost: string[] }> {
+): Promise<{ ready: ApprovedConnectorActionWait[]; lost: string[] }> {
   return await withRlsContext(
     db,
     { accountId: identity.accountId, workspaceId: identity.workspaceId },
@@ -494,10 +518,33 @@ export async function listApprovedConnectorActionWaits(
           ),
         )
         .orderBy(asc(requests.decidedAt), asc(requests.id));
+      const approved = rows.filter(
+        ({ request, wait }) => request.status === "approved" && !wait.executionStartedAt,
+      );
+      const unread =
+        approved.length === 0
+          ? []
+          : await tx
+              .select({ sourceId: updates.sourceId })
+              .from(updates)
+              .where(
+                and(
+                  eq(updates.workspaceId, identity.workspaceId),
+                  eq(updates.sessionId, identity.sessionId),
+                  eq(updates.state, "pending"),
+                  inArray(
+                    updates.dedupeKey,
+                    approved.map(({ request }) => `connector-action-decided:${request.id}`),
+                  ),
+                ),
+              );
+      const pending = new Set(unread.map(({ sourceId }) => sourceId));
       return {
-        ready: rows
-          .filter(({ request, wait }) => request.status === "approved" && !wait.executionStartedAt)
-          .map(({ request }) => request.id),
+        ready: approved.map(({ request }) => {
+          const args = decodeReviewArguments(request.reviewArguments);
+          if (!args) throw new Error("Approved email lost its saved arguments");
+          return approvedWait(request, args, !pending.has(request.id));
+        }),
         lost: rows
           .filter(
             ({ request, wait }) =>
@@ -506,6 +553,7 @@ export async function listApprovedConnectorActionWaits(
           .map(({ request }) => request.id),
       };
     },
+    { sharedRead: true, planFamily: "session-read" },
   );
 }
 
@@ -574,15 +622,7 @@ export async function beginConnectorActionWait(
             executionAttemptId: identity.attemptId,
           },
         });
-        return {
-          requestId,
-          approvalId: request.approvalId,
-          connectionId: request.connectionId,
-          serverId: request.serverId,
-          toolName: request.toolName,
-          arguments: args,
-          approvedEdits: request.approvedEdits,
-        };
+        return approvedWait(request, args, true);
       }),
   );
 }

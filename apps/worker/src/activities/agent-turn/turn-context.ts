@@ -250,6 +250,8 @@ export type EventingState = {
   inputWaitReplyGuard: ((request: InputWaitRequest) => Promise<InputWaitGuardResult>) | null;
   /** Reads the target an interaction_request_human pause names, as it is now. */
   interactionRequestTargetReader: InteractionRequestTargetReader | null;
+  /** Sends emails a person approved after their turn went on; absent where none can wait. */
+  sendApprovedEmails?: (() => Promise<boolean>) | undefined;
   modelRunSettings: Settings;
   firstModelRequestPreparationStartedAt: number | null;
   firstModelRequestPreparationRecorded: boolean;
