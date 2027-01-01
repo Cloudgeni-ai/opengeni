@@ -89,6 +89,31 @@ describe("fixed turn admission refusals", () => {
     expect((error as TurnAdmissionRefusedError).stopsAsBudgetLimit).toBe(false);
   });
 
+  test("a Claude Code turn nobody listed stands behind is refused, whatever started it", async () => {
+    const settings = testSettings({
+      claudeCodeEngineEnabled: true,
+      claudeCodeEngineUserIds: ["one"],
+    });
+    for (const person of ["user:two", null]) {
+      const error = await refusal(
+        ensureRunAllowed(
+          settings,
+          db,
+          ACCOUNT,
+          WORKSPACE,
+          true,
+          undefined,
+          false,
+          false,
+          person,
+          "claude/claude-code/claude-opus-5-6",
+        ),
+      );
+      expect(error).toBeInstanceOf(TurnAdmissionRefusedError);
+      expect((error as TurnAdmissionRefusedError).code).toBe("subscription_unavailable");
+    }
+  });
+
   test("empty credits throw the named refusal for app and API work", async () => {
     const balance = zeroBalance();
     try {

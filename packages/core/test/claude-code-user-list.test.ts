@@ -4,7 +4,13 @@ import * as denial from "@opengeni/db/account-denial";
 import type { Database } from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { agentRunAdmissionDenial } from "../src/billing/agent-run-admission";
-import { checkLimit, claudeCodeRefusedFor, type LimitDependencies } from "../src/billing/limits";
+import {
+  CLAUDE_CODE_REFUSED_MESSAGE,
+  checkLimit,
+  claudeCodeRefusedFor,
+  type LimitDependencies,
+} from "../src/billing/limits";
+import { goalRunBudgetBlocked } from "../src/goal-admission";
 import { assertScheduledModelServesRuns } from "../src/domain/scheduled-tasks/personal-model";
 
 const model = "claude/claude-code/claude-opus-5-6";
@@ -40,6 +46,10 @@ test("someone else's message, automation and scheduled run are refused", async (
   expect(
     await agentRunAdmissionDenial({ db, settings }, { ...person, requestedAgentRuns: 1 }),
   ).toBe("subscription_unavailable");
+  expect(await goalRunBudgetBlocked({ db, settings }, person)).toEqual({
+    pausedReason: "model_unavailable",
+    message: CLAUDE_CODE_REFUSED_MESSAGE,
+  });
   await expect(
     assertScheduledModelServesRuns({ ...scope, db, settings, model, subjectId: "user:two" }),
   ).rejects.toMatchObject({ status: 422 });

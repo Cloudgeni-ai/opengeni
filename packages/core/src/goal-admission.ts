@@ -27,6 +27,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import { ACCOUNT_DENIED_MESSAGE } from "@opengeni/db/account-denial";
+import { CLAUDE_CODE_REFUSED_MESSAGE, claudeCodeRefusedFor } from "./billing/limits";
 import { resolveWorkspaceCatalogSettings } from "./model-catalog";
 import { agentRunAdmissionDenial } from "./billing/agent-run-admission";
 
@@ -146,7 +147,9 @@ export async function goalRunBudgetBlocked(
     account_denied: { pausedReason: "usage_policy", message: ACCOUNT_DENIED_MESSAGE },
     subscription_unavailable: {
       pausedReason: "model_unavailable",
-      message: `Your ${personalOnlySubscriptionName(input.model) ?? "connected"} subscription cannot serve this model here. Reconnect it or choose another model.`,
+      message: claudeCodeRefusedFor(services.settings, input.model, input.initiatingHumanSubjectId)
+        ? CLAUDE_CODE_REFUSED_MESSAGE
+        : `Your ${personalOnlySubscriptionName(input.model) ?? "connected"} subscription cannot serve this model here. Reconnect it or choose another model.`,
     },
     subscription_api_unavailable: {
       pausedReason: "model_unavailable",
