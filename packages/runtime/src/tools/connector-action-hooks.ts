@@ -110,6 +110,13 @@ export type ConnectorActionPolicyHooks = {
   preview?: (call: ConnectorActionToolCall) => Promise<ConnectorActionPolicyPreparation>;
   prepare: (call: ConnectorActionToolCall) => Promise<ConnectorActionPolicyPreparation>;
   /**
+   * Lets a model's call that asks a person go on without them: an email that
+   * waits on its own, sent once they approve it. True when it does; the call
+   * then returns {@link CONNECTOR_ACTION_WAITS_RESULT} and runs nothing. Never
+   * asked about a programmatic call, which has its own durable wait.
+   */
+  waitsWithoutTurn?: (call: ConnectorActionToolCall, requestId: string) => Promise<boolean>;
+  /**
    * What the person changed before approving this call, read before it starts:
    * only the version that runs is put together.
    */
@@ -124,6 +131,10 @@ export type ConnectorActionPolicyHooks = {
     outcome: "completed" | "not_executed" | "uncertain" | "input_required";
   }) => Promise<void>;
 };
+
+/** What the agent reads in place of a result when its email waits for the person. */
+export const CONNECTOR_ACTION_WAITS_RESULT =
+  "Not sent yet: the email is waiting for the person's approval on a card. They may change it, approve it or decline it. Carry on with other work; don't wait for it and don't call this tool again for the same email. When they decide, Opengeni sends the approved version itself and tells you what happened. Until then, don't say that it was sent.";
 
 /** Expected rejection when model arguments do not match an attempt's frozen connector authority. */
 export class ConnectorActionBindingRejectedError extends Error {

@@ -46,6 +46,7 @@ import {
   pendingApprovalRound,
 } from "./approval-decisions";
 import { enqueueChildRequiresActionResolvedOutboxTx, sessionIdsWithParentTx } from "./child-outbox";
+import { decideConnectorActionWait } from "./connector-action-waits";
 import { mapEvent } from "./event-rows";
 import {
   type UpdateSessionMcpServerCredentialsInput,
@@ -234,6 +235,51 @@ export async function acceptSessionApprovalDecision(
     ...requestedPayload,
     ...(editsDigest ? { editsDigest } : {}),
   };
+  // An email that waits without its turn is decided on its own.
+  const { approvalId: waitingId, decision } = requestedPayload;
+  if (typeof waitingId === "string" && (decision === "approve" || decision === "reject")) {
+    const detached = await decideConnectorActionWait(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      approvalId: waitingId,
+      subjectId: input.subjectId,
+      decision,
+      ...(typeof requestedPayload.message === "string"
+        ? { message: requestedPayload.message }
+        : {}),
+      ...(edits ? { edits } : {}),
+      ...(input.respondedByKind ? { respondedByKind: input.respondedByKind } : {}),
+      ...(input.decidedBySignedInPerson !== undefined
+        ? { decidedBySignedInPerson: input.decidedBySignedInPerson }
+        : {}),
+      ...(input.saidBySignedInPerson !== undefined
+        ? { saidBySignedInPerson: input.saidBySignedInPerson }
+        : {}),
+      clientEventId: input.clientEventId ?? null,
+      ...(input.limitedCredential ? { limitedCredential: true } : {}),
+      refuse: () => {
+        if (edits && decision !== "approve") {
+          throw new SessionApprovalAnswerError("Only an approval can change the action");
+        }
+        if (
+          requestedPayload.content !== undefined ||
+          requestedPayload.elicitationRound !== undefined
+        ) {
+          throw new SessionApprovalAnswerError("This approval has no questions to answer");
+        }
+        if (input.givesWorkspaceAccess) {
+          throw new SessionApprovalAccessError(
+            "Full access in this workspace doesn't cover this action",
+          );
+        }
+      },
+    });
+    if (detached?.action === "accepted") return detached;
+    if (detached) {
+      return approvalConflict(detached.sessionStatus, detached.reason, detached.decided);
+    }
+  }
   return await withSessionActivityRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },

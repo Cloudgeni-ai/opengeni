@@ -25,12 +25,13 @@ import {
 } from "./approval-hooks";
 import { attemptToolSource } from "./attempt-tool-catalog";
 import { connectorPolicyGoverns, prepareConnectorReview } from "./connector-action-gateway";
-import type {
-  ConnectorActionPolicyHooks,
-  ConnectorActionPolicyPreparation,
-  ConnectorActionToolCall,
-  ConnectorReadCall,
-  ToolReviewReader,
+import {
+  CONNECTOR_ACTION_WAITS_RESULT,
+  type ConnectorActionPolicyHooks,
+  type ConnectorActionPolicyPreparation,
+  type ConnectorActionToolCall,
+  type ConnectorReadCall,
+  type ToolReviewReader,
 } from "./connector-action-hooks";
 import { installMcpToolWrapper } from "./mcp-tool-wrappers";
 import { type ModelToolInvocation, runWithModelToolInvocation } from "./tool-invocation";
@@ -125,6 +126,7 @@ function installMcpApprovalPolicy(
 ): void {
   installMcpToolWrapper(target, (agent) => {
     const approvalRequiredCallIds = new Set<string>();
+    const waitingCallIds = new Set<string>();
     const preparations = new Map<string, ConnectorActionPolicyPreparation>();
     const currentIdentities = toolIdentityIndex(agent);
     return async (tools) => {
@@ -266,8 +268,9 @@ function installMcpApprovalPolicy(
               if (!callId) {
                 throw new Error("Connector action is missing its durable approval identity");
               }
+              const asked = connectorCall(callId, parsedInput);
               const preparation = await prepareConnectorReview(
-                connectorCall(callId, parsedInput),
+                asked,
                 connectorActionPolicy,
                 readReview,
                 (approvalId, name, args) => directCall(policy.serverId, name)?.(approvalId, args),
@@ -281,6 +284,16 @@ function installMcpApprovalPolicy(
               const requiresApproval = preparation.managed
                 ? preparation.decision === "ask"
                 : recommendsApproval;
+              if (
+                requiresApproval &&
+                preparation.managed &&
+                preparation.requestId &&
+                (await connectorActionPolicy.waitsWithoutTurn?.(asked, preparation.requestId))
+              ) {
+                approvalRequiredCallIds.delete(callId);
+                waitingCallIds.add(callId);
+                return false;
+              }
               if (requiresApproval) approvalRequiredCallIds.add(callId);
               else approvalRequiredCallIds.delete(callId);
               return requiresApproval;
@@ -295,6 +308,10 @@ function installMcpApprovalPolicy(
             const callId = details?.toolCall?.callId;
             if (!callId) {
               throw new Error("Connector action was not executed: missing durable call identity");
+            }
+            if (waitingCallIds.delete(callId)) {
+              preparations.delete(callId);
+              return CONNECTOR_ACTION_WAITS_RESULT;
             }
             if (policy.connectorBacked) {
               const approvalConfirmed =

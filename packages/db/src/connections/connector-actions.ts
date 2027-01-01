@@ -887,6 +887,14 @@ type ConnectorActionLedgerPrefix = (scope: {
   attemptId: string;
 }) => Promise<void>;
 
+/** Refuses an attempt that no longer owns its turn. */
+export async function assertConnectorActionAttempt(
+  db: Database,
+  identity: ConnectorActionAttemptIdentity,
+): Promise<void> {
+  await connectorActionAttemptSnapshot(db, identity);
+}
+
 /**
  * One idempotent connector-ledger transaction. Before its first ledger write it
  * takes the canonical session event-write prefix (workspace KEY SHARE, session,
