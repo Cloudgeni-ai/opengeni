@@ -3,13 +3,18 @@ import {
   cursorSubscriptionOffersModel,
   type Settings,
 } from "@opengeni/config";
-import { withRlsContext, type Database } from "./database";
+import { sql } from "drizzle-orm";
+import { rawRows, withRlsContext, type Database } from "./database";
 import { encryptEnvironmentValue } from "./environment-crypto";
 import {
   listSubscriptionCorePersonalConnectionRowsInTransaction,
   readSubscriptionCorePersonalConnectionVersionsInTransaction,
 } from "./subscription-core/administration";
 import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
+import {
+  resolveSubscriptionAdministration,
+  setSubscriptionAdministrationSubject,
+} from "./subscription-core/account-administrator";
 import { projectSubscriptionCoreAccountUsage } from "./subscription-core/account-usage-presentation";
 import {
   subscriptionCoreAdministeredConnections,
@@ -111,28 +116,91 @@ export async function connectSubscriptionCoreCursorConnection(
   });
 }
 
-const modelsAskedAt = new Map<string, number>();
+const MODELS_MAX_AGE_MS = 60 * 60_000;
+const MODELS_RETRY_MS = 5 * 60_000;
+/** When each account's models are read again. */
+const modelsDueAt = new Map<string, number>();
+
+/**
+ * Run a save that renews the connection's refresh generation and keep what was
+ * known about its limits. A new generation makes a stored limit not count, so
+ * a used-up account would look free. Both are saved or neither.
+ */
+async function keepingStoredLimits<T extends { kind: string }>(
+  db: Database,
+  owner: Owner,
+  connectionId: string,
+  save: (
+    tx: Database,
+    administration: Awaited<ReturnType<typeof resolveSubscriptionAdministration>>,
+  ) => Promise<T>,
+): Promise<T> {
+  const administration = await resolveSubscriptionAdministration(owner);
+  return await withRlsContext(
+    db,
+    { accountId: owner.accountId, workspaceId: owner.workspaceId },
+    async (tx) => {
+      await setSubscriptionAdministrationSubject(tx, administration);
+      const target = sql`${SUBSCRIPTION_CORE_CURSOR.adapter.provider}, ${owner.accountId}::uuid,
+        ${owner.workspaceId}::uuid, ${owner.subjectId}, ${connectionId}::uuid`;
+      const read = async () =>
+        (
+          await rawRows<{
+            refresh_generation: number | string;
+            quota: unknown;
+            quota_revision: number | string | null;
+            quota_observed_refresh_generation: number | string | null;
+            quota_updated_at: Date | string | null;
+          }>(
+            tx,
+            sql`select refresh_generation, quota, quota_revision,
+              quota_observed_refresh_generation, quota_updated_at
+            from opengeni_private.read_subscription_core_owned_connection_credential(${target})`,
+          )
+        )[0];
+      const before = await read();
+      const saved = await save(tx, administration);
+      if (saved.kind !== "connected" || !before?.quota || !before.quota_updated_at) return saved;
+      // A reading of an even older generation already didn't count.
+      if (Number(before.quota_observed_refresh_generation) !== Number(before.refresh_generation))
+        return saved;
+      const after = await read();
+      if (!after) throw new Error("The Cursor account changed while its models were saved");
+      const [kept] = await rawRows<{ recorded: boolean }>(
+        tx,
+        sql`select opengeni_private.record_subscription_core_owned_connection_quota(${target},
+          ${Number(after.refresh_generation)}::bigint, ${Number(before.quota_revision)}::bigint,
+          ${JSON.stringify(before.quota)}::jsonb,
+          ${new Date(before.quota_updated_at).toISOString()}::timestamptz) as recorded`,
+      );
+      // A limit recorded meanwhile wins: nothing is saved, and a later read tries again.
+      if (!kept?.recorded) throw new Error("The Cursor account's limits changed meanwhile");
+      return saved;
+    },
+  );
+}
 
 /**
  * Ask Cursor again which models each of the owner's accounts has, so a new one
  * appears without another sign-in. A changed list is saved with the same key.
- * A failed or empty answer changes nothing. The caller delivers the wakes.
+ * A failed or empty answer changes nothing and is tried again sooner. The caller delivers the wakes.
  */
 export async function refreshCursorModels(
   db: Database,
   settings: Settings,
   owner: Owner,
-  input: { encryptionKey: Uint8Array; maxAgeMs?: number },
+  input: { encryptionKey: Uint8Array },
 ) {
-  const { encryptionKey, maxAgeMs = 60 * 60_000 } = input;
+  const { encryptionKey } = input;
   const connections = subscriptionCoreAdministeredConnections(SUBSCRIPTION_CORE_CURSOR);
   const codec = SUBSCRIPTION_CORE_CURSOR.adapter.credential;
   const now = Date.now();
-  for (const [id, at] of modelsAskedAt) if (now - at >= maxAgeMs) modelsAskedAt.delete(id);
+  for (const [id, at] of modelsDueAt) if (now >= at) modelsDueAt.delete(id);
   const due = (await readCursorAccounts(db, owner)).filter(
-    (row) => row.status === "active" && !modelsAskedAt.has(row.id),
+    (row) => row.status === "active" && !modelsDueAt.has(row.id),
   );
-  for (const row of due) modelsAskedAt.set(row.id, now);
+  // The full wait starts only when an account's list is known to be right.
+  for (const row of due) modelsDueAt.set(row.id, now + MODELS_RETRY_MS);
   const settled = await Promise.allSettled(
     due.map(async (row) => {
       const answer = await connections.runSubscriptionCoreAdministeredConnectionRead(
@@ -163,26 +231,35 @@ export async function refreshCursorModels(
       if (answer.kind !== "read" || !answer.value.modelIds.length || !row.version) return null;
       const { credential, modelIds } = answer.value;
       const stored = new Set(cursorVerifiedModelIds(row.provider_state ?? {}));
-      if (stored.size === modelIds.length && modelIds.every((id) => stored.has(id))) return null;
-      const saved = await connectSubscriptionCoreConnection(db, SUBSCRIPTION_CORE_CURSOR, {
-        ...owner,
-        personal: true,
-        connectedBySubjectId: owner.subjectId,
-        credentialEncrypted: encryptEnvironmentValue(encryptionKey, codec.encode(credential)),
-        credentialFormat: codec.format(credential),
-        providerAccountId: row.provider_account_id,
-        providerSubjectId: row.provider_account_id,
-        planType: null,
-        // Merged into what is stored, which keeps the time of the sign-in.
-        providerState: { modelIds },
-        expiresAt: new Date(credential.expiresAtMs),
-        lastRefreshAt: new Date(),
-        accountEmail: row.account_email,
-        label: row.label,
-        // A sign-in or a disconnect meanwhile wins.
-        reconnect: { connectionId: row.id, expectedVersion: row.version },
-      });
-      return saved.kind === "connected" ? saved.wake : null;
+      if (stored.size === modelIds.length && modelIds.every((id) => stored.has(id))) {
+        modelsDueAt.set(row.id, now + MODELS_MAX_AGE_MS);
+        return null;
+      }
+      const reconnect = { connectionId: row.id, expectedVersion: row.version };
+      const saved = await keepingStoredLimits(db, owner, row.id, (tx, administration) =>
+        connectSubscriptionCoreConnection(tx, SUBSCRIPTION_CORE_CURSOR, {
+          ...owner,
+          administration,
+          personal: true,
+          connectedBySubjectId: owner.subjectId,
+          credentialEncrypted: encryptEnvironmentValue(encryptionKey, codec.encode(credential)),
+          credentialFormat: codec.format(credential),
+          providerAccountId: row.provider_account_id,
+          providerSubjectId: row.provider_account_id,
+          planType: null,
+          // Merged into what is stored, which keeps the time of the sign-in.
+          providerState: { modelIds },
+          expiresAt: new Date(credential.expiresAtMs),
+          lastRefreshAt: new Date(),
+          accountEmail: row.account_email,
+          label: row.label,
+          // A sign-in or a disconnect meanwhile wins.
+          reconnect,
+        }),
+      );
+      if (saved.kind !== "connected") return null;
+      modelsDueAt.set(row.id, now + MODELS_MAX_AGE_MS);
+      return saved.wake;
     }),
   );
   return settled.flatMap((result) =>

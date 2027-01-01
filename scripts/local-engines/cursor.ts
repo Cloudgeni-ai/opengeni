@@ -21,6 +21,7 @@ import {
   type Usage,
   digest,
 } from "./protocol.ts";
+import { LIST_TIMEOUT_MS, within } from "./cursor-login.ts";
 
 export function cursorMessage(prompt: Payload): string | SDKUserMessage {
   if (typeof prompt === "string") return prompt;
@@ -87,15 +88,6 @@ type InstructionMode = "system" | "project";
 // How long a cancelled run may take to settle before the agent is given up.
 const SETTLE_MS = 5_000;
 const LIST_MS = 60 * 60_000;
-const LIST_TIMEOUT_MS = 10_000;
-/** The SDK's list call has no deadline of its own. */
-async function within<T>(ms: number, answer: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Cursor's models took too long")), ms);
-  });
-  return await Promise.race([answer, late]).finally(() => clearTimeout(timer));
-}
 const lists = new Map<string, { at: number; models: Promise<ModelListItem[]> }>();
 /** The account's models with the settings each takes. */
 async function listed(apiKey: string): Promise<ModelListItem[]> {

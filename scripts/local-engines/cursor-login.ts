@@ -22,10 +22,20 @@ export const OFFERED_CURSOR_MODEL =
 export const offeredCursorModels = (models: { id: string }[]) =>
   models.map((model) => model.id).filter((id) => OFFERED_CURSOR_MODEL.test(id));
 
+export const LIST_TIMEOUT_MS = 10_000;
+/** The SDK's list call has no deadline of its own. */
+export async function within<T>(ms: number, answer: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Cursor's models took too long")), ms);
+  });
+  return await Promise.race([answer, late]).finally(() => clearTimeout(timer));
+}
+
 /** The offered models an account has now. */
 export async function cursorModels(apiKey: string): Promise<string[]> {
   const { Cursor } = await import("@cursor/sdk");
-  return offeredCursorModels(await Cursor.models.list({ apiKey }));
+  return offeredCursorModels(await within(LIST_TIMEOUT_MS, Cursor.models.list({ apiKey })));
 }
 
 /** Cursor's browser sign-in: it mints a personal key that the owner can revoke. */

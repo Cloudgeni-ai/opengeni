@@ -230,6 +230,12 @@ describe.skipIf(!realDb)("Cursor sign-in on the restricted PostgreSQL role", () 
     try {
       clock.mockReturnValue(new Date().getTime() + 61 * 60_000);
       listed.set("key-of-first", ["composer-2.5", "gpt-6.3-astra", "claude-opus-5-6"]);
+      // A spent allowance still rests its model after the list changed.
+      const until = Date.now() + 10 * 86_400_000;
+      const rested = await shared!.admin`update subscription_connection_quota set
+          quota = jsonb_set(quota, '{modelCooldowns}', ${shared!.admin.json({ "cursor/composer-2.5": until })}::jsonb)
+        where connection_id = ${byEmail(before, "first").id}::uuid returning connection_id`;
+      expect(rested).toHaveLength(1);
       // An empty answer never takes the models away.
       listed.set("key-of-second", []);
       const after = await list();
@@ -246,6 +252,15 @@ describe.skipIf(!realDb)("Cursor sign-in on the restricted PostgreSQL role", () 
         signedInAt: byEmail(before, "first").signedInAt,
         expiresAt: byEmail(before, "first").expiresAt,
         allocatorEnabled: byEmail(before, "first").allocatorEnabled,
+      });
+      expect(
+        Object.fromEntries(
+          first.models.map((model: Record<string, string>) => [model.id, model.limitedUntil]),
+        ),
+      ).toEqual({
+        "cursor/gpt-6.3-astra": undefined,
+        "cursor/claude-opus-5-6": undefined,
+        "cursor/composer-2.5": new Date(until).toISOString(),
       });
       expect(byEmail(after, "second").models).toEqual(byEmail(before, "second").models);
       // Not asked again within the hour.
