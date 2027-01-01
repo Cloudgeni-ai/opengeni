@@ -51,7 +51,7 @@ jobs:
           curl --fail --silent --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:4021/healthz \
             || { docker logs engines; exit 1; }
           docker exec engines claude --version || { docker logs engines; exit 1; }
-          docker exec engines node -e 'import("@cursor/sdk")' || { docker logs engines; exit 1; }
+          docker exec --workdir /app/scripts/local-engines engines node -e 'import("@cursor/sdk")' || { docker logs engines; exit 1; }
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
