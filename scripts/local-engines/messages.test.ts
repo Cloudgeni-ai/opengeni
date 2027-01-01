@@ -318,7 +318,7 @@ test("one model family's weekly limit says nothing about another family", () => 
   expect(status("claude-sonnet-5-6")).toBe("allowed");
 });
 
-test("models whose chats Claude Code shortens itself are not offered through it", () => {
+test("only Opus 5.6 and Sonnet 5.6 are offered through Claude Code", () => {
   const offered = (upstreamModelId: string) =>
     configuredModels(
       withClaudeConnectionCatalog(
@@ -334,5 +334,8 @@ test("models whose chats Claude Code shortens itself are not offered through it"
     ).filter((m) => m.providerId.endsWith("claude-subscription")).length;
   expect(offered("claude-opus-4-6")).toBe(1);
   expect(offered("claude-sonnet-4-6")).toBe(1);
+  expect(offered("claude-opus-5-5")).toBe(1);
+  expect(offered("claude-haiku-4-5")).toBe(1);
   expect(offered("claude-opus-5-6")).toBe(2);
+  expect(offered("claude-sonnet-5-6")).toBe(2);
 });

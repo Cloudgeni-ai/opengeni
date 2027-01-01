@@ -3686,8 +3686,8 @@ service stores no account and gets the leased account's key with each request.
 
 ## Claude Code engine (experimental, disabled by default)
 
-Claude subscription models can also run in Claude Code's own software, on the same
-private engine service as Cursor. Each appears a second time in the model menu, as
+Claude Opus 5.6 and Sonnet 5.6 can also run in Claude Code's own software on a Claude
+subscription, on the same private engine service as Cursor. Each appears a second time in the model menu, as
 "<model> · Claude Code", with the id `claude/claude-code/<model>`.
 
 - `OPENGENI_CLAUDE_CODE_ENGINE_ENABLED=true` (false by default). Needs
@@ -3696,8 +3696,6 @@ private engine service as Cursor. Each appears a second time in the model menu, 
 - `OPENGENI_CLAUDE_CODE_ENGINE_USER_IDS` (optional): user ids separated by commas.
   Only they see and use these models. Anyone else is refused when they start a chat, send a
   message, change the model or save an automation with one. Unset means everyone.
-- Claude Opus 4.6 and Sonnet 4.6 are not offered this way: Claude Code summarizes their chats
-  itself, long before Opengeni would.
 
 There is no second sign-in. Opengeni chooses and renews the connected Claude account
 as for its direct Claude models, and sends that account's token with each request. The

@@ -145,8 +145,8 @@ export function withClaudeConnectionCatalog(
         if (
           kind !== "claude_subscription" ||
           !settings.claudeCodeEngineEnabled ||
-          // Claude Code shortens these chats itself, long before Opengeni would.
-          /^claude-(?:opus|sonnet)-4-6(?:-|$)/u.test(model.upstreamModelId)
+          // The only models offered through Claude Code.
+          !/^claude-(?:opus|sonnet)-5-6(?:-|$)/u.test(model.upstreamModelId)
         )
           return [own];
         return [
