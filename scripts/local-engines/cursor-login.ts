@@ -22,6 +22,12 @@ export const OFFERED_CURSOR_MODEL =
 export const offeredCursorModels = (models: { id: string }[]) =>
   models.map((model) => model.id).filter((id) => OFFERED_CURSOR_MODEL.test(id));
 
+/** The offered models an account has now. */
+export async function cursorModels(apiKey: string): Promise<string[]> {
+  const { Cursor } = await import("@cursor/sdk");
+  return offeredCursorModels(await Cursor.models.list({ apiKey }));
+}
+
 /** Cursor's browser sign-in: it mints a personal key that the owner can revoke. */
 export const cursorLogin: Login = async (onUrl, signal) => {
   const { Cursor } = await import("@cursor/sdk");

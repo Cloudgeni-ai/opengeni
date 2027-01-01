@@ -59,6 +59,42 @@ test("the service and Opengeni offer the same Cursor models", () => {
   expect(offered).toContain("claude-opus-5-6");
 });
 
+test("an account's models are listed with its own key, or not at all", async () => {
+  const unused = Object.assign(() => ({ send: async () => ({ text: "" }), close() {} }), {});
+  const app = bridge(
+    key,
+    new Map([["fixture", unused]]),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async (apiKey) => {
+      if (apiKey !== "one") throw new Error("private detail");
+      return ["claude-opus-5-6"];
+    },
+  );
+  const url = await app.listen(0);
+  const list = (apiKey?: string) =>
+    fetch(`${url}/cursor/models`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${key}`,
+        ...(apiKey ? { "x-cursor-key": apiKey } : {}),
+      },
+    });
+  try {
+    expect(await (await list("one")).json()).toEqual({ models: ["claude-opus-5-6"] });
+    expect((await list()).status).toBe(422);
+    const refused = await list("two");
+    expect(refused.status).toBe(502);
+    expect(await refused.text()).not.toContain("private detail");
+  } finally {
+    app.close();
+  }
+});
+
 test("a sign-in that cannot start says so without the library's message", async () => {
   const logins = cursorLogins(async () => {
     throw new Error("secret url");

@@ -102,7 +102,14 @@ async function listed(apiKey: string): Promise<ModelListItem[]> {
 }
 const start: Create = async (options, resume, effort) => {
   const { Agent } = await import("@cursor/sdk");
-  const model = cursorModel(options.model!.id, await listed(options.apiKey!), effort);
+  const { id } = options.model!;
+  let models = await listed(options.apiKey!);
+  if (!models.some((model) => model.id === id)) {
+    // The account may have got the model after its list was read.
+    lists.delete(digest([options.apiKey!]));
+    models = await listed(options.apiKey!);
+  }
+  const model = cursorModel(id, models, effort);
   const chosen = { ...options, model };
   return resume ? Agent.resume(resume, chosen) : Agent.create(chosen);
 };

@@ -24,7 +24,7 @@ export class CursorReloginRequired extends Error {
   }
 }
 
-/** The models the account itself listed at sign-in. Nothing else grants one. */
+/** The models the account itself listed. Nothing else grants one. */
 export function cursorVerifiedModelIds(state: Record<string, unknown>): string[] {
   if (!Array.isArray(state.modelIds)) return [];
   return [

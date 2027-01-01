@@ -3672,7 +3672,7 @@ they can revoke in Cursor's settings. Opengeni encrypts and stores it; the engin
 service stores no account and gets the leased account's key with each request.
 
 - Only the models above are offered, and only those the account lists. The list is
-  read at sign-in; sign in again to pick up a new model.
+  read at sign-in, and again at most once an hour when the owner opens Models.
 - A plan has one monthly allowance for Cursor's own models and Grok, and one for
   other makers' models. When an allowance is used up, Cursor bills more only if
   the account allows additional usage. Opengeni can't see or change that setting.

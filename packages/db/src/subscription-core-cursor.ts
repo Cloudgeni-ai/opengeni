@@ -108,6 +108,85 @@ export async function connectSubscriptionCoreCursorConnection(
   });
 }
 
+const modelsAskedAt = new Map<string, number>();
+
+/**
+ * Ask Cursor again which models each of the owner's accounts has, so a new one
+ * appears without another sign-in. A changed list is saved with the same key.
+ * A failed or empty answer changes nothing. The caller delivers the wakes.
+ */
+export async function refreshCursorModels(
+  db: Database,
+  settings: Settings,
+  owner: Owner,
+  input: { encryptionKey: Uint8Array; maxAgeMs?: number },
+) {
+  const { encryptionKey, maxAgeMs = 60 * 60_000 } = input;
+  const connections = subscriptionCoreAdministeredConnections(SUBSCRIPTION_CORE_CURSOR);
+  const codec = SUBSCRIPTION_CORE_CURSOR.adapter.credential;
+  const now = Date.now();
+  for (const [id, at] of modelsAskedAt) if (now - at >= maxAgeMs) modelsAskedAt.delete(id);
+  const due = (await readCursorAccounts(db, owner)).filter(
+    (row) => row.status === "active" && !modelsAskedAt.has(row.id),
+  );
+  for (const row of due) modelsAskedAt.set(row.id, now);
+  const settled = await Promise.allSettled(
+    due.map(async (row) => {
+      const answer = await connections.runSubscriptionCoreAdministeredConnectionRead(
+        db,
+        settings,
+        { kind: "personal_owner", ...owner },
+        row.id,
+        async (read) => {
+          const credential = (await read.getToken()).credential as CursorCredential;
+          const response = await read.fetch(
+            `${settings.localEnginesUrl!.replace(/\/$/u, "")}/cursor/models`,
+            {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${settings.localEnginesKey}`,
+                "x-cursor-key": credential.apiKey,
+              },
+            },
+          );
+          if (!response.ok) throw new Error("Cursor's models could not be read");
+          const { models } = (await response.json()) as { models?: unknown };
+          const ids = Array.isArray(models)
+            ? models.map((model) => CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX + String(model))
+            : [];
+          return { credential, modelIds: cursorVerifiedModelIds({ modelIds: ids }) };
+        },
+      );
+      if (answer.kind !== "read" || !answer.value.modelIds.length || !row.version) return null;
+      const { credential, modelIds } = answer.value;
+      const stored = new Set(cursorVerifiedModelIds(row.provider_state ?? {}));
+      if (stored.size === modelIds.length && modelIds.every((id) => stored.has(id))) return null;
+      const saved = await connectSubscriptionCoreConnection(db, SUBSCRIPTION_CORE_CURSOR, {
+        ...owner,
+        personal: true,
+        connectedBySubjectId: owner.subjectId,
+        credentialEncrypted: encryptEnvironmentValue(encryptionKey, codec.encode(credential)),
+        credentialFormat: codec.format(credential),
+        providerAccountId: row.provider_account_id,
+        providerSubjectId: row.provider_account_id,
+        planType: null,
+        // Merged into what is stored, which keeps the time of the sign-in.
+        providerState: { modelIds },
+        expiresAt: new Date(credential.expiresAtMs),
+        lastRefreshAt: new Date(),
+        accountEmail: row.account_email,
+        label: row.label,
+        // A sign-in or a disconnect meanwhile wins.
+        reconnect: { connectionId: row.id, expectedVersion: row.version },
+      });
+      return saved.kind === "connected" ? saved.wake : null;
+    }),
+  );
+  return settled.flatMap((result) =>
+    result.status === "fulfilled" && result.value ? [result.value] : [],
+  );
+}
+
 /** When each account was last asked, so one that can't be read is not asked on every listing. */
 const usageAskedAt = new Map<string, number>();
 
