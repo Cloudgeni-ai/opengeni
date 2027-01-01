@@ -313,6 +313,26 @@ BEGIN
             NEW.session_id, 'approval', v_approval ->> 'id', NEW.sequence);
         END IF;
       END LOOP;
+    WHEN 'session.approval.waiting' THEN
+      -- 2326: one email, which pauses nothing.
+      v_approval := coalesce(NEW.payload #> '{approvals,0}', '{}'::jsonb);
+      IF v_approval ->> 'id' IS NOT NULL THEN
+        v_approval_title := opengeni_private.inbox_approval_title_v1(v_approval);
+        v_approval_source := opengeni_private.inbox_approval_source_v1(v_approval);
+        PERFORM opengeni_private.open_inbox_item_v1(
+          NEW.account_id, NEW.workspace_id, NEW.session_id, v_recipient, 'approval',
+          v_approval ->> 'id', v_approval_title, v_approval_source, 'normal');
+        PERFORM opengeni_private.mark_inbox_item_event_v1(
+          NEW.session_id, 'approval', v_approval ->> 'id', NEW.sequence);
+        PERFORM opengeni_private.enqueue_native_push_v2(
+          NEW.session_id, 'needs_input', NEW.id::text, NULL,
+          left('Needs your approval: ' || v_approval_title
+            || coalesce(' (' || nullif(v_approval_source, '') || ')', ''), 240),
+          NEW.type, jsonb_build_object('sequence', NEW.sequence));
+      END IF;
+    WHEN 'session.approval.withdrawn' THEN
+      PERFORM opengeni_private.close_inbox_items_v1(
+        NEW.session_id, ARRAY['approval'], NEW.payload ->> 'approvalId', 'withdrawn');
     WHEN 'user.humanInputResponse' THEN
       PERFORM opengeni_private.close_inbox_items_v1(
         NEW.session_id, ARRAY['question'], NEW.payload ->> 'requestId', 'resolved');
@@ -856,66 +876,16 @@ END;
 END
 $_$;
 
-CREATE FUNCTION opengeni_private.ask_for_waiting_approval_v1() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path FROM CURRENT
-    AS $$BEGIN
-  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_class relation
-    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID
-      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, 'USAGE')
-  ) THEN
-    RAISE EXCEPTION 'trigger % runs only on tables whose owner holds its function''s rights', TG_NAME
-      USING ERRCODE = '42501';
-  END IF;
-
-DECLARE
-  v_recipient text;
-  v_approval jsonb := coalesce(NEW.payload #> '{approvals,0}', '{}'::jsonb);
-  v_title text := opengeni_private.inbox_approval_title_v1(v_approval);
-  v_source text := opengeni_private.inbox_approval_source_v1(v_approval);
-BEGIN
-  IF NEW.type = 'session.approval.withdrawn' THEN
-    PERFORM opengeni_private.close_inbox_items_v1(
-      NEW.session_id, ARRAY['approval'], NEW.payload ->> 'approvalId', 'withdrawn');
-    RETURN NULL;
-  END IF;
-  SELECT opengeni_private.session_person_v1(session.workspace_id, session.id,
-      session.owner_subject_id, session.created_by_subject_id)
-    INTO v_recipient
-  FROM sessions session WHERE session.id = NEW.session_id;
-  IF v_recipient IS NULL OR v_approval ->> 'id' IS NULL THEN
-    RETURN NULL;
-  END IF;
-  PERFORM opengeni_private.open_inbox_item_v1(
-    NEW.account_id, NEW.workspace_id, NEW.session_id, v_recipient, 'approval',
-    v_approval ->> 'id', v_title, v_source, 'normal');
-  PERFORM opengeni_private.mark_inbox_item_event_v1(
-    NEW.session_id, 'approval', v_approval ->> 'id', NEW.sequence);
-  PERFORM opengeni_private.enqueue_native_push_v2(
-    NEW.session_id, 'needs_input', NEW.id::text, NULL,
-    left('Needs your approval: ' || v_title
-      || coalesce(' (' || nullif(v_source, '') || ')', ''), 240),
-    NEW.type, jsonb_build_object('sequence', NEW.sequence));
-  RETURN NULL;
-END;
-END
-$$;
-REVOKE ALL ON FUNCTION opengeni_private.ask_for_waiting_approval_v1() FROM PUBLIC;
-
+-- The same function, so the previous release finds no routine it doesn't know.
 CREATE TRIGGER session_events_ask_for_waiting_approval AFTER INSERT ON session_events
   FOR EACH ROW WHEN (NEW.duplicate_of_event_id IS NULL AND NEW.type IN (
     'session.approval.waiting', 'session.approval.withdrawn'))
-  EXECUTE FUNCTION opengeni_private.ask_for_waiting_approval_v1();
+  EXECUTE FUNCTION opengeni_private.project_inbox_for_session_event_v1();
 
 DO $pin$
 BEGIN
   EXECUTE format(
     'ALTER FUNCTION opengeni_private.project_inbox_for_session_event_v1() SET search_path = pg_catalog, %I, pg_temp',
-    current_schema());
-  EXECUTE format(
-    'ALTER FUNCTION opengeni_private.ask_for_waiting_approval_v1() SET search_path = pg_catalog, %I, pg_temp',
     current_schema());
 END
 $pin$;
