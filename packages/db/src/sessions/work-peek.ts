@@ -16,7 +16,10 @@ import {
   sessionQuiescenceCandidateAttemptIdsSql,
 } from "../session-attempt-writers";
 import { SessionControlInvariantError } from "../session-control/errors";
-import { evaluateSessionControl } from "../session-control/effective-control";
+import {
+  evaluateSessionControl,
+  evaluateSessionControls,
+} from "../session-control/effective-control";
 import {
   type SessionInputHold,
   sessionInputHoldTx,
@@ -966,11 +969,13 @@ export async function armedGoalContinuationIsWorkTx(
   ) {
     return false;
   }
-  if (
-    (await evaluateSessionControl(db, workspaceId, sessionId, { lock: "share" })).state !== "active"
-  ) {
-    return false;
-  }
+  // The chat may have been deleted since it was read above: it then has no
+  // control, and no work.
+  const controls = await evaluateSessionControls(db, workspaceId, [sessionId], {
+    lock: "share",
+    omitMissing: true,
+  });
+  if (controls.get(sessionId)?.state !== "active") return false;
   if ((await sessionInputWaitStateTx(db, workspaceId, sessionId, session)).disposition !== "none") {
     return false;
   }
@@ -1104,6 +1109,16 @@ export async function peekSessionWork(
       : settlingAttempt;
   const settlingAttemptId = settling?.attemptId;
   const observe = async (scopedDb: Database): Promise<SessionWorkPeek> => {
+    const absent: SessionWorkPeek = { kind: observerAccountId ? "unavailable" : "idle" };
+    // A deletion shares the workspace-control lock this peek holds, and every
+    // read below has its own snapshot, so the session can vanish between two
+    // of them. Its rows are then missing because it is absent, observed like
+    // any other absent session. Missing rows of a session that still exists
+    // are a broken invariant and fail.
+    const absentOrThrow = async (error: Error): Promise<SessionWorkPeek> => {
+      if (await sessionRowExists(scopedDb, workspaceId, sessionId)) throw error;
+      return absent;
+    };
     // An observer cannot distinguish absent rows from rows hidden by RLS.
     // Do not infer deletion or settle business state from either condition.
     if (observerAccountId) {
@@ -1120,18 +1135,8 @@ export async function peekSessionWork(
         lock: "share",
       });
     } catch (error) {
-      // The shared workspace-control lock waits for a concurrent deletion to
-      // commit, so the session can vanish between the read above and this one.
-      // That is an absent session, observed exactly like the read below
-      // observes it, not a broken invariant (which would fail the activity and
-      // retry until the next attempt saw the deletion).
-      if (
-        error instanceof SessionControlInvariantError &&
-        !(await sessionRowExists(scopedDb, workspaceId, sessionId))
-      ) {
-        return { kind: observerAccountId ? "unavailable" : "idle" };
-      }
-      throw error;
+      if (!(error instanceof SessionControlInvariantError)) throw error;
+      return await absentOrThrow(error);
     }
     // This is an advisory control observation, not a session/configuration
     // read. Do not transfer frozen prompts, tool catalogs or other payloads
@@ -1151,7 +1156,7 @@ export async function peekSessionWork(
       .from(schema.sessions)
       .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
       .limit(1);
-    if (!session) return { kind: observerAccountId ? "unavailable" : "idle" };
+    if (!session) return absent;
     // An archived (or archiving) or imported session is read-only: the
     // database refuses every turn, attempt and wake write for it, so there is
     // no work to admit and no receipt that could still commit. Restoring its
@@ -1177,8 +1182,10 @@ export async function peekSessionWork(
         )
         .limit(1);
       if (!cursor) {
-        throw new SessionControlInvariantError(
-          `Session admission cursor is missing for session ${sessionId}`,
+        return await absentOrThrow(
+          new SessionControlInvariantError(
+            `Session admission cursor is missing for session ${sessionId}`,
+          ),
         );
       }
       admissionSequence = cursor.lastSequence;
@@ -1316,8 +1323,8 @@ export async function peekSessionWork(
         )
         .limit(1);
       if (!turn) {
-        throw new Error(
-          `Session ${sessionId} points to missing active turn ${session.activeTurnId}`,
+        return await absentOrThrow(
+          new Error(`Session ${sessionId} points to missing active turn ${session.activeTurnId}`),
         );
       }
       if (turn.status === "recovering" || turn.status === "waiting_capacity") {
@@ -1411,7 +1418,9 @@ export async function peekSessionWork(
           )
           .limit(1);
         if (!currentTrigger) {
-          throw new Error(`Turn ${turn.id} points to missing trigger ${turn.triggerEventId}`);
+          return await absentOrThrow(
+            new Error(`Turn ${turn.id} points to missing trigger ${turn.triggerEventId}`),
+          );
         }
         // Only an answer recorded for this turn resumes it (see
         // pauseResponseTrigger); the claim applies the same rule.
