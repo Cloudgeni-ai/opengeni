@@ -3683,6 +3683,27 @@ service stores no account and gets the leased account's key with each request.
 - Most accounts can't replace Cursor's own system prompt. Opengeni's instructions
   are sent as an always-on project rule, which ranks below it.
 
+## Claude Code engine (experimental, disabled by default)
+
+Claude subscription models can also run in Claude Code's own software, on the same
+private engine service as Cursor. Each appears a second time in the model menu, as
+"<model> · Claude Code", with the id `claude/claude-code/<model>`.
+
+- `OPENGENI_CLAUDE_CODE_ENGINE_ENABLED=true` (false by default). Needs
+  `OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED`, `OPENGENI_LOCAL_ENGINES_URL` and
+  `OPENGENI_LOCAL_ENGINES_KEY`.
+- `OPENGENI_CLAUDE_CODE_ENGINE_USER_IDS` (optional): user ids separated by commas.
+  Only they see and use these models. Unset means everyone.
+
+There is no second sign-in. Opengeni chooses and renews the connected Claude account
+as for its direct Claude models, and sends that account's token with each request. The
+service hands it to the CLI as `CLAUDE_CODE_OAUTH_TOKEN`. Limits, cooldowns, model access,
+account switching, usage and prices are shared with the direct models.
+
+The CLI gets no tools or settings of its own: only Opengeni's tools, through Opengeni's
+approvals. Chat titles and context summaries go straight to Claude on the same account, so a summary
+does not use the chat's prompt cache. The model's thinking is not shown in the chat.
+
 ## Evidence-bounded Grok 4.5 support
 
 Grok 4.5 is supported only as an explicitly configured deployment through

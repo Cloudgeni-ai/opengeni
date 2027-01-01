@@ -17,7 +17,9 @@ import { toolImageEnvelope } from "../../packages/runtime/src/chat-tool-images.t
 import {
   Conflict,
   Refused,
+  ModelRequests,
   Session,
+  callOf,
   digest,
   pairedImageEnvelope,
   hostMessages,
@@ -29,6 +31,8 @@ import {
   type Usage,
   type Message,
 } from "./protocol.ts";
+import { messagesRequest, messagesResponse } from "./messages.ts";
+import type { ClaudeAccount } from "./claude.ts";
 import { cursorLogins, INCLUDED_CURSOR_MODEL } from "./cursor-login.ts";
 
 function counts(usage: Usage | undefined) {
@@ -81,17 +85,23 @@ function response(res: ServerResponse, request: Request, directory?: string) {
     if (!finished) trace("interrupted", latest);
   });
   let sent = "";
+  const requests = new ModelRequests();
+  const total = (usage: Usage | undefined) => {
+    const each = requests.of(usage);
+    return usage && { ...counts(usage), ...(each ? { engine_requests: each.map(counts) } : {}) };
+  };
   const send = (choices: unknown[], usage?: Usage) => {
     if (res.destroyed || res.writableEnded) return;
     if (!res.headersSent)
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
     res.write(
-      `data: ${JSON.stringify({ ...common, object: "chat.completion.chunk", choices, usage: counts(usage) })}\n\n`,
+      `data: ${JSON.stringify({ ...common, object: "chat.completion.chunk", choices, usage: total(usage) })}\n\n`,
     );
   };
   const observe: Observe = (event) => {
     if ("usage" in event) {
       latest = event.usage;
+      requests.observe(event);
       if (event.call) trace("call", event.call);
     }
     if (!request.stream) return;
@@ -128,7 +138,7 @@ function response(res: ServerResponse, request: Request, directory?: string) {
           ...common,
           object: "chat.completion",
           choices: [{ index: 0, message: { role: "assistant", ...body }, finish_reason }],
-          usage: counts(usage),
+          usage: total(usage),
         }),
       );
       return;
@@ -169,6 +179,7 @@ function restore(path: string, messages: Message[]) {
 type Slot = {
   session: Session;
   scope: string;
+  run: string | undefined;
   seen: Set<string>;
   directory?: string | undefined;
   idle?: ReturnType<typeof setTimeout>;
@@ -199,14 +210,20 @@ export function bridge(
   logins = cursorLogins(),
   /** Runs a Cursor model on the account whose key the request carries. */
   cursor?: (apiKey: string, model: string) => Factory,
+  /** Runs a Claude model on the account whose bearer the request carries. */
+  claude?: (model: string, account: ClaudeAccount) => Factory,
 ) {
-  if (!/^[\da-f]{64}$/u.test(key) || (!models.size && !cursor))
+  if (!/^[\da-f]{64}$/u.test(key) || (!models.size && !cursor && !claude))
     throw new Error("Set a random 32-byte hex key and at least one model");
   const auth = Buffer.from(`Bearer ${key}`);
   const sessions = new Map<string, Slot>();
   const server = createServer(async (req, res) => {
     if (req.url === "/healthz" && req.method === "GET") return res.writeHead(200).end("ok");
-    const supplied = Buffer.from(req.headers.authorization ?? "");
+    // A Claude request's own authorization is the account's.
+    const native = !!claude && /^\/v1\/messages(?:\?|$)/u.test(req.url ?? "");
+    const supplied = Buffer.from(
+      native ? `Bearer ${req.headers["x-engine-key"]}` : (req.headers.authorization ?? ""),
+    );
     if (supplied.length !== auth.length || !timingSafeEqual(supplied, auth))
       return res.writeHead(401).end();
     const json = (status: number, body: unknown) =>
@@ -220,7 +237,7 @@ export function bridge(
       );
     const login = /^\/v1\/cursor\/logins\/([\da-f-]{36})\/take$/u.exec(req.url ?? "");
     if (login && req.method === "POST") return json(200, logins.take(login[1]!));
-    if (req.url !== "/v1/chat/completions" || req.method !== "POST")
+    if ((!native && req.url !== "/v1/chat/completions") || req.method !== "POST")
       return res.writeHead(404).end();
     const controller = new AbortController();
     res.on("close", () => {
@@ -229,17 +246,27 @@ export function bridge(
     let owned: Slot | undefined;
     let id: string | undefined;
     let state: string | undefined;
+    let answer: ReturnType<typeof messagesResponse> | undefined;
     try {
       let raw = "";
       req.setEncoding("utf8");
       for await (const chunk of req) raw += chunk;
-      const request = requestSchema.parse(JSON.parse(raw));
+      const session = req.headers["x-claude-code-session-id"];
+      const parsed = native
+        ? messagesRequest(JSON.parse(raw), typeof session === "string" ? session : undefined)
+        : undefined;
+      const request = parsed?.request ?? requestSchema.parse(JSON.parse(raw));
       const account = req.headers["x-cursor-key"];
-      const factory =
-        typeof account === "string" && account && INCLUDED_CURSOR_MODEL.test(request.model)
+      const token = /^Bearer (sk-ant-oat\S+)$/u.exec(req.headers.authorization ?? "")?.[1];
+      if (parsed && !token)
+        return json(401, { type: "error", error: { type: "authentication_error" } });
+      const factory = parsed
+        ? claude!(request.model, { token: token!, account: parsed.account, effort: parsed.effort })
+        : typeof account === "string" && account && INCLUDED_CURSOR_MODEL.test(request.model)
           ? cursor?.(account, request.model)
           : models.get(request.model);
       if (!factory) throw new Conflict();
+      if (parsed) answer = messagesResponse(res, request, factory.limits ?? (() => ({})));
       const tools = request.tool_choice === "none" ? [] : request.tools;
       const messages = request.messages.flatMap(hostMessages);
       const instructions = [];
@@ -268,7 +295,7 @@ export function bridge(
       // rebuild. Never turn a detached result into a fresh command.
       if (
         last.role === "tool" &&
-        !messages[receiptIndex - 1]?.tool_calls.some((call) => call.id === last.tool_call_id)
+        !callOf(messages, receiptIndex)?.tool_calls.some((call) => call.id === last.tool_call_id)
       )
         throw new Conflict();
       if (tools.length && !request.prompt_cache_key) throw new Conflict();
@@ -292,6 +319,9 @@ export function bridge(
           !slot.session.open ||
           slot.session.interrupted ||
           slot.scope !== scope ||
+          // A renewed sign-in or another thinking level: the same conversation
+          // continues in a new process, but never in the middle of a tool call.
+          (slot.run !== factory.run && !slot.session.waiting) ||
           !slot.session.continues(messages)
         ) {
           slot.session.close();
@@ -314,11 +344,12 @@ export function bridge(
       owned = slot ?? {
         session: new Session(factory, system, saved, directory),
         scope,
+        run: factory.run,
         seen,
         directory,
       };
       if (id) sessions.set(id, owned);
-      const output = response(res, request, directory);
+      const output = answer ?? response(res, request, directory);
       const reply = await owned.session.step(messages, tools, controller.signal, output.observe);
       controller.signal.throwIfAborted();
       if (state) save(owned.session, state);
@@ -336,6 +367,30 @@ export function bridge(
       }
       // Never send prompts, command lines, SDK errors, or secrets to logs.
       const conflict = error instanceof Conflict;
+      if (answer && !res.writableEnded) {
+        const reason = error instanceof Refused ? error.reason : undefined;
+        const [status, type] =
+          reason === "sign_in"
+            ? [401, "authentication_error"]
+            : reason === "overloaded"
+              ? [529, "overloaded_error"]
+              : reason
+                ? [429, "rate_limit_error"]
+                : conflict
+                  ? [422, "invalid_request_error"]
+                  : [502, "api_error"];
+        const until = error instanceof Refused ? error.until : undefined;
+        const wait = until && Math.max(1, Math.ceil((until - Date.now()) / 1000));
+        answer.fail(
+          Number(status),
+          String(type),
+          conflict && error.message
+            ? error.message
+            : "Claude Code could not complete this request.",
+          wait ? { "Retry-After": String(wait) } : {},
+        );
+        return;
+      }
       if (res.headersSent || res.destroyed) {
         res.destroy();
         return;

@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { bridge } from "./bridge.ts";
-import { signedInClaude } from "./claude.ts";
+import { leasedClaude, signedInClaude } from "./claude.ts";
 import { cursorFactory } from "./cursor.ts";
 import type { Factory } from "./protocol.ts";
 import { comparisonPrice } from "./prices.ts";
@@ -54,6 +54,7 @@ const app = bridge(
   undefined,
   undefined,
   (apiKey, model) => cursorFactory(root, model, apiKey, undefined, "project"),
+  (model, account) => leasedClaude(root, model, account),
 );
 const baseUrl = await app.listen(
   Number(process.env.LOCAL_CHAT_PORT ?? 4021),

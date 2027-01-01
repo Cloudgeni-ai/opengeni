@@ -1,8 +1,9 @@
 # Local engines
 
-This service runs a provider's own agent software behind Opengeni's chat. It has two uses:
+This service runs a provider's own agent software behind Opengeni's chat. It has three uses:
 
 - **Connected Cursor accounts.** Opengeni keeps the accounts, chooses one per chat and sends its key with each request. See [Cursor subscription](../../docs/model-providers.md#cursor-subscription-experimental-disabled-by-default). `docker/local-engines.Dockerfile` and the chart's `localEngines` deploy it. `LOCAL_CHAT_HOST`, `LOCAL_CHAT_PORT` and `LOCAL_CHAT_ROOT` set the address and the folder for open chats.
+- **Claude Code on connected Claude accounts.** Opengeni sends Claude's own Messages requests here with the leased account's token. See [Claude Code engine](../../docs/model-providers.md#claude-code-engine-experimental-disabled-by-default).
 - **A local trial**, described below, where you configure the accounts on the service itself.
 
 ## Local trial

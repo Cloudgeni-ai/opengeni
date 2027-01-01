@@ -11,6 +11,7 @@ import {
   plus,
   Conflict,
   Interrupted,
+  Refused,
   digest,
   parts,
   type Engine,
@@ -85,6 +86,52 @@ export function claudeMessage(input: Payload) {
   };
 }
 
+/** An account Opengeni leased for this request, and how hard the model thinks. */
+export type ClaudeAccount = { token: string; account: string; effort?: string | undefined };
+
+// The CLI reports limits as events; Claude's API reports them as headers on the
+// next response. Keep the latest per account and window.
+const windows: Record<string, string> = {
+  five_hour: "5h",
+  seven_day: "7d",
+  seven_day_opus: "7d-opus",
+  seven_day_sonnet: "7d-sonnet",
+  seven_day_overage_included: "7d_oi",
+};
+const rateLimit = z.object({
+  status: z.enum(["allowed", "allowed_warning", "rejected"]),
+  resetsAt: z.number().optional(),
+  rateLimitType: z.string().optional(),
+  utilization: z.number().optional(),
+  overageStatus: z.string().optional(),
+  overageResetsAt: z.number().optional(),
+});
+type RateLimit = z.infer<typeof rateLimit>;
+const limits = new Map<string, Map<string, RateLimit>>();
+export function limitHeaders(seen: Iterable<RateLimit>, now = Date.now()): Record<string, string> {
+  const p = "anthropic-ratelimit-unified-";
+  const out: Record<string, string> = {};
+  for (const info of seen) {
+    const { rateLimitType: type, resetsAt, utilization, overageStatus, overageResetsAt } = info;
+    if (!type || (resetsAt && resetsAt * 1000 <= now)) continue;
+    // The latest event, or a refusal, speaks for the account.
+    if (out[`${p}status`] !== "rejected" || info.status === "rejected") {
+      out[`${p}status`] = info.status;
+      out[`${p}representative-claim`] = type;
+      if (resetsAt) out[`${p}reset`] = String(resetsAt);
+    }
+    const name = windows[type];
+    if (name) {
+      out[`${p}${name}-status`] = info.status;
+      if (resetsAt) out[`${p}${name}-reset`] = String(resetsAt);
+      if (utilization !== undefined) out[`${p}${name}-utilization`] = String(utilization);
+    }
+    if (overageStatus) out[`${p}overage-status`] = overageStatus;
+    if (overageResetsAt) out[`${p}overage-reset`] = String(overageResetsAt);
+  }
+  return out;
+}
+
 const counters = z.object({
   input_tokens: z.number(),
   cache_read_input_tokens: z.number().default(0),
@@ -151,12 +198,17 @@ type Turn = {
   started: boolean;
   interrupted: boolean;
   failed: boolean;
+  refusal: Refused | undefined;
   text: string | undefined;
   usage: Usage;
   streamed: Usage;
   current: Usage | undefined;
   done: ReturnType<typeof Promise.withResolvers<{ text: string; usage: Usage }>>;
 };
+
+/** Claude Code on an account Opengeni leased. Its files live and go with the chat. */
+export const leasedClaude = (root: string, model: string, account: ClaudeAccount) =>
+  claudeFactory(root, model, "", "claude", undefined, account);
 
 // One CLI process per active chat. It holds the conversation: later messages,
 // interruptions and steering go to the same process, never to a copy. The CLI
@@ -168,7 +220,9 @@ export function claudeFactory(
   configDir: string,
   executable = "claude",
   verify?: () => Promise<void>,
+  leased?: ClaudeAccount,
 ): Factory {
+  const seen = () => limits.get(leased?.account ?? "") ?? new Map<string, RateLimit>();
   return Object.assign(
     (system: string, saved?: string, directory?: string) => {
       const cwd = directory ?? mkdtempSync(join(root, "c-"));
@@ -197,7 +251,7 @@ export function claudeFactory(
       function lose() {
         lost = true;
         stop();
-        turn?.done.reject(new Error("Claude Code did not complete"));
+        turn?.done.reject(turn.refusal ?? new Error("Claude Code did not complete"));
         turn = undefined;
       }
       function settle() {
@@ -244,6 +298,26 @@ export function claudeFactory(
             active.observe?.({ usage: { ...active.streamed }, call: active.current });
             active.current = undefined;
           }
+          return;
+        }
+        if (raw.type === "rate_limit_event" && leased) {
+          const info = rateLimit.safeParse(raw.rate_limit_info);
+          if (!info.success) return;
+          const known = seen();
+          // Set again, so the newest event comes last.
+          known.delete(info.data.rateLimitType ?? "");
+          known.set(info.data.rateLimitType ?? "", info.data);
+          limits.set(leased.account, known);
+          return;
+        }
+        if (raw.type === "assistant" && raw.error) {
+          const rejected = [...seen().values()].findLast((i) => i.status === "rejected");
+          const until = rejected?.resetsAt && rejected.resetsAt * 1000;
+          if (["authentication_failed", "oauth_org_not_allowed"].includes(raw.error))
+            active.refusal = new Refused("sign_in");
+          else if (raw.error === "rate_limit" || raw.error === "billing_error")
+            active.refusal = new Refused(rejected ? "limit" : "busy", until || undefined);
+          else if (raw.error === "overloaded") active.refusal = new Refused("overloaded");
           return;
         }
         const state = lifecycle.safeParse(raw);
@@ -313,10 +387,19 @@ export function claudeFactory(
             "--disable-slash-commands",
             "--permission-mode",
             "dontAsk",
+            ...(leased?.effort ? ["--effort", leased.effort] : []),
             ...(system ? ["--system-prompt-file", instructions] : []),
             ...(saved ? ["--resume", id] : ["--session-id", id]),
           ],
-          { cwd, env: profileEnv(cwd, configDir), stdio: ["pipe", "pipe", "ignore"] },
+          {
+            cwd,
+            env: {
+              ...profileEnv(cwd, leased ? join(cwd, "profile") : configDir),
+              // Anthropic's documented sign-in for running Claude Code unattended.
+              ...(leased ? { CLAUDE_CODE_OAUTH_TOKEN: leased.token } : {}),
+            },
+            stdio: ["pipe", "pipe", "ignore"],
+          },
         );
         child.once("error", lose);
         child.once("close", lose);
@@ -342,6 +425,7 @@ export function claudeFactory(
             started: false,
             interrupted: false,
             failed: false,
+            refusal: undefined,
             text: undefined,
             usage: { ...zero },
             streamed: { ...zero },
@@ -389,6 +473,10 @@ export function claudeFactory(
         },
       } satisfies Engine;
     },
-    { identity: digest(["claude", configDir, model]) },
+    {
+      identity: digest(["claude", leased?.account ?? configDir, model]),
+      ...(leased ? { run: digest([leased.token, leased.effort ?? null]) } : {}),
+      limits: () => limitHeaders(seen().values()),
+    },
   );
 }

@@ -198,7 +198,13 @@ export function anthropicResponse(
   const webSearchRequests = message.usage?.server_tool_use?.web_search_requests;
   return {
     output,
-    usage: normalizeUsage(message.usage ?? {}, requestUsages),
+    usage: normalizeUsage(
+      message.usage ?? {},
+      // The local engine service lists the model requests behind one answer.
+      requestUsages.flatMap((usage) =>
+        Array.isArray(usage.engine_requests) ? (usage.engine_requests as Json[]) : [usage],
+      ),
+    ),
     responseId: message.id,
     ...(requestId ? { requestId } : {}),
     providerData: {

@@ -1,5 +1,6 @@
 import {
   antigravitySubscriptionOffersModel,
+  claudeCodeEnabledFor,
   cursorSubscriptionEnabledFor,
   cursorSubscriptionOffersModel,
   canonicalizeConfiguredModelId,
@@ -824,6 +825,7 @@ export async function loadWorkspaceModelSelectionInput(
     xaiSubscriptionActive,
     antigravityModelIds,
     cursorModelIds,
+    claudeCodeAvailable: claudeCodeEnabledFor(settings, context.subjectId),
     workspaceGatewayConnectionActive: workspaceConnectionActive("vercel_gateway"),
     workspaceGatewayCustomModels: workspaceCustomModels.vercel_gateway,
     workspaceOpenRouterConnectionActive: workspaceConnectionActive("openrouter"),

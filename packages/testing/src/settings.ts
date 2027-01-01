@@ -391,6 +391,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     supergrokSubscriptionEnabled: false,
     antigravitySubscriptionEnabled: false,
     cursorSubscriptionEnabled: false,
+    claudeCodeEngineEnabled: false,
     antigravitySubscriptionModels: [],
     claudeSubscriptionEnabled: false,
     claudeCodeApiKeyEnabled: false,

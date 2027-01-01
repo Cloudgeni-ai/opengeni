@@ -355,6 +355,16 @@ export function withAntigravitySubscriptionCatalogProvider(
   };
 }
 
+/** Whether this person may run Claude models through Claude Code here. */
+export function claudeCodeEnabledFor(
+  settings: Pick<Settings, "claudeCodeEngineEnabled" | "claudeCodeEngineUserIds">,
+  subjectId: string | null | undefined,
+): boolean {
+  if (!settings.claudeCodeEngineEnabled) return false;
+  const only = settings.claudeCodeEngineUserIds;
+  return !only || only.some((id) => subjectId === `user:${id}`);
+}
+
 /** Whether this person may use Cursor accounts here. */
 export function cursorSubscriptionEnabledFor(
   settings: Pick<Settings, "cursorSubscriptionEnabled" | "cursorSubscriptionUserIds">,

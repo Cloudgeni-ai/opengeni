@@ -39,7 +39,11 @@ export const modelServingFields = {
   cursorSubscriptionEnabled: EnvBoolean.default(false), // OPENGENI_CURSOR_SUBSCRIPTION_ENABLED
   /** Only these user ids may connect and use Cursor accounts. Unset means everyone. */
   cursorSubscriptionUserIds: z.array(z.string().min(1)).min(1).optional(), // OPENGENI_CURSOR_SUBSCRIPTION_USER_IDS
-  /** The private service that runs Cursor's own software (scripts/local-engines). */
+  /** Offers each Claude subscription model a second time, run by Claude Code's own software. */
+  claudeCodeEngineEnabled: EnvBoolean.default(false), // OPENGENI_CLAUDE_CODE_ENGINE_ENABLED
+  /** Only these user ids may choose those models. Unset means everyone. */
+  claudeCodeEngineUserIds: z.array(z.string().min(1)).min(1).optional(), // OPENGENI_CLAUDE_CODE_ENGINE_USER_IDS
+  /** The private service that runs Cursor's and Claude Code's own software (scripts/local-engines). */
   localEnginesUrl: z.url().optional(), // OPENGENI_LOCAL_ENGINES_URL
   localEnginesKey: z
     .string()

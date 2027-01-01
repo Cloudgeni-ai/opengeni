@@ -71,6 +71,7 @@ export {
   withXaiSubscriptionCatalogProvider,
   antigravitySubscriptionOffersModel,
   withAntigravitySubscriptionCatalogProvider,
+  claudeCodeEnabledFor,
   cursorSubscriptionEnabledFor,
   cursorSubscriptionOffersModel,
   withCursorSubscriptionCatalogProvider,

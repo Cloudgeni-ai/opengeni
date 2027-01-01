@@ -61,6 +61,8 @@ import {
 import {
   CLAUDE_SUBSCRIPTION_MODEL_ID_PREFIX,
   claudeSubscriptionUpstreamModelId,
+  isClaudeCodeModelId,
+  withoutClaudeCode,
 } from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   loadWorkspaceModelCatalogInputs,
@@ -162,7 +164,7 @@ export function workspaceCustomModelReference(
   // A canonical `claude/` id names the model of whichever Claude list
   // offers it here (the workspace list first), as the catalog aliases it.
   if (modelId.startsWith(CLAUDE_SUBSCRIPTION_MODEL_ID_PREFIX)) {
-    const upstreamModelId = claudeSubscriptionUpstreamModelId(modelId);
+    const upstreamModelId = claudeSubscriptionUpstreamModelId(withoutClaudeCode(modelId));
     if (upstreamModelId === null) return null;
     const owner = configuredModels(settings).find((model) => model.aliases.includes(modelId));
     return {
@@ -174,6 +176,7 @@ export function workspaceCustomModelReference(
       upstreamModelId,
     };
   }
+  modelId = withoutClaudeCode(modelId);
   for (const scope of ["workspace", "organization"] as const)
     for (const kind of CLAUDE_CONNECTION_KINDS) {
       const prefix = claudeProviderId(kind, scope) + "/";
@@ -263,6 +266,7 @@ export function retainedClaudeUpstreamModelId(
   scope: "workspace" | "organization",
 ): string | null {
   if (!productModelId) return null;
+  productModelId = withoutClaudeCode(productModelId);
   const prefix = claudeProviderId(kind, scope) + "/";
   if (productModelId.startsWith(prefix)) return productModelId.slice(prefix.length) || null;
   return kind === "claude_subscription" &&
@@ -800,6 +804,8 @@ export type WorkspaceModelSelectionInput = {
   /** Product ids admitted by this person's verified subscription and account policy. */
   antigravityModelIds?: readonly string[];
   cursorModelIds?: readonly string[];
+  /** Whether this person may run Claude models through Claude Code. */
+  claudeCodeAvailable?: boolean;
   workspaceGatewayConnectionActive?: boolean;
   workspaceOpenRouterConnectionActive?: boolean;
   workspaceOpperConnectionActive?: boolean;
@@ -1203,7 +1209,11 @@ export function resolveWorkspaceModelSelection(
       : MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS;
 
   return configuredModels(catalogSettings)
-    .filter((model) => isModelAvailableForNewSelection(catalogSettings, model.id))
+    .filter(
+      (model) =>
+        isModelAvailableForNewSelection(catalogSettings, model.id) &&
+        (input.claudeCodeAvailable === true || !isClaudeCodeModelId(model.id)),
+    )
     .map((model) => {
       const provider = providers.get(model.providerId);
       const predecessorModelIds = () => policyPredecessorIdsForModel(catalogSettings, model.id);

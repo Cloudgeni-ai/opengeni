@@ -10,6 +10,7 @@ import {
   WORKSPACE_OPENROUTER_CONNECTION_DOMAIN,
   WORKSPACE_OPPER_CONNECTION_DOMAIN,
 } from "@opengeni/config";
+import { withoutClaudeCode } from "@opengeni/contracts/claude-subscription-model-ids";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { connections } from "./schema";
 import { rawRows, withWorkspaceSubjectRls, type Database } from "./database";
@@ -152,7 +153,9 @@ export function modelAllowedByConnections(
   modelId: string,
 ): boolean {
   const prefix = Object.keys(restrictions).find((candidate) => modelId.startsWith(candidate));
-  return prefix === undefined || connectionModelAllowed(restrictions[prefix], modelId);
+  return (
+    prefix === undefined || connectionModelAllowed(restrictions[prefix], withoutClaudeCode(modelId))
+  );
 }
 
 /** Authoritative turn gate after allocation, including pins and recovered leases. */

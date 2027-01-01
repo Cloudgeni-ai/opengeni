@@ -692,6 +692,34 @@ test("identity, replay, tool binding, model switch and cold reconstruction", asy
   }
 });
 
+test("a tool the host has not listed yet is never a dead end", async () => {
+  const listed = (name: string, description: string) => ({
+    type: "function" as const,
+    function: { name, description },
+  });
+  const answers: string[] = [];
+  const session = new Session(
+    () => ({
+      async send(_input, invoke) {
+        for (const query of ["note save", "read note", "read_note"])
+          answers.push(String(await invoke("discover", { query })));
+        return { text: "done" };
+      },
+      close() {},
+    }),
+    "",
+  );
+  await session.step(
+    [{ role: "user", content: "Save a note", tool_calls: [] }],
+    [listed("read_note", "Read one"), listed("tool_search", "Find tools")],
+    new AbortController().signal,
+  );
+  expect(answers[0]).toStartWith("[]\n");
+  expect(answers[0]).toContain("invoke tool_search");
+  expect(answers[1]).toContain("read_note");
+  expect(JSON.parse(answers[2]!)).toHaveLength(1);
+});
+
 test("large catalog remains lazy and host disclosures follow their receipt", async () => {
   expect(interfaceTools.map((t) => t.name)).toEqual(["discover", "invoke"]);
   const tools = Array.from({ length: 150 }, (_, i) => ({

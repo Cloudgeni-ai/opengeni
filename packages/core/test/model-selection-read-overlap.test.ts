@@ -20,6 +20,7 @@ const dependencies = [
   "loadCoreRoutedClaudeCatalogReadiness",
   "connectionRestrictionsAndXaiReadiness",
   "loadWorkspaceClaudeSubscriptionReadiness",
+  "claudeCodeEnabledFor",
   "getWorkspaceModelPolicy",
   "loadWorkspaceCodexCatalogReadiness",
   "loadWorkspaceModelCatalogInputs",
@@ -118,6 +119,7 @@ function fixture(
   };
   const ports = {
     CLAUDE_CONNECTION_KINDS,
+    claudeCodeEnabledFor: () => false,
     loadAntigravityModelIds: (...args: unknown[]) => read("antigravity", args),
     loadCursorModelIds: (...args: unknown[]) => read("cursor", args),
     loadCoreRoutedClaudeCatalogReadiness: (...args: unknown[]) => read("claude-core", args),
@@ -204,6 +206,7 @@ for (const first of ["inputs", "catalog"] as const) {
         codexSubscriptionActive: true,
         antigravityModelIds: f.values.antigravity,
         cursorModelIds: f.values.cursor,
+        claudeCodeAvailable: false,
         observations: {},
         workspaceGatewayConnectionActive: true,
         workspaceGatewayCustomModels: ["gateway-model"],

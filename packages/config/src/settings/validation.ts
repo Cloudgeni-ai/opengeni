@@ -473,6 +473,16 @@ export function validateSettings(
       );
     }
   }
+  if (settings.claudeCodeEngineEnabled) {
+    if (
+      !settings.claudeSubscriptionEnabled ||
+      !settings.localEnginesUrl ||
+      !settings.localEnginesKey
+    )
+      throw new Error(
+        "Claude Code requires OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED, OPENGENI_LOCAL_ENGINES_URL and OPENGENI_LOCAL_ENGINES_KEY",
+      );
+  }
   if (settings.cursorSubscriptionEnabled) {
     if (!settings.localEnginesUrl || !settings.localEnginesKey) {
       throw new Error(
