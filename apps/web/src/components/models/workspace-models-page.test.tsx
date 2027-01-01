@@ -932,6 +932,42 @@ describe("Personal Cursor accounts", () => {
       await cleanup(view);
     }
   });
+
+  test("a redraw while the finished sign-in is being fetched doesn't lose it", async () => {
+    const originalOpen = window.open;
+    window.open = (() => ({
+      opener: {},
+      closed: false,
+      location: { replace() {} },
+      close() {},
+    })) as unknown as typeof window.open;
+    context.accessContext = person;
+    context.clientConfig.cursorSubscriptionEnabled = true;
+    client.cursorConnectPoll.mockClear();
+    // Like the service: the finished sign-in is handed out once, then it is gone.
+    const finished = Promise.withResolvers<{ outcome: "other_account" }>();
+    client.cursorConnectPoll.mockImplementation((async () => ({ outcome: "failed" })) as never);
+    client.cursorConnectPoll.mockImplementationOnce((() => finished.promise) as never);
+    const view = await render();
+    try {
+      await act(async () => navigateTo({ view: "connect:cursor" }));
+      await act(async () => button(view.container, "Sign in with Cursor")!.click());
+      await act(async () => await Bun.sleep(2_200));
+      expect(client.cursorConnectPoll).toHaveBeenCalledTimes(1);
+      await act(async () => navigateTo({ view: "connect:cursor" }));
+      finished.resolve({ outcome: "connected" } as never);
+      await act(async () => await Bun.sleep(2_200));
+      expect(client.cursorConnectPoll).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).not.toContain("The sign-in didn't finish");
+      expect(lastNavigation?.search.view).not.toBe("connect:cursor");
+    } finally {
+      client.cursorConnectPoll.mockImplementation(async () => ({ outcome: "other_account" }));
+      window.open = originalOpen;
+      context.accessContext = null;
+      delete context.clientConfig.cursorSubscriptionEnabled;
+      await cleanup(view);
+    }
+  }, 15_000);
 });
 
 describe("Personal Google Antigravity", () => {

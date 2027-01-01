@@ -1,5 +1,5 @@
 import type { CursorAccount } from "@opengeni/sdk";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { reserveBrowserConnectNavigation } from "@opengeni/connect";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import {
@@ -216,9 +216,14 @@ export function CursorConnectPage({
   } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const account = pool.accounts.find((candidate) => candidate.id === accountId);
-  const { client, workspaceId, refresh } = pool;
+  // The service hands a finished sign-in out once, so a new render must never
+  // restart the poll that is fetching it: only a new attempt does.
+  const latest = useRef({ ...pool, onClose });
+  latest.current = { ...pool, onClose };
+  const { client, workspaceId } = pool;
   useEffect(() => {
     if (!attempt) return;
+    const { client: poller, workspaceId: startedIn } = latest.current;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const end = (text: string) => {
@@ -227,12 +232,12 @@ export function CursorConnectPage({
     };
     const poll = async () => {
       try {
-        const { outcome } = await client.cursorConnectPoll(workspaceId, attempt.connectToken);
+        const { outcome } = await poller.cursorConnectPoll(startedIn, attempt.connectToken);
         if (stopped) return;
         if (outcome === "connected") {
-          await notifyModelConnectionsChanged(client);
-          await refresh();
-          if (!stopped) onClose();
+          await notifyModelConnectionsChanged(poller);
+          await latest.current.refresh();
+          if (!stopped) latest.current.onClose();
           return;
         }
         if (outcome !== "pending") return end(OUTCOME_TEXT[outcome]);
@@ -248,7 +253,7 @@ export function CursorConnectPage({
       stopped = true;
       clearTimeout(timer);
     };
-  }, [attempt, client, workspaceId, refresh, onClose]);
+  }, [attempt]);
   return (
     <ModelsFormPage
       connectStep
