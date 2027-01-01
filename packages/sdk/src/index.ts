@@ -301,6 +301,8 @@ export type {
   AntigravityAccount,
   AntigravityAccountModel,
   AntigravityAccountsResponse,
+  CursorAccount,
+  CursorAccountsResponse,
   SubscriptionAccountSummary,
   SubscriptionPoolSettings,
   ClaudeSubscriptionSetupTokenRequest,

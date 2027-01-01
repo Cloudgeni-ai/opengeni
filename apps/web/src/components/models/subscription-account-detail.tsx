@@ -101,7 +101,7 @@ export function SubscriptionAccountPage<Account extends AccountSummary>({
   client,
 }: {
   pool: AccountPool<Account>;
-  provider: "supergrok" | "claude_subscription" | "antigravity";
+  provider: "supergrok" | "claude_subscription" | "antigravity" | "cursor";
   providerName: string;
   /** Null for providers whose accounts are only ever personal (no access settings). */
   connectionKind: Extract<ConnectionAccessKind, "supergrok" | "claude_subscription"> | null;
@@ -188,7 +188,7 @@ function SubscriptionAccountDetail<Account extends AccountSummary>({
   client,
 }: {
   pool: AccountPool<Account>;
-  provider: "supergrok" | "claude_subscription" | "antigravity";
+  provider: "supergrok" | "claude_subscription" | "antigravity" | "cursor";
   providerName: string;
   /** Null for providers whose accounts are only ever personal (no access settings). */
   connectionKind: Extract<ConnectionAccessKind, "supergrok" | "claude_subscription"> | null;
@@ -261,7 +261,7 @@ function SubscriptionAccountDetail<Account extends AccountSummary>({
         actions={
           canEdit ? (
             <MoreMenu label={`More actions for ${name}`}>
-              {provider === "claude_subscription" || provider === "antigravity" ? (
+              {provider !== "supergrok" ? (
                 <DropdownMenuItem onSelect={() => places.openConnect(account.id)}>
                   Sign in again
                 </DropdownMenuItem>

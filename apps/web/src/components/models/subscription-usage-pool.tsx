@@ -11,6 +11,7 @@ const PROVIDER_LABELS = {
   claude: "Claude",
   xai: "SuperGrok",
   antigravity: "Google Antigravity (Gemini)",
+  cursor: "Cursor",
 };
 
 /** The pooled accounts whose paid usage credits are on, and those that haven't said. */

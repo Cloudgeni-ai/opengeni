@@ -308,6 +308,9 @@ export function registerClientConfigRoute(
         deps.settings.productAccessMode === "managed"
           ? { antigravitySubscriptionEnabled: true }
           : {}),
+        ...(deps.settings.cursorSubscriptionEnabled && deps.settings.productAccessMode === "managed"
+          ? { cursorSubscriptionEnabled: true }
+          : {}),
         ...(deps.settings.claudeCodeApiKeyEnabled ? { claudeCodeApiKeyEnabled: true } : {}),
         ...(azureOpenAIDeploymentIdentityAvailable(deps.settings)
           ? { azureOpenAIDeploymentIdentity: true }

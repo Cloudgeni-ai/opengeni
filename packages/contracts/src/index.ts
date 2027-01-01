@@ -62,6 +62,7 @@ export * from "./claude-subscription-oauth";
 export * from "./model-account-settings";
 export * from "./model-account-choice";
 export * from "./antigravity-accounts";
+export * from "./cursor-accounts";
 export * from "./workspace-integrations";
 export * from "./session-message-search";
 export * from "./session-goal-reports";

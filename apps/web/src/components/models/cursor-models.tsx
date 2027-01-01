@@ -1,0 +1,296 @@
+import type { CursorAccount } from "@opengeni/sdk";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { reserveBrowserConnectNavigation } from "@opengeni/connect";
+import { useAppContext } from "@opengeni/react/app/app-context";
+import {
+  ModelsFormPage,
+  ProviderTile,
+  useModelsListLabel,
+} from "@opengeni/react/app/components/models/models-ui";
+import { canConnectCursor } from "@opengeni/react/app/lib/permissions";
+import { notifyModelConnectionsChanged } from "@opengeni/react/app/lib/shared-query";
+import { subscriptionLimit } from "@opengeni/react/app/lib/subscription-accounts";
+import { apiErrorAdvice, userFacingError } from "@opengeni/react/ui/api-error";
+import { Button } from "@opengeni/react/ui/button";
+import { DetailSection } from "@opengeni/react/ui/detail-sheet";
+import { ErrorMessage } from "@opengeni/react/ui/error-message";
+import { formatAbsoluteTime } from "@opengeni/react/ui/relative-time";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
+import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
+import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import {
+  SubscriptionAccountPage,
+  type SubscriptionAccountPlaces,
+} from "./subscription-account-detail";
+import { SubscriptionAccountRow } from "./subscription-account-ui";
+import {
+  subscriptionAccountName,
+  useSubscriptionAccountPool,
+  type SubscriptionAccountPoolOperations,
+} from "./use-subscription-account-pool";
+
+export const CURSOR_NAME = "Cursor";
+const POLL_MS = 2_000;
+/** Cursor's sign-in ends by itself after this long. */
+const SIGN_IN_MS = 10 * 60_000;
+
+/** Your own Cursor accounts, through the same list, mutations and cache as the others. */
+export function useCursorAccounts(workspaceId: string, canManageConnections: boolean) {
+  const { client, clientConfig, accessContext } = useAppContext();
+  const enabled =
+    clientConfig.cursorSubscriptionEnabled === true &&
+    canManageConnections &&
+    canConnectCursor(accessContext, workspaceId);
+  const operations = useMemo<SubscriptionAccountPoolOperations<CursorAccount>>(
+    () => ({
+      load: () => client.listCursorAccounts(workspaceId),
+      rotation: async () => undefined,
+      activate: async () => undefined,
+      allocator: (account, turnedOn) =>
+        client.setCursorAccountAllocator(workspaceId, account.id, {
+          enabled: turnedOn,
+          expectedVersion: account.allocatorVersion,
+        }),
+      rename: (account, label) => client.renameCursorAccount(workspaceId, account.id, label),
+      disconnect: async (account) => {
+        await client.disconnectCursorAccount(workspaceId, account.id);
+        await notifyModelConnectionsChanged(client);
+      },
+    }),
+    [client, workspaceId],
+  );
+  const pool = useSubscriptionAccountPool({
+    operations,
+    client,
+    identity: `cursor:${workspaceId}:${accessContext?.subjectId ?? ""}`,
+    providerName: CURSOR_NAME,
+    workspaceId,
+    canManage: enabled,
+    enabled,
+  });
+  return { ...pool, enabled, client, workspaceId };
+}
+
+type Accounts = ReturnType<typeof useCursorAccounts>;
+
+/** Cursor says only that an account is out, sometimes with the time it is back. */
+export function cursorUsageText(account: CursorAccount, now: number = Date.now()): string {
+  const limit = subscriptionLimit([], account.usage?.exhaustedUntil ?? null, now);
+  if (!limit.reached) return "Limit not reached";
+  return limit.until === null
+    ? "Limit reached"
+    : `Limit reached until ${formatAbsoluteTime(limit.until, { now })}`;
+}
+
+function statusOf(account: CursorAccount) {
+  if (account.status !== "active") return "needs_reconnect";
+  return account.allocatorEnabled ? "connected" : "disabled";
+}
+
+export function CursorAccountRows({
+  pool,
+  onOpen,
+}: {
+  pool: Accounts;
+  onOpen: (id: string) => void;
+}) {
+  if (pool.loadError)
+    return (
+      <li className="col-span-full list-none p-3">
+        <ErrorMessage
+          variant="inline"
+          title="Couldn't load your Cursor accounts."
+          action={<RetryButton onRetry={() => pool.refresh()} />}
+        >
+          {pool.loadError}
+        </ErrorMessage>
+      </li>
+    );
+  return pool.accounts.map((account) => {
+    const status = statusOf(account);
+    return (
+      <SubscriptionAccountRow
+        key={account.id}
+        provider="cursor"
+        title={subscriptionAccountName(account)}
+        email={account.email}
+        meta={["Only you", CURSOR_NAME]}
+        cells={{
+          usage:
+            status === "needs_reconnect" ? null : status === "disabled" ? (
+              <StatusBadge status="disabled" variant="dot" />
+            ) : (
+              <span className="text-sm text-fg-muted">{cursorUsageText(account)}</span>
+            ),
+        }}
+        indicator={
+          status === "needs_reconnect" ? { kind: "attention", label: "Sign in again" } : "open"
+        }
+        onOpen={() => onOpen(account.id)}
+      />
+    );
+  });
+}
+
+export function CursorAccountPage({
+  pool,
+  accountId,
+  places,
+}: {
+  pool: Accounts;
+  accountId: string;
+  places: SubscriptionAccountPlaces;
+}) {
+  return (
+    <SubscriptionAccountPage
+      pool={pool}
+      accountId={accountId}
+      places={places}
+      client={pool.client}
+      provider="cursor"
+      providerName={CURSOR_NAME}
+      connectionKind={null}
+      plan={() => CURSOR_NAME}
+      renderUsage={(account) => (
+        <DetailSection title="Usage">
+          <p className="m-0 text-sm leading-5">{cursorUsageText(account)}</p>
+          <p className="m-0 mt-1 text-sm leading-5 text-fg-muted">
+            Cursor only tells Opengeni when an account has run out. Automatic choice then uses
+            another of your Cursor accounts.
+          </p>
+          {account.expiresAt ? (
+            <p className="m-0 mt-3 text-sm leading-5 text-fg-muted">
+              {`Sign in again by ${formatAbsoluteTime(Date.parse(account.expiresAt))}.`}
+            </p>
+          ) : null}
+        </DetailSection>
+      )}
+      renderModels={(account) =>
+        account.models.length ? (
+          <DetailSection
+            title="Models"
+            description="Cursor's own models, which your plan includes. Others can cost extra, so they aren't offered."
+          >
+            <SettingRowGroup className="-my-3">
+              {account.models.map((model) => (
+                <SettingRow key={model.id} label={model.label} control={null} />
+              ))}
+            </SettingRowGroup>
+          </DetailSection>
+        ) : null
+      }
+    />
+  );
+}
+
+const OUTCOME_TEXT = {
+  failed: "The sign-in didn't finish. Start it again.",
+  other_account: "You signed in with a different Cursor account. Start again with the same one.",
+  no_models: "This Cursor account has no models Opengeni can use.",
+} as const;
+
+/** Approve on Cursor's page; this page finishes by itself. */
+export function CursorConnectPage({
+  pool,
+  accountId,
+  planNote,
+  onClose,
+}: {
+  pool: Accounts;
+  accountId: string | undefined;
+  planNote: ReactNode;
+  onClose: () => void;
+}) {
+  const listLabel = useModelsListLabel();
+  const [attempt, setAttempt] = useState<{
+    connectToken: string;
+    authorizationUrl: string;
+    until: number;
+  } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const account = pool.accounts.find((candidate) => candidate.id === accountId);
+  const { client, workspaceId, refresh } = pool;
+  useEffect(() => {
+    if (!attempt) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const end = (text: string) => {
+      setAttempt(null);
+      setProblem(text);
+    };
+    const poll = async () => {
+      try {
+        const { outcome } = await client.cursorConnectPoll(workspaceId, attempt.connectToken);
+        if (stopped) return;
+        if (outcome === "connected") {
+          await notifyModelConnectionsChanged(client);
+          await refresh();
+          if (!stopped) onClose();
+          return;
+        }
+        if (outcome !== "pending") return end(OUTCOME_TEXT[outcome]);
+      } catch (error) {
+        if (!stopped) end(`Couldn't connect Cursor. ${apiErrorAdvice(error)}`);
+        return;
+      }
+      if (Date.now() > attempt.until) return end(OUTCOME_TEXT.failed);
+      timer = setTimeout(() => void poll(), POLL_MS);
+    };
+    timer = setTimeout(() => void poll(), POLL_MS);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [attempt, client, workspaceId, refresh, onClose]);
+  return (
+    <ModelsFormPage
+      connectStep
+      title={`${accountId ? "Sign in again to" : "Connect"} ${CURSOR_NAME}`}
+      headerAside={<ProviderTile provider="cursor" />}
+      description={
+        account?.email
+          ? `Sign in with the same Cursor account (${account.email}).`
+          : "Sign in with the Cursor account you want to use. You can add more than one."
+      }
+      backLabel={account ? subscriptionAccountName(account) : listLabel}
+      onClose={onClose}
+      submitLabel="Sign in with Cursor"
+      pendingLabel="Opening Cursor…"
+      submitDisabled={Boolean(attempt)}
+      onSubmit={async () => {
+        setProblem(null);
+        const navigation = reserveBrowserConnectNavigation(window);
+        try {
+          const started = await client.cursorConnectStart(workspaceId, accountId);
+          setAttempt({ ...started, until: Date.now() + SIGN_IN_MS });
+          navigation.navigation.openPopup(started.authorizationUrl);
+          return false;
+        } catch (error) {
+          navigation.close();
+          throw userFacingError(error, `Couldn't start Cursor sign-in. ${apiErrorAdvice(error)}`);
+        }
+      }}
+      onSubmitted={onClose}
+    >
+      {planNote}
+      {attempt ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm leading-5"
+        >
+          <span>Waiting for you to approve in Cursor…</span>
+          <Button asChild variant="link" size="sm">
+            <a href={attempt.authorizationUrl} target="_blank" rel="noopener noreferrer">
+              Open Cursor again
+            </a>
+          </Button>
+        </div>
+      ) : null}
+      {problem ? <ErrorMessage variant="inline" announce title={problem} /> : null}
+      <p className="m-0 text-sm leading-5 text-fg-muted">
+        Only you can use this subscription. Opengeni gets its own key, which you can revoke in
+        Cursor&apos;s settings.
+      </p>
+    </ModelsFormPage>
+  );
+}

@@ -95,6 +95,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   claude: "Claude",
   xai: "SuperGrok",
   antigravity: "Google Antigravity (Gemini)",
+  cursor: "Cursor",
 };
 const PROVIDER_ORDER = ["codex", "claude", "xai"];
 

@@ -36,6 +36,13 @@ export const modelServingFields = {
   antigravityClientVersion: z.string().trim().min(1).optional(),
   antigravityClientBuild: z.string().trim().min(1).optional(),
   antigravitySubscriptionModels: z.array(z.string().regex(ANTIGRAVITY_GEMINI_SLUG)).default([]),
+  cursorSubscriptionEnabled: EnvBoolean.default(false), // OPENGENI_CURSOR_SUBSCRIPTION_ENABLED
+  /** The private service that runs Cursor's own software (scripts/local-engines). */
+  localEnginesUrl: z.url().optional(), // OPENGENI_LOCAL_ENGINES_URL
+  localEnginesKey: z
+    .string()
+    .regex(/^[\da-f]{64}$/u)
+    .optional(), // OPENGENI_LOCAL_ENGINES_KEY
   claudeSubscriptionEnabled: EnvBoolean.default(false), // OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED
   // Offers "Claude Code (API key)" in Connect provider: the Anthropic API key
   // connection, explained for people whose Claude plan includes monthly API

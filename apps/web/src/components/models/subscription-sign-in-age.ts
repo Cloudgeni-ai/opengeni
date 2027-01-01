@@ -22,7 +22,7 @@ export type SignInAge = {
 };
 
 export function subscriptionSignInAge(
-  provider: "claude_subscription" | "supergrok" | "codex" | "antigravity",
+  provider: "claude_subscription" | "supergrok" | "codex" | "antigravity" | "cursor",
   signedInAt: string | null | undefined,
   now: number = Date.now(),
 ): SignInAge | null {

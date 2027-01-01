@@ -390,6 +390,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     experimentApplyPatchThen: true,
     supergrokSubscriptionEnabled: false,
     antigravitySubscriptionEnabled: false,
+    cursorSubscriptionEnabled: false,
     antigravitySubscriptionModels: [],
     claudeSubscriptionEnabled: false,
     claudeCodeApiKeyEnabled: false,

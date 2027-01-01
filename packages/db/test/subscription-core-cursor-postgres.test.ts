@@ -11,7 +11,8 @@ const encryptionKey = Buffer.alloc(32, 61);
 beforeAll(async () => {
   shared = await acquireSharedTestDatabase("subscription-core-cursor");
   if (!shared) {
-    if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("A real database is required");
+    if (process.env.OPENGENI_REQUIRE_REAL_DB === "1")
+      throw new Error("A real database is required");
     return;
   }
   client = db.createDb(shared.appUrl);
@@ -44,7 +45,11 @@ test("a person connects two Cursor accounts, turns one off and signs one in agai
     email: `${user}@example.test`,
     models: ["composer-2.5"],
   });
-  const connect = (user: string, apiKey: string, reconnect?: { connectionId: string; expectedVersion: number }) =>
+  const connect = (
+    user: string,
+    apiKey: string,
+    reconnect?: { connectionId: string; expectedVersion: number },
+  ) =>
     db.connectSubscriptionCoreCursorConnection(client!.db, {
       ...owner,
       encryptionKey,

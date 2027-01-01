@@ -105,6 +105,8 @@ export type ClientConfig = {
   claudeSubscriptionEnabled?: boolean | undefined;
   /** Personal Google sign-in is offered only when explicitly enabled. */
   antigravitySubscriptionEnabled?: boolean | undefined;
+  /** Personal Cursor sign-in is offered only when explicitly enabled. */
+  cursorSubscriptionEnabled?: boolean | undefined;
   /** Connect provider offers "Claude Code (API key)". Absent when not offered. */
   claudeCodeApiKeyEnabled?: boolean | undefined;
   /**
