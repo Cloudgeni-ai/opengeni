@@ -2,7 +2,9 @@ import {
   CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
   CURSOR_SUBSCRIPTION_PROVIDER_ID,
   isCursorSubscriptionModelId,
+  newestCursorModelsFirst,
 } from "./cursor-subscription-ids";
+import { humanizeModelSlug } from "@opengeni/contracts/model-display";
 import {
   ANTIGRAVITY_BASE_URL,
   ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX,
@@ -377,7 +379,7 @@ export function withCursorSubscriptionCatalogProvider(
   modelIds: readonly string[],
 ): Settings {
   if (!settings.cursorSubscriptionEnabled || !settings.localEnginesUrl) return settings;
-  const ids = [...new Set(modelIds)].filter(isCursorSubscriptionModelId);
+  const ids = newestCursorModelsFirst(modelIds.filter(isCursorSubscriptionModelId));
   const providers = parseModelProvidersJson(settings.modelProvidersJson).filter(
     (p) => p.id !== CURSOR_SUBSCRIPTION_PROVIDER_ID,
   );
@@ -394,7 +396,7 @@ export function withCursorSubscriptionCatalogProvider(
         return {
           id,
           upstreamModelId,
-          label: productLabelForModelId(upstreamModelId),
+          label: humanizeModelSlug(upstreamModelId),
           // Cursor chooses how much its models think.
           reasoningEffort: false,
           hostedWebSearch: false,

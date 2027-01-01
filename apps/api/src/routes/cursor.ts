@@ -1,5 +1,6 @@
 import {
   CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
+  newestCursorModelsFirst,
   cursorSubscriptionEnabledFor,
 } from "@opengeni/config";
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
@@ -155,7 +156,7 @@ export function registerCursorRoutes(app: Hono, deps: ApiRouteDeps): void {
         allocatorVersion: Number(row.allocator_version),
         allocatorUpdatedAt: new Date(row.updated_at).toISOString(),
         usage: row.usage,
-        models: (row.allowed_model_ids ?? []).map((id) => ({
+        models: newestCursorModelsFirst(row.allowed_model_ids ?? []).map((id) => ({
           id,
           label: humanizeModelSlug(id.slice(CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX.length)),
         })),

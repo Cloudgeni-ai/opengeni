@@ -764,6 +764,7 @@ export function WorkspaceModelsPageBody({
         pool={cursor}
         accountId={reconnect}
         planNote={subscriptionPlanNote}
+        onConnected={(id) => nav.openAccount(accountKey("cursor", id))}
         onClose={() => {
           if (reconnect) nav.openAccount(account);
           else nav.openView("connect");

@@ -197,7 +197,10 @@ export class SubscriptionAccountsApi extends SlackApi {
   async cursorConnectPoll(
     workspaceId: string,
     connectToken: string,
-  ): Promise<{ outcome: "pending" | "connected" | "failed" | "other_account" | "no_models" }> {
+  ): Promise<
+    | { outcome: "connected"; accountId: string }
+    | { outcome: "pending" | "failed" | "other_account" | "no_models" }
+  > {
     return this.requestJson("POST", `/v1/workspaces/${workspaceId}/cursor/connect/poll`, {
       connectToken,
     });

@@ -955,11 +955,11 @@ describe("Personal Cursor accounts", () => {
       await act(async () => await Bun.sleep(2_200));
       expect(client.cursorConnectPoll).toHaveBeenCalledTimes(1);
       await act(async () => navigateTo({ view: "connect:cursor" }));
-      finished.resolve({ outcome: "connected" } as never);
+      finished.resolve({ outcome: "connected", accountId: "cursor-1" } as never);
       await act(async () => await Bun.sleep(2_200));
       expect(client.cursorConnectPoll).toHaveBeenCalledTimes(1);
       expect(view.container.textContent).not.toContain("The sign-in didn't finish");
-      expect(lastNavigation?.search.view).not.toBe("connect:cursor");
+      expect(lastNavigation?.search.account).toBe("cursor:cursor-1");
     } finally {
       client.cursorConnectPoll.mockImplementation(async () => ({ outcome: "other_account" }));
       window.open = originalOpen;

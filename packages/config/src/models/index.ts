@@ -276,4 +276,5 @@ export {
   CURSOR_SUBSCRIPTION_PROVIDER_ID,
   isCursorSubscriptionModelId,
   personalOnlySubscriptionName,
+  newestCursorModelsFirst,
 } from "./cursor-subscription-ids";

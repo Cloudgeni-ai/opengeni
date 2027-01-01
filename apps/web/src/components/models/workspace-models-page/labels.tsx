@@ -39,6 +39,8 @@ export function payerPhrase(
       return `paid by ${where.grokFromOrganization ? organization : "this workspace's"} SuperGrok subscription`;
     case "antigravity_subscription":
       return "paid by your Google Antigravity subscription";
+    case "cursor_subscription":
+      return "paid by your Cursor subscription";
     case "claude_subscription":
       return `paid by ${model.provider.startsWith("organization-") ? organization : "this workspace's"} Claude subscription`;
     case "opengeni_credits":

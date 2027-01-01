@@ -202,11 +202,13 @@ export function CursorConnectPage({
   accountId,
   planNote,
   onClose,
+  onConnected,
 }: {
   pool: Accounts;
   accountId: string | undefined;
   planNote: ReactNode;
   onClose: () => void;
+  onConnected: (accountId: string) => void;
 }) {
   const listLabel = useModelsListLabel();
   const [attempt, setAttempt] = useState<{
@@ -218,8 +220,8 @@ export function CursorConnectPage({
   const account = pool.accounts.find((candidate) => candidate.id === accountId);
   // The service hands a finished sign-in out once, so a new render must never
   // restart the poll that is fetching it: only a new attempt does.
-  const latest = useRef({ ...pool, onClose });
-  latest.current = { ...pool, onClose };
+  const latest = useRef({ ...pool, onConnected });
+  latest.current = { ...pool, onConnected };
   const { client, workspaceId } = pool;
   useEffect(() => {
     if (!attempt) return;
@@ -232,15 +234,15 @@ export function CursorConnectPage({
     };
     const poll = async () => {
       try {
-        const { outcome } = await poller.cursorConnectPoll(startedIn, attempt.connectToken);
+        const result = await poller.cursorConnectPoll(startedIn, attempt.connectToken);
         if (stopped) return;
-        if (outcome === "connected") {
+        if (result.outcome === "connected") {
           await notifyModelConnectionsChanged(poller);
           await latest.current.refresh();
-          if (!stopped) latest.current.onClose();
+          if (!stopped) latest.current.onConnected(result.accountId);
           return;
         }
-        if (outcome !== "pending") return end(OUTCOME_TEXT[outcome]);
+        if (result.outcome !== "pending") return end(OUTCOME_TEXT[result.outcome]);
       } catch (error) {
         if (!stopped) end(`Couldn't connect Cursor. ${apiErrorAdvice(error)}`);
         return;

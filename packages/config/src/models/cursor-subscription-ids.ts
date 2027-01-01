@@ -7,6 +7,14 @@ export function isCursorSubscriptionModelId(modelId: string): boolean {
   return /^cursor\/composer-[a-z0-9][a-z0-9._-]*$/u.test(modelId);
 }
 
+/** Newest first, so new chats start with the newest one until the person picks. */
+export function newestCursorModelsFirst(modelIds: readonly string[]): string[] {
+  const version = (id: string) => Number(/composer-(\d+(?:\.\d+)?)/u.exec(id)?.[1] ?? 0);
+  return [...new Set(modelIds)].sort(
+    (left, right) => version(right) - version(left) || (left < right ? -1 : 1),
+  );
+}
+
 /** The subscription that only its owner can use, named for messages about it. */
 export function personalOnlySubscriptionName(modelId: string | null | undefined): string | null {
   if (modelId?.startsWith("antigravity/")) return "Antigravity";

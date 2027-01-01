@@ -90,3 +90,16 @@ test("a list of user ids limits who may use Cursor accounts", () => {
   const off = getSettings({ ...env, OPENGENI_CURSOR_SUBSCRIPTION_ENABLED: "false" });
   expect(cursorSubscriptionEnabledFor(off, "user:one")).toBe(false);
 });
+
+test("lists the newest Cursor model first, under its product name", () => {
+  const settings = withCursorSubscriptionCatalogProvider(getSettings(env), [
+    "cursor/composer-2",
+    "cursor/composer-2.5-fast",
+    "cursor/composer-10",
+    "cursor/composer-2.5",
+  ]);
+  const labels = configuredModels(settings)
+    .filter((model) => model.id.startsWith("cursor/"))
+    .map((model) => model.label);
+  expect(labels).toEqual(["Composer 10", "Composer 2.5", "Composer 2.5 Fast", "Composer 2"]);
+});
