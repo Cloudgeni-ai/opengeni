@@ -411,6 +411,8 @@ export type AppDependencies = {
   antigravityFetch?: import("@opengeni/db").AntigravityFetch;
   /** Injectable Claude usage transport on the shared core, for deterministic API tests. */
   claudeFetch?: typeof fetch;
+  /** Injectable Cursor usage transport, for deterministic API tests. */
+  cursorUsageFetch?: typeof fetch;
   /** Injectable Slack Web API transport for deterministic bot-connection tests. */
   slackFetch?: typeof fetch;
   /** Injectable Google OAuth/Drive transport for deterministic connector tests. */

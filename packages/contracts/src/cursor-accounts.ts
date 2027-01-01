@@ -7,7 +7,10 @@ import { SubscriptionAccountSummary, SubscriptionPoolSettings } from "./subscrip
 /** A personal Cursor account. Its sign-in ends at `expiresAt` and never renews by itself. */
 export const CursorAccount = /* @__PURE__ */ defineSchema(() =>
   SubscriptionAccountSummary.extend({
-    /** Only what Cursor reported when it refused work; null while it serves. */
+    /**
+     * What is used of the month, from an undocumented address that can stop
+     * answering, and the limit Cursor reported when it refused work.
+     */
     usage: ModelAccountUsageSnapshot.nullable(),
     models: z.array(
       z.object({ id: primitives.nonEmptyString, label: primitives.nonEmptyString }).strict(),

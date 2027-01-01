@@ -4,7 +4,13 @@
  * revoke. It never renews: an expired or refused key needs a new sign-in.
  */
 import { CURSOR_SUBSCRIPTION_PROVIDER_ID } from "@opengeni/config";
-import { DEFAULT_IDLE_CUTOFF_MS, type SubscriptionCoreAdapter } from "@opengeni/subscriptions";
+import { readResponseJsonBounded } from "@opengeni/network";
+import {
+  DEFAULT_IDLE_CUTOFF_MS,
+  type SubscriptionCoreAdapter,
+  type SubscriptionCoreConnectionRead,
+  type SubscriptionQuota,
+} from "@opengeni/subscriptions";
 import { subscriptionCoreDefaultErrors } from "./subscription-core/errors";
 import type { SubscriptionCoreProvider } from "./subscription-core/provider";
 
@@ -55,9 +61,76 @@ const capabilities = {
   fundsMedia: false,
   apps: false,
   remoteCompaction: false,
-  // Cursor reports a limit only when it refuses a request.
+  // Only a refused request says an account is out; the reading below is for display.
   quotaWindows: false,
 };
+
+/** The address Cursor's own apps read. It is undocumented, so it can change or end. */
+export const CURSOR_USAGE_URL =
+  "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
+export const CURSOR_MONTH_WINDOW_ID = "month";
+const USAGE_DEADLINE_MS = 4_000;
+
+async function fetchCursorUsage(
+  read: SubscriptionCoreConnectionRead<CursorCredential>,
+): Promise<unknown> {
+  const { credential } = await read.getToken();
+  const signal = AbortSignal.timeout(USAGE_DEADLINE_MS);
+  const response = await read.fetch(CURSOR_USAGE_URL, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${credential.apiKey}`,
+      "content-type": "application/json",
+      "connect-protocol-version": "1",
+    },
+    body: "{}",
+    redirect: "error",
+    signal,
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error("Cursor's usage could not be read");
+  }
+  return await readResponseJsonBounded<unknown>(response, 64 * 1024, "Cursor usage", { signal });
+}
+
+/**
+ * What is used of the month's allowance for Cursor's own models, the only ones
+ * offered here. The address also reports a separate allowance for other models.
+ * The status stays unknown on purpose: an undocumented number never decides
+ * whether an account is used. Cursor's own refusal does.
+ */
+export function decodeCursorUsage(input: {
+  response: unknown;
+  observedAt: number;
+  refreshGeneration: number;
+}): SubscriptionQuota | null {
+  const { planUsage, billingCycleEnd } = (input.response ?? {}) as {
+    planUsage?: { autoPercentUsed?: unknown } | null;
+    billingCycleEnd?: unknown;
+  };
+  const usedPercent = planUsage?.autoPercentUsed;
+  if (typeof usedPercent !== "number" || !Number.isFinite(usedPercent) || usedPercent < 0)
+    return null;
+  const end = typeof billingCycleEnd === "string" ? Number(billingCycleEnd) : NaN;
+  return {
+    windows: [
+      {
+        id: CURSOR_MONTH_WINDOW_ID,
+        usedPercent,
+        resetsAt: Number.isSafeInteger(end) && end > 0 ? end : null,
+        status: "unknown",
+      },
+    ],
+    modelCooldowns: {},
+    exhaustedUntil: null,
+    exhaustedKind: null,
+    revision: 0,
+    observedAt: input.observedAt,
+    observedRefreshGeneration: input.refreshGeneration,
+    source: "usage_endpoint",
+  };
+}
 
 const adapter: SubscriptionCoreAdapter<CursorCredential> = {
   provider: SUBSCRIPTION_CORE_CURSOR_PROVIDER,
@@ -68,7 +141,8 @@ const adapter: SubscriptionCoreAdapter<CursorCredential> = {
   capabilitiesFor: () => capabilities,
   credentialKind: "oauth",
   quotaKind: "usage_windows",
-  decodeQuota: () => null,
+  fetchUsage: fetchCursorUsage,
+  decodeQuota: decodeCursorUsage,
   usageReadingsComplete: false,
   modelPolicyProviderId: CURSOR_SUBSCRIPTION_PROVIDER_ID,
   // Cursor publishes no cache lifetime. Keep a chat on one account meanwhile.

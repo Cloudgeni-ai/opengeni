@@ -1,6 +1,7 @@
 /** Several personal Cursor accounts on the shared core, on a real database. */
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { quotaCapacity } from "@opengeni/subscriptions";
 import * as db from "../src";
 
 setDefaultTimeout(180_000);
@@ -24,6 +25,16 @@ afterAll(async () => {
 });
 
 test("a person connects two Cursor accounts, turns one off and signs one in again", async () => {
+  // The undocumented number is shown, but never blocks or prefers an account.
+  const quota = db.decodeCursorUsage({
+    response: { billingCycleEnd: "4102444800000", planUsage: { autoPercentUsed: 120 } },
+    observedAt: 1,
+    refreshGeneration: 1,
+  });
+  expect(quota?.windows[0]?.usedPercent).toBe(120);
+  expect(quotaCapacity(quota, 2).kind).toBe("unknown");
+  for (const response of [null, {}, { planUsage: {} }, { planUsage: { autoPercentUsed: "3" } }])
+    expect(db.decodeCursorUsage({ response, observedAt: 1, refreshGeneration: 1 })).toBeNull();
   if (!client || !shared) return;
   const userId = `cursor-${crypto.randomUUID()}`;
   const subjectId = `user:${userId}`;

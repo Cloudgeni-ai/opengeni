@@ -1,6 +1,6 @@
 /** Connecting personal Cursor accounts through the engine service, on a real database. */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { createDb, ensureManagedAccessForUser } from "@opengeni/db";
+import { createDb, CURSOR_USAGE_URL, ensureManagedAccessForUser } from "@opengeni/db";
 import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-human-identities";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -24,6 +24,16 @@ let sharedWorkspaceId = "";
 let signedIn = true;
 let calls = 0;
 let answer: unknown = { status: "pending" };
+let usage: (key: string) => Response = () => new Response(null, { status: 503 });
+let usageReads = 0;
+const cursorUsageFetch = Object.assign(
+  async (input: string | URL | Request, init?: RequestInit) => {
+    usageReads++;
+    expect(String(input)).toBe(CURSOR_USAGE_URL);
+    return usage(new Headers(init?.headers).get("authorization")!);
+  },
+  { abortAndJoin: async () => undefined },
+);
 
 const service = Bun.serve({
   port: 0,
@@ -46,6 +56,7 @@ function routes(enabled = true, only?: string[]) {
     getDocumentServices: () => ({}),
     db: client?.db,
     githubStateSecret: "fixture-state-secret",
+    cursorUsageFetch,
     settings: testSettings({
       productAccessMode: "managed",
       publicBaseUrl: origin,
@@ -170,6 +181,29 @@ describe.skipIf(!realDb)("Cursor sign-in on the restricted PostgreSQL role", () 
     ]);
   });
 
+  test("lists each account also when its usage can't be read, then what is used of the month", async () => {
+    expect((await list()).map((entry) => entry.usage)).toEqual([null, null]);
+    usage = (bearer) =>
+      bearer === "Bearer key-of-first"
+        ? Response.json({
+            billingCycleEnd: "4102444800000",
+            planUsage: { autoPercentUsed: 34.5, apiPercentUsed: 80, totalPercentUsed: 50 },
+          })
+        : Response.json({ planUsage: { renamed: 1 } });
+    const used = async () =>
+      Object.fromEntries((await list()).map((entry) => [entry.email, entry.usage]));
+    const read = await used();
+    expect(read["first@example.test"]).toMatchObject({
+      windows: [{ id: "month", usedPercent: 34.5, resetsAt: "2100-01-01T00:00:00.000Z" }],
+      exhaustedUntil: null,
+    });
+    expect(read["second@example.test"]).toBeNull();
+    // A recent reading is not read again; only the account without one is.
+    const before = usageReads;
+    expect((await used())["first@example.test"]).toEqual(read["first@example.test"]);
+    expect(usageReads - before).toBe(1);
+  });
+
   test("a failed, empty or different sign-in changes nothing", async () => {
     const before = await list();
     answer = { status: "failed" };
@@ -212,6 +246,7 @@ describe.skipIf(!realDb)("Cursor sign-in on the restricted PostgreSQL role", () 
   });
 
   test("renames, turns off and disconnects one account only", async () => {
+    usage = () => new Response(null, { status: 503 });
     const [one, two] = await list();
     const request = routes();
     expect((await request(`/accounts/${one!.id}`, "PATCH", { label: "Work" })).status).toBe(200);

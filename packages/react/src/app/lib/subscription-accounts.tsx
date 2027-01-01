@@ -160,6 +160,11 @@ const ADAPTERS: Record<string, SubscriptionAdapter> = {
     },
     windows: SHARED_WINDOWS,
   },
+  cursor: {
+    planBrand: "Cursor",
+    planName: words,
+    windows: { ...SHARED_WINDOWS, month: { label: "Month", order: 30 } },
+  },
 };
 
 /**

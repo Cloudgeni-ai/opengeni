@@ -7,17 +7,25 @@ import {
   ProviderTile,
   useModelsListLabel,
 } from "@opengeni/react/app/components/models/models-ui";
+import {
+  SubscriptionUsageCell,
+  subscriptionUsageReadings,
+} from "@opengeni/react/app/components/models/subscription-usage";
 import { canConnectCursor } from "@opengeni/react/app/lib/permissions";
 import { notifyModelConnectionsChanged } from "@opengeni/react/app/lib/shared-query";
-import { subscriptionLimit } from "@opengeni/react/app/lib/subscription-accounts";
+import {
+  subscriptionLimit,
+  subscriptionWindows,
+} from "@opengeni/react/app/lib/subscription-accounts";
 import { apiErrorAdvice, userFacingError } from "@opengeni/react/ui/api-error";
 import { Button } from "@opengeni/react/ui/button";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
-import { formatAbsoluteTime, inSentence } from "@opengeni/react/ui/relative-time";
+import { formatAbsoluteTime, inSentence, RelativeTime } from "@opengeni/react/ui/relative-time";
 import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import { UsageMeterGroup } from "@opengeni/react/ui/usage-meter";
 import {
   SubscriptionAccountPage,
   type SubscriptionAccountPlaces,
@@ -73,6 +81,18 @@ export function useCursorAccounts(workspaceId: string, canManageConnections: boo
 
 type Accounts = ReturnType<typeof useCursorAccounts>;
 
+/** The list reads Cursor again every few minutes, so an older number means that stopped working. */
+const READING_MAX_AGE_MS = 60 * 60_000;
+
+/** What is left of the month; empty when Cursor's number isn't known now. */
+export function cursorUsageWindows(account: CursorAccount, now: number = Date.now()) {
+  const observed = Date.parse(account.usage?.observedAt ?? "");
+  if (!(now - observed < READING_MAX_AGE_MS)) return [];
+  return subscriptionWindows("cursor", account.usage?.windows ?? [], now).filter(
+    (window) => window.leftPercent !== null,
+  );
+}
+
 /** Cursor says only that an account is out, sometimes with the time it is back. */
 export function cursorUsageText(account: CursorAccount, now: number = Date.now()): string | null {
   const limit = subscriptionLimit([], account.usage?.exhaustedUntil ?? null, now);
@@ -122,7 +142,13 @@ export function CursorAccountRows({
               <StatusBadge status="disabled" variant="dot" />
             ) : limited ? (
               <span className="text-xs leading-4.5 text-fg-muted">{limited}</span>
-            ) : null,
+            ) : (
+              <SubscriptionUsageCell
+                windows={cursorUsageWindows(account)}
+                fallback="Unknown"
+                checkedAt={account.usage?.observedAt}
+              />
+            ),
         }}
         indicator={
           status === "needs_reconnect" ? { kind: "attention", label: "Sign in again" } : "open"
@@ -153,15 +179,29 @@ export function CursorAccountPage({
       connectionKind={null}
       choosesPrimary={false}
       plan={() => CURSOR_NAME}
-      renderUsage={(account) =>
+      renderUsage={(account) => {
         // An ended sign-in says nothing about limits; the page asks for a new one.
-        statusOf(account) === "needs_reconnect" ? null : (
+        if (statusOf(account) === "needs_reconnect") return null;
+        const now = Date.now();
+        const limited = cursorUsageText(account, now);
+        const windows = cursorUsageWindows(account, now);
+        return (
           <DetailSection title="Usage">
-            <p className="m-0 text-sm leading-5">
-              {cursorUsageText(account) ?? "No limit reached"}
-            </p>
-            <p className="m-0 mt-1 text-sm leading-5 text-fg-muted">
-              Cursor only tells Opengeni when an account has run out. Automatic choice then uses
+            {limited ? <p className="m-0 mb-3 text-sm leading-5">{limited}</p> : null}
+            {windows.length ? (
+              <UsageMeterGroup
+                windows={subscriptionUsageReadings(windows, now)}
+                checked={
+                  account.usage?.observedAt ? (
+                    <RelativeTime date={account.usage.observedAt} prefix="Checked" />
+                  ) : undefined
+                }
+              />
+            ) : (
+              <p className="m-0 text-sm leading-5">What's left is unknown right now.</p>
+            )}
+            <p className="m-0 mt-3 text-sm leading-5 text-fg-muted">
+              This is for Cursor's own models. When an account runs out, automatic choice uses
               another of your Cursor accounts.
             </p>
             {account.expiresAt ? (
@@ -170,8 +210,8 @@ export function CursorAccountPage({
               </p>
             ) : null}
           </DetailSection>
-        )
-      }
+        );
+      }}
       renderModels={(account) =>
         account.models.length ? (
           <DetailSection

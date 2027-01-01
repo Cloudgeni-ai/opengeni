@@ -19,6 +19,7 @@ import {
   disconnectSubscriptionCoreConnection,
   encryptEnvironmentValue,
   readCursorAccounts,
+  refreshCursorUsage,
   renameSubscriptionCoreConnection,
   setSubscriptionCoreAllocator,
   SUBSCRIPTION_CORE_CURSOR,
@@ -129,6 +130,17 @@ export function registerCursorRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get(`${path}/accounts`, async (c) => {
     requireEnabled(deps);
     const scope = await owner(c, deps, c.req.param("workspaceId"), "manage");
+    // Best effort: the accounts are listed also when Cursor's usage can't be read.
+    await refreshCursorUsage(
+      deps.db,
+      deps.settings,
+      {
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        subjectId: scope.subjectId,
+      },
+      deps.cursorUsageFetch ? { fetchImpl: deps.cursorUsageFetch } : {},
+    ).catch(() => undefined);
     const rows = await readCursorAccounts(deps.db, scope);
     const activeAccountId =
       rows.find((row) => row.status === "active" && row.allocator_enabled)?.id ?? null;
