@@ -890,6 +890,27 @@ describe("Personal Cursor accounts", () => {
     }
   });
 
+  test("doesn't say nothing is connected while it still asks whether Cursor is offered", async () => {
+    context.accessContext = person;
+    const before = accounts;
+    accounts = { ...accounts, accounts: [], activeAccountId: null };
+    const read = Promise.withResolvers<{ cursorSubscriptionEnabled?: boolean }>();
+    client.getClientConfig.mockImplementation(() => read.promise);
+    const view = await render();
+    try {
+      await flush();
+      expect(view.container.textContent).not.toContain("No model providers connected");
+      await act(async () => read.resolve({}));
+      await flush();
+      expect(view.container.textContent).toContain("No model providers connected");
+    } finally {
+      accounts = before;
+      client.getClientConfig.mockImplementation(async () => ({}));
+      context.accessContext = null;
+      await cleanup(view);
+    }
+  });
+
   test("lists each account with its limit; an ended sign-in asks for a new one and nothing else", async () => {
     context.accessContext = person;
     context.clientConfig.cursorSubscriptionEnabled = true;

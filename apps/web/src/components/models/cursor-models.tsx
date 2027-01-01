@@ -87,7 +87,7 @@ export function useCursorAccounts(workspaceId: string, canManageConnections: boo
     canManage: enabled,
     enabled,
   });
-  return { ...pool, enabled, client, workspaceId };
+  return { ...pool, loading: pool.loading || own.loading, enabled, client, workspaceId };
 }
 
 type Accounts = ReturnType<typeof useCursorAccounts>;
