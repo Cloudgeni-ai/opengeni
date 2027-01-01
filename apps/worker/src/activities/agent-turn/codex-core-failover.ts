@@ -8,7 +8,7 @@
  * chosen account. The per-turn bound counts every refusal of the turn, by
  * any account (SUB-FAIL-11).
  */
-import { countSubscriptionCoreCodexTurnRefusals } from "@opengeni/db";
+import { countSubscriptionCoreCodexTurnRefusals, SUBSCRIPTION_CORE_CODEX } from "@opengeni/db";
 import type { RunAgentTurnResult } from "../types";
 import type { CodexCredentialFailure } from "./errors/codex-credentials";
 import type { TurnFailureDeps } from "./failure-settlement/deps";
@@ -24,6 +24,7 @@ import type { CodexSubscriptionCoreTurn } from "./turn-context";
 export const SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT = SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT;
 
 const CODEX_CORE_FAILOVER: CoreFailoverBinding = {
+  provider: SUBSCRIPTION_CORE_CODEX,
   displayName: "Codex",
   lease: (deps) => deps.leases.codex,
   countRefusals: (db, identity) => countSubscriptionCoreCodexTurnRefusals(db, identity),

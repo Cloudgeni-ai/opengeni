@@ -1116,6 +1116,7 @@ export function describeSubscriptionCoreConformance<Credential>(
   const settleCapacity = async (turn: Turn, connectionId: string, now = Date.now()) =>
     await settleSubscriptionTurnCapacityRefusal(
       db(),
+      provider,
       turn.identity,
       connectionId,
       turn.productModelId,
@@ -6416,6 +6417,37 @@ export function describeSubscriptionCoreConformance<Credential>(
         expect(await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity)).toBe(0);
         expect(await placeChecked(turn, new Date(now))).toMatchObject({ kind: "wait" });
         expect((await arm(turn)).action).toBe("waiting");
+      });
+
+      test("SUB-FAIL-11: personal accounts running out one after another never use up the turn's failover bound", async () => {
+        const org = await organization();
+        const connections: string[] = [];
+        for (let index = 0; index < 6; index++)
+          connections.push(await personalConnection(org, `out-${crypto.randomUUID()}`));
+        const turn = await runningTurn(org, {
+          workspaceId: org.personalWorkspaceId,
+          personalAuthority: true,
+        });
+        const now = Date.now();
+        const refused: string[] = [];
+        for (const _ of connections) {
+          const placed = await placeChecked(turn, new Date(now));
+          if (placed.kind !== "run") throw new Error("expected a run");
+          expect(placed.personal).toBe(true);
+          refused.push(placed.connectionId);
+          await callUpstream(
+            turn,
+            placed.connectionId,
+            [{ kind: "budget_exhausted", resetsAt: now + 3_600_000 }],
+            now,
+          );
+          expect(await settleCapacity(turn, placed.connectionId, now)).toMatchObject({
+            heldBack: true,
+          });
+        }
+        expect(new Set(refused)).toEqual(new Set(connections));
+        expect(await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity)).toBe(0);
+        expect(await placeChecked(turn, new Date(now))).toMatchObject({ kind: "wait" });
       });
 
       test("SUB-FAIL-11: an account that says it is out but would be chosen again counts toward the bound", async () => {

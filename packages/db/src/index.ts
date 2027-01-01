@@ -273,6 +273,7 @@ export * from "./subscription-usage-pool";
 export * from "./subscription-pool-notices";
 export type { SubscriptionCoreProvider } from "./subscription-core/provider";
 export { buildSubscriptionCoreTurnTokenResolver } from "./subscription-core/turn-token-resolver";
+export { SUBSCRIPTION_CORE_CODEX } from "./subscription-core-codex-adapter";
 export * from "./subscription-core-xai-adapter";
 export * from "./subscription-core-xai";
 export * from "./subscription-core-antigravity";
@@ -992,10 +993,8 @@ export {
   SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT,
 } from "./subscription-core/serving-policy";
 export { readSubscriptionHistoryProvenance } from "./subscription-core/serving-runtime";
-export {
-  isSubscriptionCapacityRefusal,
-  settleSubscriptionTurnCapacityRefusal,
-} from "./subscription-core/turn-refusals";
+export { isSubscriptionCapacityRefusal } from "./subscription-core/turn-refusals";
+export { settleSubscriptionTurnCapacityRefusal } from "./subscription-core/turn-capacity-refusal";
 export * from "./session-usage-limits";
 export * from "./boot-connect";
 export * from "./teams-conversations";

@@ -25,6 +25,7 @@ import {
   settleSubscriptionTurnCapacityRefusal,
   SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT,
   type Database,
+  type SubscriptionCoreProvider,
   type SubscriptionCoreTurnIdentity,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
@@ -40,6 +41,7 @@ import type { SubscriptionCoreTurn } from "./turn-context";
 
 /** One provider's failover inputs. */
 export type CoreFailoverBinding = {
+  provider: SubscriptionCoreProvider;
   displayName: string;
   lease: (deps: TurnFailureDeps) => CoreSubscriptionTurnLease;
   countRefusals: (db: Database, identity: SubscriptionCoreTurnIdentity) => Promise<number | null>;
@@ -178,6 +180,7 @@ export async function failOverCoreSubscriptionTurn(
     !lifecycle && isSubscriptionCapacityRefusal(refusal.kind)
       ? await settleSubscriptionTurnCapacityRefusal(
           db,
+          binding.provider,
           core.identity,
           core.connectionId,
           refusal.modelId ?? core.productModelId,

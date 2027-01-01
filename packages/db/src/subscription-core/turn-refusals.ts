@@ -11,14 +11,7 @@
  * - `capacityRefusals`: those that said the account was out of capacity. Each
  *   is counted at first, and excused once the account is known to be held back.
  */
-import { modelCooldownUntil, quotaCapacity } from "@opengeni/subscriptions";
 import { sql, type SQL } from "drizzle-orm";
-import { rawRows, type Database } from "../database";
-import {
-  withSubscriptionCoreAcceptedTurn,
-  type SubscriptionCoreAcceptedTurnIdentity,
-} from "../subscription-core-placement-world";
-import { decodeSubscriptionQuota } from "./quota-codec";
 
 /** The kinds that mean "this account is out of capacity", in every provider's vocabulary. */
 const CAPACITY_REFUSAL_KINDS = ["rate_limited", "exhausted", "rate_limit", "quota"] as const;
@@ -56,7 +49,7 @@ const isCapacityKindSql = sql`${receipt}.failure_kind in (${sql.join(
 const allRefusalsSql = sql`coalesce((${receipt}.recovery_evidence->>'refusals')::integer, 1)`;
 
 /** A receipt of an earlier release has no counts: its latest kind speaks for all of them. */
-function countSql(turn: TurnRef, key: "counted" | "capacityRefusals"): SQL {
+export function countSql(turn: TurnRef, key: "counted" | "capacityRefusals"): SQL {
   const legacy =
     key === "counted"
       ? sql`case when ${isCapacityKindSql} then 0 else ${allRefusalsSql} end`
@@ -85,50 +78,4 @@ export function nextTurnRefusalEvidenceSql(turn: TurnRef, kind: string): SQL {
     'counted', ${countSql(turn, "counted")} + 1,
     'capacityRefusals', ${countSql(turn, "capacityRefusals")}
       + ${isSubscriptionCapacityRefusal(kind) ? 1 : 0}::integer)`;
-}
-
-/**
- * Settle a refusal just recorded that said the connection is out of capacity.
- * It stops counting toward the failover bound only when the connection's
- * stored health now keeps placement away from it, for the whole account or for
- * this model. An account that would be chosen again at once stays counted, so
- * it can't refuse one turn forever.
- *
- * `repeats` is how often the connection said so since the model last answered,
- * for the pause before the next attempt. Null when the turn is not visible.
- */
-export async function settleSubscriptionTurnCapacityRefusal(
-  db: Database,
-  identity: SubscriptionCoreAcceptedTurnIdentity,
-  connectionId: string,
-  modelId: string | undefined,
-  now: number = Date.now(),
-): Promise<{ heldBack: boolean; repeats: number } | null> {
-  const access = await withSubscriptionCoreAcceptedTurn(db, identity, async (tx) => {
-    const [row] = await rawRows<Parameters<typeof decodeSubscriptionQuota>[0]>(
-      tx,
-      sql`select quota, revision as quota_revision,
-        observed_refresh_generation as quota_observed_refresh_generation,
-        updated_at as quota_updated_at
-      from subscription_connection_quota
-      where account_id = ${identity.accountId}::uuid and connection_id = ${connectionId}::uuid`,
-    );
-    const quota = row ? decodeSubscriptionQuota(row) : null;
-    const heldBack =
-      quotaCapacity(quota, now).kind === "exhausted" ||
-      (modelId !== undefined && modelCooldownUntil(quota, modelId, now) !== null);
-    const [settled] = await rawRows<{ repeats: number | string }>(
-      tx,
-      sql`update subscription_turn_failures
-      set recovery_evidence = recovery_evidence || jsonb_build_object('counted',
-        greatest(${countSql(identity, "counted")} - ${heldBack ? 1 : 0}::integer, 0))
-      where account_id = ${identity.accountId}::uuid
-        and workspace_id = ${identity.workspaceId}::uuid
-        and session_id = ${identity.sessionId}::uuid
-        and turn_id = ${identity.turnId}::uuid and connection_id = ${connectionId}::uuid
-      returning ${countSql(identity, "capacityRefusals")} as repeats`,
-    );
-    return settled ? { heldBack, repeats: Number(settled.repeats) } : null;
-  });
-  return access.status === "completed" ? access.value : null;
 }
