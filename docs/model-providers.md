@@ -3680,8 +3680,8 @@ service stores no account and gets the leased account's key with each request.
   Composer, the chat's thinking level is passed on.
 - Accounts are personal. A chat moves between its owner's Cursor accounts, never
   to someone else's account or to another provider.
-- A used-up plan rests the account, until the reset time when Cursor gives one. A
-  short rate limit rests it briefly. An ended sign-in asks the owner to sign in
+- A used-up allowance rests the refused model on that account, until the reset time
+  when Cursor gives one. A short rate limit rests the whole account briefly. An ended sign-in asks the owner to sign in
   again. An error without one of these reasons leaves the account alone.
 - Cursor reports no remaining allowance through its SDK. Models shows what is left
   of the month from an address Cursor does not document, or "Unknown" when that

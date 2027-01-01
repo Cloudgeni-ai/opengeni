@@ -424,7 +424,7 @@ describe("Cursor refusals", () => {
     ["busy", 429, "12", "rate_limited"],
     ["sign_in", 401, undefined, "unauthorized"],
   ] as const)
-    test(`${code} marks the account and moves the turn to another one`, async () => {
+    test(`${code} marks the refused account or model and moves the turn to another one`, async () => {
       const { deps, contexts } = fixture();
       await selectCursorTurnCapacity(deps);
       reply = refused(status, code, wait);
@@ -432,7 +432,7 @@ describe("Cursor refusals", () => {
       // A refused account is never asked twice.
       expect(seen).toHaveLength(1);
       expect(String(error)).not.toContain("private detail");
-      const outcome = classifyCursorProviderError(error);
+      const outcome = classifyCursorProviderError(error, productModelId);
       expect(outcome).toMatchObject({ kind });
       if (outcome?.kind === "rate_limited") expect(outcome.retryAfterMs).toBe(12_000);
       if (outcome?.kind === "exhausted")
@@ -462,7 +462,16 @@ describe("Cursor refusals", () => {
         deps.db,
         identity,
         ref,
-        expect.objectContaining({ kind: "settle" }),
+        expect.objectContaining({
+          kind: "settle",
+          // Cursor's own models and other makers' have separate allowances, so
+          // a spent one rests only this model.
+          health: expect.objectContaining(
+            code === "limit"
+              ? { kind: "model_cooldown", modelId: productModelId, cause: "quota" }
+              : { kind: code === "busy" ? "quota" : "quarantine" },
+          ),
+        }),
         expect.objectContaining({ refreshGeneration: 4 }),
       );
       expect(recovery.mock.calls[0]![2]).toMatchObject({

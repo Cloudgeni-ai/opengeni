@@ -87,6 +87,15 @@ type InstructionMode = "system" | "project";
 // How long a cancelled run may take to settle before the agent is given up.
 const SETTLE_MS = 5_000;
 const LIST_MS = 60 * 60_000;
+const LIST_TIMEOUT_MS = 10_000;
+/** The SDK's list call has no deadline of its own. */
+async function within<T>(ms: number, answer: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Cursor's models took too long")), ms);
+  });
+  return await Promise.race([answer, late]).finally(() => clearTimeout(timer));
+}
 const lists = new Map<string, { at: number; models: Promise<ModelListItem[]> }>();
 /** The account's models with the settings each takes. */
 async function listed(apiKey: string): Promise<ModelListItem[]> {
@@ -95,7 +104,7 @@ async function listed(apiKey: string): Promise<ModelListItem[]> {
   const known = lists.get(id);
   if (known) return await known.models;
   const { Cursor } = await import("@cursor/sdk");
-  const models = Cursor.models.list({ apiKey });
+  const models = within(LIST_TIMEOUT_MS, Cursor.models.list({ apiKey }));
   lists.set(id, { at: Date.now(), models });
   models.catch(() => lists.delete(id));
   return await models;
@@ -193,9 +202,15 @@ export function cursorModel(id: string, models: ModelListItem[], effort?: string
               offered.includes(effort)
             ? effort
             : normal;
-    return value === undefined ? [] : [{ id: name, value }];
+    // A setting left out is Cursor's to choose, and so is its price.
+    if (value === undefined) throw new Error("This Cursor model has a setting without a value");
+    return [{ id: name, value }];
   });
-  return params.length ? { id, params } : { id };
+  if (params.length) return { id, params };
+  // Composer 2 has a fast variant also when the list leaves its settings out.
+  if (/^composer-2(?:\.5)?$/u.test(id)) return { id, params: [{ id: "fast", value: "false" }] };
+  if (!id.startsWith("composer-")) throw new Error("This Cursor model was listed without settings");
+  return { id };
 }
 
 /** Project rules rank below the message itself. A one-off request, such as a

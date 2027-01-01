@@ -9,6 +9,7 @@ import {
   listSubscriptionCorePersonalConnectionRowsInTransaction,
   readSubscriptionCorePersonalConnectionVersionsInTransaction,
 } from "./subscription-core/administration";
+import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
 import { projectSubscriptionCoreAccountUsage } from "./subscription-core/account-usage-presentation";
 import {
   subscriptionCoreAdministeredConnections,
@@ -74,6 +75,8 @@ export async function readCursorAccounts(db: Database, owner: Owner) {
       ...row,
       version: versions.get(row.id),
       usage: projectSubscriptionCoreAccountUsage(row),
+      /** Models whose allowance ran out, and when each can be used again. */
+      modelCooldowns: decodeSubscriptionQuota(row)?.modelCooldowns ?? {},
     }));
   });
 }

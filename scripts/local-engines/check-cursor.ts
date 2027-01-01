@@ -185,6 +185,13 @@ try {
       { id: "fast", value: "false" },
     ]);
   assert.throws(() => cursorModel("claude-opus-5-6", listed), /doesn't list/u);
+  // Cursor never picks a variant because its list was incomplete.
+  const bare = ["composer-2.5", "gpt-6.3-astra"].map((id) => ({ id, displayName: "" }));
+  assert.deepEqual(cursorModel("composer-2.5", bare).params, [{ id: "fast", value: "false" }]);
+  assert.throws(() => cursorModel("gpt-6.3-astra", bare), /without settings/u);
+  const noDefault = [{ ...listed[2]!, variants: [] }];
+  assert.throws(() => cursorModel("gpt-6.3-astra", noDefault), /without a value/u);
+  assert.ok(cursorModel("gpt-6.3-astra", noDefault, "low").params);
   const unavailable = cursorFactory(root, "fixture", "test", async () => {
     throw new Error("Custom system prompt is not enabled for this account.");
   })("Host rules");

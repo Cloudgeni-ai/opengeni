@@ -13,7 +13,14 @@ export const CursorAccount = /* @__PURE__ */ defineSchema(() =>
      */
     usage: ModelAccountUsageSnapshot.nullable(),
     models: z.array(
-      z.object({ id: primitives.nonEmptyString, label: primitives.nonEmptyString }).strict(),
+      z
+        .object({
+          id: primitives.nonEmptyString,
+          label: primitives.nonEmptyString,
+          /** When this model can be used again after its allowance ran out. */
+          limitedUntil: z.string().datetime().optional(),
+        })
+        .strict(),
     ),
   }),
 );

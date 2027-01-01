@@ -117,7 +117,7 @@ export type CoreRefusalBinding = {
   displayName: string;
   credential: CoreRefusalCredential;
   /** The provider's classification of a failed model request (null: not a refusal). */
-  classify: (error: unknown) => ProviderErrorOutcome | null;
+  classify: (error: unknown, productModelId?: string) => ProviderErrorOutcome | null;
   /** A permission denial is not evidence that a different account may answer. */
   terminalForbidden?: boolean;
   /**
@@ -162,7 +162,7 @@ export async function settleCoreSubscriptionRefusal(
   binding: CoreRefusalBinding,
 ): Promise<{ result: RunAgentTurnResult | null; failure: SubscriptionCoreCodexTurnError | null }> {
   const { error, db, eventing, attempt } = deps;
-  const outcome = binding.classify(error);
+  const outcome = binding.classify(error, core.productModelId);
   const terminalForbidden = binding.terminalForbidden && outcome?.kind === "forbidden";
   const joinObservations = async () => {
     await binding.joinObservations?.(deps, core).catch(() => undefined);
