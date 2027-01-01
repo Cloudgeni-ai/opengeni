@@ -142,6 +142,35 @@ export const toolGatewayApprovalCapabilities = pgTable(
   }),
 );
 
+/**
+ * Migration 2325: an action whose approval outlives the turn that asked
+ * (docs/decision-cards.md, "Approvals and email"), and which later attempt ran
+ * it. The action itself stays its `connector_action_requests` row.
+ */
+export const connectorActionWaits = pgTable(
+  "connector_action_waits",
+  {
+    requestId: uuid("request_id")
+      .primaryKey()
+      .references(() => connectorActionRequests.id, { onDelete: "cascade" }),
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** The chat was stopped or archived, or the agent took the action back. */
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    /** Set once, before the provider is called: from then on it never runs again. */
+    executionTurnId: uuid("execution_turn_id"),
+    executionAttemptId: uuid("execution_attempt_id"),
+    executionStartedAt: timestamp("execution_started_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("connector_action_waits_open_idx")
+      .on(table.sessionId, table.createdAt)
+      .where(sql`${table.closedAt} is null and ${table.executionStartedAt} is null`),
+  ],
+);
+
 export const connectorActionRequests = pgTable(
   "connector_action_requests",
   {
