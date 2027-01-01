@@ -10,7 +10,7 @@ import { ActivityIndicator, useColorScheme, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AccountProvider, useAccount } from "@/account";
-import { AiConsentProvider } from "@/ai-consent";
+import { AiConsentProvider, AiConsentScreen } from "@/ai-consent";
 import { restoreAppearance } from "@/appearance";
 import { CallProvider } from "@/call";
 import { AppInboxProvider, useDecisionCardsOn } from "@/inbox-store";
@@ -131,6 +131,11 @@ function PageBackground({ children }: { children: ReactNode }) {
   return <ThemeProvider value={theme}>{children}</ThemeProvider>;
 }
 
+/** What every page is drawn in. */
+const pageLayout = ({ children }: { children: ReactNode }) => (
+  <AiConsentScreen>{children}</AiConsentScreen>
+);
+
 /**
  * Screens that need an account (src/sign-in-return.ts lists them) open only
  * signed in or while the account loads. Signed out, a link or notification
@@ -144,7 +149,7 @@ function AppStack() {
   // sheet, iOS starts a page afresh when that changes, which takes back what the
   // page itself said, and so on without end.
   return (
-    <Stack screenOptions={pageOptions}>
+    <Stack screenOptions={pageOptions} screenLayout={pageLayout}>
       <Stack.Screen name="index" options={{ title: "Opengeni" }} />
       <Stack.Protected guard={canOpenLabRoutes(__DEV__)}>
         <Stack.Screen name="lab" />
