@@ -1,7 +1,7 @@
 // Explicit, offline SDK contract check. No network, login, or model runs.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { cursorFactory } from "./cursor.ts";
 import { JsonlLocalAgentStore } from "@cursor/sdk";
 
@@ -112,6 +112,34 @@ try {
     assert.equal(later.usage?.rawCostUsd, undefined);
   } finally {
     check.close();
+  }
+  // A one-off request (a title) carries its rules in the message; a chat's are
+  // project rules and its message goes as written.
+  for (const directory of [undefined, join(root, "chat")]) {
+    const sent: unknown[] = [];
+    const engine = cursorFactory(
+      root,
+      "fixture",
+      "test",
+      async () => ({
+        close() {},
+        send: async (text) => {
+          sent.push(text);
+          return {
+            wait: async () => ({ id: "turn", status: "finished", result: "ok", usage }),
+            cancel: async () => {},
+          };
+        },
+      }),
+      "project",
+    )("Name this chat.", undefined, directory);
+    try {
+      await engine.send("What is a viola?", async () => "", new AbortController().signal);
+    } finally {
+      engine.close();
+    }
+    if (directory) assert.deepEqual(sent, ["What is a viola?"]);
+    else assert.match(String(sent[0]), /^Name this chat\.[\s\S]*What is a viola\?$/u);
   }
   const unavailable = cursorFactory(root, "fixture", "test", async () => {
     throw new Error("Custom system prompt is not enabled for this account.");

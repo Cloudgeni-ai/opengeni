@@ -39,9 +39,9 @@ import {
 } from "@opengeni/contracts";
 import type { TurnActivityServices } from "./types";
 import {
-  PARALLEL_SESSION_TITLE_TIMEOUT_MS,
   sessionTitleGenerationOptions,
   sessionTitleRoute,
+  sessionTitleTimeoutMs,
   type SessionTitleRoute,
 } from "./agent-turn/session-title";
 import { resolveAcceptedTurnModel } from "./agent-turn/tool-policy";
@@ -311,7 +311,7 @@ export async function reconcileSessionTitleOperation(
                 modelName: route.modelName,
                 serviceTier: request.serviceTier,
                 titleInstructions: request.titleInstructions,
-                signal: AbortSignal.timeout(PARALLEL_SESSION_TITLE_TIMEOUT_MS),
+                signal: AbortSignal.timeout(sessionTitleTimeoutMs(request.providerId)),
               }),
             ),
           );

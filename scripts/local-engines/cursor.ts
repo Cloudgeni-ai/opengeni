@@ -142,6 +142,13 @@ async function open(
   );
 }
 
+/** Project rules rank below the message itself. A one-off request, such as a
+ * chat title, would be answered instead of titled, so its rules go in front. */
+function withInstructions(system: string, prompt: Payload): Payload {
+  const text = `${system}\n\nApply the instructions above to the text below.\n\n`;
+  return typeof prompt === "string" ? text + prompt : [{ type: "text", text }, ...prompt];
+}
+
 export function cursorFactory(
   root: string,
   model: string,
@@ -158,6 +165,7 @@ export function cursorFactory(
       let closed = false;
       let completed = 0;
       const settled = new Set<string>();
+      const inline = mode === "project" && !directory && system !== "";
       return {
         steerable: true,
         checkpoint: () => agent?.agentId,
@@ -169,7 +177,7 @@ export function cursorFactory(
               cwd,
               model,
               apiKey,
-              system,
+              inline ? "" : system,
               (name, args) => {
                 if (!active) throw new Error("No active turn");
                 return active(name, args);
@@ -184,17 +192,21 @@ export function cursorFactory(
             signal.throwIfAborted();
             const calls = new Set<string>();
             let sum: Usage = { input: 0, output: 0, read: 0, write: 0 };
-            const run = await agent.send(cursorMessage(prompt), {
-              signal,
-              onDelta: ({ update }) => {
-                if (update.type === "text-delta") observe?.({ text: update.text });
-                if (update.type !== "model-call-completed" || calls.has(update.modelCallId)) return;
-                calls.add(update.modelCallId);
-                const call = usageOf(update.usage);
-                sum = plus(sum, call);
-                observe?.({ usage: { ...sum }, call });
+            const run = await agent.send(
+              cursorMessage(inline ? withInstructions(system, prompt) : prompt),
+              {
+                signal,
+                onDelta: ({ update }) => {
+                  if (update.type === "text-delta") observe?.({ text: update.text });
+                  if (update.type !== "model-call-completed" || calls.has(update.modelCallId))
+                    return;
+                  calls.add(update.modelCallId);
+                  const call = usageOf(update.usage);
+                  sum = plus(sum, call);
+                  observe?.({ usage: { ...sum }, call });
+                },
               },
-            });
+            );
             const stuck = Promise.withResolvers<never>();
             stuck.promise.catch(() => {});
             let timer: ReturnType<typeof setTimeout> | undefined;
