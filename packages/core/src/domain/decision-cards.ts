@@ -264,7 +264,10 @@ export function decisionCardAnswerContext(
 ): string {
   const read = given.fieldsSaid?.trim();
   if (given.answer === "seen" && card.kind === "decision") {
-    return `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They dismissed it without an answer, which is neither a yes nor a no. Don't do what needed their yes, and don't ask again unless something important changes.`;
+    const dismissed = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They dismissed it without an answer, which is neither a yes nor a no.`;
+    return card.assumed
+      ? `${dismissed} You had already gone on with this, without an answer: ${JSON.stringify(card.assumed.pick)}. That stands. Don't ask again unless something important changes.`
+      : `${dismissed} Don't do what needed their yes, and don't ask again unless something important changes.`;
   }
   const controls = given.fields
     ? `${read ? ` Sent with the answer, as they read it: ${read}.` : ""} The controls' values: ${JSON.stringify(given.fields)}.`

@@ -1950,6 +1950,26 @@ describe("a card that says what its agent goes on with", () => {
     expect((await answer(release, cardId, { answer: "choice", choiceId: "s" })).status).toBe(409);
   });
 
+  test("a dismissed card the agent had gone on with leaves that standing", async () => {
+    const { agent, answer } = await team();
+    const release = await agent();
+    const assume = { pick: "The small box", choiceId: "s", at: soon() };
+    const { cardId } = await release.tool({
+      action: "post",
+      key: "box",
+      card: boxes({ assume }),
+    });
+    await timePasses(release, cardId);
+    expect((await answer(release, cardId, { answer: "seen" })).status).toBe(200);
+    const [message] = await release.messages();
+    const { modelContext } = message!.payload as { modelContext: string };
+    expect(modelContext).toContain("neither a yes nor a no");
+    expect(modelContext).toContain(
+      'gone on with this, without an answer: "The small box". That stands.',
+    );
+    expect(modelContext).not.toContain("Don't do what needed their yes");
+  });
+
   test("what the controls in a card's own HTML say goes along with the answer", async () => {
     const { agent, stack, answer } = await team();
     const sales = await agent();
