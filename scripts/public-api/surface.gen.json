@@ -38987,6 +38987,7 @@
       "shape": {
         "$": "object",
         "$.awayUntil": "string? null",
+        "$.dismissed": "const?=[\"true\"]",
         "$.place": "union?=[\"0\",\"1\",\"2\"]",
         "$.place|0": "enum=[\"\\\"bottom\\\"\",\"\\\"top\\\"\"]",
         "$.place|1": "object",
@@ -48484,6 +48485,7 @@
       "decisionCardAwayOptions": "value",
       "decisionCardChoice": "value",
       "decisionCardCouldntWords": "value",
+      "decisionCardDismissible": "value",
       "DecisionCardDraftEdit": "type",
       "decisionCardEarlierAnswer": "value",
       "decisionCardEarlierWords": "value",
