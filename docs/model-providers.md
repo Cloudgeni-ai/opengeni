@@ -3678,8 +3678,9 @@ service stores no account and gets the leased account's key with each request.
 - A used-up plan rests the account, until the reset time when Cursor gives one. A
   short rate limit rests it briefly. An ended sign-in asks the owner to sign in
   again. An error without one of these reasons leaves the account alone.
-- Cursor reports no remaining allowance through its SDK, so Models shows only
-  whether a limit has been reached.
+- Cursor reports no remaining allowance through its SDK. Models shows what is left
+  of the month from an address Cursor does not document, or "Unknown" when that
+  fails. The number never decides which account is used.
 - Most accounts can't replace Cursor's own system prompt. Opengeni's instructions
   are sent as an always-on project rule, which ranks below it.
 

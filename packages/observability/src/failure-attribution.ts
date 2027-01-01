@@ -47,6 +47,7 @@ const CUSTOMER_PLAN_CODES = new Set([
   "sandbox_compute_unavailable",
   "sandbox_card_required",
   "subscription_api_unavailable",
+  "subscription_unavailable",
   "account_denied",
   "insufficient_credits",
   "api_credits_required",

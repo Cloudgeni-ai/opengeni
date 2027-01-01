@@ -264,6 +264,7 @@ test("subscription quota and sign-in refusals are external while lost authority 
 test("a turn admission refusal is the customer's plan whoever pays for the model", () => {
   for (const code of [
     "subscription_api_unavailable",
+    "subscription_unavailable",
     "account_denied",
     "insufficient_credits",
     "api_credits_required",
