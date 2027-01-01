@@ -1,5 +1,5 @@
 /** Connecting personal Cursor accounts through the engine service, on a real database. */
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { createDb, CURSOR_USAGE_URL, ensureManagedAccessForUser } from "@opengeni/db";
 import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-human-identities";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -183,6 +183,13 @@ describe.skipIf(!realDb)("Cursor sign-in on the restricted PostgreSQL role", () 
 
   test("lists each account also when its usage can't be read, then what is used of the month", async () => {
     expect((await list()).map((entry) => entry.usage)).toEqual([null, null]);
+    // A failed reading is not tried again on every listing.
+    const failed = usageReads;
+    await list();
+    expect(usageReads).toBe(failed);
+    const clock = spyOn(Date, "now");
+    const later = (ms: number) => clock.mockReturnValue(new Date().getTime() + ms);
+    later(6 * 60_000);
     usage = (bearer) =>
       bearer === "Bearer key-of-first"
         ? Response.json({
@@ -198,10 +205,11 @@ describe.skipIf(!realDb)("Cursor sign-in on the restricted PostgreSQL role", () 
       exhaustedUntil: null,
     });
     expect(read["second@example.test"]).toBeNull();
-    // A recent reading is not read again; only the account without one is.
+    // A recent reading is not read again, and neither is a recent failure.
     const before = usageReads;
     expect((await used())["first@example.test"]).toEqual(read["first@example.test"]);
-    expect(usageReads - before).toBe(1);
+    expect(usageReads - before).toBe(0);
+    clock.mockRestore();
   });
 
   test("a failed, empty or different sign-in changes nothing", async () => {

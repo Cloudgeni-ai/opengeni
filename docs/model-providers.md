@@ -3693,7 +3693,10 @@ private engine service as Cursor. Each appears a second time in the model menu, 
   `OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED`, `OPENGENI_LOCAL_ENGINES_URL` and
   `OPENGENI_LOCAL_ENGINES_KEY`.
 - `OPENGENI_CLAUDE_CODE_ENGINE_USER_IDS` (optional): user ids separated by commas.
-  Only they see and use these models. Unset means everyone.
+  Only they see and use these models. Anyone else is refused when they start a chat, send a
+  message, change the model or save an automation with one. Unset means everyone.
+- Claude Opus 4.6 and Sonnet 4.6 are not offered this way: Claude Code summarizes their chats
+  itself, long before Opengeni would.
 
 There is no second sign-in. Opengeni chooses and renews the connected Claude account
 as for its direct Claude models, and sends that account's token with each request. The
@@ -3703,6 +3706,9 @@ account switching, usage and prices are shared with the direct models.
 The CLI gets no tools or settings of its own: only Opengeni's tools, through Opengeni's
 approvals. Chat titles and context summaries go straight to Claude on the same account, so a summary
 does not use the chat's prompt cache. The model's thinking is not shown in the chat.
+
+The CLI adds a message that describes the machine it runs on, and has no switch for it. Opengeni
+tells the model that it describes the engine service, not the chat's workspace.
 
 ## Evidence-bounded Grok 4.5 support
 

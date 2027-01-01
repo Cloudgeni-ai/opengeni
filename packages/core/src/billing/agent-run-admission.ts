@@ -17,7 +17,11 @@ import {
   ownSubscriptionPlanAllows,
   ownModelFunding,
 } from "./byok-platform-fee";
-import { coreRoutedSubscriptionFunding, modelFundingForAdmission } from "./limits";
+import {
+  claudeCodeRefusedFor,
+  coreRoutedSubscriptionFunding,
+  modelFundingForAdmission,
+} from "./limits";
 import {
   chargeBillingOrigin,
   checkWorkspaceAllowance,
@@ -66,6 +70,8 @@ export async function agentRunAdmissionDenial(
   },
 ): Promise<AgentRunAdmissionDenial | null> {
   if (await isAccountDenied(services.db, input.accountId)) return "account_denied";
+  if (claudeCodeRefusedFor(services.settings, input.model, input.initiatingHumanSubjectId))
+    return "subscription_unavailable";
   const billingOrigin = chargeBillingOrigin(
     typeof input.billingOrigin === "function" ? await input.billingOrigin() : input.billingOrigin,
   );

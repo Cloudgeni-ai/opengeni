@@ -16,6 +16,7 @@ import { z } from "zod";
 import { toolImageEnvelope } from "../../packages/runtime/src/chat-tool-images.ts";
 import {
   Conflict,
+  Failed,
   Refused,
   ModelRequests,
   Session,
@@ -187,12 +188,17 @@ type Slot = {
 // An idle chat gives its process back. The engine resumes the same saved
 // conversation on the next message, so this costs start-up time only.
 const IDLE_MS = 10 * 60_000;
+// A chat waiting for a tool or an approval keeps its process longer. After this
+// the host's history rebuilds it when the result comes.
+const WAITING_MS = 60 * 60_000;
 // An unused chat's files go after a day; the host's history then rebuilds it.
 const KEEP_MS = 24 * 60 * 60_000;
 export function prune(root: string, open: ReadonlySet<string>, now = Date.now()) {
   for (const name of readdirSync(root)) {
     const path = join(root, name);
-    if (open.has(path) || now - statSync(path).mtimeMs < KEEP_MS) continue;
+    // A socket belongs to a running process, which removes it itself.
+    if (name.endsWith(".sock") || open.has(path)) continue;
+    if (now - statSync(path).mtimeMs < KEEP_MS) continue;
     rmSync(path, { recursive: true, force: true });
   }
 }
@@ -212,6 +218,7 @@ export function bridge(
   cursor?: (apiKey: string, model: string) => Factory,
   /** Runs a Claude model on the account whose bearer the request carries. */
   claude?: (model: string, account: ClaudeAccount) => Factory,
+  waitingMs: number = WAITING_MS,
 ) {
   if (!/^[\da-f]{64}$/u.test(key) || (!models.size && !cursor && !claude))
     throw new Error("Set a random 32-byte hex key and at least one model");
@@ -336,8 +343,10 @@ export function bridge(
           : undefined;
       state = directory ? join(directory, "resume.json") : undefined;
       if (directory) mkdirSync(directory, { recursive: true, mode: 0o700 });
-      const saved = !slot && state ? restore(state, messages) : undefined;
-      if (saved?.length === messages.length) throw new Conflict();
+      const resumable = !slot && state ? restore(state, messages) : undefined;
+      // Interrupted again before it answered: nothing new to send that
+      // conversation, so the host's history starts another.
+      const saved = resumable?.length === messages.length ? undefined : resumable;
       // The engine's conversation moves on with this send. Until it settles
       // again, only the host's history can rebuild the chat.
       if (state) rmSync(state, { force: true });
@@ -366,7 +375,8 @@ export function bridge(
         } else if (id && sessions.get(id) === owned) sessions.delete(id);
       }
       // Never send prompts, command lines, SDK errors, or secrets to logs.
-      const conflict = error instanceof Conflict;
+      const failed = error instanceof Failed;
+      const conflict = error instanceof Conflict && !failed;
       if (answer && !res.writableEnded) {
         const reason = error instanceof Refused ? error.reason : undefined;
         const [status, type] =
@@ -405,27 +415,35 @@ export function bridge(
           .end(JSON.stringify({ error: { message: error.message, code: error.reason } }));
         return;
       }
-      const message = conflict
-        ? error.message ||
-          "Local engine failed or history conflicts. Check sign-in and the chat before retrying."
-        : "Unsupported local engine request.";
+      const message = failed
+        ? "The local engine could not complete this request."
+        : conflict
+          ? error.message ||
+            "Local engine failed or history conflicts. Check sign-in and the chat before retrying."
+          : "Unsupported local engine request.";
       res
-        .writeHead(conflict ? 422 : 400, { "Content-Type": "application/json" })
+        .writeHead(failed ? 502 : conflict ? 422 : 400, { "Content-Type": "application/json" })
         .end(JSON.stringify({ error: { message } }));
     } finally {
-      const slot = owned;
+      // A request refused before it ran had already stopped the chat's timer.
+      const slot = owned ?? (id ? sessions.get(id) : undefined);
       if (!slot || !id) slot?.session.close();
-      else if (slot.session.open && !slot.session.running && !slot.session.waiting) {
+      else if (slot.session.open && !slot.session.running) {
         const chat = id;
+        const { waiting } = slot.session;
         clearTimeout(slot.idle);
-        slot.idle = setTimeout(() => {
-          // A steered request settles after its successor has started, so this
-          // timer can outlive the idle time it was set for.
-          if (slot.session.running || slot.session.waiting) return;
-          slot.session.close();
-          if (sessions.get(chat) === slot) sessions.delete(chat);
-          if (root) prune(root, new Set([...sessions.values()].flatMap((s) => s.directory ?? [])));
-        }, idleMs);
+        slot.idle = setTimeout(
+          () => {
+            // A steered request settles after its successor has started, so this
+            // timer can outlive the idle time it was set for.
+            if (slot.session.running || slot.session.waiting !== waiting) return;
+            slot.session.close();
+            if (sessions.get(chat) === slot) sessions.delete(chat);
+            if (root)
+              prune(root, new Set([...sessions.values()].flatMap((s) => s.directory ?? [])));
+          },
+          waiting ? waitingMs : idleMs,
+        );
         slot.idle.unref();
       }
     }

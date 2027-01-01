@@ -31,7 +31,11 @@ import {
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { HTTPException } from "hono/http-exception";
 import { requirePermission } from "../../access";
-import { requireLimit } from "../../billing/limits";
+import {
+  CLAUDE_CODE_REFUSED_MESSAGE,
+  claudeCodeRefusedFor,
+  requireLimit,
+} from "../../billing/limits";
 import { assertReasoningEffortOffered } from "../../default-session-model";
 import type { ApiRouteDeps } from "../../dependencies";
 import { withDeveloperSetupCredentialRestriction } from "../../developer-setup-credential-ceiling";
@@ -93,6 +97,9 @@ export async function setSessionModel(
       : service
         ? { type: "service", subjectId: service.initiator.subjectId, context: service.context }
         : { type: "human", subjectId: grant.subjectId };
+  // Work an agent or service starts is checked against its person when it runs.
+  if (actor.type === "human" && claudeCodeRefusedFor(settings, model, actor.subjectId))
+    throw new HTTPException(422, { message: CLAUDE_CODE_REFUSED_MESSAGE });
   const capacityRelease = await capacityWaitReleaseForModelSwitch(deps, grant, settings, {
     sessionId,
     model,

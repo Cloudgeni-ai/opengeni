@@ -159,6 +159,8 @@ export type Checkpoint = { native: string; length: number; prefix: string };
 export const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export class Conflict extends Error {}
+/** The engine itself failed. The host's history still holds, so the same request may be sent again. */
+export class Failed extends Conflict {}
 /** The provider refused the account itself: a used-up plan, too many requests at
  * once, or a sign-in that ended. */
 export class Refused extends Conflict {
@@ -203,7 +205,7 @@ export const interfaceTools = [
   {
     name: "invoke",
     description:
-      "Request an available tool by exact name with its arguments. Wait for the host result, including approval or denial. Never repeat a completed call.",
+      "Request an available tool by exact name with its arguments. Wait for the host result, including approval or denial. Do not repeat a completed action. Calling a tool again to read newer information or check progress is fine.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -335,8 +337,12 @@ class Exchange {
     if (
       this.replay?.name === parsed.data.name &&
       isDeepStrictEqual(this.replay.args, parsed.data.arguments)
-    )
-      return this.replay.content;
+    ) {
+      // Once: asked for again, it is a new call, such as a check on progress.
+      const saved = this.replay.content;
+      this.replay = undefined;
+      return saved;
+    }
     this.replay = undefined;
     const call = {
       id: `call_${randomUUID().replaceAll("-", "")}`,
@@ -361,14 +367,16 @@ class Exchange {
     return this.stopped;
   }
   finish(reply: Reply) {
-    if (this.pending.length || this.stopped) return this.fail();
+    if (this.pending.length || this.stopped) return this.fail(new Failed());
     this.terminal = true;
     this.deliver(reply);
   }
   fail(error?: unknown) {
     this.stopped = true;
     for (const item of this.pending.splice(0)) item.result.reject(new Conflict());
-    this.available.reject(error instanceof Conflict ? error : new Conflict());
+    this.available.reject(
+      error instanceof Conflict ? error : error === undefined ? new Conflict() : new Failed(),
+    );
   }
   accept(result: Message) {
     const current = this.pending[0];
@@ -436,6 +444,8 @@ export class Session {
   private sending = new AbortController();
   private length = 0;
   private prefix = "";
+  // Where the history stood before the current engine run.
+  private base = { length: 0, prefix: "" };
   private exchange: Exchange | undefined;
   private busy = false;
   private closed = false;
@@ -482,6 +492,8 @@ export class Session {
       .then(
         (recorded) => {
           if (recorded && history) this.mark(history);
+          // The engine forgot the run, also the calls it had already made in it.
+          if (!recorded) Object.assign(this, this.base);
         },
         () => this.close(),
       )
@@ -561,7 +573,11 @@ export class Session {
           content: envelope ? [...parts(text), ...parts(envelope.content)] : text,
         });
       } else {
-        const delta = history.slice(this.length);
+        this.base = { length: this.length, prefix: this.prefix };
+        // A result is only understood together with the call it answers.
+        let from = this.length;
+        while (from > 0 && history[from]?.role === "tool") from--;
+        const delta = history.slice(from);
         const input = prompt(delta);
         const exchange = (this.exchange = new Exchange(tools, delta));
         exchange.attach(observer);

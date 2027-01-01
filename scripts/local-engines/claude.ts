@@ -30,7 +30,12 @@ const profileEnv = (home: string, configDir: string) => ({
   DISABLE_TELEMETRY: "1",
   DISABLE_AUTOUPDATER: "1",
   DISABLE_ERROR_REPORTING: "1",
+  // A tool may run, or wait for approval, for as long as the host lets it.
+  CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: "0",
 });
+// The CLI adds a description of the machine it runs on, and has no switch for it.
+const ABOUT_THE_SERVICE =
+  'A message headed "# Environment" describes the service that runs you, not this chat\'s workspace. Ignore the working directory, platform, shell and OS version it gives.';
 export function profileIdentity(value: unknown) {
   const profile = z
     .object({
@@ -108,6 +113,13 @@ const rateLimit = z.object({
 });
 type RateLimit = z.infer<typeof rateLimit>;
 const limits = new Map<string, Map<string, RateLimit>>();
+/** The account's limits that count for this model: one family's week does not stop another. */
+export function applicable(seen: Iterable<RateLimit>, model: string) {
+  return [...seen].filter(({ rateLimitType }) => {
+    const family = /^seven_day_(opus|sonnet)$/u.exec(rateLimitType ?? "")?.[1];
+    return !family || model.includes(family);
+  });
+}
 export function limitHeaders(seen: Iterable<RateLimit>, now = Date.now()): Record<string, string> {
   const p = "anthropic-ratelimit-unified-";
   const out: Record<string, string> = {};
@@ -231,7 +243,7 @@ export function claudeFactory(
       const cwd = directory ?? mkdtempSync(join(root, "c-"));
       const id = saved ?? randomUUID();
       const instructions = join(cwd, "system.txt");
-      if (system) writeFileSync(instructions, system, { mode: 0o600 });
+      if (system) writeFileSync(instructions, `${system}\n\n${ABOUT_THE_SERVICE}`, { mode: 0o600 });
       let child: ChildProcess | undefined;
       let tools: Server | undefined;
       let turn: Turn | undefined;
@@ -314,7 +326,9 @@ export function claudeFactory(
           return;
         }
         if (raw.type === "assistant" && raw.error) {
-          const rejected = [...seen().values()].findLast((i) => i.status === "rejected");
+          const rejected = applicable(seen().values(), model).findLast(
+            (i) => i.status === "rejected" && (!i.resetsAt || i.resetsAt * 1000 > Date.now()),
+          );
           const until = rejected?.resetsAt && rejected.resetsAt * 1000;
           if (["authentication_failed", "oauth_org_not_allowed"].includes(raw.error))
             active.refusal = new Refused("sign_in");
@@ -479,7 +493,7 @@ export function claudeFactory(
     {
       identity: digest(["claude", leased?.account ?? configDir, model]),
       ...(leased ? { run: digest([leased.token, leased.effort ?? null]) } : {}),
-      limits: () => limitHeaders(seen().values()),
+      limits: () => limitHeaders(applicable(seen().values(), model)),
     },
   );
 }

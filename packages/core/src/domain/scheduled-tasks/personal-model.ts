@@ -10,7 +10,11 @@ import {
   subscriptionModelNeedsPersonalConnection,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { connectedSubscriptionProvider } from "../../billing/limits";
+import {
+  CLAUDE_CODE_REFUSED_MESSAGE,
+  claudeCodeRefusedFor,
+  connectedSubscriptionProvider,
+} from "../../billing/limits";
 
 /**
  * Whether the only account that serves this model is the person's own, which
@@ -63,6 +67,8 @@ export async function assertScheduledModelServesRuns(input: {
   task?: { id: string; authorityRevision: number };
 }): Promise<void> {
   if (!input.model) return;
+  if (claudeCodeRefusedFor(input.settings, input.model, input.subjectId))
+    throw new HTTPException(422, { message: CLAUDE_CODE_REFUSED_MESSAGE });
   const shared = (await requireWorkspace(input.db, input.workspaceId)).kind === "shared";
   if (!input.task && !shared) return;
   const acceptedPersonalAuthority =

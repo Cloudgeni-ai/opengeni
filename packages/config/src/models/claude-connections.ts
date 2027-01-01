@@ -142,7 +142,13 @@ export function withClaudeConnectionCatalog(
           hostedWebSearch: settings.webSearchEnabled,
           definition: storedModelDefinition(model.definition, id + "/" + model.upstreamModelId),
         });
-        if (kind !== "claude_subscription" || !settings.claudeCodeEngineEnabled) return [own];
+        if (
+          kind !== "claude_subscription" ||
+          !settings.claudeCodeEngineEnabled ||
+          // Claude Code shortens these chats itself, long before Opengeni would.
+          /^claude-(?:opus|sonnet)-4-6(?:-|$)/u.test(model.upstreamModelId)
+        )
+          return [own];
         return [
           own,
           // Claude Code searches the web with a tool of its own, which is off:

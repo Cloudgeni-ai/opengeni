@@ -16,7 +16,7 @@ import {
 } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
 import { bridge } from "./bridge.ts";
-import { claudeFactory, limitHeaders } from "./claude.ts";
+import { applicable, claudeFactory, limitHeaders } from "./claude.ts";
 import { messagesRequest } from "./messages.ts";
 import { ModelRequests } from "./protocol.ts";
 
@@ -33,7 +33,7 @@ const log = (v) => appendFileSync(process.env.HOME + "/../log.jsonl", JSON.strin
 const say = (v) => process.stdout.write(JSON.stringify(v) + "\\n");
 const argv = process.argv.slice(2);
 const at = (name) => argv[argv.indexOf(name) + 1];
-log({ token: process.env.CLAUDE_CODE_OAUTH_TOKEN, key: process.env.ANTHROPIC_API_KEY ?? null,
+  log({ token: process.env.CLAUDE_CODE_OAUTH_TOKEN, key: process.env.ANTHROPIC_API_KEY ?? null,
   effort: argv.includes("--effort") ? at("--effort") : null,
   session: argv.includes("--resume") ? "resumed" : "new" });
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
@@ -305,4 +305,34 @@ test("an ended limit is not reported, and a refusal speaks for the account", () 
   expect(headers["anthropic-ratelimit-unified-representative-claim"]).toBe("five_hour");
   expect(headers["anthropic-ratelimit-unified-7d-utilization"]).toBe("0.2");
   expect(headers["anthropic-ratelimit-unified-7d-opus-status"]).toBeUndefined();
+});
+
+test("one model family's weekly limit says nothing about another family", () => {
+  const spent = [
+    { status: "rejected" as const, rateLimitType: "seven_day_opus", resetsAt: 9_000 },
+    { status: "allowed" as const, rateLimitType: "seven_day", utilization: 0.2, resetsAt: 9_000 },
+  ];
+  const status = (model: string) =>
+    limitHeaders(applicable(spent, model), 1_000_000)["anthropic-ratelimit-unified-status"];
+  expect(status("claude-opus-5-6")).toBe("rejected");
+  expect(status("claude-sonnet-5-6")).toBe("allowed");
+});
+
+test("models whose chats Claude Code shortens itself are not offered through it", () => {
+  const offered = (upstreamModelId: string) =>
+    configuredModels(
+      withClaudeConnectionCatalog(
+        {
+          ...testSettings(),
+          claudeSubscriptionEnabled: true,
+          claudeCodeEngineEnabled: true,
+          localEnginesUrl: "http://127.0.0.1:1/v1",
+          localEnginesKey: key,
+        },
+        { claude_subscription: { models: [{ upstreamModelId }] } },
+      ),
+    ).filter((m) => m.providerId.endsWith("claude-subscription")).length;
+  expect(offered("claude-opus-4-6")).toBe(1);
+  expect(offered("claude-sonnet-4-6")).toBe(1);
+  expect(offered("claude-opus-5-6")).toBe(2);
 });

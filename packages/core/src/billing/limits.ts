@@ -1,5 +1,6 @@
 import {
   antigravitySubscriptionOffersModel,
+  claudeCodeEnabledFor,
   cursorSubscriptionOffersModel,
   personalOnlySubscriptionName,
   configuredStaticUsageLimits,
@@ -17,6 +18,7 @@ import {
   SUBSCRIPTION_API_UNAVAILABLE_MESSAGE,
   type BillingOrigin,
 } from "@opengeni/contracts";
+import { isClaudeCodeModelId } from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   byokPaidCreditRefusalMessage,
   byokPlatformFeeActive,
@@ -170,6 +172,17 @@ function personalOnlyModelNotOffered(settings: Settings, model: string): boolean
   );
 }
 
+/** A Claude Code model the person behind the work is not on the deployment's list for. */
+export function claudeCodeRefusedFor(
+  settings: Settings,
+  model: string | null | undefined,
+  subjectId: string | null | undefined,
+): boolean {
+  return !!model && isClaudeCodeModelId(model) && !claudeCodeEnabledFor(settings, subjectId);
+}
+export const CLAUDE_CODE_REFUSED_MESSAGE =
+  "Claude Code is not available to you here. Choose another model.";
+
 /** The connected subscription this model runs on, while the deployment offers it. */
 export function connectedSubscriptionProvider(settings: Settings, model: string): string | null {
   if (personalOnlyModelNotOffered(settings, model)) return null;
@@ -235,6 +248,16 @@ export async function checkLimit(
   // A denied organization runs no agent work, whoever pays for it.
   if (isCostlyAction(input.action) && (await isAccountDenied(deps.db, input.accountId))) {
     return { allowed: false, code: ACCOUNT_DENIED_CODE, message: ACCOUNT_DENIED_MESSAGE };
+  }
+  if (
+    isCostlyAction(input.action) &&
+    claudeCodeRefusedFor(deps.settings, input.model, input.initiatingHumanSubjectId)
+  ) {
+    return {
+      allowed: false,
+      code: "subscription_unavailable",
+      message: CLAUDE_CODE_REFUSED_MESSAGE,
+    };
   }
   // Refuse the route even when its connection is unavailable. A paid plan or
   // credits cannot make an API request eligible for a connected subscription.

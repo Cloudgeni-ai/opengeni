@@ -108,9 +108,13 @@ export async function connectSubscriptionCoreCursorConnection(
   });
 }
 
+/** When each account was last asked, so one that can't be read is not asked on every listing. */
+const usageAskedAt = new Map<string, number>();
+
 /**
  * Read again what is left on each of the owner's accounts whose reading is
- * older than `maxAgeMs`. A failed read keeps the stored one with its own time.
+ * older than `maxAgeMs`. A failed read keeps the stored one with its own time,
+ * and is tried again after the same `maxAgeMs`.
  */
 export async function refreshCursorUsage(
   db: Database,
@@ -120,12 +124,15 @@ export async function refreshCursorUsage(
 ): Promise<void> {
   const { maxAgeMs = 5 * 60_000, ...probe } = deps;
   const connections = subscriptionCoreAdministeredConnections(SUBSCRIPTION_CORE_CURSOR);
+  const now = Date.now();
+  for (const [id, at] of usageAskedAt) if (now - at >= maxAgeMs) usageAskedAt.delete(id);
   const stale = (await readCursorAccounts(db, owner)).filter((row) => {
-    if (row.status !== "active") return false;
+    if (row.status !== "active" || usageAskedAt.has(row.id)) return false;
     const { windows, observedAt } = row.usage ?? { windows: [], observedAt: null };
     const read = windows.some((window) => window.id === CURSOR_MONTH_WINDOW_ID);
-    return !read || !observedAt || Date.now() - Date.parse(observedAt) >= maxAgeMs;
+    return !read || !observedAt || now - Date.parse(observedAt) >= maxAgeMs;
   });
+  for (const row of stale) usageAskedAt.set(row.id, now);
   await Promise.allSettled(
     stale.map((row) =>
       connections.probeSubscriptionCoreAdministeredConnectionUsage(

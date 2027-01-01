@@ -38,7 +38,15 @@ import {
   isPreemptedModelResponse,
   preemptedResponseCutOffText,
 } from "../../packages/runtime/src/model-preemption";
-import { mkdtempSync, rmSync, mkdirSync, readFileSync, readdirSync, utimesSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { resolve } from "node:path";
 
 const key = randomBytes(32).toString("hex");
@@ -532,7 +540,8 @@ test("a lost native transcript fails once, then rebuilds without a hidden retry 
   try {
     const history = [{ role: "user", content: "private prompt" }];
     history.push((await ask(history)).body.choices[0].message, { role: "user", content: "second" });
-    expect((await ask(history)).status).toBe(422);
+    // The engine failed, not the request: the host may send it again.
+    expect((await ask(history)).status).toBe(502);
     expect(inputs).toHaveLength(2);
     expect((await ask(history)).status).toBe(200);
     expect(inputs[2]).toEqual([expect.stringContaining("private prompt"), undefined]);
@@ -952,7 +961,9 @@ test("each request names its own Cursor account, and a refused account says why"
     refuse = Object.assign(new Error("private detail"), { name: "AuthenticationError" });
     expect((await ask("one")).status).toBe(401);
     refuse = new Error("network");
-    expect((await ask("one")).status).toBe(422);
+    const broken = await ask("one");
+    expect(broken.status).toBe(502);
+    expect(await broken.text()).not.toContain("network");
   } finally {
     app.close();
   }
@@ -1030,10 +1041,191 @@ test("only files of chats unused for a day are removed", () => {
   try {
     const old = new Date(Date.now() - 25 * 60 * 60_000);
     for (const name of ["fresh", "unused", "open"]) mkdirSync(resolve(root, name));
-    for (const name of ["unused", "open"]) utimesSync(resolve(root, name), old, old);
+    writeFileSync(resolve(root, "a.sock"), "");
+    for (const name of ["unused", "open", "a.sock"]) utimesSync(resolve(root, name), old, old);
     prune(root, new Set([resolve(root, "open")]));
-    expect(readdirSync(root).sort()).toEqual(["fresh", "open"]);
+    expect(readdirSync(root).sort()).toEqual(["a.sock", "fresh", "open"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const sampleTools = [{ type: "function" as const, function: { name: "sample" } }];
+const post = (url: string, messages: unknown[], signal?: AbortSignal) =>
+  fetch(url + "/chat/completions", {
+    method: "POST",
+    ...(signal ? { signal } : {}),
+    headers: { authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model: "fixture",
+      stream: !!signal,
+      prompt_cache_key: identity(url),
+      messages,
+      tools: sampleTools,
+    }),
+  });
+
+test("a request interrupted twice still gets its answer", async () => {
+  mkdirSync(".agent", { recursive: true });
+  const root = mkdtempSync(resolve(".agent/twice-"));
+  const inputs: Payload[] = [];
+  const factory: Factory = Object.assign(
+    () => ({
+      async send(input: Payload, _: Invoke, signal: AbortSignal, observe?: Observe) {
+        inputs.push(input);
+        if (inputs.length > 2) return { text: "Answered" };
+        observe!({ text: "1" });
+        await new Promise<void>((done) => signal.addEventListener("abort", () => done()));
+        throw new Interrupted(true);
+      },
+      steerable: true,
+      checkpoint: () => "saved",
+      close() {},
+    }),
+    { identity: "account" },
+  );
+  const host = bridge(key, new Map([["fixture", factory]]), root);
+  try {
+    const url = await host.listen(0);
+    const history = [{ role: "user", content: "Count" }];
+    for (let i = 0; i < 2; i++) {
+      const stop = new AbortController();
+      const response = await post(url, history, stop.signal);
+      await response.body!.getReader().read();
+      stop.abort();
+      await Bun.sleep(50);
+    }
+    const answer = await post(url, history);
+    expect(answer.status).toBe(200);
+    expect(await answer.text()).toContain("Answered");
+    expect(inputs).toEqual(["Count", "Count", "Count"]);
+  } finally {
+    host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an engine cut off after a tool result gets the call and its result again", async () => {
+  const inputs: string[] = [];
+  const session = new Session(
+    () => ({
+      async send(input, invoke, signal, observe) {
+        inputs.push(JSON.stringify(input));
+        if (inputs.length > 1) return { text: String(await invoke("invoke", args)) };
+        await invoke("invoke", args);
+        observe!({ text: "So" });
+        if (!signal.aborted)
+          await new Promise<void>((done) => signal.addEventListener("abort", () => done()));
+        throw new Interrupted(false);
+      },
+      steerable: true,
+      close() {},
+    }),
+    "",
+  );
+  const history = [{ role: "user" as const, content: "Use it", tool_calls: [] }];
+  const call = (await session.step(history, sampleTools, new AbortController().signal)).message;
+  const settled = [
+    ...history,
+    call,
+    {
+      role: "tool" as const,
+      content: "receipt 4417",
+      tool_calls: [],
+      tool_call_id: call.tool_calls[0]!.id,
+    },
+  ];
+  const stop = new AbortController();
+  await expect(
+    session.step(settled, sampleTools, stop.signal, () => stop.abort()),
+  ).rejects.toThrow();
+  await session.settled();
+  expect(session.continues(settled)).toBe(true);
+  const again = await session.step(settled, sampleTools, new AbortController().signal);
+  expect(again.message.content).toBe("receipt 4417");
+  expect(inputs[1]).toContain("Use it");
+  session.close();
+});
+
+test("a recovered chat reads a saved result once, then asks the host again", async () => {
+  const session = new Session(
+    () => ({
+      async send(_, invoke) {
+        const saved = await invoke("invoke", args);
+        return { text: `${String(saved)}, then ${String(await invoke("invoke", args))}` };
+      },
+      close() {},
+    }),
+    "",
+  );
+  const call = {
+    role: "assistant" as const,
+    content: "",
+    tool_calls: [
+      {
+        id: "a",
+        type: "function" as const,
+        function: { name: "sample", arguments: JSON.stringify(args.arguments) },
+      },
+    ],
+  };
+  const receipt = (content: string, id: string) => ({
+    role: "tool" as const,
+    content,
+    tool_calls: [],
+    tool_call_id: id,
+  });
+  const history = [
+    { role: "user" as const, content: "Wait for it", tool_calls: [] },
+    call,
+    receipt("running", "a"),
+  ];
+  const { signal } = new AbortController();
+  const { message } = await session.step(history, sampleTools, signal);
+  expect(message.tool_calls[0]!.function.name).toBe("sample");
+  const done = await session.step(
+    [...history, message, receipt("finished", message.tool_calls[0]!.id)],
+    sampleTools,
+    signal,
+  );
+  expect(done.message.content).toBe("running, then finished");
+  session.close();
+});
+
+test("a chat left waiting for a tool gives its process back, and continues from the result", async () => {
+  let open = 0;
+  const factory: Factory = () => {
+    open++;
+    return {
+      async send(_, invoke) {
+        return { text: String(await invoke("invoke", args)) };
+      },
+      close: () => void open--,
+    };
+  };
+  const host = bridge(
+    key,
+    new Map([["fixture", factory]]),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    100,
+  );
+  try {
+    const url = await host.listen(0);
+    const history: unknown[] = [{ role: "user", content: "Read" }];
+    const call = (await (await post(url, history)).json()).choices[0].message;
+    // A refused request must not keep the process open either.
+    expect((await post(url, history)).status).toBe(422);
+    expect(open).toBe(1);
+    await Bun.sleep(250);
+    expect(open).toBe(0);
+    history.push(call, { role: "tool", tool_call_id: call.tool_calls[0].id, content: "done" });
+    const answer = await (await post(url, history)).json();
+    expect(answer.choices[0].message.content).toBe("done");
+  } finally {
+    host.close();
   }
 });
