@@ -22,9 +22,9 @@ export function servingCatalog(
   providerIds: readonly string[],
 ): SubscriptionCoreFailoverModel[] {
   return configuredModels(settings).flatMap((model) => {
-    // The personal Antigravity plan is an explicit route only. Neither switch
-    // another subscription onto it nor switch an accepted turn away from it.
-    if (model.providerId === "antigravity-subscription") return [];
+    // A personal Antigravity or Cursor plan is an explicit route only. Neither
+    // switch another subscription onto it nor an accepted turn away from it.
+    if (["antigravity-subscription", "cursor-subscription"].includes(model.providerId)) return [];
     if (model.billing.metering !== "external" || model.credentialSource.kind === "deployment")
       return [];
     const matches = providerIds.filter((id) =>

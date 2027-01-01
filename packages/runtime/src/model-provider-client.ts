@@ -89,6 +89,7 @@ import {
 } from "./model-provider-request-policy";
 import { isModelCallFetch, vercelGatewayRoutingFetch } from "./model-provider-transport";
 import { bedrockChatFetch } from "./bedrock";
+import { CursorSubscriptionReloginRequired, cursorSubscriptionFetch } from "./cursor-subscription";
 import {
   ANTIGRAVITY_BASE_URL,
   antigravityModelFamilies,
@@ -841,6 +842,49 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
           provider.id,
           modelStreamIdlePolicy(settings, provider),
           transport,
+        ),
+      },
+      { modelRequestPolicy: modelRequestPolicyForProvider(provider, undefined, undefined) },
+    );
+  }
+  if (provider.kind === "cursor-subscription") {
+    const { localEnginesUrl, localEnginesKey } = settings;
+    if (
+      !settings.cursorSubscriptionEnabled ||
+      !localEnginesUrl ||
+      !localEnginesKey ||
+      provider.baseUrl !== localEnginesUrl
+    )
+      throw new CursorSubscriptionReloginRequired("Cursor isn't available right now.");
+    return new ReplayableJsonOpenAI(
+      {
+        // Required for construction. The transport sets both real keys itself.
+        apiKey: "cursor-subscription",
+        baseURL: localEnginesUrl,
+        organization: null,
+        project: null,
+        maxRetries: 0,
+        fetch: streamIdleTimeoutModelFetch(
+          provider.id,
+          modelStreamIdlePolicy(settings, provider),
+          cursorSubscriptionFetch({
+            serviceKey: localEnginesKey,
+            send: (url, init, admit) =>
+              instrumentedModelFetch(
+                provider.id,
+                (async (input, options) => {
+                  try {
+                    await admit();
+                  } catch (error) {
+                    refuseModelTransport(error);
+                  }
+                  recordModelTransportDispatched(performance.now());
+                  return await withModelProviderConnections(globalThis.fetch)(input, options);
+                }) as typeof fetch,
+                true,
+                residency,
+              )(url, init),
+          }),
         ),
       },
       { modelRequestPolicy: modelRequestPolicyForProvider(provider, undefined, undefined) },

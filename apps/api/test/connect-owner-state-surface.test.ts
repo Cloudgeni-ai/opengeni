@@ -40,6 +40,10 @@ const EXEMPT_STATES: Record<string, number> = {
   // only the external-continuation lane reaches requireConnectOwnerAuthority,
   // which never reads the claim there.
   "src/routes/supergrok.ts": 2,
+  // The Cursor sign-in's poll token: its owner fields are minted through the
+  // helper inside the encrypted claims, and the authenticated poll compares
+  // its own live principal with them.
+  "src/routes/cursor.ts": 1,
   // The provider-facing OAuth state reference: an id pointer to the full
   // state, which is itself minted through the helper and stored encrypted.
   "src/integrations/oauth-state-reference.ts": 1,

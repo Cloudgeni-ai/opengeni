@@ -14,7 +14,7 @@ import {
   type UseNewConversationOptions,
 } from "../../../hooks/use-new-conversation";
 import { useAppContext } from "../../app-context";
-import { canConnectAntigravity } from "../../lib/permissions";
+import { canConnectAntigravity, canConnectCursor } from "../../lib/permissions";
 import { ConsoleComposer } from "../Composer";
 import { ModelPicker } from "../pickers";
 import { ChatViewportFileDropTarget } from "./chat-viewport-file-drop-target";
@@ -95,6 +95,10 @@ export function ConsoleNewConversation(props: ConsoleNewConversationProps) {
                 antigravitySubscriptionAvailable={
                   context.clientConfig.antigravitySubscriptionEnabled === true &&
                   canConnectAntigravity(context.accessContext, props.workspaceId)
+                }
+                cursorSubscriptionAvailable={
+                  context.clientConfig.cursorSubscriptionEnabled === true &&
+                  canConnectCursor(context.accessContext, props.workspaceId)
                 }
                 onOpenChange={(open) => {
                   if (open) void catalog.refresh();

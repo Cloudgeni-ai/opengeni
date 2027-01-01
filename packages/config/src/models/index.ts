@@ -71,6 +71,10 @@ export {
   withXaiSubscriptionCatalogProvider,
   antigravitySubscriptionOffersModel,
   withAntigravitySubscriptionCatalogProvider,
+  claudeCodeEnabledFor,
+  cursorSubscriptionEnabledFor,
+  cursorSubscriptionOffersModel,
+  withCursorSubscriptionCatalogProvider,
 } from "./configured-providers";
 export {
   VERCEL_AI_GATEWAY_BASE_URL,
@@ -268,3 +272,10 @@ export {
   withOrganizationOpperCatalogProvider,
   withOrganizationOpperCredential,
 } from "./workspace-providers";
+export {
+  CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
+  CURSOR_SUBSCRIPTION_PROVIDER_ID,
+  isCursorSubscriptionModelId,
+  personalOnlySubscriptionName,
+  newestCursorModelsFirst,
+} from "./cursor-subscription-ids";

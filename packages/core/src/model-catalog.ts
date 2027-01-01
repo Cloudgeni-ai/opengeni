@@ -28,6 +28,7 @@ import {
   withWorkspaceOpperCatalogProvider,
   withXaiSubscriptionCatalogProvider,
   withAntigravitySubscriptionCatalogProvider,
+  withCursorSubscriptionCatalogProvider,
   WORKSPACE_GATEWAY_MODEL_ID_PREFIX,
   WORKSPACE_OPENROUTER_MODEL_ID_PREFIX,
   WORKSPACE_OPENROUTER_PROVIDER_ID,
@@ -60,6 +61,8 @@ import {
 import {
   CLAUDE_SUBSCRIPTION_MODEL_ID_PREFIX,
   claudeSubscriptionUpstreamModelId,
+  isClaudeCodeModelId,
+  withoutClaudeCode,
 } from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   loadWorkspaceModelCatalogInputs,
@@ -161,7 +164,7 @@ export function workspaceCustomModelReference(
   // A canonical `claude/` id names the model of whichever Claude list
   // offers it here (the workspace list first), as the catalog aliases it.
   if (modelId.startsWith(CLAUDE_SUBSCRIPTION_MODEL_ID_PREFIX)) {
-    const upstreamModelId = claudeSubscriptionUpstreamModelId(modelId);
+    const upstreamModelId = claudeSubscriptionUpstreamModelId(withoutClaudeCode(modelId));
     if (upstreamModelId === null) return null;
     const owner = configuredModels(settings).find((model) => model.aliases.includes(modelId));
     return {
@@ -173,6 +176,7 @@ export function workspaceCustomModelReference(
       upstreamModelId,
     };
   }
+  modelId = withoutClaudeCode(modelId);
   for (const scope of ["workspace", "organization"] as const)
     for (const kind of CLAUDE_CONNECTION_KINDS) {
       const prefix = claudeProviderId(kind, scope) + "/";
@@ -262,6 +266,7 @@ export function retainedClaudeUpstreamModelId(
   scope: "workspace" | "organization",
 ): string | null {
   if (!productModelId) return null;
+  productModelId = withoutClaudeCode(productModelId);
   const prefix = claudeProviderId(kind, scope) + "/";
   if (productModelId.startsWith(prefix)) return productModelId.slice(prefix.length) || null;
   return kind === "claude_subscription" &&
@@ -798,6 +803,9 @@ export type WorkspaceModelSelectionInput = {
   xaiSubscriptionActive?: boolean;
   /** Product ids admitted by this person's verified subscription and account policy. */
   antigravityModelIds?: readonly string[];
+  cursorModelIds?: readonly string[];
+  /** Whether this person may run Claude models through Claude Code. */
+  claudeCodeAvailable?: boolean;
   workspaceGatewayConnectionActive?: boolean;
   workspaceOpenRouterConnectionActive?: boolean;
   workspaceOpperConnectionActive?: boolean;
@@ -902,6 +910,7 @@ function credentialReadinessFor(input: {
   codexSubscriptionActive: boolean;
   xaiSubscriptionActive: boolean;
   antigravitySubscriptionActive: boolean;
+  cursorSubscriptionActive: boolean;
   workspaceGatewayConnectionActive: boolean;
   workspaceOpenRouterConnectionActive: boolean;
   workspaceOpperConnectionActive: boolean;
@@ -917,14 +926,16 @@ function credentialReadinessFor(input: {
     const active =
       source.provider === "antigravity"
         ? input.antigravitySubscriptionActive
-        : source.provider === "xai"
-          ? input.xaiSubscriptionActive
-          : source.provider === "claude"
-            ? (input.model.providerId === claudeProviderId("claude_subscription", "workspace")
-                ? input.workspaceClaudeConnections
-                : input.claudeConnections
-              )?.claude_subscription?.active === true
-            : input.codexSubscriptionActive;
+        : source.provider === "cursor"
+          ? input.cursorSubscriptionActive
+          : source.provider === "xai"
+            ? input.xaiSubscriptionActive
+            : source.provider === "claude"
+              ? (input.model.providerId === claudeProviderId("claude_subscription", "workspace")
+                  ? input.workspaceClaudeConnections
+                  : input.claudeConnections
+                )?.claude_subscription?.active === true
+              : input.codexSubscriptionActive;
     return active
       ? { status: "ready", reason: null, basis: "connection", checkedAt: null }
       : {
@@ -1144,9 +1155,9 @@ export function resolveWorkspaceModelSelection(
   const xaiSettings = input.settings.supergrokSubscriptionEnabled
     ? withXaiSubscriptionCatalogProvider(codexSettings)
     : codexSettings;
-  const subscriptionSettings = withAntigravitySubscriptionCatalogProvider(
-    xaiSettings,
-    input.antigravityModelIds ?? [],
+  const subscriptionSettings = withCursorSubscriptionCatalogProvider(
+    withAntigravitySubscriptionCatalogProvider(xaiSettings, input.antigravityModelIds ?? []),
+    input.cursorModelIds ?? [],
   );
   const directCatalogSettings = (settings: Settings) => {
     const direct = withOrganizationDirectCatalogProviders(settings, input.organizationDirect ?? {});
@@ -1198,7 +1209,11 @@ export function resolveWorkspaceModelSelection(
       : MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS;
 
   return configuredModels(catalogSettings)
-    .filter((model) => isModelAvailableForNewSelection(catalogSettings, model.id))
+    .filter(
+      (model) =>
+        isModelAvailableForNewSelection(catalogSettings, model.id) &&
+        (input.claudeCodeAvailable === true || !isClaudeCodeModelId(model.id)),
+    )
     .map((model) => {
       const provider = providers.get(model.providerId);
       const predecessorModelIds = () => policyPredecessorIdsForModel(catalogSettings, model.id);
@@ -1243,6 +1258,7 @@ export function resolveWorkspaceModelSelection(
         codexSubscriptionActive: input.codexSubscriptionActive,
         xaiSubscriptionActive: input.xaiSubscriptionActive === true,
         antigravitySubscriptionActive: input.antigravityModelIds?.includes(model.id) === true,
+        cursorSubscriptionActive: input.cursorModelIds?.includes(model.id) === true,
         workspaceGatewayConnectionActive: input.workspaceGatewayConnectionActive === true,
         workspaceOpenRouterConnectionActive: input.workspaceOpenRouterConnectionActive === true,
         workspaceOpperConnectionActive: input.workspaceOpperConnectionActive === true,

@@ -356,6 +356,8 @@ export function OrganizationModelsList({
   claudeEnabled,
   personalGoogleRows,
   personalGoogleLoading,
+  personalCursorRows,
+  personalCursorLoading,
   labels,
   workspaces,
   workspacesError,
@@ -396,6 +398,8 @@ export function OrganizationModelsList({
   claudeEnabled: boolean;
   personalGoogleRows?: ReactNode;
   personalGoogleLoading?: boolean;
+  personalCursorRows?: ReactNode;
+  personalCursorLoading?: boolean;
   labels: ModelsScopeLabels;
   /** The workspaces this person can see here, shared ones first. */
   workspaces: readonly ModelsWorkspace[];
@@ -692,6 +696,8 @@ export function OrganizationModelsList({
     !visible.claude &&
     !visible.supergrok &&
     !personalGoogleLoading &&
+    !personalCursorLoading &&
+    !personalCursorRows &&
     !personalGoogleRows &&
     orgKeyIds.length === 0 &&
     orgEndpoints.length === 0 &&
@@ -829,6 +835,12 @@ export function OrganizationModelsList({
               administrator && !orgGrok.unavailable ? orgGrok.loadError : null,
               () => orgGrok.refresh(),
             )}
+            {personalCursorRows ? (
+              <>
+                <AccountGroupHeading>Cursor</AccountGroupHeading>
+                {personalCursorRows}
+              </>
+            ) : null}
             {personalGoogleRows ? (
               <>
                 <AccountGroupHeading>Google Antigravity (Gemini)</AccountGroupHeading>

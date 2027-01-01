@@ -121,6 +121,7 @@ import {
   registerAnalyticsConsentRoutes,
 } from "./routes/analytics-consent";
 import { registerAntigravityRoutes } from "./routes/antigravity";
+import { registerCursorRoutes } from "./routes/cursor";
 import { registerApiIntegrationRoutes } from "./routes/api-integrations";
 import { registerApiKeyRoutes } from "./routes/api-keys";
 import { registerAppAssetRoutes } from "./routes/app-assets";
@@ -1253,6 +1254,7 @@ export function createAppComposition(
   registerSuperGrokRoutes(app, routeDeps);
 
   registerAntigravityRoutes(app, routeDeps);
+  registerCursorRoutes(app, routeDeps);
 
   registerClaudeSubscriptionAccountRoutes(app, routeDeps);
 

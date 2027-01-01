@@ -1,4 +1,8 @@
 import {
+  CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
+  CURSOR_SUBSCRIPTION_PROVIDER_ID,
+} from "./cursor-subscription-ids";
+import {
   ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX,
   ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
 } from "@opengeni/antigravity-subscription/constants";
@@ -68,6 +72,8 @@ export function policyProviderIdForModel(settings: Settings, modelId: string): s
   }
   if (canonicalModelId.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX))
     return ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID;
+  if (canonicalModelId.startsWith(CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX))
+    return CURSOR_SUBSCRIPTION_PROVIDER_ID;
   // A `claude/` id the catalog does not resolve still names a Claude
   // subscription model, never the built-in fallback.
   if (canonicalModelId.startsWith(CLAUDE_SUBSCRIPTION_MODEL_ID_PREFIX)) {
@@ -94,6 +100,7 @@ export function policyProviderIdForModel(settings: Settings, modelId: string): s
  */
 const NON_CREDIT_POLICY_PROVIDER_IDS = new Set<string>([
   ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
+  CURSOR_SUBSCRIPTION_PROVIDER_ID,
   CODEX_PROVIDER_ID,
   XAI_SUBSCRIPTION_PROVIDER_ID,
   WORKSPACE_GATEWAY_PROVIDER_ID,
@@ -131,6 +138,7 @@ export function policyChargesCreditsForModel(settings: Settings, modelId: string
   if (canonicalModelId.startsWith(CODEX_MODEL_ID_PREFIX)) return false;
   if (canonicalModelId.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX)) return false;
   if (canonicalModelId.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX)) return false;
+  if (canonicalModelId.startsWith(CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX)) return false;
   if (isClaudeSubscriptionModelId(canonicalModelId)) return false;
   const slash = canonicalModelId.indexOf("/");
   const providerPrefix = slash > 0 ? canonicalModelId.slice(0, slash) : "";

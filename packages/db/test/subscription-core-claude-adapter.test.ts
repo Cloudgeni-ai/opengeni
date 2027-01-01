@@ -142,6 +142,15 @@ describe("Claude adapter", () => {
       expect(error.message).toContain("Claude");
   });
 
+  test("a model run by Claude Code shares the limits and access of the same Claude model", () => {
+    const { adapter } = SUBSCRIPTION_CORE_CLAUDE;
+    const own = adapter.modelIdFormsFor!("claude/claude-opus-5-6")!;
+    const code = adapter.modelIdFormsFor!("claude/claude-code/claude-opus-5-6")!;
+    expect(code).toEqual(expect.arrayContaining(own));
+    expect(code).toContain("claude/claude-code/claude-opus-5-6");
+    expect(own.some((id) => id.includes("claude-code"))).toBe(false);
+  });
+
   test("workspace model policy judges every Claude model id form under the same provider ids", () => {
     const { adapter } = SUBSCRIPTION_CORE_CLAUDE;
     const organization = "organization-claude-subscription";

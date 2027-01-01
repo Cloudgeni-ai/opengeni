@@ -47,6 +47,7 @@ export {
   isFunctionToolProviderFailure,
   isClaudeSubscriptionTransportError,
   classifyAntigravityProviderError,
+  classifyCursorProviderError,
   classifyXaiProviderError,
   isProviderOverloadError,
   isProviderUnreachableFailure,

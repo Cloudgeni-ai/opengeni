@@ -15,12 +15,14 @@ import { SUBSCRIPTION_CORE_CLAUDE } from "./subscription-core-claude-adapter";
 import { SUBSCRIPTION_CORE_CODEX } from "./subscription-core-codex-adapter";
 import { SUBSCRIPTION_CORE_XAI } from "./subscription-core-xai-adapter";
 import { SUBSCRIPTION_CORE_ANTIGRAVITY } from "./subscription-core-antigravity-adapter";
+import { SUBSCRIPTION_CORE_CURSOR } from "./subscription-core-cursor-adapter";
 
 // Private: callers read through the functions below, so the registry cannot
 // be changed at runtime.
 const bindings: ReadonlyMap<string, SubscriptionCoreProvider> = new Map(
   [
     SUBSCRIPTION_CORE_ANTIGRAVITY as SubscriptionCoreProvider,
+    SUBSCRIPTION_CORE_CURSOR as SubscriptionCoreProvider,
     SUBSCRIPTION_CORE_CODEX as SubscriptionCoreProvider,
     SUBSCRIPTION_CORE_XAI as SubscriptionCoreProvider,
     SUBSCRIPTION_CORE_CLAUDE as SubscriptionCoreProvider,

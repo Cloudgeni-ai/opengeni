@@ -3,6 +3,7 @@ import { AnthropicMark } from "../../../components/anthropic-mark";
 import { OpenRouterMark } from "../../../components/openrouter-mark";
 import { OpperMark } from "../../../components/opper-mark";
 import { GrokMark } from "../../../components/grok-mark";
+import { CursorMark } from "../../../components/cursor-mark";
 import { GeminiMark } from "../../../components/gemini-mark";
 import type { SVGProps } from "react";
 
@@ -14,6 +15,7 @@ export type ModelProviderId =
   | "codex"
   | "supergrok"
   | "antigravity"
+  | "cursor"
   | "vercel"
   | "openrouter"
   | "opper"
@@ -91,6 +93,7 @@ export function ProviderMark({
   if (provider === "anthropic") return <AnthropicMark className={className} />;
   if (provider === "supergrok") return <GrokMark className={className} />;
   if (provider === "antigravity") return <GeminiMark className={className} />;
+  if (provider === "cursor") return <CursorMark className={className} />;
   if (provider === "opper") return <OpperMark className={className} />;
   return <OpenRouterMark className={className} />;
 }

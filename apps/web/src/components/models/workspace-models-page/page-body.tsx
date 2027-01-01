@@ -111,6 +111,12 @@ import {
   AntigravityConnectPage,
   useAntigravityAccounts,
 } from "../antigravity-models";
+import {
+  CursorAccountPage,
+  CursorAccountRows,
+  CursorConnectPage,
+  useCursorAccounts,
+} from "../cursor-models";
 import { ClaudeCodeApiIntro } from "../claude-code-api-intro";
 import {
   ClaudeAccessPage,
@@ -251,6 +257,11 @@ export function WorkspaceModelsPageBody({
   const codex = useCodexSubscriptions({ client, workspaceId, canManage: canManageConnections });
   const grok = useSuperGrokSubscriptions({ client, workspaceId, canManage: canManageConnections });
   const google = useAntigravityAccounts(workspaceId, canManageConnections);
+  const cursor = useCursorAccounts(workspaceId, canManageConnections);
+  const cursorRows =
+    cursor.accounts.length || cursor.loadError ? (
+      <CursorAccountRows pool={cursor} onOpen={(id) => nav.openAccount(accountKey("cursor", id))} />
+    ) : null;
   const googleRows =
     google.accounts.length || google.loadError ? (
       <AntigravityAccountRows
@@ -745,6 +756,41 @@ export function WorkspaceModelsPageBody({
         }}
       />
     );
+  } else if (cursor.enabled && view === "connect:cursor") {
+    const reconnect = key?.provider === "cursor" ? key.id : undefined;
+    page = (
+      <CursorConnectPage
+        key={pageKey}
+        pool={cursor}
+        accountId={reconnect}
+        planNote={subscriptionPlanNote}
+        onConnected={(id) => nav.openAccount(accountKey("cursor", id))}
+        onClose={() => {
+          if (reconnect) nav.openAccount(account);
+          else nav.openView("connect");
+        }}
+      />
+    );
+  } else if (cursor.enabled && key?.provider === "cursor") {
+    page = (
+      <CursorAccountPage
+        key={pageKey}
+        pool={cursor}
+        accountId={key.id}
+        places={{
+          scopeName: workspaceName,
+          organizationName,
+          scope: ownLabels,
+          openAccount: (id) => nav.openAccount(accountKey("cursor", id)),
+          openConnect: (id) =>
+            nav.openView("connect:cursor", id ? accountKey("cursor", id) : undefined),
+          openAccess: () => {},
+          // Your own account: choose the workspaces where it works for your messages.
+          ownReach,
+          backToList,
+        }}
+      />
+    );
   } else if (organizationPage && !organizationAdmin) {
     page = (
       <DetailPage
@@ -851,7 +897,7 @@ export function WorkspaceModelsPageBody({
             ? "It pays for models in your Personal workspace, so only you use it."
             : onlyMe
               ? "A subscription you connect here is yours: only you use it."
-              : google.enabled
+              : google.enabled || cursor.enabled
                 ? `Choose a provider for ${workspaceName}.`
                 : `Connect it for everyone in ${workspaceName}.`
         }
@@ -860,6 +906,7 @@ export function WorkspaceModelsPageBody({
             grokUnavailable: grok.unavailable,
             claudeEnabled,
             googleEnabled: google.enabled,
+            cursorEnabled: cursor.enabled,
           },
           claudeCodeApiEnabled,
           gateway: (id) => {
@@ -884,7 +931,7 @@ export function WorkspaceModelsPageBody({
       <ConnectPickerPage
         title="Connect provider"
         subtitle={
-          google.enabled
+          google.enabled || cursor.enabled
             ? `Choose a provider for ${organizationName} or just for you.`
             : `Connect it once for ${organizationName}, then choose who can use it.`
         }
@@ -893,6 +940,7 @@ export function WorkspaceModelsPageBody({
             grokUnavailable: orgGrok.unavailable,
             claudeEnabled,
             googleEnabled: google.enabled,
+            cursorEnabled: cursor.enabled,
           },
           claudeCodeApiEnabled,
           gateway: (id) =>
@@ -907,7 +955,9 @@ export function WorkspaceModelsPageBody({
         onClose={backToList}
         onPick={(provider) =>
           nav.openView(
-            provider === "antigravity" ? "connect:antigravity" : `connect-org:${provider}`,
+            provider === "antigravity" || provider === "cursor"
+              ? `connect:${provider}`
+              : `connect-org:${provider}`,
           )
         }
         onOpenConnected={(provider) => nav.openAccount(accountKey("gateway", provider, true))}
@@ -1262,7 +1312,12 @@ export function WorkspaceModelsPageBody({
         organizationName={organizationName}
       />
     );
-  } else if (view === "model-access" && key && key.provider !== "antigravity") {
+  } else if (
+    view === "model-access" &&
+    key &&
+    key.provider !== "antigravity" &&
+    key.provider !== "cursor"
+  ) {
     // A personal account isn't in the organization's inventory until sharing
     // commits. Both Cancel and Save must leave a usable page; saving already
     // invalidates the provider lists through model-connections-changed.
@@ -1456,6 +1511,8 @@ export function WorkspaceModelsPageBody({
           claudeEnabled={claudeEnabled}
           personalGoogleRows={googleRows}
           personalGoogleLoading={google.loading}
+          personalCursorRows={cursorRows}
+          personalCursorLoading={cursor.loading}
           labels={labels}
           workspaces={workspaces}
           workspacesError={workspacesError}
@@ -1509,12 +1566,13 @@ export function WorkspaceModelsPageBody({
           superGrokListedCount(ownGrokRows) +
           (claudeEnabled ? claudeListedCount(ownClaudeRows) : 0)
         : 0,
-      googleRows ? 1 : 0,
+      (googleRows ? 1 : 0) + (cursorRows ? 1 : 0),
     ];
     const subscriptionsListed = listed[1]! + listed[2]! + listed[3]! + listed[7]! + listed[8]!;
     const payAsYouGoListed = listed[0]! + listed[4]! + listed[5]! + listed[6]!;
     const loadingAccounts =
       google.loading ||
+      cursor.loading ||
       codex.loading ||
       (!grok.unavailable && grok.loading) ||
       (claudeEnabled && (claude.loading || (organizationAdmin && orgClaude.loading))) ||
@@ -1586,6 +1644,7 @@ export function WorkspaceModelsPageBody({
                 ) : null}
                 <SuperGrokAccountRows grok={grok} places={grokPlaces} organization={grokPool} />
                 {googleRows}
+                {cursorRows}
                 {ownWorkspaceId ? (
                   <>
                     <CodexAccountRows codex={ownCodexRows} places={ownCodexPlaces} />

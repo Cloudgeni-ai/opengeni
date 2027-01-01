@@ -53,6 +53,23 @@ export function claudeSubscriptionUpstreamModelId(modelId: string): string | nul
   return null;
 }
 
+/**
+ * The same Claude model run by Claude Code's own software on the local engine
+ * service: `claude/claude-code/<upstream>`. It is a model of its own in the
+ * catalog, and shares the accounts, limits and access of the one it names.
+ */
+export const CLAUDE_CODE_MODEL_SEGMENT = "claude-code/" as const;
+
+/** Whether a model id runs through Claude Code. */
+export function isClaudeCodeModelId(modelId: string): boolean {
+  return claudeSubscriptionUpstreamModelId(modelId)?.startsWith(CLAUDE_CODE_MODEL_SEGMENT) === true;
+}
+
+/** The Claude model a Claude Code model id names. Any other id is unchanged. */
+export function withoutClaudeCode(modelId: string): string {
+  return isClaudeCodeModelId(modelId) ? modelId.replace(CLAUDE_CODE_MODEL_SEGMENT, "") : modelId;
+}
+
 /** Whether a model id is any form of a Claude subscription model id. */
 export function isClaudeSubscriptionModelId(modelId: string): boolean {
   return claudeSubscriptionUpstreamModelId(modelId) !== null;

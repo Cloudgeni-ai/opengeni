@@ -8,7 +8,9 @@ import {
   runnableLatencyModesForModel,
   withCodexCatalogProvider,
   withXaiSubscriptionCatalogProvider,
+  personalOnlySubscriptionName,
   withAntigravitySubscriptionCatalogProvider,
+  withCursorSubscriptionCatalogProvider,
   type Settings,
 } from "@opengeni/config";
 import {
@@ -25,6 +27,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import { ACCOUNT_DENIED_MESSAGE } from "@opengeni/db/account-denial";
+import { CLAUDE_CODE_REFUSED_MESSAGE, claudeCodeRefusedFor } from "./billing/limits";
 import { resolveWorkspaceCatalogSettings } from "./model-catalog";
 import { agentRunAdmissionDenial } from "./billing/agent-run-admission";
 
@@ -50,7 +53,7 @@ export function goalContinuationModelDecision(input: {
   const model = input.inheritedModel;
   const catalogSettings = model.startsWith("antigravity/")
     ? withAntigravitySubscriptionCatalogProvider(subscriptionSettings, [model])
-    : subscriptionSettings;
+    : withCursorSubscriptionCatalogProvider(subscriptionSettings, [model]);
   // A redirected (alias) id is checked as the model it now runs on, as turn
   // execution resolves it; the saved id is returned unchanged.
   const productModelId = canonicalizeConfiguredModelId(catalogSettings, model);
@@ -144,8 +147,9 @@ export async function goalRunBudgetBlocked(
     account_denied: { pausedReason: "usage_policy", message: ACCOUNT_DENIED_MESSAGE },
     subscription_unavailable: {
       pausedReason: "model_unavailable",
-      message:
-        "Your Antigravity subscription cannot serve this model here. Reconnect it or choose another model.",
+      message: claudeCodeRefusedFor(services.settings, input.model, input.initiatingHumanSubjectId)
+        ? CLAUDE_CODE_REFUSED_MESSAGE
+        : `Your ${personalOnlySubscriptionName(input.model) ?? "connected"} subscription cannot serve this model here. Reconnect it or choose another model.`,
     },
     subscription_api_unavailable: {
       pausedReason: "model_unavailable",

@@ -1,5 +1,8 @@
 import {
   antigravitySubscriptionOffersModel,
+  claudeCodeEnabledFor,
+  cursorSubscriptionEnabledFor,
+  cursorSubscriptionOffersModel,
   canonicalizeConfiguredModelId,
   CLAUDE_CONNECTION_KINDS,
   providerSendsDeclaredReasoning,
@@ -76,13 +79,16 @@ function supportedReasoningEfforts(model: ConfiguredModel): ReasoningEffort[] {
   return REASONING_EFFORT_ORDER.filter((effort) => efforts.includes(effort));
 }
 
+/**
+ * What a model without reasoning levels is stored with. Every picker shows and
+ * accepts only this for such a model, and nothing of it reaches the provider.
+ */
+const EFFORT_WITHOUT_LEVELS: ReasoningEffort = "low";
+
 /** The model's own default effort, matching the web picker's choice. */
-export function defaultReasoningEffortForConfiguredModel(
-  model: ConfiguredModel,
-  fallback: ReasoningEffort,
-): ReasoningEffort {
+export function defaultReasoningEffortForConfiguredModel(model: ConfiguredModel): ReasoningEffort {
   const options = supportedReasoningEfforts(model);
-  if (options.length === 0) return fallback;
+  if (options.length === 0) return EFFORT_WITHOUT_LEVELS;
   const configured = model.capabilities.reasoning.defaultEffort;
   if (configured && options.includes(configured)) return configured;
   return options[0]!;
@@ -99,7 +105,7 @@ export function clampReasoningEffortForConfiguredModel(
   if (options.includes(preferred)) return preferred;
   const ceiling = REASONING_EFFORT_ORDER.indexOf(preferred);
   const below = options.filter((effort) => REASONING_EFFORT_ORDER.indexOf(effort) <= ceiling);
-  return below.at(-1) ?? defaultReasoningEffortForConfiguredModel(model, fallback);
+  return below.at(-1) ?? defaultReasoningEffortForConfiguredModel(model);
 }
 
 /**
@@ -150,6 +156,7 @@ function offeredInsteadOf(
   if (
     !resolved ||
     resolved.provider.kind === "antigravity-subscription" ||
+    resolved.provider.kind === "cursor-subscription" ||
     providerSendsDeclaredReasoning(resolved.provider)
   ) {
     return null;
@@ -252,7 +259,6 @@ function creditsCandidate(
         (selection) => spendableCreditMicros(input.creditBalance!, selection.model.id) > 0,
       )
     : input.selections;
-  const fallbackEffort = input.settings.openaiReasoningEffort;
   const deployment = findSelection(selections, input.settings.openaiModel);
   const configured = findSelection(selections, input.settings.creditsDefaultModel);
   if (deployment?.availability.selectable && deployment.model.cost === "credits") {
@@ -265,7 +271,7 @@ function creditsCandidate(
       reasoningEffort: clampReasoningEffortForConfiguredModel(
         deployment.model,
         input.settings.creditsDefaultReasoningEffort,
-        fallbackEffort,
+        EFFORT_WITHOUT_LEVELS,
       ),
       source: "credits",
     };
@@ -276,7 +282,7 @@ function creditsCandidate(
       reasoningEffort: clampReasoningEffortForConfiguredModel(
         configured.model,
         input.settings.creditsDefaultReasoningEffort,
-        fallbackEffort,
+        EFFORT_WITHOUT_LEVELS,
       ),
       source: "credits",
     };
@@ -287,7 +293,7 @@ function creditsCandidate(
   return first
     ? {
         model: first.model.id,
-        reasoningEffort: defaultReasoningEffortForConfiguredModel(first.model, fallbackEffort),
+        reasoningEffort: defaultReasoningEffortForConfiguredModel(first.model),
         source: "credits",
       }
     : null;
@@ -343,7 +349,7 @@ export function selectDefaultSessionModel(input: DefaultSessionModelInput): Defa
         reasoningEffort: clampReasoningEffortForConfiguredModel(
           selection.model,
           saved.reasoningEffort,
-          fallbackEffort,
+          EFFORT_WITHOUT_LEVELS,
         ),
         source,
       };
@@ -377,7 +383,7 @@ function derivedDefaultSessionModel(
   if (subscription) {
     return {
       model: subscription.model.id,
-      reasoningEffort: defaultReasoningEffortForConfiguredModel(subscription.model, fallbackEffort),
+      reasoningEffort: defaultReasoningEffortForConfiguredModel(subscription.model),
       source: "subscription",
     };
   }
@@ -396,7 +402,7 @@ function derivedDefaultSessionModel(
   return fallback
     ? {
         model: fallback.model.id,
-        reasoningEffort: defaultReasoningEffortForConfiguredModel(fallback.model, fallbackEffort),
+        reasoningEffort: defaultReasoningEffortForConfiguredModel(fallback.model),
         source: "deployment",
       }
     : null;
@@ -579,6 +585,28 @@ export async function loadAntigravityModelIds(
   return allowedModelIds.filter((id) => antigravitySubscriptionOffersModel(settings, id));
 }
 
+/** The models the person's own Cursor accounts listed. An unknown entitlement is empty. */
+export async function loadCursorModelIds(
+  db: Database,
+  settings: Pick<Settings, "cursorSubscriptionEnabled" | "cursorSubscriptionUserIds">,
+  context: SubscriptionReadinessContext,
+): Promise<string[]> {
+  if (
+    !context.subjectId?.startsWith("user:") ||
+    !cursorSubscriptionEnabledFor(settings, context.subjectId)
+  )
+    return [];
+  const { ready, allowedModelIds } = await readSubscriptionCoreReadiness(db, {
+    provider: "cursor",
+    accountId: context.accountId,
+    workspaceId: context.workspaceId,
+    subjectId: context.subjectId,
+    acceptedPersonalAuthority: context.acceptedPersonalAuthority,
+  });
+  if (!ready || !allowedModelIds) return [];
+  return allowedModelIds.filter((id) => cursorSubscriptionOffersModel(settings, id));
+}
+
 /** The connection restrictions with SuperGrok's replaced by the core's answer. */
 export function withCoreRoutedXaiRestriction(
   restrictions: ConnectionModelRestrictions,
@@ -743,6 +771,7 @@ export async function loadWorkspaceModelSelectionInput(
         { observeAvailability: options.observeAvailability !== false },
       ),
       loadAntigravityModelIds(db, settings, context),
+      loadCursorModelIds(db, settings, context),
     ]);
   })();
   // Transaction handles share one backend and LOCAL scope. Preserve the old
@@ -762,6 +791,7 @@ export async function loadWorkspaceModelSelectionInput(
     policy,
     { active: codexSubscriptionActive, observations },
     antigravityModelIds,
+    cursorModelIds,
   ] = inputResult.value;
   const { workspaceConnections, workspaceCustomModels, organizationProviders } =
     catalogResult.value;
@@ -794,6 +824,8 @@ export async function loadWorkspaceModelSelectionInput(
     observations,
     xaiSubscriptionActive,
     antigravityModelIds,
+    cursorModelIds,
+    claudeCodeAvailable: claudeCodeEnabledFor(settings, context.subjectId),
     workspaceGatewayConnectionActive: workspaceConnectionActive("vercel_gateway"),
     workspaceGatewayCustomModels: workspaceCustomModels.vercel_gateway,
     workspaceOpenRouterConnectionActive: workspaceConnectionActive("openrouter"),
@@ -892,13 +924,12 @@ export function selectAgentSessionModel(input: {
   if (!input.agent?.model) return null;
   const selection = findSelection(input.selections, input.agent.model);
   if (!selection?.availability.selectable) return null;
-  const fallbackEffort = input.settings.openaiReasoningEffort;
   const saved = ReasoningEffort.safeParse(input.agent.reasoningEffort);
   return {
     model: selection.model.id,
     reasoningEffort: saved.success
-      ? clampReasoningEffortForConfiguredModel(selection.model, saved.data, fallbackEffort)
-      : defaultReasoningEffortForConfiguredModel(selection.model, fallbackEffort),
+      ? clampReasoningEffortForConfiguredModel(selection.model, saved.data, EFFORT_WITHOUT_LEVELS)
+      : defaultReasoningEffortForConfiguredModel(selection.model),
     source: "agent",
   };
 }

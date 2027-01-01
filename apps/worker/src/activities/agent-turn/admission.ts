@@ -16,6 +16,8 @@ import {
 import {
   byokPaidCreditRefusalMessage,
   byokPlatformFeeActive,
+  CLAUDE_CODE_REFUSED_MESSAGE,
+  claudeCodeRefusedFor,
   directPersonalConnectionSubjectId,
   ownModelFunding,
   connectedSubscriptionsRefusedForOrigin,
@@ -73,10 +75,7 @@ export class TurnAdmissionRefusedError extends Error {
  * new codes.
  */
 export type TurnAdmissionRefusalCode =
-  | Exclude<
-      AgentRunAdmissionDenial,
-      "subscription_unavailable" | "allowance_exhausted" | "monthly_model_cost_limit"
-    >
+  | Exclude<AgentRunAdmissionDenial, "allowance_exhausted" | "monthly_model_cost_limit">
   | "monthly_token_limit";
 
 /**
@@ -555,6 +554,12 @@ export async function ensureRunAllowed(
   if (ownSubscription && connectedSubscriptionsRefusedForOrigin(settings, billingOrigin)) {
     throw new TurnAdmissionRefusedError(SUBSCRIPTION_API_UNAVAILABLE_MESSAGE, {
       code: "subscription_api_unavailable",
+    });
+  }
+  // Also work no person's message starts, such as a child's result.
+  if (claudeCodeRefusedFor(settings, modelId, initiatingHumanSubjectId)) {
+    throw new TurnAdmissionRefusedError(CLAUDE_CODE_REFUSED_MESSAGE, {
+      code: "subscription_unavailable",
     });
   }
   // A denied organization runs no agent work, whatever started the turn and

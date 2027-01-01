@@ -4,6 +4,8 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type {
   AntigravityAccount,
   AntigravityAccountsResponse,
+  CursorAccount,
+  CursorAccountsResponse,
   CodexAccount,
   CodexAccountsResponse,
   CodexOverviewResponse,
@@ -71,6 +73,14 @@ function antigravityAccount(overrides: Partial<AntigravityAccount> = {}): Antigr
     models: [],
     ...overrides,
   };
+}
+
+function cursorAccount(overrides: Partial<CursorAccount> = {}): CursorAccount {
+  return {
+    ...antigravityAccount({ id: "cursor-1", email: "first@example.test", plan: null }),
+    models: [{ id: "cursor/composer-2.5", label: "Composer 2.5" }],
+    ...overrides,
+  } as CursorAccount;
 }
 
 function antigravityAccounts(list: AntigravityAccount[]): AntigravityAccountsResponse {
@@ -152,6 +162,17 @@ let accounts: CodexAccountsResponse = {
 };
 
 const client = {
+  listCursorAccounts: mock(
+    async (_workspaceId: string): Promise<CursorAccountsResponse> =>
+      antigravityAccounts([]) as unknown as CursorAccountsResponse,
+  ),
+  cursorConnectStart: mock(async (_workspaceId: string, _accountId?: string) => ({
+    connectToken: "connect-token",
+    authorizationUrl: "https://cursor.example.test/login",
+  })),
+  cursorConnectPoll: mock(async (_workspaceId: string, _token: string) => ({
+    outcome: "other_account" as const,
+  })),
   listAntigravityAccounts: mock(async (_workspaceId: string): Promise<unknown> =>
     antigravityAccounts([]),
   ),
@@ -376,6 +397,7 @@ const context: {
     models: unknown[];
     claudeSubscriptionEnabled?: boolean;
     antigravitySubscriptionEnabled?: boolean;
+    cursorSubscriptionEnabled?: boolean;
     claudeCodeApiKeyEnabled?: boolean;
   };
   accessContext: { accountGrants: { accountId: string; permissions: string[] }[] } | null;
@@ -810,6 +832,143 @@ function rowsNamed(container: HTMLElement, name: string): HTMLElement[] {
     row.textContent?.includes(name),
   );
 }
+
+describe("Personal Cursor accounts", () => {
+  const person = {
+    mode: "managed",
+    subjectId: "user:member",
+    accountGrants: [],
+    workspaceGrants: [
+      {
+        workspaceId: "workspace-a",
+        subjectId: "user:member",
+        principalKind: "human_session",
+        permissions: ["connections:write"],
+      },
+    ],
+  };
+  const list = (rows: CursorAccount[]) =>
+    ({ ...antigravityAccounts([]), accounts: rows }) as unknown as CursorAccountsResponse;
+
+  test("stays hidden until the deployment offers it", async () => {
+    context.accessContext = person;
+    const view = await render();
+    try {
+      await act(async () => navigateTo({ view: "connect" }));
+      expect(view.container.textContent).not.toContain("Cursor");
+      expect(client.listCursorAccounts).not.toHaveBeenCalled();
+    } finally {
+      context.accessContext = null;
+      await cleanup(view);
+    }
+  });
+
+  test("lists each account with its limit; an ended sign-in asks for a new one and nothing else", async () => {
+    context.accessContext = person;
+    context.clientConfig.cursorSubscriptionEnabled = true;
+    client.listCursorAccounts.mockResolvedValue(
+      list([
+        cursorAccount({
+          usage: {
+            status: "exhausted",
+            exhaustedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+            windows: [],
+          } as unknown as CursorAccount["usage"],
+        }),
+        cursorAccount({
+          id: "cursor-2",
+          email: "second@example.test",
+          status: "needs_relogin",
+        }),
+      ]),
+    );
+    const view = await render();
+    try {
+      expect(rowsNamed(view.container, "first@example.test")[0]!.textContent).toContain(
+        "Limit reached until",
+      );
+      const ended = rowsNamed(view.container, "second@example.test")[0]!;
+      expect(ended.textContent).toContain("Sign in again");
+      await act(async () => ended.querySelector<HTMLElement>("[data-row-action]")!.click());
+      expect(view.container.textContent).toContain("Composer 2.5");
+      expect(view.container.textContent).not.toContain("No limit reached");
+      await act(async () => button(view.container, "Sign in again")!.click());
+      expect(view.container.textContent).toContain("same Cursor account (second@example.test)");
+    } finally {
+      client.listCursorAccounts.mockImplementation(async () => list([]));
+      context.accessContext = null;
+      delete context.clientConfig.cursorSubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+
+  test("signing in opens Cursor's page and says so when it was the wrong account", async () => {
+    const originalOpen = window.open;
+    const opened: string[] = [];
+    window.open = (() => ({
+      opener: {},
+      closed: false,
+      location: { replace: (next: string) => opened.push(next) },
+      close() {},
+    })) as unknown as typeof window.open;
+    context.accessContext = person;
+    context.clientConfig.cursorSubscriptionEnabled = true;
+    const view = await render();
+    try {
+      await act(async () => navigateTo({ view: "connect:cursor" }));
+      await act(async () => button(view.container, "Sign in with Cursor")!.click());
+      await flush();
+      expect(client.cursorConnectStart).toHaveBeenCalledWith("workspace-a", undefined);
+      expect(opened).toContain("https://cursor.example.test/login");
+      expect(view.container.textContent).toContain("Waiting for you to approve in Cursor");
+      await act(async () => await Bun.sleep(2_200));
+      expect(client.cursorConnectPoll).toHaveBeenCalledWith("workspace-a", "connect-token");
+      expect(view.container.textContent).toContain("You signed in with a different Cursor account");
+      expect(button(view.container, "Sign in with Cursor")!.disabled).toBe(false);
+    } finally {
+      window.open = originalOpen;
+      context.accessContext = null;
+      delete context.clientConfig.cursorSubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+
+  test("a redraw while the finished sign-in is being fetched doesn't lose it", async () => {
+    const originalOpen = window.open;
+    window.open = (() => ({
+      opener: {},
+      closed: false,
+      location: { replace() {} },
+      close() {},
+    })) as unknown as typeof window.open;
+    context.accessContext = person;
+    context.clientConfig.cursorSubscriptionEnabled = true;
+    client.cursorConnectPoll.mockClear();
+    // Like the service: the finished sign-in is handed out once, then it is gone.
+    const finished = Promise.withResolvers<{ outcome: "other_account" }>();
+    client.cursorConnectPoll.mockImplementation((async () => ({ outcome: "failed" })) as never);
+    client.cursorConnectPoll.mockImplementationOnce((() => finished.promise) as never);
+    const view = await render();
+    try {
+      await act(async () => navigateTo({ view: "connect:cursor" }));
+      await act(async () => button(view.container, "Sign in with Cursor")!.click());
+      await act(async () => await Bun.sleep(2_200));
+      expect(client.cursorConnectPoll).toHaveBeenCalledTimes(1);
+      await act(async () => navigateTo({ view: "connect:cursor" }));
+      finished.resolve({ outcome: "connected", accountId: "cursor-1" } as never);
+      await act(async () => await Bun.sleep(2_200));
+      expect(client.cursorConnectPoll).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).not.toContain("The sign-in didn't finish");
+      expect(lastNavigation?.search.account).toBe("cursor:cursor-1");
+    } finally {
+      client.cursorConnectPoll.mockImplementation(async () => ({ outcome: "other_account" }));
+      window.open = originalOpen;
+      context.accessContext = null;
+      delete context.clientConfig.cursorSubscriptionEnabled;
+      await cleanup(view);
+    }
+  }, 15_000);
+});
 
 describe("Personal Google Antigravity", () => {
   const person = {

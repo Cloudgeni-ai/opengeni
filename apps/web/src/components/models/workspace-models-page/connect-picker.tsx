@@ -12,10 +12,12 @@ import { DetailPage, DetailPageHeader } from "@opengeni/react/ui/detail-page";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { ANTIGRAVITY_NAME } from "../antigravity-models";
+import { CURSOR_NAME } from "../cursor-models";
 import { ORGANIZATION_KIND } from "./organization-accounts";
 
 type ConnectChoice =
   | "antigravity"
+  | "cursor"
   | "anthropic"
   | "claude_subscription"
   | "claude_code_api"
@@ -46,7 +48,12 @@ export function connectChoices({
   gateway,
   compatible,
 }: {
-  subscriptions: { grokUnavailable: boolean; claudeEnabled: boolean; googleEnabled: boolean };
+  subscriptions: {
+    grokUnavailable: boolean;
+    claudeEnabled: boolean;
+    googleEnabled: boolean;
+    cursorEnabled: boolean;
+  };
   /** The "Claude Code (API key)" row is offered (a deployment flag). */
   claudeCodeApiEnabled: boolean;
   gateway: (id: GatewayId) => ConnectChoiceState | undefined;
@@ -59,6 +66,7 @@ export function connectChoices({
       : "available",
   };
   if (subscriptions.claudeEnabled) choices.claude_subscription = "available";
+  if (subscriptions.cursorEnabled) choices.cursor = "available";
   if (subscriptions.googleEnabled) choices.antigravity = "available";
   // The same Anthropic API-key connection as the Anthropic row, so it is
   // available, connected or unavailable exactly when that row is.
@@ -105,6 +113,12 @@ const CONNECT_CHOICES: readonly {
     id: "supergrok",
     title: "SuperGrok",
     summary: providerPaymentSummary("supergrok", "SuperGrok"),
+  },
+  {
+    id: "cursor",
+    title: CURSOR_NAME,
+    summary: providerPaymentSummary("cursor", CURSOR_NAME),
+    note: "Only you",
   },
   {
     id: "antigravity",

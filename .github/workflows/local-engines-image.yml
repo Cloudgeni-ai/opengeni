@@ -1,0 +1,82 @@
+name: Local engines image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/local-engines/**
+      - packages/runtime/src/chat-tool-images.ts
+      - docker/local-engines.Dockerfile
+      - .github/workflows/local-engines-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: local-engines-image-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Test the service
+        timeout-minutes: 5
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun install --cwd scripts/local-engines --frozen-lockfile --ignore-scripts
+          bun test scripts/local-engines
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      # Starts the image as the chart runs it. The build below reuses these layers.
+      - name: Start the image
+        timeout-minutes: 10
+        run: |
+          docker buildx build --load --platform linux/amd64 \
+            --file docker/local-engines.Dockerfile --tag opengeni-local-engines:candidate .
+          docker run --detach --name engines --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp \
+            --tmpfs /data:uid=1000,gid=1000,mode=700 --publish 127.0.0.1:4021:4021 \
+            --env "LOCAL_CHAT_KEY=$(openssl rand -hex 32)" opengeni-local-engines:candidate
+          curl --fail --silent --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:4021/healthz \
+            || { docker logs engines; exit 1; }
+          docker exec engines claude --version || { docker logs engines; exit 1; }
+          docker exec engines node -e 'import("@cursor/sdk")' || { docker logs engines; exit 1; }
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish exact revision
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/local-engines.Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/cloudgeni-ai/opengeni-local-engines:sha-${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          provenance: true
+      - name: Retain digest receipt
+        timeout-minutes: 1
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          test -n "$IMAGE_DIGEST"
+          jq -n --arg revision "$GITHUB_SHA" --arg digest "$IMAGE_DIGEST" \
+            '{sourceRevision: $revision, repository: "ghcr.io/cloudgeni-ai/opengeni-local-engines", digest: $digest, platforms: ["linux/amd64"]}' > local-engines-image-receipt.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-engines-image-receipt
+          path: local-engines-image-receipt.json

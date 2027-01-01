@@ -208,7 +208,10 @@ export async function assertTurnModelConnection(
     Partial<
       Pick<
         ProviderTurnState,
-        "xaiSubscriptionCore" | "claudeSubscriptionCore" | "antigravitySubscriptionCore"
+        | "xaiSubscriptionCore"
+        | "claudeSubscriptionCore"
+        | "antigravitySubscriptionCore"
+        | "cursorSubscriptionCore"
       >
     >,
   input: Parameters<typeof assertModelConnectionAllowsTurn>[1],
@@ -217,6 +220,7 @@ export async function assertTurnModelConnection(
     providerTurn.codexSubscriptionCore ||
     providerTurn.xaiSubscriptionCore ||
     providerTurn.antigravitySubscriptionCore ||
+    providerTurn.cursorSubscriptionCore ||
     providerTurn.claudeSubscriptionCore
   )
     return;

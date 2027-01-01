@@ -1,4 +1,8 @@
-import { antigravitySubscriptionOffersModel } from "@opengeni/config";
+import {
+  antigravitySubscriptionOffersModel,
+  cursorSubscriptionOffersModel,
+  type Settings,
+} from "@opengeni/config";
 import {
   armSubscriptionCoreCapacityWait,
   getSubscriptionCoreCapacityWaitById,
@@ -16,29 +20,40 @@ import {
 import { CLAUDE_CORE_WAIT_BINDING } from "./subscription-core-claude-waits";
 import { XAI_CORE_WAIT_BINDING } from "./subscription-core-xai-waits";
 
-// Reconnect and cooldown expiry use the ordinary durable waiter. This provider
-// has no out-of-band quota probe: a recheck must never spend model capacity.
-export const ANTIGRAVITY_CORE_WAIT_BINDING: CoreWaitBinding = {
-  provider: "antigravity",
-  acceptsModel: (settings, modelId) => antigravitySubscriptionOffersModel(settings, modelId),
-  arm: (db, input) => armSubscriptionCoreCapacityWait(db, "antigravity", input),
+// Reconnect and cooldown expiry use the ordinary durable waiter. These providers
+// have no out-of-band quota probe: a recheck must never spend model capacity.
+const personalWaitBinding = (
+  provider: "antigravity" | "cursor",
+  acceptsModel: (settings: Settings, modelId: string) => boolean,
+): CoreWaitBinding => ({
+  provider,
+  acceptsModel,
+  arm: (db, input) => armSubscriptionCoreCapacityWait(db, provider, input),
   getWaiterById: async (db, input) => {
     const waiter = await getSubscriptionCoreCapacityWaitById(db, input);
-    return waiter?.provider === "antigravity" ? waiter : null;
+    return waiter?.provider === provider ? waiter : null;
   },
   readTurnModel: (db, input) => readSubscriptionCoreTurnModel(db, input),
   recoverHealth: (db, identity) =>
     subscriptionCoreTurns(
-      subscriptionCoreProvider("antigravity"),
+      subscriptionCoreProvider(provider),
     ).recoverSubscriptionCoreConnectionHealth(db, identity),
   evaluatePlacement: (db, request) =>
-    subscriptionCoreTurns(
-      subscriptionCoreProvider("antigravity"),
-    ).evaluateSubscriptionCorePlacement(db, request),
-  wakeWaiters: (db, input) => wakeSubscriptionCoreProviderCapacityWaiters(db, "antigravity", input),
-  reconcileWaiter: (db, input) =>
-    reconcileSubscriptionCoreCapacityWait(db, { ...input, provider: "antigravity" }),
-};
+    subscriptionCoreTurns(subscriptionCoreProvider(provider)).evaluateSubscriptionCorePlacement(
+      db,
+      request,
+    ),
+  wakeWaiters: (db, input) => wakeSubscriptionCoreProviderCapacityWaiters(db, provider, input),
+  reconcileWaiter: (db, input) => reconcileSubscriptionCoreCapacityWait(db, { ...input, provider }),
+});
+export const ANTIGRAVITY_CORE_WAIT_BINDING = personalWaitBinding(
+  "antigravity",
+  antigravitySubscriptionOffersModel,
+);
+export const CURSOR_CORE_WAIT_BINDING = personalWaitBinding(
+  "cursor",
+  cursorSubscriptionOffersModel,
+);
 
 /** Control-worker adapters only; never import the turn runtime to wake work. */
 export function subscriptionCoreWaitBindings(): CoreWaitBinding[] {
@@ -48,5 +63,6 @@ export function subscriptionCoreWaitBindings(): CoreWaitBinding[] {
     CLAUDE_CORE_WAIT_BINDING,
     XAI_CORE_WAIT_BINDING,
     ANTIGRAVITY_CORE_WAIT_BINDING,
+    CURSOR_CORE_WAIT_BINDING,
   ].filter((binding) => registered.has(binding.provider));
 }

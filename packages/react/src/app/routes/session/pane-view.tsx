@@ -64,7 +64,7 @@ import { chatLearningScope } from "../../lib/chat-learning-scope";
 import { followWorkspaceConnectorPolicy } from "../../lib/composer-connectors";
 import { chatComposerPlaceholder } from "../../lib/failed-session-copy";
 import type { NavigateFunction } from "../../lib/navigation";
-import { canConnectAntigravity } from "../../lib/permissions";
+import { canConnectAntigravity, canConnectCursor } from "../../lib/permissions";
 import { secretSaveTargets } from "../../lib/secrets-ui";
 import { sessionInputWait } from "../../lib/session-rail";
 import { toast } from "../../lib/toast";
@@ -1111,6 +1111,10 @@ export function SessionChatPaneView({
                         antigravitySubscriptionAvailable={
                           context.clientConfig.antigravitySubscriptionEnabled === true &&
                           canConnectAntigravity(context.accessContext, props.session.workspaceId)
+                        }
+                        cursorSubscriptionAvailable={
+                          context.clientConfig.cursorSubscriptionEnabled === true &&
+                          canConnectCursor(context.accessContext, props.session.workspaceId)
                         }
                         onModelChange={(modelId) => {
                           composer.setModel(modelId);

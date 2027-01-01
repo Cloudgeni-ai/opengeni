@@ -194,6 +194,11 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
       "connecting a Google Antigravity account is a Google sign-in, which the account's owner does in their own signed-in browser",
   },
   {
+    pattern: /^POST \/v1\/workspaces\/:workspaceId\/cursor\/connect\//,
+    reason:
+      "connecting a Cursor account is a Cursor sign-in, which the account's owner does in their own signed-in browser",
+  },
+  {
     pattern:
       /^PUT \/v1\/workspaces\/:workspaceId\/integrations\/teams\/bot$|^POST \/v1\/workspaces\/:workspaceId\/integrations\/teams\/(bot|link)\/microsoft-sign-in$|^POST \/v1\/workspaces\/:workspaceId\/integrations\/teams\/link$/,
     reason:
@@ -702,6 +707,9 @@ export function registeredApiRoutes(): RegisteredRoute[] {
       codexSubscriptionEnabled: true,
       supergrokSubscriptionEnabled: true,
       antigravitySubscriptionEnabled: true,
+      cursorSubscriptionEnabled: true,
+      localEnginesUrl: "http://engines.test",
+      localEnginesKey: "c".repeat(64),
       claudeSubscriptionEnabled: true,
       sandboxSelfhostedEnabled: true,
       sandboxDesktopEnabled: true,

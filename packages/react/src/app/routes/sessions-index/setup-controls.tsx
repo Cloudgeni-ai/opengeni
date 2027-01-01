@@ -8,7 +8,7 @@ import { ModelPicker } from "../../components/pickers";
 import { RunsOnNotice, runsOnAttention } from "../../components/session/new-session-settings-menu";
 import { resolveSelectableMachineSandboxId } from "../../lib/machine-selectability";
 import { Link } from "../../lib/navigation";
-import { canConnectAntigravity } from "../../lib/permissions";
+import { canConnectAntigravity, canConnectCursor } from "../../lib/permissions";
 import { type SessionDraft, rememberedMachineFolder } from "../../lib/session-create";
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import type { useWorkspaceMachines } from "../../lib/use-workspace-machines";
@@ -60,6 +60,10 @@ export function SessionModelControl({
       antigravitySubscriptionAvailable={
         context.clientConfig.antigravitySubscriptionEnabled === true &&
         canConnectAntigravity(context.accessContext, workspaceId)
+      }
+      cursorSubscriptionAvailable={
+        context.clientConfig.cursorSubscriptionEnabled === true &&
+        canConnectCursor(context.accessContext, workspaceId)
       }
       onModelChange={(model) => {
         onPolicyChosen();

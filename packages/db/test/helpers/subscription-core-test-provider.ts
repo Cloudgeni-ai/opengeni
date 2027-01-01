@@ -113,7 +113,7 @@ export async function admitTestSubscriptionCoreProvider(
   // A provider list may continue after the last subscription provider with
   // ids that are not subscription providers (the capacity waiter's api_key).
   const listedInArray = new RegExp(
-    `${listed}::text(?:, 'antigravity'::text)?(?=(?:, '[a-z_]+'::text)*\\])`,
+    `${listed}::text(?:, 'antigravity'::text)?(?:, 'cursor'::text)?(?=(?:, '[a-z_]+'::text)*\\])`,
     "g",
   );
   const constraints: string[] = [];
@@ -153,7 +153,8 @@ export async function admitTestSubscriptionCoreProvider(
       const [row] = await tx<{ definition: string }[]>`
         select pg_get_functiondef(${routine}::regprocedure) as definition`;
       if (row!.definition.includes(`'${provider}'`)) continue;
-      const last = row!.definition.includes("'antigravity')") ? "'antigravity'" : listed;
+      const last =
+        ["'cursor'", "'antigravity'"].find((id) => row!.definition.includes(`${id})`)) ?? listed;
       const anchor = `${last})`;
       const occurrences = row!.definition.split(anchor).length - 1;
       if (occurrences === 0 && !required) continue;

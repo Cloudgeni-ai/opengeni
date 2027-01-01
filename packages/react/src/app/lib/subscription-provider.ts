@@ -11,6 +11,7 @@ const PROVIDER: Record<string, { name: string; billingClass: PickerBillingClass 
   claude: { name: "Claude", billingClass: "claude_subscription" },
   xai: { name: "SuperGrok", billingClass: "supergrok_subscription" },
   antigravity: { name: "Google Antigravity (Gemini)", billingClass: "antigravity_subscription" },
+  cursor: { name: "Cursor", billingClass: "cursor_subscription" },
 };
 
 export function subscriptionProviderPresentation(provider: string): {
@@ -36,5 +37,6 @@ export function subscriptionAccountProvider(
   if (isClaudeSubscriptionModelId(modelId)) return "claude";
   if (modelId.startsWith("supergrok/")) return "xai";
   if (modelId.startsWith("antigravity/")) return "antigravity";
+  if (modelId.startsWith("cursor/")) return "cursor";
   return model ? connectedSubscriptionProvider(model) : null;
 }

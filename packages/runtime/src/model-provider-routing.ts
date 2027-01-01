@@ -69,6 +69,9 @@ import {
   AntigravitySubscriptionReloginRequired,
 } from "@opengeni/antigravity-subscription";
 
+import { isClaudeCodeModelId } from "@opengeni/contracts/claude-subscription-model-ids";
+import { claudeCodeFetch, claudeCodeProvider } from "./claude-code-engine";
+import { CursorSubscriptionReloginRequired } from "./cursor-subscription";
 import { AppendOnlyOpenAIResponsesModel } from "./append-only-responses-model";
 import { recordModelPreparationMeasurement } from "./model-preparation-diagnostics";
 import {
@@ -285,6 +288,26 @@ function sdkChatInputTokenDetails(details: Record<string, unknown>): Record<stri
   );
 }
 
+/**
+ * The model requests behind one answer of the local engine service. Each
+ * re-sends the conversation, so the last entry is the chat's real size.
+ */
+function engineRequestEntries(usage: unknown) {
+  const raw = (usage as { engine_requests?: unknown } | undefined)?.engine_requests;
+  if (!Array.isArray(raw) || raw.length < 2) return undefined;
+  return raw.map((entry: Record<string, unknown>) => {
+    const inputTokens = modelUsageTokenCountOrNull(entry.prompt_tokens) ?? 0;
+    const outputTokens = modelUsageTokenCountOrNull(entry.completion_tokens) ?? 0;
+    return {
+      inputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+      inputTokensDetails: sdkChatInputTokenDetails(chatInputTokenDetails(entry) ?? {}),
+      outputTokensDetails: {},
+    };
+  });
+}
+
 /** A Chat response reduced to its id and usage, in the shape a finished one reports them. */
 function chatResponseWithUsage(id: string, usage: unknown): unknown {
   const inputTokensDetails = chatInputTokenDetails(usage);
@@ -359,6 +382,11 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
     }
     const outputTokens = chatOutputTokensWithReasoning(response.providerData?.usage);
     if (outputTokens !== undefined) response.usage.outputTokens = outputTokens;
+    const entries = engineRequestEntries(response.providerData?.usage);
+    if (entries) {
+      response.usage.requests = entries.length;
+      response.usage.requestUsageEntries = entries;
+    }
     const inputTokensDetails = chatInputTokenDetails(response.providerData?.usage);
     if (inputTokensDetails) {
       response.usage.inputTokensDetails = [sdkChatInputTokenDetails(inputTokensDetails)];
@@ -418,6 +446,7 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
     let reportedCostUsd: string | undefined;
     let inputTokensDetails: Record<string, unknown> | undefined;
     let outputTokens: number | undefined;
+    let entries: ReturnType<typeof engineRequestEntries>;
     for await (const event of super.getStreamedResponse(this.request(request))) {
       if (event.type === "model") {
         const rawUsage = (event.event as { usage?: unknown } | undefined)?.usage;
@@ -425,6 +454,7 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
         if (rawUsage) {
           inputTokensDetails = chatInputTokenDetails(rawUsage);
           outputTokens = chatOutputTokensWithReasoning(rawUsage);
+          entries = engineRequestEntries(rawUsage);
         }
         reportedCostUsd =
           opperReportedCostUsd((event.event as { usage?: unknown } | undefined)?.usage) ??
@@ -469,6 +499,9 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
                       usage: {
                         ...event.response.usage,
                         ...(outputTokens === undefined ? {} : { outputTokens }),
+                        ...(entries
+                          ? { requests: entries.length, requestUsageEntries: entries }
+                          : {}),
                         ...(inputTokensDetails
                           ? { inputTokensDetails: sdkChatInputTokenDetails(inputTokensDetails) }
                           : {}),
@@ -876,6 +909,27 @@ export function resolveTurnModel(
   if (!modelRouteMeetsResidencyRequirement(settings, resolved.model.residency)) {
     throw new InferenceRegionRestrictedError(modelId);
   }
+  if (isClaudeCodeModelId(resolved.model.id)) {
+    const provider = claudeCodeProvider(resolved.provider, settings);
+    // Only the agent's own requests run in Claude Code. Titles and summaries are
+    // built from `provider` and go straight to Claude on the same account.
+    return {
+      provider: resolved.provider,
+      client: buildProviderClient(resolved.provider, settings),
+      model: new AnthropicMessagesModel(
+        provider,
+        resolved.model.upstreamModelId,
+        instrumentedModelFetch(
+          provider.id,
+          claudeCodeFetch(settings),
+          false,
+          inferenceResidencyRequirement(settings),
+        ),
+        resolved.model.claudeProfile,
+      ),
+      configured: resolved.model,
+    };
+  }
   const client = buildProviderClient(resolved.provider, settings);
   return {
     provider: resolved.provider,
@@ -956,7 +1010,8 @@ export class MultiProviderModelProvider implements ModelProvider {
 
   private modelOf(binding: ModelProviderBinding): Model {
     if (binding.provider.api !== "anthropic-messages") return binding.model;
-    const key = `${binding.provider.id}/${binding.modelId}`;
+    const engine = binding.claudeCode ? "claude-code" : "";
+    const key = `${binding.provider.id}/${binding.provider.baseUrl ?? ""}/${engine}/${binding.modelId}`;
     const cached = this.anthropicModels.get(key);
     if (cached) return cached;
     this.anthropicModels.set(key, binding.model);
@@ -986,6 +1041,14 @@ export class MultiProviderModelProvider implements ModelProvider {
           "Google Antigravity is unavailable for this account or model. Check your subscription in Models.",
         );
       }
+      if (
+        modelName.startsWith("cursor/") &&
+        (!this.settings.cursorSubscriptionEnabled ||
+          resolved?.provider.kind !== "cursor-subscription")
+      )
+        throw new CursorSubscriptionReloginRequired(
+          "Cursor is unavailable for this account or model. Check your subscription in Models.",
+        );
       if (resolved) {
         // Fail-loud floor (defense in depth): a `codex/<slug>` id must only ever
         // resolve through the synthetic codex-subscription provider (which installs
@@ -1017,6 +1080,7 @@ export class MultiProviderModelProvider implements ModelProvider {
           model: resolved.model,
           modelId: resolved.configured.upstreamModelId,
           residency: resolved.configured.residency,
+          ...(isClaudeCodeModelId(resolved.configured.id) ? { claudeCode: true } : {}),
           ...(resolved.configured.claudeProfile
             ? { claudeProfile: resolved.configured.claudeProfile }
             : {}),
@@ -1091,6 +1155,8 @@ export type ModelProviderBinding = {
   residency: ConfiguredModel["residency"];
   /** The resolved Claude profile of the bound model, when it has one. */
   claudeProfile?: ClaudeNativeModelProfile;
+  /** `model` runs in Claude Code; `provider` and `client` still reach Claude directly. */
+  claudeCode?: boolean;
 };
 
 function settingsForRunScopedModelResolution(settings: Settings, modelName: string): Settings {

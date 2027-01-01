@@ -73,6 +73,10 @@
       "sha256": "4483ecbeee7e5b9ad9b27e149e928bee60df06e1211f946a7bfd5180e55fb33e"
     },
     {
+      "path": ".github/workflows/local-engines-image.yml",
+      "sha256": "d4bfcb2045ca2730683dd17f80db0b791f359cb222c6d4a02d2a63af36287763"
+    },
+    {
       "path": ".github/workflows/local-startup.yml",
       "sha256": "6116a294acb71bdffef3a3c60beebe300f7bce526f2f5f5512673b57e456cdf2"
     },

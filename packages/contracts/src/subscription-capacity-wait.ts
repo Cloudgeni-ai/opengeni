@@ -68,6 +68,7 @@ export const SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES = {
   codex: "codex_capacity_recovery_exhausted",
   xai: "xai_capacity_recovery_exhausted",
   antigravity: "antigravity_capacity_recovery_exhausted",
+  cursor: "cursor_capacity_recovery_exhausted",
   claude: "claude_capacity_recovery_exhausted",
 } as const;
 

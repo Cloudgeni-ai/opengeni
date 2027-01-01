@@ -108,6 +108,7 @@ async function runStreamAttempt(
     throw new Error("xAI credential lease expired before the model run");
   }
   if (billingState.isAntigravityTurn) leases.antigravity.assertUsable();
+  if (billingState.isCursorTurn) leases.cursor.assertUsable();
   try {
     eventing.stream = await withProviderRequestContext(() => runStreamOnce(modelStream));
     guardWaitReplies(modelStream);

@@ -473,6 +473,28 @@ export function validateSettings(
       );
     }
   }
+  if (settings.claudeCodeEngineEnabled) {
+    if (
+      !settings.claudeSubscriptionEnabled ||
+      !settings.localEnginesUrl ||
+      !settings.localEnginesKey
+    )
+      throw new Error(
+        "Claude Code requires OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED, OPENGENI_LOCAL_ENGINES_URL and OPENGENI_LOCAL_ENGINES_KEY",
+      );
+  }
+  if (settings.cursorSubscriptionEnabled) {
+    if (!settings.localEnginesUrl || !settings.localEnginesKey) {
+      throw new Error(
+        "Cursor subscriptions require OPENGENI_LOCAL_ENGINES_URL and OPENGENI_LOCAL_ENGINES_KEY",
+      );
+    }
+    if (settings.productAccessMode !== "managed" || !settings.environmentsEncryptionKey) {
+      throw new Error(
+        "Cursor subscriptions require managed mode and OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
+      );
+    }
+  }
   if (settings.antigravitySubscriptionEnabled) {
     if (
       !settings.antigravityOAuthClientId ||

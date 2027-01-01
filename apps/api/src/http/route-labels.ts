@@ -74,6 +74,14 @@ const routeLabelPatterns: Array<{
     label: "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
   },
   {
+    pattern: /^\/v1\/workspaces\/[^/]+\/cursor\/(accounts|connect\/(?:start|poll))$/,
+    label: (match) => `/v1/workspaces/:workspaceId/cursor/${match[1]}`,
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/cursor\/accounts\/[^/]+(?:\/allocator)?$/,
+    label: "/v1/workspaces/:workspaceId/cursor/accounts/:accountId",
+  },
+  {
     pattern: /^\/v1\/workspaces\/[^/]+\/supergrok\/connect\/(start|poll)$/,
     label: (match) => `/v1/workspaces/:workspaceId/supergrok/connect/${match[1]}`,
   },

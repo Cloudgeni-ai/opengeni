@@ -46,6 +46,7 @@ const PLAN_PROVIDERS: Readonly<Record<string, string>> = {
   claude: "Claude",
   xai: "SuperGrok",
   antigravity: "Google Antigravity (Gemini)",
+  cursor: "Cursor",
 };
 
 /**
@@ -378,7 +379,9 @@ export function MyThings({ client, workspaceId }: { client: MyThingsClient; work
             title={group.title}
             description={
               group.kind === "subscription_connection" &&
-              resources.some((resource) => resource.provider === "antigravity")
+              resources.some((resource) =>
+                ["antigravity", "cursor"].includes(resource.provider ?? ""),
+              )
                 ? "Your personal subscriptions pay for your own messages."
                 : group.description
             }

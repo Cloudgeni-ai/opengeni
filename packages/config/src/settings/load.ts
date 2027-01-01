@@ -382,6 +382,18 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     antigravitySubscriptionModels: [
       ...new Set(splitCsv(optional("OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS") ?? "")),
     ],
+    cursorSubscriptionEnabled: optional("OPENGENI_CURSOR_SUBSCRIPTION_ENABLED"),
+    cursorSubscriptionUserIds: optional("OPENGENI_CURSOR_SUBSCRIPTION_USER_IDS")
+      ?.split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
+    claudeCodeEngineEnabled: optional("OPENGENI_CLAUDE_CODE_ENGINE_ENABLED"),
+    claudeCodeEngineUserIds: optional("OPENGENI_CLAUDE_CODE_ENGINE_USER_IDS")
+      ?.split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
+    localEnginesUrl: optional("OPENGENI_LOCAL_ENGINES_URL"),
+    localEnginesKey: optional("OPENGENI_LOCAL_ENGINES_KEY"),
     claudeSubscriptionEnabled: optional("OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED"),
     claudeCodeApiKeyEnabled: optional("OPENGENI_CLAUDE_CODE_API_KEY_ENABLED"),
     supergrokResponseStreamIdleTimeoutMs: optional(

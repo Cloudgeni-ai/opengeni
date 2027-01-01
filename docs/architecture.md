@@ -2639,6 +2639,7 @@ Canonical: [`../agent/README.md`](../agent/README.md) and
 - `docs-site/`: public Mintlify docs at docs.opengeni.ai, published from
   `main:/docs-site`; product-facing pages link to engineering docs in `docs/`.
 - `scripts/`: development, static checks, release, deployment and operator utilities.
+- `scripts/local-engines/`: the optional [engine service](../scripts/local-engines/README.md) that runs Cursor's and Claude Code's own software. Off by default; the chart's `localEngines` deploys it for Cursor accounts.
 - `test/`: integration, end-to-end and live suites; package tests remain local.
 - `docker/sandbox.Dockerfile`: stock headless sandbox;
   `docker/desktop.Dockerfile`: desktop/browser image.
@@ -3916,6 +3917,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Shared subscription core (policy, reference model, runtime, adapters) | `packages/subscriptions/` (`src/reference-model.ts`, `src/adapter.ts`), `packages/db/src/subscription-core/`, `packages/db/src/subscription-core-providers.ts`, `apps/worker/src/activities/agent-turn/subscription-serving-capacity.ts` | [`subscription-accounts.md`](subscription-accounts.md), [`design/subscription-core-2026-10-07.md`](design/subscription-core-2026-10-07.md) |
 | SuperGrok/xAI subscription authority or capacity | `packages/xai-subscription/`, `packages/db/src/subscription-core-xai.ts`, `packages/db/src/subscription-core-xai-adapter.ts`, `packages/db/src/subscription-core-xai-compat.ts` | [`supergrok-subscription.md`](supergrok-subscription.md) |
 | Google Antigravity personal subscription | `apps/api/src/routes/antigravity.ts`, `packages/db/src/subscription-core-antigravity*.ts`, `apps/worker/src/activities/agent-turn/antigravity-core.ts`, `packages/antigravity-subscription/` | [Model providers](model-providers.md#google-antigravity-subscription-experimental-disabled-by-default) |
+| Cursor personal subscription | `apps/api/src/routes/cursor.ts`, `packages/db/src/subscription-core-cursor*.ts`, `apps/worker/src/activities/agent-turn/cursor-core.ts`, `packages/runtime/src/cursor-subscription.ts`, `scripts/local-engines/` | [Model providers](model-providers.md#cursor-subscription-experimental-disabled-by-default) |
 | First-party MCP, Codemode, or tool selection | `apps/api/src/mcp/`, `packages/codemode/`, `packages/runtime/src/` | [`mcp-surfaces.md`](mcp-surfaces.md) |
 | Compact MCP session discovery and child management | `packages/contracts/src/session-mcp-projections.ts`, `apps/api/src/mcp/session-view.ts`, `apps/api/src/mcp/session-tools.ts`, `packages/db/src/sessions/discovery.ts` | [`session-monitoring-mcp.md`](session-monitoring-mcp.md) |
 | Per-session MCP or action approval | `packages/core/src/domain/sessions/`, `apps/worker/src/activities/agent-turn/tool-environment/` | [`session-mcp-servers.md`](session-mcp-servers.md) |

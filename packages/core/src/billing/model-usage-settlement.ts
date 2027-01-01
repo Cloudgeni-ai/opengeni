@@ -706,16 +706,34 @@ function modelUsagePricing(settings: Settings, input: ModelUsageSettlementInput)
       : input.model.startsWith("codex/") && listPricingSchedules[input.model.slice("codex/".length)]
         ? input.model.slice("codex/".length)
         : null;
+  // The single-user local harness declares a standard comparison, not
+  // payment authority. Never change hosted or BYOK fee pricing here.
+  const trialProvider =
+    settings.environment === "local" &&
+    settings.productAccessMode === "local" &&
+    settings.billingMode === "disabled" &&
+    !chargesOpenGeniCredits &&
+    configuredListPricingModel?.startsWith("local-engines/")
+      ? resolveModelProvider(settings, configuredListPricingModel)?.provider
+      : undefined;
+  const localComparison =
+    trialProvider?.id === "local-engines" &&
+    trialProvider.api === "chat" &&
+    !trialProvider.builtin &&
+    trialProvider.kind === "api-key" &&
+    /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(trialProvider.baseUrl ?? "");
   const listSnapshot =
     !gatewayBilling && hasCompleteCoreTokenTelemetry && configuredListPricingModel
       ? calculateModelListUsageCostSnapshot(settings, configuredListPricingModel, sanitizedUsage, {
           latencyMode: input.latencyMode ?? "standard",
-          priceContextKnown: false,
+          priceContextKnown: localComparison,
         })
       : null;
   const listClasses = {
     listByClassMicros: listSnapshot?.listByClassMicros ?? null,
-    listByClassApprox: listSnapshot?.listByClassApprox ?? false,
+    listByClassApprox:
+      (localComparison && !!listSnapshot?.listByClassMicros) ||
+      (listSnapshot?.listByClassApprox ?? false),
   };
   const externalCost = input.externalProviderCost;
   if (

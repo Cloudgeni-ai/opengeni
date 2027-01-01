@@ -11,6 +11,9 @@ import {
   XAI_SUBSCRIPTION_MODEL_ID_PREFIX,
   antigravityProductModelId,
   antigravitySubscriptionOffersModel,
+  CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
+  cursorSubscriptionOffersModel,
+  personalOnlySubscriptionName,
   canonicalizeConfiguredModelId,
   claudeProviderId,
   configuredAllowedModels,
@@ -97,6 +100,10 @@ export function canonicalConfiguredModel(
       return antigravityProductModelId(canonicalModel);
     throw modelUnavailableHttpException(model);
   }
+  if (canonicalModel.startsWith(CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX)) {
+    if (cursorSubscriptionOffersModel(settings, canonicalModel)) return canonicalModel;
+    throw modelUnavailableHttpException(model);
+  }
   if (
     canonicalModel.startsWith(CODEX_MODEL_ID_PREFIX) &&
     settings.resolvedCodexModelsJson !== undefined
@@ -141,7 +148,7 @@ export function assertConfiguredModel(settings: Settings, model: string | null |
 /** These routes need the exact turn's frozen personal authority, not a
  * workspace-level prediction made before the message transaction. */
 export function requiresAcceptedSubscriptionFunding(model: string): boolean {
-  return model.startsWith(CODEX_MODEL_ID_PREFIX) || model.startsWith("antigravity/");
+  return model.startsWith(CODEX_MODEL_ID_PREFIX) || personalOnlySubscriptionName(model) !== null;
 }
 
 /**

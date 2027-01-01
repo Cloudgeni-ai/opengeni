@@ -31,6 +31,7 @@ import { ClaudeSubscriptionCredential } from "@opengeni/config";
 import {
   CLAUDE_SUBSCRIPTION_PROVIDER_IDS,
   claudeSubscriptionModelIdForms,
+  withoutClaudeCode,
   isClaudeSubscriptionModelId,
 } from "@opengeni/contracts/claude-subscription-model-ids";
 import { fetchWithinRotation, type SubscriptionCoreAdapter } from "@opengeni/subscriptions";
@@ -159,7 +160,15 @@ export function subscriptionCoreClaudeAdapter(
     modelPolicyProviderId: SUBSCRIPTION_CORE_CLAUDE_MODEL_PREFIXES[0],
     modelPolicyProviderIdsFor: subscriptionCoreClaudeModelPolicyProviderIds,
     modelIdFormsFor: (modelId) =>
-      isClaudeSubscriptionModelId(modelId) ? claudeSubscriptionModelIdForms(modelId) : null,
+      // Claude Code runs the same model of the same account, so that model's
+      // access and limits hold for it.
+      isClaudeSubscriptionModelId(modelId)
+        ? [
+            ...new Set(
+              [modelId, withoutClaudeCode(modelId)].flatMap(claudeSubscriptionModelIdForms),
+            ),
+          ]
+        : null,
     cacheFacts: { kind: "exact_ttl", ttlMs: SUBSCRIPTION_CORE_CLAUDE_CACHE_TTL_MS },
     health: {
       // Refresh proves token renewal, not permission to make model requests.

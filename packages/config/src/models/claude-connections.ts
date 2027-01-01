@@ -1,4 +1,5 @@
 import {
+  CLAUDE_CODE_MODEL_SEGMENT,
   LEGACY_ORGANIZATION_CLAUDE_SUBSCRIPTION_PROVIDER_ID,
   LEGACY_WORKSPACE_CLAUDE_SUBSCRIPTION_PROVIDER_ID,
   claudeSubscriptionModelIdForms,
@@ -131,8 +132,8 @@ export function withClaudeConnectionCatalog(
         maxOutputTokens: 128000,
         streamIdleTimeoutMs: 600000,
       },
-      models: connection.models.map((model) =>
-        nativeClaudeModelDefinition(settings, {
+      models: connection.models.flatMap((model) => {
+        const own = nativeClaudeModelDefinition(settings, {
           id: id + "/" + model.upstreamModelId,
           upstreamModelId: model.upstreamModelId,
           label: model.label ?? claudeModelLabel(model.upstreamModelId),
@@ -140,8 +141,27 @@ export function withClaudeConnectionCatalog(
           // key and subscription) under the deployment's web search switch.
           hostedWebSearch: settings.webSearchEnabled,
           definition: storedModelDefinition(model.definition, id + "/" + model.upstreamModelId),
-        }),
-      ),
+        });
+        if (
+          kind !== "claude_subscription" ||
+          !settings.claudeCodeEngineEnabled ||
+          // The only models offered through Claude Code.
+          !/^claude-(?:opus|sonnet)-5-6(?:-|$)/u.test(model.upstreamModelId)
+        )
+          return [own];
+        return [
+          own,
+          // Claude Code searches the web with a tool of its own, which is off:
+          // every tool of the chat is Opengeni's.
+          nativeClaudeModelDefinition(settings, {
+            id: `${id}/${CLAUDE_CODE_MODEL_SEGMENT}${model.upstreamModelId}`,
+            upstreamModelId: model.upstreamModelId,
+            label: `${own.label} · Claude Code`,
+            hostedWebSearch: false,
+            definition: storedModelDefinition(model.definition, own.id),
+          }),
+        ];
+      }),
     });
   }
   return {

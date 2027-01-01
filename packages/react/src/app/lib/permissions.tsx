@@ -317,6 +317,9 @@ export function canConnectAntigravity(context: AccessContext | null, workspaceId
   );
 }
 
+/** Cursor sign-in has the same rule: it is the connecting person's own. */
+export const canConnectCursor = canConnectAntigravity;
+
 export function hasWorkspacePermission(
   context: AccessContext | null,
   workspaceId: string,

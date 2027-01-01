@@ -318,6 +318,21 @@ and examples are in [Registry configuration](#registry-configuration). In
 database catalog mode the host JSON still owns transport and credentials; the
 singleton owns membership.
 
+#### Local developer trial: Claude Code and Cursor Local
+
+The [local chat trial](../scripts/local-engines/README.md) registers a standalone
+loopback provider in a single-user local stack only. With both environment and
+access mode set to `local`, the worker sends the `local-engines` API-key chat
+provider at `http://127.0.0.1:<port>/v1` a per-workspace, per-session digest as
+`prompt_cache_key`. It is a conversation identifier, not a credential. No
+provider is installed by default. Do not register this in a hosted environment.
+The launcher declares inline image input for the tested model IDs. In local
+mode with billing disabled, the standard-rate comparisons use the reported
+Claude cache-write lifetimes, and the standard Composer variant that the
+engine always asks for.
+These estimates do not authorize charges. See the trial README for the two
+Cursor instruction modes and the limits of interrupted usage reporting.
+
 #### LiteLLM or another private gateway
 
 A registry provider's `baseUrl` can be a private address: an in-cluster
@@ -3630,6 +3645,69 @@ The transport can refresh and resend once on an HTTP 401. A 403, 429, dropped
 connection or partial response does not trigger a blind SDK retry. Keep the
 flag off to disable new use; disabling the flag does not delete stored grants.
 Disconnect in Models before disabling if the stored connection should be removed.
+
+## Cursor subscription (experimental, disabled by default)
+
+A person can run chats on Cursor's own Composer models with one or more of their
+own Cursor accounts. Cursor's software runs the model; Opengeni keeps the chat,
+the tools, approvals and goals. Nothing runs in Cursor's cloud.
+
+Set the same configuration for the API and worker of a managed deployment:
+
+- `OPENGENI_CURSOR_SUBSCRIPTION_ENABLED=true` (false by default).
+- `OPENGENI_LOCAL_ENGINES_URL`: the private engine service
+  ([`scripts/local-engines`](../scripts/local-engines/README.md)), ending in `/v1`.
+  Keep it reachable only from the API and worker.
+- `OPENGENI_LOCAL_ENGINES_KEY`: 64 hex characters, shared with that service.
+- `OPENGENI_CURSOR_SUBSCRIPTION_USER_IDS` (optional): user ids separated by commas.
+  Only they may connect and use Cursor accounts. Unset means everyone.
+
+On Kubernetes, `localEngines.enabled` with a pinned `localEngines.image.digest` runs
+the service and sets its URL. It is one pod that holds open chats in memory: a
+restart cuts answers in progress, and the next message rebuilds the chat from
+Opengeni's history. The image is published by `.github/workflows/local-engines-image.yml`.
+
+The owner signs in on Cursor's page from Models. Cursor makes a personal key that
+they can revoke in Cursor's settings. Opengeni encrypts and stores it; the engine
+service stores no account and gets the leased account's key with each request.
+
+- Only Composer models are offered. Other makers' models through Cursor can bill
+  beyond the plan.
+- Accounts are personal. A chat moves between its owner's Cursor accounts, never
+  to someone else's account or to another provider.
+- A used-up plan rests the account, until the reset time when Cursor gives one. A
+  short rate limit rests it briefly. An ended sign-in asks the owner to sign in
+  again. An error without one of these reasons leaves the account alone.
+- Cursor reports no remaining allowance through its SDK. Models shows what is left
+  of the month from an address Cursor does not document, or "Unknown" when that
+  fails. The number never decides which account is used.
+- Most accounts can't replace Cursor's own system prompt. Opengeni's instructions
+  are sent as an always-on project rule, which ranks below it.
+
+## Claude Code engine (experimental, disabled by default)
+
+Claude Opus 5.6 and Sonnet 5.6 can also run in Claude Code's own software on a Claude
+subscription, on the same private engine service as Cursor. Each appears a second time in the model menu, as
+"<model> · Claude Code", with the id `claude/claude-code/<model>`.
+
+- `OPENGENI_CLAUDE_CODE_ENGINE_ENABLED=true` (false by default). Needs
+  `OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED`, `OPENGENI_LOCAL_ENGINES_URL` and
+  `OPENGENI_LOCAL_ENGINES_KEY`.
+- `OPENGENI_CLAUDE_CODE_ENGINE_USER_IDS` (optional): user ids separated by commas.
+  Only they see and use these models. Anyone else is refused when they start a chat, send a
+  message, change the model or save an automation with one. Unset means everyone.
+
+There is no second sign-in. Opengeni chooses and renews the connected Claude account
+as for its direct Claude models, and sends that account's token with each request. The
+service hands it to the CLI as `CLAUDE_CODE_OAUTH_TOKEN`. Limits, cooldowns, model access,
+account switching, usage and prices are shared with the direct models.
+
+The CLI gets no tools or settings of its own: only Opengeni's tools, through Opengeni's
+approvals. Chat titles and context summaries go straight to Claude on the same account, so a summary
+does not use the chat's prompt cache. The model's thinking is not shown in the chat.
+
+The CLI adds a message that describes the machine it runs on, and has no switch for it. Opengeni
+tells the model that it describes the engine service, not the chat's workspace.
 
 ## Evidence-bounded Grok 4.5 support
 

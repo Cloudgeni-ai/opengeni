@@ -131,7 +131,11 @@ export function calculateModelListUsageCostSnapshot(
       const oneHour = knownDetailTokenCounter(entry, ["cache_write_tokens_1h"]);
       if (fiveMinute === undefined || oneHour === undefined || fiveMinute + oneHour !== writes)
         return unknown;
-      if (native.publishedRates) {
+      if (native.reviewedTiers) {
+        costs.cacheWrite =
+          Math.ceil((fiveMinute * pricing.cacheWriteMicrosPerMillionTokens!) / 1_000_000) +
+          Math.ceil((oneHour * pricing.inputMicrosPerMillionTokens * 2) / 1_000_000);
+      } else if (native.publishedRates) {
         costs.cacheWrite =
           Math.ceil((fiveMinute * native.publishedRates.fiveMinute) / 1_000_000) +
           Math.ceil((oneHour * native.publishedRates.oneHour) / 1_000_000);
@@ -223,12 +227,32 @@ function nativeClaudeListWriteContext(
 ):
   | {
       declaredTtl: "off" | "5m" | "1h" | undefined;
+      reviewedTiers?: boolean;
       publishedRates?: { fiveMinute: number; oneHour: number };
     }
   | undefined {
   for (const provider of configuredRegistryProviders(settings)) {
     const model = provider.models.find((candidate) => candidate.id === modelId);
-    if (!model || provider.api !== "anthropic-messages") continue;
+    if (!model) continue;
+    // Only the local development bridge selects a reviewed Claude list rate
+    // over Chat and supplies both TTL counters. Never change debit authority.
+    if (
+      settings.environment === "local" &&
+      settings.productAccessMode === "local" &&
+      provider.id === "local-engines" &&
+      provider.api === "chat" &&
+      provider.kind === "api-key" &&
+      /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(provider.baseUrl) &&
+      model.listPricingModelId?.startsWith("claude-") &&
+      !model.listPricing &&
+      !model.pricing
+    ) {
+      const overrides = parseModelPricingJson(settings.modelPricingJson);
+      const schedule = reviewedModelListPricing[model.listPricingModelId];
+      if (!schedule || overrides[modelId] || overrides[model.listPricingModelId]) return undefined;
+      return { declaredTtl: undefined, reviewedTiers: true };
+    }
+    if (provider.api !== "anthropic-messages") continue;
     const result = { declaredTtl: provider.anthropic?.cacheTtl };
     const upstream = model.upstreamModelId ?? model.id;
     const overrides = parseModelPricingJson(settings.modelPricingJson);

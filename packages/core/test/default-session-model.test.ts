@@ -655,6 +655,35 @@ describe("default model precedence", () => {
     ).toBeNull();
   });
 
+  test("a model without reasoning levels starts with the one every picker accepts", () => {
+    const settings = hostedSettings({
+      cursorSubscriptionEnabled: true,
+      localEnginesUrl: "http://engines.example.test/v1",
+      openaiReasoningEffort: "xhigh",
+    });
+    const input = {
+      settings,
+      selections: resolveWorkspaceModelSelection({
+        settings,
+        policy: null,
+        codexSubscriptionActive: false,
+        cursorModelIds: ["cursor/composer-2", "cursor/composer-2.5"],
+      }),
+      creditsAvailable: false,
+    };
+    expect(selectDefaultSessionModel({ ...input, workspaceDefaults: null })).toEqual({
+      model: "cursor/composer-2.5",
+      reasoningEffort: "low",
+      source: "subscription",
+    });
+    expect(
+      selectDefaultSessionModel({
+        ...input,
+        workspaceDefaults: { model: "cursor/composer-2", reasoningEffort: "high" },
+      }),
+    ).toEqual({ model: "cursor/composer-2", reasoningEffort: "low", source: "workspace" });
+  });
+
   test("effort clamping stays within the model's supported efforts", () => {
     const settings = hostedSettings();
     const free = selections(settings).find(

@@ -279,7 +279,7 @@ export const ChildWaitingCapacityPayload = /* @__PURE__ */ defineSchema(() =>
       type: z.literal("child_waiting_capacity"),
       childSessionId: primitives.uuid,
       childTurnId: primitives.uuid,
-      provider: z.enum(["codex", "xai", "claude", "antigravity", "api_key"]),
+      provider: z.enum(["codex", "xai", "claude", "antigravity", "cursor", "api_key"]),
       nextCheckAt: primitives.nullableString,
       /** When capacity is expected back; null when nothing says. Absent from older rows. */
       resetsAt: primitives.nullableString.optional(),

@@ -304,6 +304,9 @@ describe("organization MCP action catalog", () => {
         // The Google sign-in is bound to the owner's browser session.
         "POST /v1/workspaces/:workspaceId/antigravity/connect/start",
         "POST /v1/workspaces/:workspaceId/antigravity/connect/complete",
+        // So is Cursor's.
+        "POST /v1/workspaces/:workspaceId/cursor/connect/start",
+        "POST /v1/workspaces/:workspaceId/cursor/connect/poll",
         // Teams setup and account linking require the person's verified browser.
         "PUT /v1/workspaces/:workspaceId/integrations/teams/bot",
         "POST /v1/workspaces/:workspaceId/integrations/teams/bot/microsoft-sign-in",

@@ -33,6 +33,7 @@ import {
   withWorkspaceOpperCredential,
   withXaiSubscriptionCatalogProvider,
   withAntigravitySubscriptionCatalogProvider,
+  withCursorSubscriptionCatalogProvider,
 } from "@opengeni/config";
 import { retainedClaudeUpstreamModelId } from "./model-catalog";
 import {
@@ -574,7 +575,7 @@ export async function settingsWithModelProviderCredentials(
   // transaction as the rest): set before any overlay that resolves a route.
   const selectedSettings = productModelId?.startsWith("antigravity/")
     ? withAntigravitySubscriptionCatalogProvider(xaiSettings, [productModelId])
-    : xaiSettings;
+    : withCursorSubscriptionCatalogProvider(xaiSettings, productModelId ? [productModelId] : []);
   const residencySettings = withInferenceResidencyRequirement(selectedSettings, prepared.euOnly);
   const gatewaySettings = await settingsWithWorkspaceGatewayCredential(
     db,

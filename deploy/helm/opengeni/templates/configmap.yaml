@@ -52,6 +52,9 @@ data:
   {{- with include "opengeni.orchestratorConfig" . }}
   {{- . | nindent 2 }}
   {{- end }}
+  {{- if and .Values.localEngines.enabled (not (hasKey .Values.config "OPENGENI_LOCAL_ENGINES_URL")) }}
+  OPENGENI_LOCAL_ENGINES_URL: {{ printf "http://%s-local-engines:4021/v1" (include "opengeni.fullname" .) | quote }}
+  {{- end }}
   {{- if not (hasKey .Values.config "OPENGENI_MCP_INTERNAL_URL") }}
   OPENGENI_MCP_INTERNAL_URL: {{ printf "http://%s-api:%d/v1/workspaces/{workspaceId}/mcp" (include "opengeni.fullname" .) (.Values.api.service.port | int) | quote }}
   {{- end }}

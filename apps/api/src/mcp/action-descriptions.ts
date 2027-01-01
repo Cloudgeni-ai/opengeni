@@ -19,6 +19,7 @@ type Rule = {
 const PROVIDERS: Record<string, string> = {
   antigravity: "Google Antigravity (Gemini)",
   codex: "Codex (ChatGPT)",
+  cursor: "Cursor",
   claude: "Claude",
   claude_subscription: "Claude",
   supergrok: "SuperGrok (xAI)",
@@ -122,6 +123,12 @@ const RULES: Rule[] = [
       "List the person's own Google Antigravity (Gemini) accounts, with health, plan, usage, models and whether each is used for new work. Connecting one is a Google sign-in, which the person does in the app.",
   },
   {
+    method: "GET",
+    pattern: /\/cursor\/accounts$/,
+    text: () =>
+      "List the person's own Cursor accounts, with health, models and whether each is used for new work. Connecting one is a Cursor sign-in, which the person does in the app.",
+  },
+  {
     method: "DELETE",
     pattern: /\/integrations\/teams\/bot$/,
     text: () =>
@@ -153,12 +160,12 @@ const RULES: Rule[] = [
   },
   {
     method: "PATCH",
-    pattern: /\/(antigravity|codex|claude|supergrok)\/accounts\/:accountId$/,
+    pattern: /\/(antigravity|codex|cursor|claude|supergrok)\/accounts\/:accountId$/,
     text: ({ provider }) => `Rename a connected ${provider} subscription account.`,
   },
   {
     method: "DELETE",
-    pattern: /\/(antigravity|codex|claude|supergrok)\/accounts\/:accountId$/,
+    pattern: /\/(antigravity|codex|cursor|claude|supergrok)\/accounts\/:accountId$/,
     text: ({ provider }) =>
       `Disconnect a ${provider} subscription account. New work stops using it; work already running finishes first. Reconnecting needs a new sign-in.`,
   },
@@ -170,7 +177,7 @@ const RULES: Rule[] = [
   },
   {
     method: "PATCH",
-    pattern: /\/(antigravity|codex|claude|supergrok)\/accounts\/:accountId\/allocator$/,
+    pattern: /\/(antigravity|codex|cursor|claude|supergrok)\/accounts\/:accountId\/allocator$/,
     text: ({ provider }) =>
       `Turn "Enable account" on or off for a ${provider} account (enable or disable it, sometimes called pause or resume). Disabled accounts aren't picked for new chats or schedules; running work continues. Send the current allocator version.`,
   },
@@ -585,14 +592,16 @@ const RULES: Rule[] = [
 
 /** Actions that must carry a description (subscriptions, models, vault connections and tool approvals). */
 export const DESCRIBED_ACTION_PATH =
-  /\/(antigravity|codex|claude|supergrok)(\/|$)|\/model-providers\/|\/model-connections\/|\/model-account-settings(\/|$)|\/vault-providers\/|tool-permissions$/;
+  /\/(antigravity|codex|cursor|claude|supergrok)(\/|$)|\/model-providers\/|\/model-connections\/|\/model-account-settings(\/|$)|\/vault-providers\/|tool-permissions$/;
 
 function scopeOf(path: string): string {
   return path.startsWith("/v1/organizations/") ? "for the organization" : "in a workspace";
 }
 
 function providerOf(path: string): string {
-  const match = path.match(/\/(antigravity|codex|claude_subscription|claude|supergrok)(\/|$)/);
+  const match = path.match(
+    /\/(antigravity|codex|cursor|claude_subscription|claude|supergrok)(\/|$)/,
+  );
   return match ? PROVIDERS[match[1]!]! : "subscription";
 }
 

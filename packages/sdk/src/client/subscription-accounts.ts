@@ -3,6 +3,7 @@ import type {
   ClaudeSubscriptionAccountsResponse,
   ClaudeSubscriptionOAuthStartRequest,
   ClaudeSubscriptionSetupTokenRequest,
+  CursorAccountsResponse,
   SubscriptionAccountSummary,
   SubscriptionPoolSettings,
   SubscriptionUsagePoolsResponse,
@@ -141,6 +142,74 @@ export class SubscriptionAccountsApi extends SlackApi {
     return this.requestJson(
       "DELETE",
       `/v1/workspaces/${workspaceId}/antigravity/accounts/${encodeURIComponent(accountId)}`,
+      {},
+    );
+  }
+
+  /** The signed-in person's own Cursor accounts. No shared or organization scope. */
+  async listCursorAccounts(workspaceId: string): Promise<CursorAccountsResponse> {
+    return this.requestJson("GET", `/v1/workspaces/${workspaceId}/cursor/accounts`);
+  }
+
+  /** Rename one of your Cursor accounts; null goes back to its email. */
+  async renameCursorAccount(
+    workspaceId: string,
+    accountId: string,
+    label: string | null,
+  ): Promise<{ updated: true }> {
+    return this.requestJson(
+      "PATCH",
+      `/v1/workspaces/${workspaceId}/cursor/accounts/${encodeURIComponent(accountId)}`,
+      { label },
+    );
+  }
+
+  /** Turn one of your Cursor accounts on or off for new work. */
+  async setCursorAccountAllocator(
+    workspaceId: string,
+    accountId: string,
+    input: { enabled: boolean; expectedVersion: number },
+  ): Promise<{
+    allocatorEnabled: boolean;
+    allocatorVersion: number;
+    allocatorUpdatedAt: string | null;
+    changed: boolean;
+  }> {
+    return this.requestJson(
+      "PATCH",
+      `/v1/workspaces/${workspaceId}/cursor/accounts/${encodeURIComponent(accountId)}/allocator`,
+      input,
+    );
+  }
+
+  /** Open Cursor's sign-in page, then call cursorConnectPoll until it finishes. */
+  async cursorConnectStart(
+    workspaceId: string,
+    accountId?: string,
+  ): Promise<{ authorizationUrl: string; connectToken: string }> {
+    return this.requestJson("POST", `/v1/workspaces/${workspaceId}/cursor/connect/start`, {
+      scope: "user",
+      accountId,
+    });
+  }
+
+  /** Whether the person has approved the sign-in yet. */
+  async cursorConnectPoll(
+    workspaceId: string,
+    connectToken: string,
+  ): Promise<
+    | { outcome: "connected"; accountId: string }
+    | { outcome: "pending" | "failed" | "other_account" | "no_models" }
+  > {
+    return this.requestJson("POST", `/v1/workspaces/${workspaceId}/cursor/connect/poll`, {
+      connectToken,
+    });
+  }
+
+  async disconnectCursorAccount(workspaceId: string, accountId: string): Promise<{ ok: true }> {
+    return this.requestJson(
+      "DELETE",
+      `/v1/workspaces/${workspaceId}/cursor/accounts/${encodeURIComponent(accountId)}`,
       {},
     );
   }

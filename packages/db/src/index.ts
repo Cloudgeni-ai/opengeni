@@ -278,6 +278,8 @@ export * from "./subscription-core-xai";
 export * from "./subscription-core-antigravity";
 export * from "./subscription-core-antigravity-adapter";
 export * from "./subscription-core-antigravity-oauth";
+export * from "./subscription-core-cursor";
+export * from "./subscription-core-cursor-adapter";
 // Claude usage, readiness and admission on the core (design 5.3, Claude
 // track C2a); every caller reads the Claude provider route first.
 export * from "./subscription-core-claude-usage";

@@ -96,18 +96,21 @@ export function SubscriptionAccountPage<Account extends AccountSummary>({
   plan,
   renderUsage,
   renderModels,
+  choosesPrimary = true,
   accountId,
   places,
   client,
 }: {
   pool: AccountPool<Account>;
-  provider: "supergrok" | "claude_subscription" | "antigravity";
+  provider: "supergrok" | "claude_subscription" | "antigravity" | "cursor";
   providerName: string;
   /** Null for providers whose accounts are only ever personal (no access settings). */
   connectionKind: Extract<ConnectionAccessKind, "supergrok" | "claude_subscription"> | null;
   plan: (account: Account) => string;
   renderUsage: (account: Account) => ReactNode;
   renderModels?: ((account: Account) => ReactNode) | undefined;
+  /** Whether its chats can start on one chosen account. */
+  choosesPrimary?: boolean;
   accountId: string;
   places: SubscriptionAccountPlaces;
   client: ChatClient<OpenGeniBrowserClient>;
@@ -163,6 +166,7 @@ export function SubscriptionAccountPage<Account extends AccountSummary>({
       plan={plan}
       renderUsage={renderUsage}
       renderModels={renderModels}
+      choosesPrimary={choosesPrimary}
       account={account}
       places={{
         ...places,
@@ -183,18 +187,20 @@ function SubscriptionAccountDetail<Account extends AccountSummary>({
   plan,
   renderUsage,
   renderModels,
+  choosesPrimary,
   account,
   places,
   client,
 }: {
   pool: AccountPool<Account>;
-  provider: "supergrok" | "claude_subscription" | "antigravity";
+  provider: "supergrok" | "claude_subscription" | "antigravity" | "cursor";
   providerName: string;
   /** Null for providers whose accounts are only ever personal (no access settings). */
   connectionKind: Extract<ConnectionAccessKind, "supergrok" | "claude_subscription"> | null;
   plan: (account: Account) => string;
   renderUsage: (account: Account) => ReactNode;
   renderModels?: ((account: Account) => ReactNode) | undefined;
+  choosesPrimary: boolean;
   account: Account;
   places: SubscriptionAccountPlaces;
   client: ChatClient<OpenGeniBrowserClient>;
@@ -261,7 +267,7 @@ function SubscriptionAccountDetail<Account extends AccountSummary>({
         actions={
           canEdit ? (
             <MoreMenu label={`More actions for ${name}`}>
-              {provider === "claude_subscription" || provider === "antigravity" ? (
+              {provider !== "supergrok" ? (
                 <DropdownMenuItem onSelect={() => places.openConnect(account.id)}>
                   Sign in again
                 </DropdownMenuItem>
@@ -349,7 +355,7 @@ function SubscriptionAccountDetail<Account extends AccountSummary>({
                 disabled={pool.busy}
                 onCheckedChange={(next) => void pool.setAllocator(account, next)}
               />
-              {pool.accounts.length > 1 ? (
+              {choosesPrimary && pool.accounts.length > 1 ? (
                 <SettingRow
                   label="Primary account"
                   description="New chats start here when work isn’t spread across accounts."

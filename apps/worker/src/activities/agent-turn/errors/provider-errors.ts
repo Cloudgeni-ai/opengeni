@@ -5,11 +5,12 @@ import {
 } from "@opengeni/antigravity-subscription";
 import { CodexStreamingTerminalError, isCodexTransportError } from "@opengeni/codex";
 import { errorMessage } from "@opengeni/contracts/values";
-import { AntigravityReloginRequired } from "@opengeni/db";
+import { AntigravityReloginRequired, CursorReloginRequired } from "@opengeni/db";
 import type { ProviderAccountRefusal } from "@opengeni/observability";
 import {
   AnthropicProviderRejection,
   AnthropicRequestError,
+  cursorAccountRefusal,
   type ProviderQuotaExhaustion,
   ToolCallError,
   classifyMcpTransportTimeout,
@@ -125,6 +126,7 @@ export function chatModelProviderAccountRefusal(error: unknown): ProviderAccount
   if (
     isCodexTransportError(error) ||
     isAntigravitySubscriptionTransportError(error) ||
+    cursorAccountRefusal(error) !== null ||
     isXaiSubscriptionTransportError(error) ||
     isClaudeSubscriptionTransportError(error) ||
     isFunctionToolProviderFailure(error)
@@ -239,6 +241,7 @@ export function classifyProviderQuotaExhaustionError(
   if (
     isCodexTransportError(error) ||
     isAntigravitySubscriptionTransportError(error) ||
+    cursorAccountRefusal(error) !== null ||
     isXaiSubscriptionTransportError(error) ||
     isClaudeSubscriptionTransportError(error) ||
     isFunctionToolProviderFailure(error)
@@ -312,6 +315,29 @@ export function classifyAntigravityProviderError(error: unknown): ProviderErrorO
           }
         : { kind: "rate_limited", retryAfterMs };
     }
+    default:
+      return null;
+  }
+}
+
+/** Only the account's own refusal counts: a tool can return the same status,
+ * and so can the service that runs Cursor. */
+export function classifyCursorProviderError(error: unknown): ProviderErrorOutcome | null {
+  for (const cause of causeChain(error)) {
+    if (cause instanceof ToolCallError) return null;
+    if (cause instanceof CursorReloginRequired) return { kind: "unauthorized" };
+  }
+  const retryAfterMs = providerRetryAfterMs(error);
+  switch (cursorAccountRefusal(error)) {
+    case "sign_in":
+      return { kind: "unauthorized" };
+    case "limit":
+      return {
+        kind: "exhausted",
+        resetAt: retryAfterMs === null ? null : Date.now() + retryAfterMs,
+      };
+    case "busy":
+      return { kind: "rate_limited", retryAfterMs };
     default:
       return null;
   }

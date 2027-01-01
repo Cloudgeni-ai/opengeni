@@ -35,6 +35,11 @@ import {
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
 import { recordModelTransportStarted } from "../../../packages/runtime/src/model-preparation-diagnostics";
+import { OpenGeniChatCompletionsModel } from "../../../packages/runtime/src/model-provider-routing";
+import { ReplayableJsonOpenAI } from "../../../packages/runtime/src/replayable-json-body";
+import { bridge } from "../../../scripts/local-engines/bridge";
+import type { Factory, Payload } from "../../../scripts/local-engines/protocol";
+import { randomBytes } from "node:crypto";
 import { createActivityTestHarness } from "../src/activities";
 import { parkProviderCapacityTurn } from "../src/activities/agent-turn/subscription-core-capacity";
 import { CODEX_CORE_WAIT_BINDING } from "../src/activities/subscription-core-codex-wait-binding";
@@ -886,6 +891,73 @@ class StreamingModel implements Model {
     } as StreamEvent;
   }
 }
+
+test("a local engine Steer interrupts streaming, persists the handover and consumes the new direction once", async () => {
+  const ctx = await fixture();
+  const session = await startSession(ctx);
+  const bus = new MemoryEventBus();
+  const requests: Payload[] = [];
+  let stopped = false;
+  const key = randomBytes(32).toString("hex");
+  const factory: Factory = () => ({
+    async send(input, _, signal, observe) {
+      requests.push(input);
+      if (requests.length === 1) {
+        const stop = Promise.withResolvers<void>();
+        signal.addEventListener(
+          "abort",
+          () => {
+            stopped = true;
+            stop.resolve();
+          },
+          { once: true },
+        );
+        observe?.({ text: "Unfinished answer" });
+        const before = (await events(ctx, session.id)).at(-1)?.sequence ?? 0;
+        await send(ctx, session.id, "What is the status?", "steer");
+        await publishSince(ctx, session.id, bus, before);
+        await stop.promise;
+        throw new Error("cancelled");
+      }
+      return {
+        text: "Status: stopped.",
+        usage: { input: 100, read: 65, write: 32, oneHour: 32, fiveMinute: 0, output: 8 },
+      };
+    },
+    close() {},
+  });
+  const server = bridge(key, new Map([["fixture", factory]]));
+  try {
+    const baseURL = await server.listen(0);
+    const client = new ReplayableJsonOpenAI({ apiKey: key, baseURL, maxRetries: 0 });
+    const model = new OpenGeniChatCompletionsModel(client, "fixture");
+    const runtime = scriptedRuntime(model, async () => {
+      throw Error("unexpected tool");
+    });
+    const build = runtime.buildAgent;
+    runtime.buildAgent = (...args) => {
+      const agent = build(...args);
+      agent.modelSettings = { ...agent.modelSettings, providerData: { prompt_cache_key: key } };
+      return agent;
+    };
+    expect((await runTurn(ctx, session.id, runtime, bus)).status).toBe("idle");
+    expect((await runTurn(ctx, session.id, runtime, bus)).status).toBe("idle");
+    expect(stopped).toBe(true);
+    expect(requests).toHaveLength(2);
+    expect(JSON.stringify(requests[1])).toContain("What is the status?");
+    expect(JSON.stringify(requests[1])).not.toContain("Unfinished answer");
+    expect((await turns(session.id)).map((t) => t.status)).toEqual(["superseded", "completed"]);
+    const timeline = await events(ctx, session.id);
+    expect(timeline.filter((e) => e.type === "turn.superseded").map((e) => e.payload)).toEqual([
+      expect.objectContaining({ reason: "steer", cutOffText: "Unfinished answer" }),
+    ]);
+    expect(
+      historyShape(await getActiveSessionHistoryItemsPaged(app.db, ctx.workspaceId, session.id)),
+    ).toEqual(["user:task", "user:status", "assistant"]);
+  } finally {
+    server.close();
+  }
+});
 
 test("a Steer while the model is still generating cuts that request short and keeps what finished", async () => {
   const ctx = await fixture();

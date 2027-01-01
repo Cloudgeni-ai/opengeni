@@ -1,6 +1,7 @@
 import { hasPermission } from "@opengeni/core";
 import type { AttemptToolDefinition } from "@opengeni/codemode";
 import {
+  CURSOR_SUBSCRIPTION_PROVIDER_ID,
   claudeNativeModelProfile,
   isManagedOpenRouterFreeRoute,
   type ModelCapabilitiesV1,
@@ -114,6 +115,14 @@ export function sessionTitleToolPlan(input: {
 }
 
 export const PARALLEL_SESSION_TITLE_TIMEOUT_MS = 15_000;
+/** Cursor starts a local agent for every request: 11-13 s for a title. */
+const CURSOR_SESSION_TITLE_TIMEOUT_MS = 45_000;
+
+export function sessionTitleTimeoutMs(providerId: string): number {
+  return providerId === CURSOR_SUBSCRIPTION_PROVIDER_ID
+    ? CURSOR_SESSION_TITLE_TIMEOUT_MS
+    : PARALLEL_SESSION_TITLE_TIMEOUT_MS;
+}
 
 /** Codex subscription turns title on this fast model of the same account. */
 export const CODEX_SESSION_TITLE_MODEL_ID = "codex/gpt-6-luna";

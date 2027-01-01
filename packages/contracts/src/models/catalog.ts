@@ -33,7 +33,15 @@ export const ClientModel = /* @__PURE__ */ defineModelContractSchema(() =>
     providerLabel: primitives.string,
     api: z.enum(["responses", "chat", "anthropic-messages"]),
     source: z
-      .enum(["opengeni", "codex", "supergrok", "antigravity", "workspace_gateway", "openrouter"])
+      .enum([
+        "opengeni",
+        "codex",
+        "supergrok",
+        "antigravity",
+        "cursor",
+        "workspace_gateway",
+        "openrouter",
+      ])
       .optional(),
     contextWindowTokens: z.number().int().positive().optional(),
     // Additive normalized definition metadata. Optional so older server payloads

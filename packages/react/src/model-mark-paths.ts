@@ -41,13 +41,21 @@ export const GROK_MARK_PATH =
 export const GEMINI_MARK_PATH =
   "M 12 0 A 12.6 12.6 0 0 0 24 12 12.6 12.6 0 0 0 12 24 12.6 12.6 0 0 0 0 12 12.6 12.6 0 0 0 12 0 Z";
 
-export type MarkedModelVendor = Extract<ModelVendor, "openai" | "anthropic" | "xai" | "google">;
+/** Cursor mark (Simple Icons, CC0). */
+export const CURSOR_MARK_PATH =
+  "M11.503.131 1.891 5.678a.84.84 0 0 0-.42.726v11.188c0 .3.162.575.42.724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84.84 0 0 0 .42-.724V6.404a.84.84 0 0 0-.42-.726L12.497.131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43.287.297.515L12.23 22.918c-.062.107-.229.064-.229-.06V12.335a.59.59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23.061-.23";
+
+export type MarkedModelVendor = Extract<
+  ModelVendor,
+  "openai" | "anthropic" | "xai" | "google" | "cursor"
+>;
 
 export const MODEL_MARK_PATHS: Record<MarkedModelVendor, string> = {
   openai: CHATGPT_MARK_PATH,
   anthropic: CLAUDE_MARK_PATH,
   xai: GROK_MARK_PATH,
   google: GEMINI_MARK_PATH,
+  cursor: CURSOR_MARK_PATH,
 };
 
 /** The maker whose logo marks this model, or null for the neutral fallback. */
@@ -58,5 +66,7 @@ export function modelMarkVendor(model: ModelDisplayInput): MarkedModelVendor | n
     (typeof model === "string" ? model : model.id).startsWith("antigravity/")
   )
     return vendor;
-  return vendor === "openai" || vendor === "anthropic" || vendor === "xai" ? vendor : null;
+  return vendor === "openai" || vendor === "anthropic" || vendor === "xai" || vendor === "cursor"
+    ? vendor
+    : null;
 }

@@ -230,6 +230,7 @@ export function AntigravityAccountPage({
       provider="antigravity"
       providerName="Google Antigravity"
       connectionKind={null}
+      choosesPrimary={false}
       plan={antigravityPlan}
       renderUsage={(account) => {
         const now = Date.now();

@@ -10,6 +10,7 @@ import { SparklesIcon } from "lucide-react";
 import type { ReactNode, SVGProps } from "react";
 import { cn } from "../lib/cn";
 import { ClaudeMark } from "./claude-mark";
+import { CursorMark } from "./cursor-mark";
 import { GrokMark } from "./grok-mark";
 import { GeminiMark } from "./gemini-mark";
 import { displayImageSrc } from "../lib/content-hosting";
@@ -63,6 +64,8 @@ export function ModelMark(props: {
       <ClaudeMark className="size-full" />
     ) : vendor === "xai" ? (
       <GrokMark className="size-full" />
+    ) : vendor === "cursor" ? (
+      <CursorMark className="size-full" />
     ) : vendor === "google" && modelMarkVendor(props.model) === "google" ? (
       <GeminiMark className="size-full" />
     ) : props.fallback !== undefined ? (

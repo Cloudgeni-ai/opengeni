@@ -207,6 +207,8 @@ export function payerShortLabel(row: { billingClass: string; providerLabel: stri
       return "SuperGrok";
     case "antigravity_subscription":
       return "Antigravity";
+    case "cursor_subscription":
+      return "Cursor";
     case "opengeni_credits":
       return "Opengeni credits";
     case "byok":

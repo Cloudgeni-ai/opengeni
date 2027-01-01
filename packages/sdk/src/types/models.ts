@@ -47,7 +47,10 @@ export type ModelCapabilitiesV1 = {
 
 export type ModelCredentialSourceV1 =
   | { kind: "deployment"; mechanism: "api_key" | "azure_ad_bearer" | "aws_iam" }
-  | { kind: "connected_subscription"; provider: "codex" | "xai" | "claude" | "antigravity" }
+  | {
+      kind: "connected_subscription";
+      provider: "codex" | "xai" | "claude" | "antigravity" | "cursor";
+    }
   | { kind: "workspace_connection"; mechanism: "api_key" }
   | { kind: "organization_connection"; mechanism: "api_key" };
 
@@ -98,6 +101,7 @@ export type ClientModel = {
     | "codex"
     | "supergrok"
     | "antigravity"
+    | "cursor"
     | "workspace_gateway"
     | "openrouter"
     | undefined;

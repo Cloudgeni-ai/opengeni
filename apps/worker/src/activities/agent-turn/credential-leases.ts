@@ -1,6 +1,7 @@
 import {
   ANTIGRAVITY_CREDENTIAL_LEASE_TTL_MS,
   CODEX_CREDENTIAL_LEASE_TTL_MS,
+  CURSOR_CREDENTIAL_LEASE_TTL_MS,
   XAI_CREDENTIAL_LEASE_TTL_MS,
   SUBSCRIPTION_CORE_CLAUDE_LEASE_TTL_MS,
   releaseSubscriptionTurnLease,
@@ -310,6 +311,7 @@ export type TurnCredentialLeases = {
   codex: CodexTurnLease;
   xai: XaiTurnLease;
   antigravity: CoreSubscriptionTurnLease;
+  cursor: CoreSubscriptionTurnLease;
   claude: ClaudeTurnLease;
   renewServing: (reason: LeaseRenewReason) => Promise<void>;
   servingLost: () => boolean;
@@ -330,18 +332,25 @@ export function createTurnCredentialLeases(deps: TurnCredentialLeaseDeps): TurnC
     { id: "antigravity", displayName: "Antigravity", ttlMs: ANTIGRAVITY_CREDENTIAL_LEASE_TTL_MS },
     scopedLeaseCallbacks(deps, { name: "Antigravity", code: "antigravity_credential_lease_lost" }),
   );
+  const cursor = new CoreSubscriptionTurnLease(
+    deps,
+    { id: "cursor", displayName: "Cursor", ttlMs: CURSOR_CREDENTIAL_LEASE_TTL_MS },
+    scopedLeaseCallbacks(deps, { name: "Cursor", code: "cursor_credential_lease_lost" }),
+  );
   const claude = new ClaudeTurnLease(deps);
   return {
     codex,
     xai,
     antigravity,
+    cursor,
     claude,
     renewServing: async (reason) => {
       await codex.renew(reason);
       await xai.renew(reason);
       await claude.renew(reason);
       await antigravity.renew(reason);
+      await cursor.renew(reason);
     },
-    servingLost: () => codex.lost || xai.lost || claude.lost || antigravity.lost,
+    servingLost: () => codex.lost || xai.lost || claude.lost || antigravity.lost || cursor.lost,
   };
 }

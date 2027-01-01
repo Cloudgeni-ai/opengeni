@@ -52,6 +52,7 @@ const BILLING_CLASS_LABELS = (t: OpenGeniText): Record<PickerBillingClass, strin
   codex_subscription: t("modelPolicy.codex"),
   supergrok_subscription: "SuperGrok",
   antigravity_subscription: "Google Antigravity (Gemini)",
+  cursor_subscription: "Cursor",
   claude_subscription: t("modelPolicy.claudeSubscription"),
   // Who connected the key (organization or workspace) is a settings fact, not
   // a model choice: both scopes share one label and one picker group.
@@ -238,7 +239,7 @@ export function modelUsesCredits(model: ClientModel | undefined): boolean {
  */
 export function connectedSubscriptionProvider(
   model: Pick<ClientModel, "id" | "provider" | "source" | "credentialSource">,
-): "codex" | "claude" | "xai" | "antigravity" | null {
+): "codex" | "claude" | "xai" | "antigravity" | "cursor" | null {
   const source = model.credentialSource;
   if (source) return source.kind === "connected_subscription" ? source.provider : null;
   if (isClaudeSubscriptionProviderId(model.provider) || isClaudeSubscriptionModelId(model.id)) {
@@ -247,6 +248,7 @@ export function connectedSubscriptionProvider(
   if (model.source === "supergrok") return "xai";
   if (model.source === "antigravity" || model.provider === "antigravity-subscription")
     return "antigravity";
+  if (model.source === "cursor" || model.provider === "cursor-subscription") return "cursor";
   if (model.source === "codex") return "codex";
   return null;
 }
@@ -255,6 +257,8 @@ function subscriptionPayerSummary(t: OpenGeniText, model: ClientModel): string {
   switch (connectedSubscriptionProvider(model)) {
     case "antigravity":
       return t("modelPolicy.antigravitySubscriptionExternalBilling");
+    case "cursor":
+      return t("modelPolicy.cursorSubscriptionExternalBilling");
     case "claude":
       return t("modelPolicy.claudeSubscriptionExternalBilling");
     default:
@@ -309,6 +313,7 @@ export function advancedSourceSummary(t: OpenGeniText, model: ClientModel): stri
   if (!source || source.kind === "connected_subscription") {
     const subscription = connectedSubscriptionProvider(model);
     if (subscription === "antigravity") return t("modelPolicy.connectedAntigravitySubscription");
+    if (subscription === "cursor") return t("modelPolicy.connectedCursorSubscription");
     if (subscription === "claude") return t("modelPolicy.connectedClaudeSubscription");
     if (subscription === "xai") return t("modelPolicy.connectedSupergrokSubscription");
     if (subscription === "codex") return t("modelPolicy.connectedCodexSubscription");
@@ -767,7 +772,7 @@ export { modelDisplayName, modelVendor } from "@opengeni/sdk/model-display";
  * longer lists, so only the API's refusal can say these are unavailable.
  */
 const CONNECTION_OWNED_MODEL_ID =
-  /^(?:codex|supergrok|antigravity|(?:workspace|organization)-[a-z0-9-]+)\//;
+  /^(?:codex|supergrok|antigravity|cursor|(?:workspace|organization)-[a-z0-9-]+)\//;
 
 /**
  * Is this deployment-catalog model absent from the loaded workspace catalog?
@@ -797,11 +802,17 @@ export type UnavailableModelReplacement = {
   latencyMode: LatencyMode | null;
 };
 
+/** Models that only run on one person's own plan. */
+export function isPersonalPlanModelId(modelId: string | null | undefined): boolean {
+  return /^(?:antigravity|cursor)\//.test(modelId ?? "");
+}
+
 /** Services the person or workspace connected rank ahead of other fallbacks. */
 const CONNECTED_BILLING_CLASSES = new Set([
   "codex_subscription",
   "supergrok_subscription",
   "antigravity_subscription",
+  "cursor_subscription",
   "byok",
   "external",
 ]);
@@ -818,8 +829,8 @@ export function unavailableModelReplacement(input: {
   defaultSelection: DefaultModelSelection | null;
   latencyMode: LatencyMode;
 }): UnavailableModelReplacement | null {
-  // A refused personal Gemini turn must not silently change its payer on retry.
-  if (input.selectedModel?.startsWith("antigravity/")) return null;
+  // A refused turn on a personal plan must not silently change its payer on retry.
+  if (isPersonalPlanModelId(input.selectedModel)) return null;
   const selectable = input.rows.filter((row) => row.selectable);
   const resolved = input.defaultSelection
     ? findPickerRow(selectable, input.defaultSelection.model)

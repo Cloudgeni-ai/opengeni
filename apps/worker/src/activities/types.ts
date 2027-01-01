@@ -240,7 +240,7 @@ export type ActivityServices = ControlActivityServices &
 
 export type CodexCapacityWaitRef = {
   /** Absent only for Temporal histories written before provider-tagged waits. */
-  provider?: "codex" | "xai" | "claude" | "antigravity" | "api_key";
+  provider?: "codex" | "xai" | "claude" | "antigravity" | "cursor" | "api_key";
   waiterId: string;
   generation: number;
   nextCheckAt: string;

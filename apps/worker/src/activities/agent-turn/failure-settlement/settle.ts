@@ -44,6 +44,7 @@ import type { PreClaimFailureDetail, RunAgentTurnResult } from "../../types";
 import { BudgetExhaustedError, sessionUsageLimitStopEvents } from "../admission";
 import { ANTIGRAVITY_CORE_REFUSAL } from "../antigravity-core";
 import { claudeCoreRefusal } from "../claude-core";
+import { CURSOR_CORE_REFUSAL } from "../cursor-core";
 import {
   SubscriptionCoreCodexTurnError,
   subscriptionCoreAccountRefusedFailure,
@@ -741,12 +742,14 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       ? { core: providerTurn.xaiSubscriptionCore, binding: XAI_CORE_REFUSAL }
       : billingState.isAntigravityTurn && providerTurn.antigravitySubscriptionCore
         ? { core: providerTurn.antigravitySubscriptionCore, binding: ANTIGRAVITY_CORE_REFUSAL }
-        : billingState.isClaudeTurn && providerTurn.claudeSubscriptionCore
-          ? {
-              core: providerTurn.claudeSubscriptionCore,
-              binding: claudeCoreRefusal(providerTurn.claudeSubscriptionCore.productModelId),
-            }
-          : null;
+        : billingState.isCursorTurn && providerTurn.cursorSubscriptionCore
+          ? { core: providerTurn.cursorSubscriptionCore, binding: CURSOR_CORE_REFUSAL }
+          : billingState.isClaudeTurn && providerTurn.claudeSubscriptionCore
+            ? {
+                core: providerTurn.claudeSubscriptionCore,
+                binding: claudeCoreRefusal(providerTurn.claudeSubscriptionCore.productModelId),
+              }
+            : null;
   const placedCore = coreCodex ?? scoped?.core;
   // A stream reader that stops on an error event (an overload, a server
   // error) cancels the response without waiting, so the error can arrive
@@ -1410,6 +1413,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
     !billingState.isClaudeTurn &&
     !billingState.isXaiTurn &&
     !billingState.isAntigravityTurn &&
+    !billingState.isCursorTurn &&
     !coreRequestOutcomeUnknown &&
     failure.code === "provider_quota_exhausted" &&
     failure.quotaScope === "credits" &&

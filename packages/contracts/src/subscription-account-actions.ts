@@ -60,6 +60,17 @@ export const AntigravityConnectStartRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type AntigravityConnectStartRequest = z.infer<typeof AntigravityConnectStartRequest>;
 
+export const CursorConnectStartRequest = /* @__PURE__ */ defineSchema(() =>
+  z.object({ scope: z.literal("user"), accountId: primitives.uuid.optional() }).strict(),
+);
+export type CursorConnectStartRequest = z.infer<typeof CursorConnectStartRequest>;
+
+/** The token from connect/start. The person approves on Cursor's page; nothing is pasted. */
+export const CursorConnectPollRequest = /* @__PURE__ */ defineSchema(() =>
+  z.object({ connectToken: z.string().min(1).max(16_384) }).strict(),
+);
+export type CursorConnectPollRequest = z.infer<typeof CursorConnectPollRequest>;
+
 /** The code (or the whole callback address) Google's sign-in page showed, with the token from connect/start. */
 export const AntigravityConnectCompleteRequest = /* @__PURE__ */ defineSchema(() =>
   z

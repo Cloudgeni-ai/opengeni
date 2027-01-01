@@ -32,6 +32,7 @@ import {
   sessionTitlePromptFor,
   shouldRequestMissingSessionTitle,
   startParallelSessionTitleGeneration,
+  sessionTitleTimeoutMs,
 } from "../src/activities/agent-turn/session-title";
 
 const minimalAgentConfig = resolveAgentConfig({
@@ -799,4 +800,9 @@ describe("sessionTitleRoute", () => {
       sessionTitleRoute({ resolvedModel: null, modelName: "m", resolveTurnModel: () => null }),
     ).toEqual({ resolvedModel: null, modelName: "m", usageModelId: null });
   });
+});
+
+test("a Cursor title gets time to start its local agent; other providers keep the short limit", () => {
+  expect(sessionTitleTimeoutMs("cursor-subscription")).toBe(45_000);
+  expect(sessionTitleTimeoutMs("openai")).toBe(15_000);
 });

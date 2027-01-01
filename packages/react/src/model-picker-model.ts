@@ -82,6 +82,7 @@ export const defaultModelPolicyPickerMessages = (t: OpenGeniText): ModelPolicyPi
     codex_subscription: t("modelPickerModel.chatgptCodexPlan"),
     supergrok_subscription: t("modelPickerModel.supergrokXaiPlan"),
     antigravity_subscription: t("modelPickerModel.antigravityPlan"),
+    cursor_subscription: t("modelPickerModel.cursorPlan"),
     claude_subscription: t("modelPickerModel.claudePlan"),
     byok: t("modelPickerModel.billedToTheConnectedProvider"),
     organization_byok: t("modelPickerModel.billedToTheConnectedProvider"),
@@ -156,6 +157,7 @@ export function billingClassForMissingSelection(modelId: string): PickerBillingC
   if (modelId.startsWith("codex/")) return "codex_subscription";
   if (modelId.startsWith("supergrok/")) return "supergrok_subscription";
   if (modelId.startsWith("antigravity/")) return "antigravity_subscription";
+  if (modelId.startsWith("cursor/")) return "cursor_subscription";
   return "opengeni_credits";
 }
 

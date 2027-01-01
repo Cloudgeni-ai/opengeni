@@ -62,7 +62,10 @@ import {
   SUBSCRIPTION_CORE_CLAUDE_WINDOW_ALIASES,
   type SubscriptionCoreClaudeCredential,
 } from "./subscription-core-claude-quota";
-import { claudeSubscriptionUpstreamModelId } from "@opengeni/contracts/claude-subscription-model-ids";
+import {
+  claudeSubscriptionUpstreamModelId,
+  withoutClaudeCode,
+} from "@opengeni/contracts/claude-subscription-model-ids";
 import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
 
 /** The Claude usage endpoint (the legacy `requestClaudeUsage` URL). */
@@ -232,7 +235,7 @@ export function subscriptionCoreClaudeUpstreamModelIds(
 ): string[] {
   const upstream = new Set<string>();
   for (const modelId of productModelIds) {
-    const id = claudeSubscriptionUpstreamModelId(modelId);
+    const id = claudeSubscriptionUpstreamModelId(withoutClaudeCode(modelId));
     if (id !== null) upstream.add(id);
   }
   return [...upstream].sort();

@@ -1,4 +1,11 @@
 import {
+  CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
+  CURSOR_SUBSCRIPTION_PROVIDER_ID,
+  isCursorSubscriptionModelId,
+  newestCursorModelsFirst,
+} from "./cursor-subscription-ids";
+import { humanizeModelSlug } from "@opengeni/contracts/model-display";
+import {
   ANTIGRAVITY_BASE_URL,
   ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX,
   ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
@@ -347,3 +354,77 @@ export function withAntigravitySubscriptionCatalogProvider(
     modelProvidersJson: JSON.stringify(providers),
   };
 }
+
+/** Whether this person may run Claude models through Claude Code here. */
+export function claudeCodeEnabledFor(
+  settings: Pick<Settings, "claudeCodeEngineEnabled" | "claudeCodeEngineUserIds">,
+  subjectId: string | null | undefined,
+): boolean {
+  if (!settings.claudeCodeEngineEnabled) return false;
+  const only = settings.claudeCodeEngineUserIds;
+  return !only || only.some((id) => subjectId === `user:${id}`);
+}
+
+/** Whether this person may use Cursor accounts here. */
+export function cursorSubscriptionEnabledFor(
+  settings: Pick<Settings, "cursorSubscriptionEnabled" | "cursorSubscriptionUserIds">,
+  subjectId: string | null | undefined,
+): boolean {
+  if (!settings.cursorSubscriptionEnabled) return false;
+  const only = settings.cursorSubscriptionUserIds;
+  return !only || only.some((id) => subjectId === `user:${id}`);
+}
+
+/** Whether this deployment can run a model id on someone's own Cursor account. */
+export function cursorSubscriptionOffersModel(
+  settings: Pick<Settings, "cursorSubscriptionEnabled">,
+  modelId: string,
+): boolean {
+  return settings.cursorSubscriptionEnabled && isCursorSubscriptionModelId(modelId);
+}
+
+/** Overlay exactly the Cursor models named here: the account's own, or the turn's. */
+export function withCursorSubscriptionCatalogProvider(
+  settings: Settings,
+  modelIds: readonly string[],
+): Settings {
+  if (!settings.cursorSubscriptionEnabled || !settings.localEnginesUrl) return settings;
+  const ids = newestCursorModelsFirst(modelIds.filter(isCursorSubscriptionModelId));
+  const providers = parseModelProvidersJson(settings.modelProvidersJson).filter(
+    (p) => p.id !== CURSOR_SUBSCRIPTION_PROVIDER_ID,
+  );
+  if (ids.length !== 0) {
+    const provider: RegistryProvider = {
+      id: CURSOR_SUBSCRIPTION_PROVIDER_ID,
+      kind: "cursor-subscription",
+      label: "Cursor",
+      api: "chat",
+      wireProfile: "openai",
+      baseUrl: settings.localEnginesUrl,
+      models: ids.map((id) => {
+        const upstreamModelId = id.slice(CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX.length);
+        return {
+          id,
+          upstreamModelId,
+          label: humanizeModelSlug(upstreamModelId),
+          // Cursor chooses how much its models think.
+          reasoningEffort: false,
+          hostedWebSearch: false,
+          capabilities: legacyModelCapabilities(settings, {
+            reasoningEffort: false,
+            hostedWebSearch: false,
+            vision: true,
+          }),
+          // Cursor's software adds its own instructions and summarizes by
+          // itself, so stay well below the model's window.
+          contextWindowTokens: CURSOR_CONTEXT_TOKENS,
+          toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
+        };
+      }),
+    };
+    providers.push(provider);
+  }
+  return { ...settings, modelProvidersJson: JSON.stringify(providers) };
+}
+
+const CURSOR_CONTEXT_TOKENS = 128_000;

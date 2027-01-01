@@ -36,6 +36,7 @@ export function paymentSourceFor(model: WorkspaceModelCatalogModel): string {
       model.credentialSource.provider === "antigravity")
   )
     return "Google Antigravity plan";
+  if (model.source === "cursor") return "Cursor plan";
   if (model.cost === "subscription" || model.source === "codex") return "ChatGPT plan";
   if (model.source === "workspace_gateway") return "API key";
   if (model.source === "opengeni" || model.billing?.metering === "opengeni_credits") {

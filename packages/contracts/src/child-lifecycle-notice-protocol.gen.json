@@ -1253,6 +1253,7 @@
             "xai",
             "claude",
             "antigravity",
+            "cursor",
             "api_key"
           ],
           "type": "string",
@@ -1264,6 +1265,7 @@
                 "api_key": "api_key",
                 "claude": "claude",
                 "codex": "codex",
+                "cursor": "cursor",
                 "xai": "xai"
               },
               "type": "enum"

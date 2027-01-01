@@ -17,6 +17,7 @@ const INTERRUPTED_RESPONSE_CODES = new Set([
   "xai_hosted_tool_continuation_stalled",
   XAI_STREAM_INTERRUPTED_CODE,
   "antigravity_stream_interrupted",
+  "cursor_stream_interrupted",
   "anthropic_stream_interrupted",
 ]);
 

@@ -66,12 +66,39 @@ export function builtinServedModelId(
  */
 export function promptCacheKeyForTurn(input: {
   settings: Pick<Settings, "openaiPromptCacheKeyScope"> &
-    Partial<Pick<Settings, "openaiProvider" | "azureOpenaiBaseUrl" | "azureOpenaiDeployment">>;
-  resolvedModel: Parameters<typeof acceptsPromptCacheKeyForTurn>[0];
+    Partial<
+      Pick<
+        Settings,
+        | "openaiProvider"
+        | "azureOpenaiBaseUrl"
+        | "azureOpenaiDeployment"
+        | "environment"
+        | "productAccessMode"
+      >
+    >;
+  resolvedModel: Parameters<typeof acceptsPromptCacheKeyForTurn>[0] &
+    ({ provider: { id?: string; baseUrl?: string | undefined } } | null);
   upstreamModelId: string;
   workspaceId: string;
   sessionId: string;
 }): string | undefined {
+  // The local engine service needs separate identities even for two
+  // sessions with byte-identical prompts. Never send it a raw session id.
+  const provider = input.resolvedModel?.provider;
+  if (
+    provider?.kind === "cursor-subscription" ||
+    (input.settings.environment === "local" &&
+      input.settings.productAccessMode === "local" &&
+      provider?.id === "local-engines" &&
+      provider.builtin === false &&
+      provider.kind === "api-key" &&
+      provider.api === "chat" &&
+      /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(provider.baseUrl ?? ""))
+  ) {
+    return createHash("sha256")
+      .update(JSON.stringify(["local-engine-v1", input.workspaceId, input.sessionId]))
+      .digest("hex");
+  }
   if (!acceptsPromptCacheKeyForTurn(input.resolvedModel)) return undefined;
   const builtin = input.resolvedModel === null || input.resolvedModel.provider.builtin === true;
   if (
