@@ -253,6 +253,20 @@ describe.skipIf(!realDb)("Cursor sign-in on the restricted PostgreSQL role", () 
     }
   });
 
+  test("only a config read for a workspace says whether a limited Cursor is offered to you", async () => {
+    const offered = async (only: string[] | undefined, query: string) =>
+      (
+        (await (await routes(true, only)(`/../../../config/client${query}`)).json()) as {
+          cursorSubscriptionEnabled?: boolean;
+        }
+      ).cursorSubscriptionEnabled;
+    const mine = `?workspaceId=${workspaceId}`;
+    expect(await offered(undefined, "")).toBe(true);
+    expect(await offered([userId], "")).toBeUndefined();
+    expect(await offered([userId], mine)).toBe(true);
+    expect(await offered(["someone-else"], mine)).toBeUndefined();
+  });
+
   test("renames, turns off and disconnects one account only", async () => {
     usage = () => new Response(null, { status: 503 });
     const [one, two] = await list();

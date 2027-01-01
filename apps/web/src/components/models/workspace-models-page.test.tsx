@@ -162,6 +162,11 @@ let accounts: CodexAccountsResponse = {
 };
 
 const client = {
+  getClientConfig: mock(
+    async (_options: {
+      workspaceId: string;
+    }): Promise<{ cursorSubscriptionEnabled?: boolean }> => ({}),
+  ),
   listCursorAccounts: mock(
     async (_workspaceId: string): Promise<CursorAccountsResponse> =>
       antigravityAccounts([]) as unknown as CursorAccountsResponse,
@@ -855,9 +860,52 @@ describe("Personal Cursor accounts", () => {
     const view = await render();
     try {
       await act(async () => navigateTo({ view: "connect" }));
+      await flush();
+      expect(client.getClientConfig).toHaveBeenCalled();
       expect(view.container.textContent).not.toContain("Cursor");
       expect(client.listCursorAccounts).not.toHaveBeenCalled();
     } finally {
+      context.accessContext = null;
+      await cleanup(view);
+    }
+  });
+
+  test("is offered to someone the deployment lists, which only their own config read says", async () => {
+    context.accessContext = person;
+    client.getClientConfig.mockImplementation(async ({ workspaceId }) =>
+      workspaceId === "workspace-a" ? { cursorSubscriptionEnabled: true } : {},
+    );
+    const view = await render();
+    try {
+      await act(async () => navigateTo({ view: "connect" }));
+      await flush();
+      expect(view.container.textContent).toContain("Cursor");
+      await act(async () => navigateTo({ view: "connect:cursor" }));
+      await flush();
+      expect(button(view.container, "Sign in with Cursor")).toBeTruthy();
+    } finally {
+      client.getClientConfig.mockImplementation(async () => ({}));
+      context.accessContext = null;
+      await cleanup(view);
+    }
+  });
+
+  test("doesn't say nothing is connected while it still asks whether Cursor is offered", async () => {
+    context.accessContext = person;
+    const before = accounts;
+    accounts = { ...accounts, accounts: [], activeAccountId: null };
+    const read = Promise.withResolvers<{ cursorSubscriptionEnabled?: boolean }>();
+    client.getClientConfig.mockImplementation(() => read.promise);
+    const view = await render();
+    try {
+      await flush();
+      expect(view.container.textContent).not.toContain("No model providers connected");
+      await act(async () => read.resolve({}));
+      await flush();
+      expect(view.container.textContent).toContain("No model providers connected");
+    } finally {
+      accounts = before;
+      client.getClientConfig.mockImplementation(async () => ({}));
       context.accessContext = null;
       await cleanup(view);
     }
