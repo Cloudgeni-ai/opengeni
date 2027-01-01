@@ -18,6 +18,7 @@ import { useId, useState } from "react";
 import { cn } from "../../lib/cn";
 import { type OpenGeniText, useOpenGeniText } from "../../messages/runtime";
 import { useViewerMenuDismiss } from "../use-viewer-menu-dismiss";
+import { StableLabel } from "../../lib/stable-label";
 
 export function BrowserProfileMenu(props: {
   session: BrowserSession | null;
@@ -237,9 +238,11 @@ export function BrowserProfileMenu(props: {
               ) : (
                 <SaveIcon className="size-3.5" />
               )}
-              {props.saving
-                ? t("browserViewer.savingBrowserVersion")
-                : t("browserViewer.saveNewVersion")}
+              <StableLabel>
+                {props.saving
+                  ? t("browserViewer.savingBrowserVersion")
+                  : t("browserViewer.saveNewVersion")}
+              </StableLabel>
             </button>
           ) : (
             <form
@@ -271,7 +274,7 @@ export function BrowserProfileMenu(props: {
                   ) : (
                     <SaveIcon className="size-3.5" />
                   )}
-                  {t("browserViewer.save")}
+                  <StableLabel>{t("browserViewer.save")}</StableLabel>
                 </button>
               </div>
             </form>
@@ -301,9 +304,11 @@ export function BrowserProfileMenu(props: {
             ) : (
               <RotateCcwIcon className="size-3.5" />
             )}
-            {props.identity.status === "active"
-              ? t("browserViewer.hideFromNewBrowsers")
-              : t("browserViewer.restoreProfile")}
+            <StableLabel>
+              {props.identity.status === "active"
+                ? t("browserViewer.hideFromNewBrowsers")
+                : t("browserViewer.restoreProfile")}
+            </StableLabel>
           </button>
         ) : null}
         {canSave ? (

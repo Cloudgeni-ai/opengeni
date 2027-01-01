@@ -508,6 +508,8 @@ test("routes whose ids belong to something else get no lookup", async () => {
   for (const [path, parameter] of [
     ["/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId", "browserSessionId"],
     ["/v1/workspaces/:workspaceId/computer-sessions/:computerSessionId/end", "computerSessionId"],
+    ["/v1/workspaces/:workspaceId/scheduled-tasks/hidden-chat/:taskId", "taskId"],
+    ["/v1/workspaces/:workspaceId/scheduled-tasks/hidden-chat/:taskId/pause", "taskId"],
     ["/v1/workspaces/:workspaceId/scheduled-tasks/private-summaries/:taskId/pause", "taskId"],
     ["/v1/workspaces/:workspaceId/skills/:capabilityId", "capabilityId"],
   ] as const) {

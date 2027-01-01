@@ -47,6 +47,7 @@ import { FormDialog } from "@opengeni/react/ui/form-dialog";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { cn } from "@opengeni/react/app/lib/utils";
+import { StableLabel } from "@opengeni/react/app/components/stable-label";
 
 /* ----------------------------------------------------------------------------
    The organization's own OpenAI-compatible endpoints: a base URL, an optional key and
@@ -625,7 +626,7 @@ function ReasoningLevelsDialog({
                   )}
                 >
                   {on ? <CheckIcon aria-hidden="true" className="-ml-0.5 size-3.5" /> : null}
-                  {labelEffort(level)}
+                  <StableLabel>{labelEffort(level)}</StableLabel>
                 </button>
               );
             })}

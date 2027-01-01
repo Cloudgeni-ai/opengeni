@@ -20,6 +20,7 @@
 import { randomBytes } from "node:crypto";
 import type { PolicyEnv } from "./approval-policy";
 import type { Verification } from "./grade";
+import { invalidSettings } from "./identity";
 import type { EvalCase } from "./types";
 import { pollMs } from "./verify";
 
@@ -821,7 +822,16 @@ export function missingNeeds(testCase: EvalCase, env: PolicyEnv = process.env): 
   const names = new Set([
     ...(fixtureOf(testCase)?.needs ?? []),
     ...(testCase.allow ?? []).flatMap((rule) => rule.needs ?? []),
-    ...(testCase.identity ? [testCase.identity.variable] : []),
+    ...(testCase.identity ?? []).map((item) => item.variable),
   ]);
   return [...names].filter((name) => !env[name]?.trim());
+}
+
+/** Why a row can't run with these variables: some are not set, or can't be what they stand for. */
+export function setupProblems(testCase: EvalCase, env: PolicyEnv = process.env): string[] {
+  const missing = missingNeeds(testCase, env);
+  return [
+    ...(missing.length > 0 ? [`set ${missing.join(", ")}`] : []),
+    ...invalidSettings(testCase.identity ?? [], env),
+  ];
 }

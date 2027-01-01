@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import type { MachineOperationPolicy, UpdateMachineOperationPolicyRequest } from "@opengeni/sdk";
 import { useOpenGeniText, type OpenGeniText } from "../../messages/runtime";
 import { errorMessage } from "@opengeni/contracts/values";
+import { StableLabel } from "../../lib/stable-label";
 
 export type MachineOperationPolicyEditorProps = {
   policy: MachineOperationPolicy;
@@ -178,7 +179,7 @@ export function MachineOperationPolicyEditor({
             className="inline-flex min-h-9 items-center gap-1.5 rounded-og-sm border border-og-primary-border bg-og-primary text-og-primary-fg px-3 py-1.5 text-og-xs font-medium transition-colors hover:bg-og-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
           >
             {saving ? <Loader2Icon className="size-3.5 animate-og-tw-spin" aria-hidden /> : null}
-            {t("machines.machineOperationPolicy.savePolicy")}
+            <StableLabel>{t("machines.machineOperationPolicy.savePolicy")}</StableLabel>
           </button>
         </div>
       </form>

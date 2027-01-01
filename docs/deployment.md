@@ -246,6 +246,16 @@ is removed after the commit through `workspace_deletion_cleanup_outbox`, like
 the files of a deleted workspace, so a row there can now belong to a workspace
 that still exists.
 
+## Automations in a chat hidden from their owner (2322)
+
+The migration is rolling and needs no configuration. It adds two functions with
+which a person can find, pause and delete their own automation after somebody
+else made its chat Only me. It withholds both, because the previous release
+rejects a runtime grant on a routine it doesn't know. These automations
+therefore appear in the owner's list once a later migration grants the
+functions. Until then they stay hidden from the owner, as before. Where the
+runtime role owns the functions, they appear at once.
+
 ## Azure AI Foundry connections and endpoint request options (2080)
 
 The migration is rolling: it adds two nullable columns (`compatible_auth_header`,

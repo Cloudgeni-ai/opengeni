@@ -142,7 +142,7 @@ export async function listReplaceableWaitingScheduledRuns(
       tx,
       input.workspaceId,
       rows.map((row) => row.session_id),
-      { lock: "none" },
+      { lock: "none", omitMissing: true },
     );
     return rows
       .filter((row) => controls.get(row.session_id)?.state === "active")

@@ -3,6 +3,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { Slot } from "radix-ui";
 
 import { cn } from "../lib/cn";
+import { stableLabels, stableSlotLabels } from "../lib/stable-label";
 
 const buttonVariants = cva(
   "inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-og-md text-sm font-medium whitespace-nowrap transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-og-bg disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-og-danger aria-invalid:ring-og-danger/20 og-dark:aria-invalid:ring-og-danger/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
@@ -45,7 +46,7 @@ const Button = /* @__PURE__ */ React.forwardRef<
       asChild?: boolean | undefined;
     }
 >(function Button(
-  { className, variant = "default", size = "default", asChild = false, ...props },
+  { className, variant = "default", size = "default", asChild = false, children, ...props },
   ref,
 ) {
   const Comp = asChild ? Slot.Root : "button";
@@ -58,7 +59,9 @@ const Button = /* @__PURE__ */ React.forwardRef<
       className={cn(buttonVariants({ variant, size, className }))}
       ref={ref}
       {...props}
-    />
+    >
+      {asChild ? stableSlotLabels(children) : stableLabels(children)}
+    </Comp>
   );
 });
 

@@ -381,6 +381,34 @@ export const PrivateScheduledTaskSummary = /* @__PURE__ */ /* @__PURE__ */ defin
 
 export type PrivateScheduledTaskSummary = z.infer<typeof PrivateScheduledTaskSummary>;
 
+/**
+ * What the owner of an automation still sees of it when it continues a chat
+ * that is Only me to someone else. Nothing about the chat or the runs. They can
+ * pause or delete it.
+ */
+export const HiddenChatScheduledTask = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      id: primitives.uuid,
+      name: primitives.string,
+      status: ScheduledTaskStatus,
+      schedule: ScheduledTaskScheduleSpec,
+      createdAt: primitives.string,
+      lastRunAt: primitives.nullableString,
+    })
+    .strict(),
+);
+
+export type HiddenChatScheduledTask = z.infer<typeof HiddenChatScheduledTask>;
+
+export const ListHiddenChatScheduledTasksResponse = /* @__PURE__ */ /* @__PURE__ */ defineSchema(
+  () => z.object({ schedules: z.array(HiddenChatScheduledTask) }).strict(),
+);
+
+export type ListHiddenChatScheduledTasksResponse = z.infer<
+  typeof ListHiddenChatScheduledTasksResponse
+>;
+
 export const ListPrivateScheduledTaskSummariesResponse =
   /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
     z.object({ schedules: z.array(PrivateScheduledTaskSummary) }).strict(),

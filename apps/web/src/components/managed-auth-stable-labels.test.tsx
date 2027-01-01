@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { translateLikeAPageTranslator } from "../../../../packages/react/test/translate-like-a-page-translator";
 import { AccountAuthRoute } from "@/routes/account-auth";
 import { ConsoleSignedOutPanel } from "./console-signed-out-panel";
 import { ManagedAuthPanel } from "./managed-auth-panel";
@@ -29,21 +30,6 @@ function deferred() {
     reject = fail;
   });
   return { promise, resolve, reject };
-}
-
-/** Replace every text node inside the button, as a page translator does. */
-function wrapTextLikeATranslator(button: HTMLButtonElement) {
-  const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
-  const nodes: Text[] = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
-  expect(nodes.length).toBeGreaterThan(0);
-  for (const node of nodes) {
-    const outer = document.createElement("font");
-    const inner = document.createElement("font");
-    inner.textContent = node.nodeValue;
-    outer.append(inner);
-    node.parentNode!.replaceChild(outer, node);
-  }
 }
 
 async function mount(element: ReactNode) {
@@ -112,7 +98,7 @@ test("a translated Sign in button shows its spinner and returns to its icon", as
     });
     const submit = panel.expectButton("Sign in", false);
     expect(submit.type).toBe("submit");
-    wrapTextLikeATranslator(submit);
+    translateLikeAPageTranslator(submit);
     await submitForm(panel.host);
     expect(panel.expectButton("Sign in", true).disabled).toBe(true);
     await act(async () => pending.reject(new Error("Unavailable")));
@@ -142,8 +128,8 @@ test("translated Continue with buttons show their spinner and return to their lo
     />,
   );
   try {
-    wrapTextLikeATranslator(panel.expectButton("Continue with Google", false));
-    wrapTextLikeATranslator(panel.expectButton("Continue with GitHub", false));
+    translateLikeAPageTranslator(panel.expectButton("Continue with Google", false));
+    translateLikeAPageTranslator(panel.expectButton("Continue with GitHub", false));
     await act(async () => panel.button("Continue with Google")!.click());
     expect(starts).toEqual(["google"]);
     expect(panel.expectButton("Continue with Google", true).disabled).toBe(true);
@@ -177,7 +163,7 @@ test("a translated passkey button shows its spinner and returns to its icon", as
     />,
   );
   try {
-    wrapTextLikeATranslator(panel.expectButton("Sign in with a passkey", false));
+    translateLikeAPageTranslator(panel.expectButton("Sign in with a passkey", false));
     await act(async () => panel.button("Sign in with a passkey")!.click());
     panel.expectButton("Sign in with a passkey", true);
     await act(async () => pending.reject(new Error("Unavailable")));
@@ -202,7 +188,7 @@ test("a translated Continue button on Console's signed-out page shows its spinne
     />,
   );
   try {
-    wrapTextLikeATranslator(page.expectButton("Continue", false));
+    translateLikeAPageTranslator(page.expectButton("Continue", false));
     await act(async () => page.button("Continue")!.click());
     expect(page.errors).toEqual([]);
     expect(starts).toBe(1);
@@ -237,7 +223,7 @@ test("a translated Continue button in the add-account window shows its spinner a
       setInput(page.host, "account-auth-email", "member@example.test");
       setInput(page.host, "account-auth-password", "correct-horse-battery");
     });
-    wrapTextLikeATranslator(page.button("Continue")!);
+    translateLikeAPageTranslator(page.button("Continue")!);
     await submitForm(page.host);
     expect(page.expectButton("Continue", true).disabled).toBe(true);
     await act(async () => {

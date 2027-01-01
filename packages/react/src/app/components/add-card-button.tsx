@@ -13,6 +13,7 @@ import {
 } from "../lib/card-verification";
 import { usePage, type PageHost } from "../lib/navigation";
 import { toast } from "../lib/toast";
+import { StableLabel } from "./stable-label";
 
 // A page that opens checkout beside itself (an embed, such as the Excel pane)
 // never sees it return: the card page opens in the person's browser, names no
@@ -162,7 +163,7 @@ export function AddCardButton(props: {
       ) : (
         <CreditCardIcon className="size-4" aria-hidden="true" />
       )}
-      Add a card
+      <StableLabel>Add a card</StableLabel>
     </Button>
   );
 }

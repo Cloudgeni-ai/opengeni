@@ -4,6 +4,7 @@ import { act, createContext, useContext, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { BillingPlanBalance } from "@opengeni/sdk";
 import { PurchasePresentationProvider } from "../lib/purchase-presentation";
+import { translateLikeAPageTranslator } from "../../../test/translate-like-a-page-translator";
 
 type TestBillingSummary = {
   mode: "stripe" | "disabled";
@@ -74,6 +75,7 @@ mock.module("../../ui/dialog", () => ({
 
 const { CreditRequiredPrompt, CreditRequiredPromptView, EmptyCreditsNotice } =
   await import("./credit-required-prompt");
+const { CardRequiredDialog } = await import("./add-card-dialog");
 
 beforeAll(() => {
   try {
@@ -96,6 +98,206 @@ afterEach(async () => {
     balance: { balanceMicros: 0 },
   }));
   createBillingCheckout.mockClear();
+});
+
+// Something outside React, such as a page translator, can replace a button's
+// bare label text. React then inserted the spinner before the detached text
+// and the page crashed with insertBefore NotFoundError. These tests simulate
+// that change; each label sits in its own element so the icon swap still works.
+describe("translated credit and card buttons", () => {
+  type PromptClient = Parameters<typeof CreditRequiredPromptView>[0]["client"];
+  const settle = () => act(async () => await new Promise((resolve) => setTimeout(resolve, 0)));
+
+  async function mount(element: ReactNode) {
+    pageSteps.length = 0;
+    const errors: unknown[] = [];
+    const container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container, {
+      onUncaughtError: (error) => errors.push(error),
+      onCaughtError: (error) => errors.push(error),
+    });
+    await act(async () => root!.render(element));
+    await settle();
+    const button = (name: string) =>
+      [...container.querySelectorAll("button")].find((node) => node.textContent?.trim() === name)!;
+    return {
+      container,
+      errors,
+      button,
+      expectButton(name: string, busy: boolean) {
+        expect(errors).toEqual([]);
+        const found = button(name);
+        expect(found).toBeDefined();
+        expect(found.disabled).toBe(busy);
+        expect(found.querySelectorAll("svg")).toHaveLength(1);
+        expect(found.firstElementChild!.classList.contains("animate-og-tw-spin")).toBe(busy);
+        return found;
+      },
+    };
+  }
+
+  /** Each call waits for the test to answer it. */
+  function answered() {
+    const calls: { resolve: (value: { url: string }) => void; reject: (e: Error) => void }[] = [];
+    return {
+      calls,
+      request: () =>
+        new Promise<{ url: string }>((resolve, reject) => calls.push({ resolve, reject })),
+    };
+  }
+
+  /** Fails once, so the icon comes back, then goes on to checkout. */
+  async function pressTwice(
+    view: Awaited<ReturnType<typeof mount>>,
+    name: string,
+    calls: ReturnType<typeof answered>["calls"],
+  ) {
+    translateLikeAPageTranslator(view.expectButton(name, false));
+    await act(async () => view.button(name).click());
+    view.expectButton(name, true);
+    await act(async () => calls[0]!.reject(new Error("Unavailable")));
+    view.expectButton(name, false);
+    await act(async () => view.button(name).click());
+    view.expectButton(name, true);
+    expect(pageSteps).toEqual([]);
+    await act(async () => calls[1]!.resolve({ url: "https://checkout.test" }));
+    view.expectButton(name, true);
+    expect(pageSteps).toEqual(["assign https://checkout.test"]);
+  }
+
+  const cardClient = (request: () => Promise<{ url: string }>) =>
+    ({
+      ...client,
+      getBillingCardVerification: async () => ({
+        accountId: "account-a",
+        card: null,
+        required: true,
+        verified: false,
+        canVerify: true,
+      }),
+      createBillingCardVerificationSession: request,
+    }) as unknown as PromptClient;
+
+  test("Add a card in the empty-credits notice", async () => {
+    const { calls, request } = answered();
+    providedContext.client = cardClient(request);
+    const view = await mount(
+      <MockAppContext.Provider value={providedContext}>
+        <EmptyCreditsNotice
+          workspaceId="workspace-a"
+          accountId="account-a"
+          canBuyCredits
+          canReadBilling
+        />
+      </MockAppContext.Provider>,
+    );
+    await pressTwice(view, "Add a card", calls);
+  });
+
+  test("Add a card in the credit prompt", async () => {
+    const { calls, request } = answered();
+    const view = await mount(
+      <CreditRequiredPromptView
+        client={cardClient(request)}
+        open
+        workspaceId="workspace-a"
+        accountId="account-a"
+        canBuyCredits
+        onOpenChange={() => undefined}
+      />,
+    );
+    await pressTwice(view, "Add a card", calls);
+  });
+
+  test("Add a card in the card prompt", async () => {
+    const { calls, request } = answered();
+    const view = await mount(
+      <CardRequiredDialog
+        client={cardClient(request)}
+        accountId="account-a"
+        onClose={() => undefined}
+      />,
+    );
+    await pressTwice(view, "Add a card", calls);
+  });
+
+  for (const [purpose, name] of [
+    ["required", "Add credits"],
+    ["topup", "Continue to Stripe"],
+  ] as const) {
+    test(`${name} in the credit prompt`, async () => {
+      const { calls, request } = answered();
+      const view = await mount(
+        <CreditRequiredPromptView
+          client={{ ...client, createBillingCheckout: request } as unknown as PromptClient}
+          purpose={purpose}
+          open
+          workspaceId="workspace-a"
+          accountId="account-a"
+          canBuyCredits
+          onOpenChange={() => undefined}
+        />,
+      );
+      await pressTwice(view, name, calls);
+    });
+  }
+
+  test("the provider account link becomes View upgrade options once plans load", async () => {
+    const plan: BillingPlanBalance = {
+      key: "free",
+      label: "Free",
+      status: "active",
+      creditGrantedMicros: 0,
+      creditRemainingMicros: 0,
+      periodResetAt: null,
+      seatsUsed: 1,
+      seatLimit: 5,
+      cancelAtPeriodEnd: false,
+    };
+    getBilling.mockResolvedValue({ mode: "stripe", balance: { balanceMicros: 0, plan } });
+    let loaded!: (catalog: unknown) => void;
+    const view = await mount(
+      <CreditRequiredPromptView
+        client={
+          {
+            ...client,
+            getBillingSubscriptionPlans: () => new Promise((resolve) => (loaded = resolve)),
+          } as unknown as PromptClient
+        }
+        open
+        workspaceId="workspace-a"
+        accountId="account-a"
+        canBuyCredits
+        onOpenChange={() => undefined}
+      />,
+    );
+    const link = () => view.container.querySelector("a")!;
+    expect(link().textContent).toBe("Use your own provider account");
+    translateLikeAPageTranslator(link());
+    await act(async () =>
+      loaded({
+        accountId: "account-a",
+        revision: 1,
+        plan,
+        plans: [
+          {
+            key: "pro",
+            label: "Pro",
+            monthlyPriceMicros: 20_000_000,
+            monthlyCreditMicros: 200_000_000,
+            seatLimit: 10,
+            freeCredit: false,
+            stripePriceId: "price_pro",
+            selfService: true,
+          },
+        ],
+      }),
+    );
+    expect(view.errors).toEqual([]);
+    // The translator's text goes with the old label, so the new one stands alone.
+    expect(link().textContent).toBe("View upgrade options");
+    expect(link().querySelectorAll("svg")).toHaveLength(1);
+  });
 });
 
 describe("credit required prompt", () => {

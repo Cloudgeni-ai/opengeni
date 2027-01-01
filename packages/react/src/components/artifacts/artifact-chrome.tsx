@@ -23,6 +23,7 @@ import {
 } from "react";
 
 import { cn } from "../../lib/cn";
+import { stableLabels } from "../../lib/stable-label";
 import { useOpenGeniText, type OpenGeniText } from "../../messages/runtime";
 
 /**
@@ -54,7 +55,7 @@ export const ArtifactButton = /* @__PURE__ */ forwardRef<
     size?: keyof typeof BUTTON_SIZE;
   }
 >(function ArtifactButton(
-  { variant = "ghost", size = "sm", className, type = "button", ...props },
+  { variant = "ghost", size = "sm", className, type = "button", children, ...props },
   ref,
 ) {
   return (
@@ -63,7 +64,9 @@ export const ArtifactButton = /* @__PURE__ */ forwardRef<
       className={cn(BUTTON_BASE, BUTTON_VARIANT[variant], BUTTON_SIZE[size], className)}
       ref={ref}
       {...props}
-    />
+    >
+      {stableLabels(children)}
+    </button>
   );
 });
 

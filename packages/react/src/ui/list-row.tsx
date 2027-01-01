@@ -603,6 +603,9 @@ export function ListRow({
   const indicatorId = useId();
   const panelId = useId();
   const actionable = !disabled && Boolean(onOpen || href);
+  // aria-disabled reaches everything inside the row, so a row whose menu or
+  // control still works doesn't carry it; its reason is text either way.
+  const announceDisabled = disabled && !menu && !control;
   const indicatorSpec = typeof indicator === "string" ? { kind: indicator } : indicator;
   const secondary = disabled && disabledReason ? disabledReason : description;
   // "Needs reconnect" and "Unavailable" move under the title on narrow lists.
@@ -1062,7 +1065,7 @@ export function ListRow({
         data-slot="list-row"
         data-selected={selected || undefined}
         data-disabled={disabled || undefined}
-        aria-disabled={disabled || undefined}
+        aria-disabled={announceDisabled || undefined}
         className={rowClass}
         onClick={forwardClick}
       >
@@ -1077,7 +1080,7 @@ export function ListRow({
       data-selected={selected || undefined}
       data-disabled={disabled || undefined}
       data-expanded={expandable ? expanded : undefined}
-      aria-disabled={disabled || undefined}
+      aria-disabled={announceDisabled || undefined}
       className={cn("min-w-0", gridded && SUBGRID)}
     >
       <div className={rowClass} onClick={forwardClick}>

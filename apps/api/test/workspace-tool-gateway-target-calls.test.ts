@@ -251,6 +251,7 @@ function targetOptions(extra: TargetGatewayOptions = {}): TargetGatewayOptions {
     hasAllowance: async () => false,
     listAllowances: async () => [],
     recordAllowance: async () => undefined,
+    readAllowanceAccounts: async () => new Map(),
     ...extra,
   };
 }
@@ -2242,6 +2243,77 @@ describe("Site tool consent", () => {
       );
       expect(outcome).not.toMatchObject({ result: { isError: false } });
       expect(f.grafana.calls).toHaveLength(0);
+    } finally {
+      f.close();
+    }
+  });
+
+  test("Always allow saves the account that was approved, and nothing when it changes meanwhile", async () => {
+    const f = createFixture();
+    try {
+      ownOnly(f);
+      f.settings.mcpServers[0]!.requireApproval = true;
+      const declared = { readSiteVersion: siteVersion([canonical]) };
+      const remembered = allowances();
+      const account = { identityKey: "a".repeat(64), labelHash: "b".repeat(64) };
+      const resolved = await resolveWorkspaceToolTarget(
+        f.deps,
+        targetAuthorization(),
+        { ...site, target: { identity: canonical } },
+        targetOptions(declared),
+      );
+      const approve = (duringRead: () => void) =>
+        approveWorkspaceToolTarget(
+          f.deps,
+          targetAuthorization(),
+          {
+            ...site,
+            identity: canonical,
+            operationId: crypto.randomUUID(),
+            arguments: {},
+            expectedDefinitionDigest: resolved.definitionDigest,
+            rememberForSite: true,
+          },
+          targetOptions({
+            ...declared,
+            ...remembered.options,
+            issue: async () => undefined,
+            readAllowanceAccounts: async (_db, key) => {
+              expect(key).toEqual({ workspaceId, subjectId, connectionIds: [f.personal.id] });
+              duringRead();
+              return new Map([[f.personal.id, account]]);
+            },
+          }),
+        );
+      await approve(() => undefined);
+      expect(remembered.rows).toEqual([{ ...allowanceFor(f.personal.id), account }]);
+      remembered.rows.length = 0;
+      await expect(
+        approve(() => {
+          f.personal.status = "revoked";
+        }),
+      ).rejects.toThrow();
+      expect(remembered.rows).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
+  test("a choice on a shared account is checked against that account in this workspace", async () => {
+    const f = createFixture();
+    try {
+      f.state.connections = [f.shared];
+      f.settings.mcpServers[0]!.requireApproval = true;
+      const asked: unknown[] = [];
+      const outcome = await invoke(f, canonical, {
+        readSiteVersion: siteVersion([canonical]),
+        hasAllowance: async (_db, key) => {
+          asked.push([key.connectionId, key.connectionWorkspaceId]);
+          return true;
+        },
+      });
+      expect(outcome.result.isError).not.toBe(true);
+      expect(asked).toEqual([[f.shared.id, workspaceId]]);
     } finally {
       f.close();
     }

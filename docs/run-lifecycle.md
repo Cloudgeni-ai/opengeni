@@ -3740,9 +3740,13 @@ commits with the parent input and durable wake; live notifications run after
 commit. A failed insert leaves the workflow to report after review. Pending
 keys stay fixed for older reapers that acknowledge by row ID. Capture advances
 the delivered outbox key in the same commit as the revision, so a worker restart
-cannot split those writes. A recovering control worker also recognizes a
+cannot split those writes. A moved row's lineage keeps the key the parent
+received it by. A recovering control worker also recognizes a
 previous worker's obligation across review, metadata, background output and
-rejected callbacks, but not across new work or wait settlement. Recovery checks
+rejected callbacks, but not across new work or wait settlement. Pause and Resume
+give the child no work, so neither repeats a report; only after a report that
+`failed`, on its way or in the parent's own queue, does Resume report again.
+Recovery checks
 the highest numeric idle key against indexed work boundaries rather than replaying
 every chunk of background output. When an older worker left an obligation
 at a previous key, recovery also reserves the latest key with a delivered

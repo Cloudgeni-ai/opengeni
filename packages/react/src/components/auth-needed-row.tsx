@@ -15,6 +15,7 @@ import {
 } from "./decision-card";
 import { useDecisionPress } from "./decision-press";
 import { displayImageSrc } from "../lib/content-hosting";
+import { StableLabel } from "../lib/stable-label";
 import { useLogoInk } from "../use-logo-ink";
 
 /**
@@ -213,7 +214,7 @@ export function AuthNeededRow({
       className={decisionButtonClass("primary")}
     >
       {actionIcon}
-      {actionLabel}
+      <StableLabel>{actionLabel}</StableLabel>
     </a>
   ) : item.authoritySource !== "host" && !unavailable && onReconnect ? (
     <StartButton
@@ -224,7 +225,7 @@ export function AuthNeededRow({
       className={decisionButtonClass("primary")}
     >
       {actionIcon}
-      {busy ? presentation.pendingLabel : actionLabel}
+      <StableLabel>{busy ? presentation.pendingLabel : actionLabel}</StableLabel>
     </StartButton>
   ) : item.authoritySource !== "host" && !unavailable && item.authorizationUrl ? (
     <a
@@ -234,7 +235,7 @@ export function AuthNeededRow({
       className={decisionButtonClass("primary")}
     >
       {actionIcon}
-      {actionLabel}
+      <StableLabel>{actionLabel}</StableLabel>
     </a>
   ) : null;
 

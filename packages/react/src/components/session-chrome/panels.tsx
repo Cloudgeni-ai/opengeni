@@ -15,6 +15,7 @@ import { CANNOT_START, isUnansweredCard } from "../machine-input-display";
 import { IconAction } from "./queue-panel";
 import type { SessionChromeSignalTone } from "./types";
 import type { SessionChromeWaitPresentation } from "./waiting";
+import { StableLabel } from "../../lib/stable-label";
 
 function pendingKindLabel(
   t: OpenGeniText,
@@ -263,7 +264,11 @@ export function GoalPanel({
                 ) : (
                   <PauseIcon className="size-3" />
                 )}
-                {record.status === "paused" ? t("sessionChrome.resume") : t("sessionChrome.pause")}
+                <StableLabel>
+                  {record.status === "paused"
+                    ? t("sessionChrome.resume")
+                    : t("sessionChrome.pause")}
+                </StableLabel>
               </button>
             ) : null}
             <button

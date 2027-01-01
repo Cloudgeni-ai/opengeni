@@ -11,6 +11,7 @@ import {
   MENU_SURFACE_CLASS,
 } from "./menu-styles";
 import { cn } from "../lib/cn";
+import { stableLabels, stableSlotLabels } from "../lib/stable-label";
 import { containedPortal } from "./portal-container";
 
 const ContextMenuContainedPortal = containedPortal(ContextMenuPrimitive.Portal);
@@ -58,7 +59,7 @@ const ContextMenuItem = /* @__PURE__ */ React.forwardRef<
     inset?: boolean | undefined;
     variant?: "default" | "destructive" | undefined;
   }
->(function ContextMenuItem({ className, inset, variant = "default", ...props }, ref) {
+>(function ContextMenuItem({ className, inset, variant = "default", children, ...props }, ref) {
   return (
     <ContextMenuPrimitive.Item
       data-slot="context-menu-item"
@@ -67,7 +68,9 @@ const ContextMenuItem = /* @__PURE__ */ React.forwardRef<
       className={cn(MENU_ITEM_CLASS, "data-[inset]:pl-9", className)}
       ref={ref}
       {...props}
-    />
+    >
+      {props.asChild ? stableSlotLabels(children) : stableLabels(children)}
+    </ContextMenuPrimitive.Item>
   );
 });
 

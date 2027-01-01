@@ -58,6 +58,8 @@ import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { sessionInputHoldTx, systemUpdatePastHoldSql } from "../session-input-hold";
 import {
+  DELIVERED_AS_LINEAGE_KEY,
+  childIdleResultDedupeKey,
   childLifecycleEvidenceCandidatesSql,
   childRecentTurnOutcomesSql,
   endedOnRefusedUpdateSql,
@@ -66,6 +68,7 @@ import {
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
 import type { CapacityWaiterProvider } from "../subscriptions/capacity-wait-vocabulary";
 import { mapEvent } from "./event-rows";
+import { FINISHED_SESSION_INPUT_WAIT, finishSessionInputWaitTx } from "./input-wait-finish";
 import { sessionInputWaitStateTx } from "./input-wait-state";
 
 /**
@@ -186,7 +189,7 @@ export async function settleSessionIdleWithParentOutbox(
 > {
   const persistence = {
     stage: "session_lifecycle_outbox.settle_idle",
-    eventTypes: ["child_terminal_result", "session.status.changed"],
+    eventTypes: ["child_terminal_result", "session.status.changed", "session.wait.finished"],
     maxAttempts: 3,
   };
   return await retrySessionActivityRls(db, workspaceId, persistence, async (scopedDb) => {
@@ -196,7 +199,7 @@ export async function settleSessionIdleWithParentOutbox(
         workspaceId,
         { sessionId },
       );
-      const session = locks.session;
+      let session = locks.session;
       const effectiveControl = await evaluateSessionControl(
         tx as unknown as Database,
         workspaceId,
@@ -269,6 +272,14 @@ export async function settleSessionIdleWithParentOutbox(
       }
       let sequence = session.lastSequence;
       const events: SessionEvent[] = [];
+      // A finished turn already consumed the input a superseded wait was for.
+      // Finishing that wait is a work boundary, so it precedes the episode key:
+      // cleared later, it would give the same result a second key.
+      const waitState = await sessionInputWaitStateTx(tx, workspaceId, sessionId, session);
+      if (waitState.disposition === "superseded") {
+        events.push(await finishSessionInputWaitTx(tx, session, "input", ++sequence));
+        session = { ...session, ...FINISHED_SESSION_INPUT_WAIT };
+      }
       let [goal] = await tx
         .select({
           id: schema.sessionGoals.id,
@@ -346,7 +357,6 @@ export async function settleSessionIdleWithParentOutbox(
       // Workflow closure is not work completion. Input waits (including a
       // due timeout not yet materialized) and active goals retain obligations
       // even while their workflow run truthfully parks the session as idle.
-      const waitState = await sessionInputWaitStateTx(tx, workspaceId, sessionId, session);
       let ongoingWork =
         waitState.disposition === "held" ||
         waitState.disposition === "timeout" ||
@@ -408,7 +418,7 @@ export async function settleSessionIdleWithParentOutbox(
             : { toldWithGroup: false };
         const refused = ended?.refused === true && !finalAnswer;
         await enqueueChildLifecycleNoticeOutboxTx(tx as unknown as Database, workspaceId, session, {
-          dedupeKey: `child-completion:${session.id}:${episodeKey}`,
+          dedupeKey: childIdleResultDedupeKey(session.id, episodeKey),
           kind: "child_terminal_result",
           classification: refused ? "failure" : "success",
           summary: reported
@@ -485,7 +495,7 @@ export async function keepResultReportedTx(
   const event = await change();
   if (event && reported) {
     await enqueueChildLifecycleNoticeOutboxTx(tx, session.workspaceId, session, {
-      dedupeKey: `child-completion:${session.id}:${event.sequence}`,
+      dedupeKey: childIdleResultDedupeKey(session.id, event.sequence),
       kind: "child_terminal_result",
       classification: "success",
       summary: "The goal for its tasks changed without a turn.",
@@ -494,6 +504,12 @@ export async function keepResultReportedTx(
     });
   }
   return event;
+}
+
+/** The lineage of a delivered row whose key moves. The parent's own update keeps
+ * the first key, so that is how to find it, however often the row moves. */
+function lineageOfMovedNoticeSql(): SQL {
+  return sql`jsonb_build_object(${DELIVERED_AS_LINEAGE_KEY}::text, dedupe_key) || lineage`;
 }
 
 // The session event fence is held. Keep the legacy newest-non-status key
@@ -511,7 +527,8 @@ export async function advanceChildIdleEpisodeTx(
     sql`${session.id}::uuid`,
   );
   await tx.execute(sql`
-    update session_system_update_outbox set dedupe_key = ${prefix + sequence}
+    update session_system_update_outbox
+    set dedupe_key = ${prefix + sequence}, lineage = ${lineageOfMovedNoticeSql()}
     where workspace_id = ${session.workspaceId} and source_session_id = ${session.id}
       and status = 'delivered'
       and dedupe_key = (
@@ -563,7 +580,7 @@ export async function moveChildIdleResultToCurrentEpisode(
       const to = `child-completion:${sessionId}:${currentKey}`;
       const moved = await tx
         .update(schema.sessionSystemUpdateOutbox)
-        .set({ dedupeKey: to })
+        .set({ dedupeKey: to, lineage: lineageOfMovedNoticeSql() })
         .where(
           and(
             eq(schema.sessionSystemUpdateOutbox.workspaceId, workspaceId),

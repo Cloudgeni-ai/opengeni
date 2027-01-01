@@ -4,9 +4,11 @@ import postgres from "postgres";
 import { sql } from "drizzle-orm";
 import {
   clearSiteToolAllowances,
+  createConnection,
   createDb,
   hasSiteToolAllowance,
   listSiteToolAllowances,
+  readSiteToolConnectionAccounts,
   recordSiteToolAllowance,
   withWorkspaceSubjectRls,
   type Database,
@@ -85,6 +87,7 @@ describe("Site tool allowances (real PostgreSQL + FORCE RLS)", () => {
         toolName: "send_message",
         connectionId: "conn-ada",
         createdAt: expect.any(String),
+        account: null,
       },
     ]);
     // Exact on everything else.
@@ -143,5 +146,94 @@ describe("Site tool allowances (real PostgreSQL + FORCE RLS)", () => {
     const [remaining] = await admin<{ count: number }[]>`
       select count(*)::int as count from site_tool_allowances where site_id = ${otherSiteId}`;
     expect(remaining?.count).toBe(0);
+  });
+
+  test("name the account they were made for, hashed, and only change it for the same account", async () => {
+    if (!available) return;
+    const { accountId, workspaceId, siteIds } = await workspaceWithSites(1);
+    const subjectId = "user:ada";
+    const hex = (digit: string) => digit.repeat(64);
+    const { id: connectionId } = await createConnection(db, {
+      accountId,
+      workspaceId,
+      subjectId,
+      providerDomain: "mail.example",
+      kind: "oauth2",
+      credentialEncrypted: "unused",
+      metadata: { email: "Ada@example.com" },
+      createdBySubjectId: subjectId,
+    });
+    const signIn = async (email: string, key: string | null) => {
+      await admin`update connections set metadata = ${admin.json({ email })},
+        account_identity_key = ${key} where id = ${connectionId}`;
+    };
+    const read = async (subject = subjectId) =>
+      (
+        await readSiteToolConnectionAccounts(db, {
+          workspaceId,
+          subjectId: subject,
+          connectionIds: [connectionId],
+        })
+      ).get(connectionId) ?? null;
+    // Not verified: no account.
+    expect(await read()).toBeNull();
+    await signIn("Ada@example.com", hex("a"));
+    const ada = await read();
+    expect(ada).toEqual({
+      identityKey: hex("a"),
+      labelHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    // Another person's own login is never read.
+    expect(await read("user:bob")).toBeNull();
+
+    const key = {
+      accountId,
+      workspaceId,
+      subjectId,
+      siteId: siteIds[0]!,
+      serverId: "mail",
+      toolName: "send_message",
+      connectionId,
+    };
+    const call = { ...key, connectionWorkspaceId: workspaceId };
+    const saved = async () => (await listSiteToolAllowances(db, key))[0]?.account;
+    // Saved before accounts were recorded: works, and gets the account.
+    await recordSiteToolAllowance(db, key);
+    expect(await saved()).toBeNull();
+    expect(await hasSiteToolAllowance(db, call)).toBe(true);
+    expect(await saved()).toEqual(ada);
+    // Letter case is not another account.
+    await signIn("ada@EXAMPLE.com", hex("b"));
+    expect(await hasSiteToolAllowance(db, call)).toBe(true);
+    expect(await saved()).toEqual({ ...ada!, identityKey: hex("b") });
+
+    await signIn("bob@example.com", hex("c"));
+    expect(await hasSiteToolAllowance(db, call)).toBe(false);
+    expect(await saved()).toEqual({ ...ada!, identityKey: hex("b") });
+    // Back on the first account, the choice made for it applies again.
+    await signIn("ada@example.com", hex("b"));
+    expect(await hasSiteToolAllowance(db, call)).toBe(true);
+    // Approving again names the account approved then.
+    await signIn("bob@example.com", hex("c"));
+    await recordSiteToolAllowance(db, { ...key, account: await read() });
+    expect(await hasSiteToolAllowance(db, call)).toBe(true);
+    expect((await saved())?.identityKey).toBe(hex("c"));
+    // Without a verified account here, the one a call runs on decides.
+    const bob = await read();
+    await signIn("bob@example.com", null);
+    expect(await hasSiteToolAllowance(db, { ...call, runsOn: bob })).toBe(true);
+    expect(await hasSiteToolAllowance(db, { ...call, runsOn: ada })).toBe(false);
+    // Approving again without a verified account keeps the known one.
+    await recordSiteToolAllowance(db, { ...key, account: await read() });
+    expect(await saved()).toEqual(bob);
+    // Only hashes fit the columns, and both or neither.
+    for (const [identity, label] of [
+      ["bob@example.com", hex("d")],
+      [hex("c"), null],
+    ])
+      await expect(
+        admin`update site_tool_allowances set account_identity_key = ${identity!},
+          account_label_hash = ${label!} where site_id = ${key.siteId}`.execute(),
+      ).rejects.toThrow("site_tool_allowances_account_check");
   });
 });

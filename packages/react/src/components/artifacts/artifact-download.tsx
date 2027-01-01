@@ -3,6 +3,7 @@ import { ChevronDownIcon, DownloadIcon, LoaderCircleIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { saveBlob } from "../../app/lib/save-blob";
+import { StableLabel } from "../../lib/stable-label";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -140,7 +141,7 @@ export function EditableArtifactDownloadButton({
       ) : (
         <DownloadIcon aria-hidden />
       )}
-      {busy ? t(labels.preparing) : t(labels.download)}
+      <StableLabel>{busy ? t(labels.preparing) : t(labels.download)}</StableLabel>
     </>
   );
   if (!pdf) {

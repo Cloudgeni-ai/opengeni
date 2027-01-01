@@ -4,6 +4,7 @@ import { useState } from "react";
 import { copyPendingTextToClipboard } from "../lib/clipboard";
 import type { RetainedArtifactLoader } from "./registry";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { StableLabel } from "../lib/stable-label";
 
 export { isPatchFilename } from "./presented-image";
 
@@ -104,7 +105,7 @@ export function PatchApplyCommand({
           ) : (
             <TerminalIcon className="size-3.5" aria-hidden />
           )}
-          {label}
+          <StableLabel>{label}</StableLabel>
         </button>
       </div>
       <p className="m-0 text-og-xs leading-relaxed text-og-fg-muted" role="status">

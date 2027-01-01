@@ -403,6 +403,7 @@ async function finalizeTurnAttemptSteps(
       {
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,
+        turnId: attempt.turnId,
         attemptId: input.attemptId,
       },
     ).catch((error: unknown) => {

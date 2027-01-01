@@ -8,9 +8,9 @@ import { fetchClientConfig } from "@/api";
 import {
   ManagedAuthDivider,
   ManagedSocialAuthButtons,
-  StableLabel,
   type ManagedSocialProvider,
 } from "@/components/managed-social-auth-buttons";
+import { StableLabel } from "@opengeni/react/app/components/stable-label";
 import { Button } from "@opengeni/react/ui/button";
 import { Input } from "@opengeni/react/ui/input";
 import { Label } from "@opengeni/react/ui/label";

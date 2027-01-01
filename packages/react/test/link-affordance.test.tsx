@@ -9,7 +9,7 @@ import { Markdown } from "../src/components/markdown";
 const styles = join(import.meta.dir, "..", "styles");
 
 function classOf(html: string, tag: "a" | "button", text: string): string {
-  const match = new RegExp(`<${tag}[^>]*class="([^"]*)"[^>]*>${text}`).exec(html);
+  const match = new RegExp(`<${tag}[^>]*class="([^"]*)"[^>]*>(?:<span>)?${text}`).exec(html);
   if (!match) throw new Error(`no <${tag}> for ${text} in ${html}`);
   return match[1]!;
 }

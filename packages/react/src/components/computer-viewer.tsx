@@ -39,6 +39,7 @@ import type { ComputerSelection, ComputerViewerProps } from "./computer-viewer/t
 import { ComputerViewport, assertExactComputerClipboard } from "./computer-viewer/viewport";
 import { DesktopViewer } from "./desktop-viewer";
 import { InteractionInterventionBanner } from "./interaction-intervention-banner";
+import { StableLabel } from "../lib/stable-label";
 
 /** Full ComputerSession surface: workspace discovery, peer switching, app/window/
  * screen navigation, semantic controls, exact-frame input, and live media. */
@@ -591,7 +592,7 @@ export function ComputerViewer({
               ) : (
                 <RotateCcwIcon className="size-3.5" />
               )}
-              {t("computerViewer.tryAgain")}
+              <StableLabel>{t("computerViewer.tryAgain")}</StableLabel>
             </button>
           ) : null}
         </div>

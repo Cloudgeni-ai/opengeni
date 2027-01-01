@@ -314,7 +314,7 @@ export function judgeApproval(
 }
 
 /** The connection's prefix in the name of the tool a call reaches; null when the name has none. */
-function connectionPrefix(name: string, args: unknown): string | null {
+export function connectionPrefix(name: string, args: unknown): string | null {
   const outer = parsed(args);
   const reached =
     shortToolName(name) === "tool_invoke" && isRecord(outer) && typeof outer.name === "string"

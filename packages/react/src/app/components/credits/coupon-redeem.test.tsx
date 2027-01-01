@@ -5,6 +5,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 
 import type { CreditCheckoutClient } from "../../lib/credit-checkout";
+import { translateLikeAPageTranslator } from "../../../../test/translate-like-a-page-translator";
 
 GlobalRegistrator.register();
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean | undefined }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -69,6 +70,50 @@ async function submit(container: HTMLElement) {
 }
 
 describe("coupon redemption", () => {
+  test("a translated Redeem button shows its spinner and returns after a failure", async () => {
+    checkoutTab();
+    let fail!: (error: Error) => void;
+    const errors: unknown[] = [];
+    const container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container, {
+      onUncaughtError: (error) => errors.push(error),
+      onCaughtError: (error) => errors.push(error),
+    });
+    await act(async () =>
+      root!.render(
+        <CouponRedeem
+          client={
+            {
+              createBillingCheckout: () => new Promise((_resolve, reject) => (fail = reject)),
+              getBillingCheckout: mock(),
+            } as unknown as CreditCheckoutClient
+          }
+          accountId="account-test"
+          workspaceId="workspace-test"
+          defaultOpen
+          onGranted={() => undefined}
+        />,
+      ),
+    );
+    await enterCode(container, "LAUNCH100");
+    const redeem = () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    translateLikeAPageTranslator(redeem());
+    await submit(container);
+    expect(errors).toEqual([]);
+    expect(redeem().disabled).toBe(true);
+    expect(redeem().textContent).toBe("Redeem");
+    // The spinner comes first and the arrow stays last.
+    expect(redeem().firstElementChild!.classList.contains("animate-og-tw-spin")).toBe(true);
+    expect(redeem().querySelectorAll("svg")).toHaveLength(2);
+    expect(redeem().lastElementChild!.tagName.toLowerCase()).toBe("svg");
+    await act(async () => fail(new Error("Unavailable")));
+    expect(errors).toEqual([]);
+    expect(redeem().disabled).toBe(false);
+    expect(redeem().textContent).toBe("Redeem");
+    expect(redeem().querySelectorAll("svg")).toHaveLength(1);
+    expect(redeem().querySelector(".animate-og-tw-spin")).toBeNull();
+  });
+
   test("switching accounts during checkout creation cannot navigate or poll the old checkout", async () => {
     const { tab } = checkoutTab();
     let finish!: (value: { checkoutSessionId: string; url: string }) => void;

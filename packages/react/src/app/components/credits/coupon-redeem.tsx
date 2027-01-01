@@ -13,6 +13,7 @@ import {
   type CreditCheckoutClient,
 } from "../../lib/credit-checkout";
 import { usePage } from "../../lib/navigation";
+import { StableLabel } from "../stable-label";
 
 type Phase =
   | { kind: "idle" }
@@ -214,7 +215,7 @@ function CouponRedeemForm({
           disabled={disabled || busy || !client || !code.trim()}
         >
           {busy ? <Loader2Icon className="size-4 animate-og-tw-spin" /> : null}
-          Redeem
+          <StableLabel>Redeem</StableLabel>
           <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
         </Button>
       </div>

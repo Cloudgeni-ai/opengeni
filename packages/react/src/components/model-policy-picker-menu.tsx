@@ -26,6 +26,7 @@ import {
 } from "./model-policy-picker";
 import { ModelMark } from "./model-mark";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { StableLabel } from "../lib/stable-label";
 
 const PopoverContainedPortal = containedPortal(Popover.Portal);
 
@@ -501,7 +502,7 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
                     )}
                   />
                 )}
-                {speed.label}
+                <StableLabel>{speed.label}</StableLabel>
               </RadioGroup.Item>
             ))}
           </RadioGroup.Root>

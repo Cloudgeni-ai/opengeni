@@ -42,6 +42,8 @@ describe("usage allowances in Chromium", () => {
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1280, height: 1400 } });
     page = await context.newPage();
+    // Inside the fixture's October 2026 period: a reset in another year also shows its year.
+    await page.clock.setFixedTime("2026-10-15T12:00:00Z");
     await page.goto(`${baseUrl}${fixturePath}`, { waitUntil: "networkidle" });
     await page.getByRole("list", { name: "Member usage" }).waitFor();
   }, 90_000);

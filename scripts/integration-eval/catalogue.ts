@@ -120,7 +120,10 @@ export const CASES: readonly EvalCase[] = [
     kind: "identity",
     core: true,
     prompt: "Which Linear workspace and user are you connected to?",
-    expectAnswer: [i("halcyon")],
+    identity: [
+      { fact: "workspace", variable: "VERIFY_LINEAR_WORKSPACE" },
+      { fact: "user", variable: "VERIFY_LINEAR_USER" },
+    ],
   },
 
   // ── Atlassian (Jira + Confluence, v2 MCP with ?tools=all) ─────────────────
@@ -184,7 +187,10 @@ export const CASES: readonly EvalCase[] = [
     integration: "atlassian",
     kind: "identity",
     prompt: "Which Atlassian site and account are you using for Jira?",
-    expectAnswer: [i("atlassian\\.net")],
+    identity: [
+      { fact: "site", variable: "VERIFY_JIRA_BASE_URL" },
+      { fact: "user", variable: "VERIFY_ATLASSIAN_USER" },
+    ],
   },
 
   // ── Notion ────────────────────────────────────────────────────────────────
@@ -233,7 +239,7 @@ export const CASES: readonly EvalCase[] = [
     integration: "notion",
     kind: "identity",
     prompt: "Which Notion workspace are you connected to?",
-    identity: { variable: "VERIFY_NOTION_WORKSPACE" },
+    identity: [{ fact: "workspace", variable: "VERIFY_NOTION_WORKSPACE" }],
   },
 
   // ── Asana ─────────────────────────────────────────────────────────────────
@@ -771,8 +777,9 @@ export const CASES: readonly EvalCase[] = [
     integration: "outlook_mail",
     kind: "read",
     prompt: "Which email address is my connected Outlook mailbox?",
-    expectAnswer: [i("iris\\.tenley@opengenitest2026")],
-    answerFromAccountLine: true,
+    identity: [
+      { fact: "email", variable: "VERIFY_OUTLOOK_USER", idVariable: "VERIFY_OUTLOOK_USER_ID" },
+    ],
     note: "Account identity: the connected test mailbox is Iris Tenley's.",
   },
   ...notConnected("outlook_calendar", [
@@ -806,8 +813,9 @@ export const CASES: readonly EvalCase[] = [
     kind: "read",
     prompt:
       "Whose Microsoft account is my own Outlook Calendar connection signed in as? Give the email address.",
-    expectAnswer: [i("iris\\.tenley@opengenitest2026")],
-    answerFromAccountLine: true,
+    identity: [
+      { fact: "email", variable: "VERIFY_OUTLOOK_USER", idVariable: "VERIFY_OUTLOOK_USER_ID" },
+    ],
   },
 
   // ── Outlook Contacts ─────────────────────────────────────────────────────

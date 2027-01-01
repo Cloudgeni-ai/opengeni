@@ -20,6 +20,7 @@ import {
   platformLabel,
 } from "./labels";
 import { ComputerTargetPicker } from "./target-picker";
+import { StableLabel } from "../../lib/stable-label";
 
 export function ComputerUnselectedPanel(props: {
   peerCount: number;
@@ -66,7 +67,7 @@ export function ComputerUnselectedPanel(props: {
             ) : (
               <RotateCcwIcon className="size-3.5" />
             )}
-            {t("computerViewer.tryAgain")}
+            <StableLabel>{t("computerViewer.tryAgain")}</StableLabel>
           </button>
         ) : null}
       </div>
@@ -309,7 +310,9 @@ export function ComputerLifecyclePanel(props: {
             ) : (
               <RotateCcwIcon className="size-3.5" />
             )}
-            {retryCreatesSession ? t("computerViewer.tryAgain") : t("computerViewer.checkAgain")}
+            <StableLabel>
+              {retryCreatesSession ? t("computerViewer.tryAgain") : t("computerViewer.checkAgain")}
+            </StableLabel>
           </button>
         ) : null}
       </div>

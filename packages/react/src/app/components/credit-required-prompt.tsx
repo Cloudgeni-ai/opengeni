@@ -33,6 +33,7 @@ import { checkoutPageReturnUrl, checkoutTabReturnUrl } from "../lib/credit-check
 import { subscriptionAction } from "../lib/subscription-plans";
 import type { PaymentRefusalCode } from "../lib/model-access";
 import { AddCardButton } from "./add-card-button";
+import { StableLabel } from "./stable-label";
 import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 
 const DEFAULT_TOPUP = "25.00";
@@ -279,7 +280,9 @@ function PurchasePrompt({
               ) : (
                 <CreditCardIcon className="size-4" />
               )}
-              {purpose === "topup" ? "Continue to Stripe" : "Add credits"}
+              <StableLabel>
+                {purpose === "topup" ? "Continue to Stripe" : "Add credits"}
+              </StableLabel>
             </Button>
             {/* A coupon's credit can't pay the own-key fee, so it would not fix this refusal. */}
             {accountId && refusalCode !== "byok_paid_credit_required" ? (
@@ -341,7 +344,9 @@ function PurchasePrompt({
                 ) : (
                   <SparklesIcon className="size-3.5" />
                 )}
-                {canUpgrade ? "View upgrade options" : "Use your own provider account"}
+                <StableLabel>
+                  {canUpgrade ? "View upgrade options" : "Use your own provider account"}
+                </StableLabel>
               </Link>
             </Button>
           </DialogFooter>

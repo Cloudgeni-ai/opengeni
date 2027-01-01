@@ -25,7 +25,7 @@ import { sessionMcpServerMetadataForSessions } from "./mcp-servers";
 import type { StoredSessionRowWithSkills } from "./row-types";
 import {
   canonicalSessionRowsFromEventCursors,
-  mapSessionWithControl,
+  mapSessionIfPresent,
   parseStoredSessionAgentConfig,
   sessionRowWithSkillsColumns,
 } from "./session-rows";
@@ -248,9 +248,9 @@ export async function getSessionByCreateIdempotencyKey(
       .limit(1);
     if (!row) return null;
     const [session] = await canonicalSessionRowsFromEventCursors(scopedDb, workspaceId, [row]);
-    if (!session) throw new Error(`Session event cursor missing for session ${row.id}`);
+    if (!session) return null;
     const grouped = await sessionMcpServerMetadataForSessions(scopedDb, workspaceId, [row.id]);
-    return await mapSessionWithControl(scopedDb, session, grouped.get(row.id) ?? []);
+    return await mapSessionIfPresent(scopedDb, session, grouped.get(row.id) ?? []);
   });
 }
 
@@ -365,14 +365,14 @@ export async function getInitializedSessionCreateReplay(
         input.workspaceId,
         [existing],
       );
-      if (!canonicalExisting) {
-        throw new Error(`Session event cursor missing for session ${existing.id}`);
-      }
-      const session = await mapSessionWithControl(
+      // Deleted since it was found: nothing is left to replay.
+      if (!canonicalExisting) return null;
+      const session = await mapSessionIfPresent(
         scopedDb,
         canonicalExisting,
         grouped.get(existing.id) ?? [],
       );
+      if (!session) return null;
       if (!createdEvent) {
         return { outcome: "pending", session };
       }

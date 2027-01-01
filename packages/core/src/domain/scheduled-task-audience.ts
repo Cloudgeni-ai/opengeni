@@ -1,5 +1,6 @@
 import type {
   AccessGrant,
+  HiddenChatScheduledTask,
   PrivateScheduledTaskSummary,
   ScheduledTask,
   SessionVisibility,
@@ -9,16 +10,22 @@ import {
   getScheduledTask,
   getSessionAuthorityProjections,
   getVisibleSessionTenancyVisibility,
+  listHiddenChatScheduledTasks,
   listPrivateScheduledTaskSummaries,
   ownPrivateSubject,
   pausePrivateScheduledTask,
   scheduledTaskViewerSubject,
+  stopHiddenChatScheduledTask,
   type AudienceSubjects,
   type Database,
   type PrivateSubjectId,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { hasPermission } from "../access";
+import {
+  hasPermission,
+  isVerifiedDelegatedHumanAuthorization,
+  type AccessGrantAuthorization,
+} from "../access";
 
 import {
   privacyDeploymentLimits,
@@ -26,6 +33,7 @@ import {
   type PrivacySettings,
 } from "../application/organization-privacy";
 import { creationInitiatorForGrant } from "./sessions/initiator";
+import { isAuthenticatedPersonAuthorization } from "./slack-bot";
 
 /**
  * Who is reading schedules: the person (or the person an agent acts for) and
@@ -172,6 +180,52 @@ export async function requireVisibleScheduledTask(
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The person asking for their own automations whose chat is hidden from them,
+ * or null. Only someone signed in themselves: an API key (also a personal one),
+ * a service, an agent or an outside agent acting for them gets nothing.
+ */
+function hiddenChatScheduledTaskOwner(authorization: AccessGrantAuthorization): string | null {
+  return isAuthenticatedPersonAuthorization(authorization) &&
+    !isVerifiedDelegatedHumanAuthorization(authorization)
+    ? authorization.grant.subjectId
+    : null;
+}
+
+/** The caller's own automations that continue a chat they can't see. */
+export async function hiddenChatScheduledTasksForOwner(
+  db: Database,
+  authorization: AccessGrantAuthorization,
+): Promise<HiddenChatScheduledTask[]> {
+  const ownerSubjectId = hiddenChatScheduledTaskOwner(authorization);
+  if (ownerSubjectId === null) return [];
+  return await listHiddenChatScheduledTasks(db, {
+    workspaceId: authorization.grant.workspaceId,
+    ownerSubjectId,
+  });
+}
+
+/** Pause or delete one of them; anything else is a plain 404. */
+export async function stopHiddenChatScheduledTaskAsOwner(
+  db: Database,
+  authorization: AccessGrantAuthorization,
+  taskId: string,
+  action: "pause" | "delete",
+): Promise<void> {
+  const ownerSubjectId = hiddenChatScheduledTaskOwner(authorization);
+  if (
+    ownerSubjectId === null ||
+    !UUID_PATTERN.test(taskId) ||
+    !(await stopHiddenChatScheduledTask(db, {
+      workspaceId: authorization.grant.workspaceId,
+      ownerSubjectId,
+      taskId,
+      action,
+    }))
+  )
+    throw scheduledTaskNotFound();
+}
 
 /** An admin's summary of someone else's Only me schedule, or null. */
 export async function privateScheduledTaskSummaryForAdmin(

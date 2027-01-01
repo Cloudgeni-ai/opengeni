@@ -383,6 +383,19 @@ organization allows Only me chats.
   With admin visibility off the list is empty and admins cannot pause them,
   exactly like private chats. A deployment can require it to stay on with
   `OPENGENI_PRIVACY_ADMIN_SCHEDULE_SUMMARIES_REQUIRED=true`.
+- When somebody else makes the chat that a person's own schedule continues Only
+  me, the schedule leaves that person's ordinary list. They still see its name,
+  how often it runs, its status, when it was created and when it last ran, and
+  can pause or delete it, nothing else. Nothing about the chat or the runs is
+  shown. The list is
+  `GET /v1/workspaces/:workspaceId/scheduled-tasks/hidden-chat`, with
+  `POST …/hidden-chat/:taskId/pause` and `DELETE …/hidden-chat/:taskId`. It
+  answers only the owner, signed in or verified by an embedding product: other
+  members, admins, API keys, connected agents and chats get an empty
+  list and a 404. A schedule locked to the app or key that created it is not
+  listed. The list is empty until the database grants it, unless the runtime
+  role owns the database functions; see
+  [Deployment](deployment.md#automations-in-a-chat-hidden-from-their-owner-2322).
 - A workspace admin can pause and resume someone else's Workspace schedule, or
   one locked to the app or key that created it
   (`POST …/scheduled-tasks/:taskId/pause` and `…/resume`, and the
