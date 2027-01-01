@@ -12,7 +12,11 @@ import {
   subscriptionUsageReadings,
 } from "@opengeni/react/app/components/models/subscription-usage";
 import { canConnectCursor } from "@opengeni/react/app/lib/permissions";
-import { notifyModelConnectionsChanged } from "@opengeni/react/app/lib/shared-query";
+import {
+  MODEL_SETTINGS_STALE_TIME_MS,
+  notifyModelConnectionsChanged,
+  useSharedQuery,
+} from "@opengeni/react/app/lib/shared-query";
 import {
   subscriptionLimit,
   subscriptionWindows,
@@ -45,10 +49,17 @@ const SIGN_IN_MS = 10 * 60_000;
 /** Your own Cursor accounts, through the same list, mutations and cache as the others. */
 export function useCursorAccounts(workspaceId: string, canManageConnections: boolean) {
   const { client, clientConfig, accessContext } = useAppContext();
-  const enabled =
-    clientConfig.cursorSubscriptionEnabled === true &&
-    canManageConnections &&
-    canConnectCursor(accessContext, workspaceId);
+  const allowed = canManageConnections && canConnectCursor(accessContext, workspaceId);
+  const offeredToAll = clientConfig.cursorSubscriptionEnabled === true;
+  // A deployment can offer Cursor to some people only. The app's first config read
+  // doesn't say who is asking, so it leaves Cursor out; this one does.
+  const own = useSharedQuery(
+    client,
+    ["client-config", workspaceId, accessContext?.subjectId ?? ""],
+    (signal) => client.getClientConfig({ workspaceId, signal }),
+    { enabled: allowed && !offeredToAll, staleTimeMs: MODEL_SETTINGS_STALE_TIME_MS },
+  );
+  const enabled = allowed && (offeredToAll || own.data?.cursorSubscriptionEnabled === true);
   const operations = useMemo<SubscriptionAccountPoolOperations<CursorAccount>>(
     () => ({
       load: () => client.listCursorAccounts(workspaceId),
