@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { bridge } from "./bridge.ts";
-import { cursorLogins, type CursorAccount } from "./cursor-login.ts";
+import { isCursorSubscriptionModelId } from "../../packages/config/src/models/cursor-subscription-ids.ts";
+import { cursorLogins, offeredCursorModels, type CursorAccount } from "./cursor-login.ts";
 
 const key = randomBytes(32).toString("hex");
 const account: CursorAccount = {
@@ -36,6 +37,26 @@ test("a sign-in is pending, then handed out once, and needs the service key", as
   } finally {
     app.close();
   }
+});
+
+test("the service and Opengeni offer the same Cursor models", () => {
+  const ids = [
+    "composer-2.5",
+    "composer-",
+    "composer-2.5-fast",
+    "grok-5",
+    "grok-5.1",
+    "grok-4.7",
+    "gpt-6.3-astra",
+    "gpt-6",
+    "claude-opus-5-6",
+    "claude-opus-4-6",
+    "default",
+  ];
+  const offered = offeredCursorModels(ids.map((id) => ({ id })));
+  expect(offered).toEqual(ids.filter((id) => isCursorSubscriptionModelId(`cursor/${id}`)));
+  expect(offered).toContain("gpt-6.3-astra");
+  expect(offered).toContain("claude-opus-5-6");
 });
 
 test("a sign-in that cannot start says so without the library's message", async () => {

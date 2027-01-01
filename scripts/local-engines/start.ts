@@ -53,7 +53,7 @@ const app = bridge(
   root,
   undefined,
   undefined,
-  (apiKey, model) => cursorFactory(root, model, apiKey, undefined, "project"),
+  (apiKey, model, effort) => cursorFactory(root, model, apiKey, undefined, "project", effort),
   (model, account) => leasedClaude(root, model, account),
 );
 const baseUrl = await app.listen(

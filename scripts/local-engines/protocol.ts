@@ -66,6 +66,7 @@ export const requestSchema = z.object({
     )
     .default([]),
   tool_choice: z.enum(["auto", "none"]).optional(),
+  reasoning_effort: z.string().optional(),
 });
 export type Request = z.infer<typeof requestSchema>;
 export type Message = Request["messages"][number];

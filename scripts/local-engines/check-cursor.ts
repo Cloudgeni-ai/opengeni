@@ -141,8 +141,50 @@ try {
     if (directory) assert.deepEqual(sent, ["What is a viola?"]);
     else assert.match(String(sent[0]), /^Name this chat\.[\s\S]*What is a viola\?$/u);
   }
-  assert.deepEqual(cursorModel("composer-2.5").params, [{ id: "fast", value: "false" }]);
-  assert.deepEqual(cursorModel("composer-9"), { id: "composer-9" });
+  const choice = (id: string, ...values: string[]) => ({
+    id,
+    values: values.map((value) => ({ value })),
+  });
+  const listed = [
+    { id: "composer-2.5", displayName: "", parameters: [choice("fast", "false", "true")] },
+    { id: "composer-9", displayName: "" },
+    {
+      id: "gpt-6.3-astra",
+      displayName: "",
+      parameters: [
+        choice("context", "1m", "272k"),
+        choice("reasoning", "low", "high", "max"),
+        choice("fast", "false", "true"),
+      ],
+      variants: [
+        {
+          displayName: "",
+          isDefault: true,
+          params: [
+            { id: "context", value: "1m" },
+            { id: "reasoning", value: "high" },
+            { id: "fast", value: "true" },
+          ],
+        },
+      ],
+    },
+  ];
+  assert.deepEqual(cursorModel("composer-2.5", listed, "high").params, [
+    { id: "fast", value: "false" },
+  ]);
+  assert.deepEqual(cursorModel("composer-9", listed), { id: "composer-9" });
+  // The smallest context, standard speed and the chat's own thinking level.
+  for (const [asked, used] of [
+    ["low", "low"],
+    [undefined, "high"],
+    ["unknown", "high"],
+  ])
+    assert.deepEqual(cursorModel("gpt-6.3-astra", listed, asked).params, [
+      { id: "context", value: "272k" },
+      { id: "reasoning", value: used },
+      { id: "fast", value: "false" },
+    ]);
+  assert.throws(() => cursorModel("claude-opus-5-6", listed), /doesn't list/u);
   const unavailable = cursorFactory(root, "fixture", "test", async () => {
     throw new Error("Custom system prompt is not enabled for this account.");
   })("Host rules");

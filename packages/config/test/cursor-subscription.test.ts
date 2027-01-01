@@ -44,10 +44,9 @@ test("Cursor is off by default", () => {
   expect(() => resolveTurnExecutionPolicyV1(disabled, input)).toThrow();
 });
 
-test("offers only the account's Composer models, paid by the person's plan", () => {
+test("offers only the supported models of the account, paid by the person's plan", () => {
   const settings = getSettings(env);
   expect(configuredModels(settings).some((model) => model.id === modelId)).toBe(false);
-  // Another maker's model through Cursor could bill beyond the plan.
   const active = withCursorSubscriptionCatalogProvider(settings, [modelId, "cursor/gpt-6"]);
   const models = configuredModels(active).filter(
     (model) => model.providerId === "cursor-subscription",
@@ -72,6 +71,44 @@ test("offers only the account's Composer models, paid by the person's plan", () 
       input,
     ),
   ).toThrow();
+});
+
+test("GPT-6.3 Astra, Claude Opus 5.6 and Grok 5 run through Cursor with a thinking level", () => {
+  const active = withCursorSubscriptionCatalogProvider(getSettings(env), [
+    "cursor/composer-2.5",
+    "cursor/composer-",
+    "cursor/claude-opus-5-6",
+    "cursor/claude-opus-4-6",
+    "cursor/gpt-6.3-astra",
+    "cursor/grok-4.7",
+    "cursor/grok-5",
+  ]);
+  const models = configuredModels(active).filter((model) => model.id.startsWith("cursor/"));
+  expect(models.map((model) => model.id)).toEqual([
+    "cursor/grok-5",
+    "cursor/gpt-6.3-astra",
+    "cursor/claude-opus-5-6",
+    "cursor/composer-2.5",
+  ]);
+  for (const model of models) {
+    const leveled = model.id !== "cursor/composer-2.5";
+    expect(model.reasoningEffort).toBe(leveled);
+    if (leveled) expect(model.capabilities.reasoning.defaultEffort).toBe("high");
+  }
+  for (const id of ["cursor/gpt-6.3-astra", "cursor/claude-opus-5-6"]) {
+    expect(modelListPriceKnown(active, id)).toBe(true);
+    const policy = resolveTurnExecutionPolicyV1(active, {
+      ...input,
+      modelId: id,
+      requestedModelId: id,
+      reasoningEffort: "xhigh",
+    });
+    expect(policy).toMatchObject({
+      providerId: "cursor-subscription",
+      upstreamModelId: id.slice("cursor/".length),
+      billing: { upstreamPayer: "connected_subscription" },
+    });
+  }
 });
 
 test("turning Cursor on needs the engine service, its key and managed mode", () => {

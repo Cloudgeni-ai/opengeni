@@ -201,7 +201,10 @@ describe.skipIf(!realDb)("Cursor sign-in on the restricted PostgreSQL role", () 
       Object.fromEntries((await list()).map((entry) => [entry.email, entry.usage]));
     const read = await used();
     expect(read["first@example.test"]).toMatchObject({
-      windows: [{ id: "month", usedPercent: 34.5, resetsAt: "2100-01-01T00:00:00.000Z" }],
+      windows: [
+        { id: "month", usedPercent: 34.5, resetsAt: "2100-01-01T00:00:00.000Z" },
+        { id: "month_other_models", usedPercent: 80, resetsAt: "2100-01-01T00:00:00.000Z" },
+      ],
       exhaustedUntil: null,
     });
     expect(read["second@example.test"]).toBeNull();

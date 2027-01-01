@@ -201,8 +201,7 @@ export function CursorAccountPage({
               <p className="m-0 text-sm leading-5">What's left is unknown right now.</p>
             )}
             <p className="m-0 mt-3 text-sm leading-5 text-fg-muted">
-              This is for Cursor's own models. When an account runs out, automatic choice uses
-              another of your Cursor accounts.
+              When an account runs out, automatic choice uses another of your Cursor accounts.
             </p>
             {account.expiresAt ? (
               <p className="m-0 mt-3 text-sm leading-5 text-fg-muted">
@@ -216,7 +215,7 @@ export function CursorAccountPage({
         account.models.length ? (
           <DetailSection
             title="Models"
-            description="Cursor's own models, which your plan includes. Others can cost extra, so they aren't offered."
+            description="Your Cursor plan pays for these. If you allow additional usage in Cursor, they can also cost extra."
           >
             <SettingRowGroup className="-my-3">
               {account.models.map((model) => (

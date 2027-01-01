@@ -919,11 +919,11 @@ test("user pixels, tool pixels and restored history through the real chat projec
 test("each request names its own Cursor account, and a refused account says why", async () => {
   const used: string[] = [];
   let refuse: Error | undefined;
-  const app = bridge(key, new Map(), undefined, undefined, undefined, (apiKey, model) =>
+  const app = bridge(key, new Map(), undefined, undefined, undefined, (apiKey, model, effort) =>
     Object.assign(
       () => ({
         async send() {
-          used.push(`${apiKey}:${model}`);
+          used.push([apiKey, model, effort].filter(Boolean).join(":"));
           if (refuse) throw cursorRefusal(refuse) ?? refuse;
           return { text: "ok", usage: undefined };
         },
@@ -933,23 +933,26 @@ test("each request names its own Cursor account, and a refused account says why"
     ),
   );
   const url = await app.listen(0);
-  const ask = (account: string | undefined, model = "composer-2.5") =>
+  const ask = (account: string | undefined, model = "composer-2.5", extra = {}) =>
     fetch(`${url}/chat/completions`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${key}`,
         ...(account ? { "X-Cursor-Key": account } : {}),
       },
-      body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({ model, ...extra, messages: [{ role: "user", content: "hi" }] }),
     });
   try {
     expect((await ask("one")).status).toBe(200);
     expect((await ask("two")).status).toBe(200);
     expect(used).toEqual(["one:composer-2.5", "two:composer-2.5"]);
-    // No account, or a model that could bill, never reaches Cursor.
+    // No account, or a model that isn't offered, never reaches Cursor.
     expect((await ask(undefined)).status).toBe(422);
     expect((await ask("one", "gpt-6")).status).toBe(422);
     expect(used).toHaveLength(2);
+    // The chat's thinking level goes along.
+    expect((await ask("one", "gpt-6.3-astra", { reasoning_effort: "low" })).status).toBe(200);
+    expect(used.at(-1)).toBe("one:gpt-6.3-astra:low");
     refuse = Object.assign(new Error("private detail"), {
       name: "RateLimitError",
       retryAfterMs: 90_000,
