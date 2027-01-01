@@ -111,12 +111,12 @@ workspace, or selected ones). The connection then acts as that person:
   listing their organization memberships and invitations, accepting an
   invitation) or are an identity ceremony in their own browser sign-in
   (organization recovery, confirming an identity link, connecting Microsoft
-  Teams or a Google Antigravity account) are marked
+  Teams, a Cursor or a Google Antigravity account) are marked
   `browserOnly` in the catalog (`ACTION_CATALOG_BROWSER_ONLY`
   in `scripts/public-api/action-catalog.ts`): search never returns them, and
   describe or call answers with the reason without running anything. What such
   a sign-in set up is managed like anything else: an agent can list, rename,
-  turn off and disconnect the person's Antigravity accounts, disconnect the
+  turn off and disconnect the person's Cursor and Antigravity accounts, disconnect the
   Teams bot and unlink their Teams account. Accepting a suggested change to the
   person's own instructions stays theirs; an agent can undo the latest change
   when an agent made it without the person accepting it, or dismiss a

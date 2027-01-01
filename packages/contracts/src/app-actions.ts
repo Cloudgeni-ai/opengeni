@@ -644,12 +644,13 @@ export function appActionConfirmationTitle(
     }
     default: {
       const inOther = path?.workspaceId === here.workspaceId ? "" : ` in ${workspace}`;
-      if (entry.path.includes("/antigravity/accounts/:accountId")) {
-        const account = named(
-          "accountId",
-          "your Google Antigravity account",
-          "your Google Antigravity account",
-        );
+      const personalAccount = entry.path.includes("/antigravity/accounts/:accountId")
+        ? "your Google Antigravity account"
+        : entry.path.includes("/cursor/accounts/:accountId")
+          ? "your Cursor account"
+          : null;
+      if (personalAccount) {
+        const account = named("accountId", personalAccount, personalAccount);
         if (entry.method === "DELETE") return `Disconnect ${account}?`;
         if (!entry.path.endsWith("/allocator")) return `Rename ${account}?`;
         return body?.enabled === true

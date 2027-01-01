@@ -22,11 +22,12 @@ describe("subscription-core neutrality guard", () => {
     expect(files).toContain("packages/subscriptions/src/eligibility.ts");
     expect(files).toContain("packages/subscriptions/src/adapter.ts");
     expect(files.some((path) => path.includes("codex"))).toBe(false);
-    expect(sqlRegistryProviders(root)).toEqual(["antigravity", "claude", "codex", "xai"]);
+    expect(sqlRegistryProviders(root)).toEqual(["antigravity", "claude", "codex", "cursor", "xai"]);
     expect(sqlRegistryConnectionKinds(root)).toEqual({
       antigravity: "subscription",
       claude: "subscription",
       codex: "subscription",
+      cursor: "subscription",
       xai: "subscription",
     });
   }, 60_000);

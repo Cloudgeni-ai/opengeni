@@ -3645,6 +3645,36 @@ connection or partial response does not trigger a blind SDK retry. Keep the
 flag off to disable new use; disabling the flag does not delete stored grants.
 Disconnect in Models before disabling if the stored connection should be removed.
 
+## Cursor subscription (experimental, disabled by default)
+
+A person can run chats on Cursor's own Composer models with one or more of their
+own Cursor accounts. Cursor's software runs the model; Opengeni keeps the chat,
+the tools, approvals and goals. Nothing runs in Cursor's cloud.
+
+Set the same configuration for the API and worker of a managed deployment:
+
+- `OPENGENI_CURSOR_SUBSCRIPTION_ENABLED=true` (false by default).
+- `OPENGENI_LOCAL_ENGINES_URL`: the private engine service
+  ([`scripts/local-engines`](../scripts/local-engines/README.md)), ending in `/v1`.
+  Keep it reachable only from the API and worker.
+- `OPENGENI_LOCAL_ENGINES_KEY`: 64 hex characters, shared with that service.
+
+The owner signs in on Cursor's page from Models. Cursor makes a personal key that
+they can revoke in Cursor's settings. Opengeni encrypts and stores it; the engine
+service stores no account and gets the leased account's key with each request.
+
+- Only Composer models are offered. Other makers' models through Cursor can bill
+  beyond the plan.
+- Accounts are personal. A chat moves between its owner's Cursor accounts, never
+  to someone else's account or to another provider.
+- A used-up plan rests the account, until the reset time when Cursor gives one. A
+  short rate limit rests it briefly. An ended sign-in asks the owner to sign in
+  again. An error without one of these reasons leaves the account alone.
+- Cursor reports no remaining allowance through its SDK, so Models shows only
+  whether a limit has been reached.
+- Most accounts can't replace Cursor's own system prompt. Opengeni's instructions
+  are sent as an always-on project rule, which ranks below it.
+
 ## Evidence-bounded Grok 4.5 support
 
 Grok 4.5 is supported only as an explicitly configured deployment through

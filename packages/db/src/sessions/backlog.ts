@@ -101,6 +101,7 @@ export const CAPACITY_WAITING_TURN_PROVIDERS = [
   "antigravity",
   "claude",
   "codex",
+  "cursor",
   "xai",
 ] as const satisfies readonly SubscriptionCoreWaiterProvider[];
 

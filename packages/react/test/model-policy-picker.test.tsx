@@ -191,6 +191,43 @@ describe("ModelPolicyPicker", () => {
     expect(selected).toEqual([id]);
   });
 
+  test("Cursor's own models are picked under Cursor and say whose plan pays", async () => {
+    const id = "cursor/composer-2.5";
+    const selected: string[] = [];
+    const container = await mount(
+      <ModelPolicyPickerMenu
+        models={[
+          ...MODELS,
+          {
+            ...MODELS[0]!,
+            id,
+            label: "Composer 2.5",
+            shortLabel: "Composer 2.5",
+            source: "cursor",
+            provider: "cursor-subscription",
+            providerLabel: "Cursor",
+            credentialSource: { kind: "connected_subscription", provider: "cursor" },
+          },
+        ]}
+        model={MODELS[0]!.id}
+        effort="medium"
+        latencyMode="standard"
+        onModelChange={(model) => selected.push(model)}
+        onEffortChange={() => {}}
+        onLatencyModeChange={() => {}}
+      />,
+    );
+    const choice = container.querySelector<HTMLButtonElement>(
+      `[data-testid="model-picker-choice-${id}"]`,
+    )!;
+    expect(choice.textContent).toContain("Composer 2.5");
+    expect(
+      container.querySelector('[data-testid="billing-class-icon-cursor_subscription"]'),
+    ).not.toBeNull();
+    await act(async () => choice.click());
+    expect(selected).toEqual([id]);
+  });
+
   test("subscription groups are named by their provider alone", () => {
     const rows = projectClientModelRows(englishText, [
       MODELS[0]!,

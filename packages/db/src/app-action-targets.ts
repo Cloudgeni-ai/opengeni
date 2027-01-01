@@ -44,6 +44,7 @@ import {
 import { membershipOutsidePersonalWorkspace } from "./personal-workspace-membership";
 import { readPrivateSubject } from "./private-subject";
 import { readAntigravityAccounts } from "./subscription-core-antigravity";
+import { readCursorAccounts } from "./subscription-core-cursor";
 import { getOwnTeamsLink, getWorkspaceTeamsInstallation } from "./teams-conversations";
 import { getVault, getVaultItem, VaultError, type VaultDbContext } from "./vaults";
 import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
@@ -1518,33 +1519,35 @@ const subscriptionAccountLookup: Lookup = async (where) => {
 };
 
 /**
- * The person's own Google Antigravity account. Its routes work from any
- * workspace where they manage connections, on accounts kept in their own
+ * The person's own Google Antigravity or Cursor account. Its routes work from
+ * any workspace where they manage connections, on accounts kept in their own
  * Personal workspace, so it is read there, by the routes' own list.
  */
-const antigravityAccountLookup: Lookup = async (where) => {
-  await workspaceAccess(where, where.ids.workspaceId, "connections:write");
-  canonicalUuid(where.id);
-  const { personalWorkspaceId } = await where.organizationMembership();
-  if (!personalWorkspaceId) unresolved();
-  const accounts = await readAntigravityAccounts(where.db, {
-    accountId: where.accountId,
-    workspaceId: personalWorkspaceId,
-    subjectId: where.subjectId,
-  });
-  const row = accounts.find((account) => account.id === where.id);
-  if (!row) return missing("Google Antigravity account");
-  const email = row.account_email?.trim();
-  return {
-    kind: "Google Antigravity account",
-    name: row.label?.trim() || email || "Google Antigravity account",
-    ...(email ? { account: email } : {}),
-    facts: facts(
-      ["Plan", row.plan_type],
-      ["Status", row.status === "active" ? undefined : row.status],
-    ),
+const personalSubscriptionLookup =
+  (kind: string, read: typeof readAntigravityAccounts | typeof readCursorAccounts): Lookup =>
+  async (where) => {
+    await workspaceAccess(where, where.ids.workspaceId, "connections:write");
+    canonicalUuid(where.id);
+    const { personalWorkspaceId } = await where.organizationMembership();
+    if (!personalWorkspaceId) unresolved();
+    const accounts = await read(where.db, {
+      accountId: where.accountId,
+      workspaceId: personalWorkspaceId,
+      subjectId: where.subjectId,
+    });
+    const row = accounts.find((account) => account.id === where.id);
+    if (!row) return missing(kind);
+    const email = row.account_email?.trim();
+    return {
+      kind,
+      name: row.label?.trim() || email || kind,
+      ...(email ? { account: email } : {}),
+      facts: facts(
+        ["Plan", row.plan_type],
+        ["Status", row.status === "active" ? undefined : row.status],
+      ),
+    };
   };
-};
 
 /** One change to the person's own instructions: what undoing or dismissing it does to the text. */
 const personalInstructionChangeLookup: Lookup = async (where) => {
@@ -1803,7 +1806,11 @@ const LOOKUPS: Record<string, Lookup> = {
   "codex/accounts/:accountId": subscriptionAccountLookup,
   "claude/accounts/:accountId": subscriptionAccountLookup,
   "supergrok/accounts/:accountId": subscriptionAccountLookup,
-  "antigravity/accounts/:accountId": antigravityAccountLookup,
+  "antigravity/accounts/:accountId": personalSubscriptionLookup(
+    "Google Antigravity account",
+    readAntigravityAccounts,
+  ),
+  "cursor/accounts/:accountId": personalSubscriptionLookup("Cursor account", readCursorAccounts),
   "personal-instructions/changes/:revisionId": personalInstructionChangeLookup,
   "github/installations/:installationId": githubInstallationLookup,
   "integrations/:capabilityId": capabilityLookup("integration"),

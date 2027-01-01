@@ -13,12 +13,24 @@ import {
   type Factory,
   type Payload,
   type Invoke,
+  type Observe,
 } from "./protocol.ts";
 import { claudeMessage, profileIdentity } from "./claude.ts";
-import { getSettings, resolveModelProvider } from "@opengeni/config";
+import {
+  getSettings,
+  resolveModelProvider,
+  withCursorSubscriptionCatalogProvider,
+} from "@opengeni/config";
 import { modelSupportsImageInputForTurn } from "../../apps/worker/src/activities/agent-turn/tool-policy";
 import { priceModelUsage } from "../../packages/core/src/billing/model-usage-settlement";
-import { normalizeModelCallUsage } from "@opengeni/runtime";
+import {
+  cursorAccountRefusal,
+  cursorSubscriptionRequestStorage,
+  normalizeModelCallUsage,
+  resolveTurnModel,
+  type CursorSubscriptionRequestContext,
+} from "@opengeni/runtime";
+import { testSettings } from "@opengeni/testing/settings";
 import { comparisonPrice } from "./prices.ts";
 import { cursorMessage, cursorRefusal } from "./cursor.ts";
 import {
@@ -818,6 +830,72 @@ test("each request names its own Cursor account, and a refused account says why"
     expect((await ask("one")).status).toBe(401);
     refuse = new Error("network");
     expect((await ask("one")).status).toBe(422);
+  } finally {
+    app.close();
+  }
+});
+
+test("a chat's own Cursor account runs through the real client and the real service", async () => {
+  const used: string[] = [];
+  let failure: unknown;
+  const app = bridge(key, new Map(), undefined, undefined, undefined, (apiKey, model) =>
+    Object.assign(
+      () => ({
+        async send(_prompt: Payload, _invoke: Invoke, _signal: AbortSignal, observe?: Observe) {
+          used.push(`${apiKey}:${model}`);
+          if (failure) throw cursorRefusal(failure) ?? failure;
+          observe?.({ text: "hello" });
+          return { text: "hello", usage: undefined };
+        },
+        close() {},
+      }),
+      { identity: apiKey },
+    ),
+  );
+  const url = await app.listen(0);
+  const settings = withCursorSubscriptionCatalogProvider(
+    {
+      ...testSettings(),
+      cursorSubscriptionEnabled: true,
+      localEnginesUrl: url,
+      localEnginesKey: key,
+    },
+    ["cursor/composer-2.5"],
+  );
+  const settled: string[] = [];
+  const context = (apiKey: string): CursorSubscriptionRequestContext => ({
+    getToken: async () => ({ apiKey }),
+    beforeProviderDispatch: () => {},
+    onProviderRequestSettled: ({ outcome }) => void settled.push(outcome),
+  });
+  const ask = (apiKey: string) =>
+    cursorSubscriptionRequestStorage.run(context(apiKey), async () => {
+      const { client } = resolveTurnModel(settings, "cursor/composer-2.5")!;
+      let text = "";
+      const stream = await client.chat.completions.create({
+        model: "composer-2.5",
+        stream: true,
+        messages: [{ role: "user", content: "hi" }],
+      });
+      for await (const chunk of stream) text += chunk.choices[0]?.delta.content ?? "";
+      return text;
+    });
+  try {
+    expect(await ask("first")).toBe("hello");
+    expect(await ask("second")).toBe("hello");
+    expect(used).toEqual(["first:composer-2.5", "second:composer-2.5"]);
+    expect(settled).toEqual(["response_received", "response_received"]);
+    for (const [error, reason] of [
+      [{ name: "RateLimitError", code: "RATE_LIMIT_EXCEEDED", retryAfterMs: 5_000 }, "busy"],
+      [{ name: "RateLimitError", code: "PLAN_USAGE_LIMIT_REACHED" }, "limit"],
+      [{ name: "AuthenticationError" }, "sign_in"],
+    ] as const) {
+      failure = Object.assign(new Error("private detail"), error);
+      const refused = await ask("first").catch((caught: unknown) => caught);
+      expect(cursorAccountRefusal(refused)).toBe(reason);
+      expect(String(refused)).not.toContain("private detail");
+    }
+    expect(used).toHaveLength(5);
   } finally {
     app.close();
   }

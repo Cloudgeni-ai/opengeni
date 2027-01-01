@@ -15,6 +15,7 @@ export type ModelVendor =
   | "anthropic"
   | "xai"
   | "google"
+  | "cursor"
   | "meta"
   | "mistral"
   | "deepseek"
@@ -171,6 +172,7 @@ const VENDOR_PATTERNS: ReadonlyArray<readonly [ModelVendor, RegExp]> = [
   ["openai", /^(?:gpt|chatgpt|o\d+|codex|dall-e|sora|text-embedding|whisper)\b/],
   ["xai", /^grok\b/],
   ["google", /^(?:gemini|gemma)\b/],
+  ["cursor", /^composer\b/],
   ["meta", /^llama\b/],
   ["mistral", /^(?:mistral|codestral|devstral|magistral|ministral|pixtral)\b/],
   ["deepseek", /^deepseek\b/],
@@ -187,6 +189,7 @@ const VENDOR_SEGMENTS: Readonly<Record<string, ModelVendor>> = {
   "x-ai": "xai",
   xai: "xai",
   google: "google",
+  cursor: "cursor",
   "meta-llama": "meta",
   mistralai: "mistral",
   deepseek: "deepseek",

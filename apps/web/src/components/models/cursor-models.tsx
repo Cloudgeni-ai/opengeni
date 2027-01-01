@@ -153,20 +153,25 @@ export function CursorAccountPage({
       connectionKind={null}
       choosesPrimary={false}
       plan={() => CURSOR_NAME}
-      renderUsage={(account) => (
-        <DetailSection title="Usage">
-          <p className="m-0 text-sm leading-5">{cursorUsageText(account) ?? "No limit reached"}</p>
-          <p className="m-0 mt-1 text-sm leading-5 text-fg-muted">
-            Cursor only tells Opengeni when an account has run out. Automatic choice then uses
-            another of your Cursor accounts.
-          </p>
-          {account.expiresAt ? (
-            <p className="m-0 mt-3 text-sm leading-5 text-fg-muted">
-              {`Sign in again by ${inSentence(formatAbsoluteTime(Date.parse(account.expiresAt)))}.`}
+      renderUsage={(account) =>
+        // An ended sign-in says nothing about limits; the page asks for a new one.
+        statusOf(account) === "needs_reconnect" ? null : (
+          <DetailSection title="Usage">
+            <p className="m-0 text-sm leading-5">
+              {cursorUsageText(account) ?? "No limit reached"}
             </p>
-          ) : null}
-        </DetailSection>
-      )}
+            <p className="m-0 mt-1 text-sm leading-5 text-fg-muted">
+              Cursor only tells Opengeni when an account has run out. Automatic choice then uses
+              another of your Cursor accounts.
+            </p>
+            {account.expiresAt ? (
+              <p className="m-0 mt-3 text-sm leading-5 text-fg-muted">
+                {`Sign in again by ${inSentence(formatAbsoluteTime(Date.parse(account.expiresAt)))}.`}
+              </p>
+            ) : null}
+          </DetailSection>
+        )
+      }
       renderModels={(account) =>
         account.models.length ? (
           <DetailSection

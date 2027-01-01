@@ -1789,6 +1789,29 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "cursorConnectPoll",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cursor/connect/poll",
+    "request": [
+      "CursorConnectPollRequest"
+    ],
+    "response": [],
+    "browserOnly": "connecting a Cursor account is a Cursor sign-in, which the account's owner does in their own signed-in browser",
+    "secretFields": [
+      "request.connectToken"
+    ]
+  },
+  {
+    "id": "cursorConnectStart",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cursor/connect/start",
+    "request": [
+      "CursorConnectStartRequest"
+    ],
+    "response": [],
+    "browserOnly": "connecting a Cursor account is a Cursor sign-in, which the account's owner does in their own signed-in browser"
+  },
+  {
     "id": "deactivatePreferenceRegistry",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/preferences/:preferenceId/deactivate",
@@ -2493,6 +2516,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [],
     "permission": "connections:write"
+  },
+  {
+    "id": "disconnectCursorAccount",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/cursor/accounts/:accountId",
+    "request": [],
+    "response": []
   },
   {
     "id": "disconnectOrganizationClaudeSubscriptionAccount",
@@ -6451,6 +6481,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listCursorAccounts",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/cursor/accounts",
+    "request": [],
+    "response": [
+      "CursorAccountsResponse"
+    ]
+  },
+  {
     "id": "listCustomApiOAuthApps",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps",
@@ -9970,6 +10009,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "connections:write"
   },
   {
+    "id": "renameCursorAccount",
+    "method": "PATCH",
+    "path": "/v1/workspaces/:workspaceId/cursor/accounts/:accountId",
+    "request": [
+      "SubscriptionAccountRenameRequest"
+    ],
+    "response": []
+  },
+  {
     "id": "renameOrganizationClaudeSubscriptionAccount",
     "method": "PATCH",
     "path": "/v1/organizations/:organizationId/claude/accounts/:accountId",
@@ -10788,6 +10836,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [],
     "permission": "connections:write"
+  },
+  {
+    "id": "setCursorAccountAllocator",
+    "method": "PATCH",
+    "path": "/v1/workspaces/:workspaceId/cursor/accounts/:accountId/allocator",
+    "request": [
+      "SubscriptionAccountToggleRequest"
+    ],
+    "response": []
   },
   {
     "id": "setDecisionCardSettings",

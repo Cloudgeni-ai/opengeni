@@ -16,6 +16,7 @@ if (declaration?.type !== "FunctionDeclaration") throw new Error("Missing produc
 
 const dependencies = [
   "loadAntigravityModelIds",
+  "loadCursorModelIds",
   "loadCoreRoutedClaudeCatalogReadiness",
   "connectionRestrictionsAndXaiReadiness",
   "loadWorkspaceClaudeSubscriptionReadiness",
@@ -61,6 +62,7 @@ function fixture(
   const settings = {
     claudeSubscriptionEnabled: input.subscription !== false,
     antigravitySubscriptionEnabled: true,
+    cursorSubscriptionEnabled: true,
   };
   const context = {
     accountId: "account",
@@ -71,6 +73,7 @@ function fixture(
   };
   const values: Record<string, unknown> = {
     antigravity: ["antigravity/gemini-3-pro"],
+    cursor: ["cursor/composer-2.5"],
     // Claude's provider route, read once for both Claude readers (null: legacy).
     "claude-core": null,
     restrictions: { restrictions: { "supergrok/": ["allowed"] }, xaiSubscriptionActive: true },
@@ -116,6 +119,7 @@ function fixture(
   const ports = {
     CLAUDE_CONNECTION_KINDS,
     loadAntigravityModelIds: (...args: unknown[]) => read("antigravity", args),
+    loadCursorModelIds: (...args: unknown[]) => read("cursor", args),
     loadCoreRoutedClaudeCatalogReadiness: (...args: unknown[]) => read("claude-core", args),
     connectionRestrictionsAndXaiReadiness: (...args: unknown[]) => read("restrictions", args),
     loadWorkspaceClaudeSubscriptionReadiness: (...args: unknown[]) => read("claude", args),
@@ -199,6 +203,7 @@ for (const first of ["inputs", "catalog"] as const) {
         xaiSubscriptionActive: true,
         codexSubscriptionActive: true,
         antigravityModelIds: f.values.antigravity,
+        cursorModelIds: f.values.cursor,
         observations: {},
         workspaceGatewayConnectionActive: true,
         workspaceGatewayCustomModels: ["gateway-model"],
@@ -276,7 +281,7 @@ test("disabled subscription skips only its catalog; every read keeps its exact s
           });
         else if (name === "restrictions" || name === "claude")
           expect(args.slice(1)).toEqual([f.settings, f.context, null]);
-        else if (name === "claude-core" || name === "antigravity")
+        else if (name === "claude-core" || name === "antigravity" || name === "cursor")
           expect(args.slice(1)).toEqual([f.settings, f.context]);
         else if (name === "codex")
           expect(args.slice(1)).toEqual([

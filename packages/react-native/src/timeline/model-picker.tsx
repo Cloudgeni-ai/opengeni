@@ -63,6 +63,7 @@ const GROUP_MARK_MODEL: Partial<Record<PickerBillingClass, string>> = {
   claude_subscription: "claude",
   supergrok_subscription: "grok",
   antigravity_subscription: "antigravity/gemini-pro",
+  cursor_subscription: "cursor/composer",
 };
 
 function GroupMark(props: {
