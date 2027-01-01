@@ -591,7 +591,7 @@ export function registerDecisionCardTool(input: {
     );
     if (withdrawn) return { ok: true, cardId: id, withdrawn };
     throw new ToolArgumentError(
-      `No email of this chat waits undecided under ${id}. It was approved, declined or already taken back; the updates in this chat say which.`,
+      `No undecided email of this chat has the id ${id}. An email that was already approved, declined or taken back can't be withdrawn. To withdraw one of your own cards, use its key.`,
     );
   };
 

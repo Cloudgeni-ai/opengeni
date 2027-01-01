@@ -214,6 +214,9 @@ describe("an email that waited for the person", () => {
     expect(machineInputMemberLabel(englishText, email("The approved email was not sent."))).toBe(
       "Email not sent",
     );
+    expect(machineInputBatchLabel(englishText, [member("agent_message"), sent])).toEndWith(
+      " · Agent update, Email sent",
+    );
   });
 });
 

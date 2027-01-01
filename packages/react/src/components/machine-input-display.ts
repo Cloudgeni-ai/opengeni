@@ -77,6 +77,18 @@ export const machineInputMemberLabel = (
     ? t("machineInputDisplay.nobodyAnswered")
     : (waitingEmailLabel(t, member) ?? MACHINE_INPUT_META(t)[member.kind]);
 
+/** Each different label of a mixed batch once, with how often it occurs. */
+function countedLabels(t: OpenGeniText, members: readonly MachineInputMember[]): string[] {
+  const counts = new Map<string, number>();
+  for (const member of members) {
+    const label = machineInputMemberLabel(t, member);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts].map(([label, count]) =>
+    count === 1 ? label : t("machineInputDisplay.countTimesLabel", { count, label }),
+  );
+}
+
 /**
  * Collapsed landmark label for a coalesced machine-input batch.
  * Same-kind batches get a natural plural; mixed kinds stay short.
@@ -95,11 +107,7 @@ export function machineInputBatchLabel(
   // Approved and then sent, in one batch: each is news of its own.
   const emails = members.map((member) => waitingEmailLabel(t, member));
   if (emails.every((label) => label !== null)) return [...new Set(emails)].join(" · ");
-  const counts = new Map<MachineInputMember["kind"], number>();
-  for (const member of members) {
-    counts.set(member.kind, (counts.get(member.kind) ?? 0) + 1);
-  }
-  if (counts.size === 1) {
+  if (members.every((member) => member.kind === members[0]!.kind)) {
     const kind = members[0]!.kind;
     const n = members.length;
     switch (kind) {
@@ -169,10 +177,7 @@ export function machineInputBatchLabel(
           : t("machineInputDisplay.setupsFinishedCount", { count: n });
     }
   }
-  const parts = [...counts.entries()].map(([kind, count]) => {
-    const label = MACHINE_INPUT_META(t)[kind];
-    return count === 1 ? label : t("machineInputDisplay.countTimesLabel", { count, label });
-  });
+  const parts = countedLabels(t, members);
   const preview = parts.slice(0, 2).join(", ");
   const suffix = parts.length > 2 ? ", …" : "";
   return t("machineInputDisplay.lengthUpdatesPreviewSuffix", {
@@ -213,16 +218,7 @@ function namedAgentBatchLabel(
               agents: names.length,
             });
   if (others.length === 0) return agentPart;
-  const counts = new Map<MachineInputMember["kind"], number>();
-  for (const member of others) counts.set(member.kind, (counts.get(member.kind) ?? 0) + 1);
-  const rest = [...counts.entries()]
-    .map(([kind, count]) =>
-      count === 1
-        ? MACHINE_INPUT_META(t)[kind]
-        : t("machineInputDisplay.countTimesLabel", { count, label: MACHINE_INPUT_META(t)[kind] }),
-    )
-    .join(", ");
-  return `${agentPart} · ${rest}`;
+  return `${agentPart} · ${countedLabels(t, others).join(", ")}`;
 }
 
 /**

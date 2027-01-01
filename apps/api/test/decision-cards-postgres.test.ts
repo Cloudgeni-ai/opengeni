@@ -1108,7 +1108,7 @@ describe("the agent's tool", () => {
     ]);
     const withdraw = { action: "withdraw", cardId, because: "Anna called" };
     expect(await release.tool(withdraw)).toEqual({ ok: true, cardId, withdrawn: true });
-    await expect(release.tool(withdraw)).rejects.toThrow("No email of this chat waits undecided");
+    await expect(release.tool(withdraw)).rejects.toThrow("No undecided email of this chat");
     const events = await shared!.admin`
       select payload from session_events
       where session_id = ${release.session.id} and type = 'session.approval.withdrawn'`;
