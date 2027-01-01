@@ -1,7 +1,7 @@
 import { NativeTimelineMessagesProvider, type NativeTimelineMessages } from "./messages";
 import type { ChatClient } from "@opengeni/sdk";
 import {
-  approvalsDecidable,
+  decidableApprovals,
   conversationTimeline,
   personalMachineCopy,
   sessionAdmissionApprovedElsewhereCopy,
@@ -104,9 +104,6 @@ import {
   touchTargetSlop,
   TEXT_CONTROL_SLOP,
 } from "./touch-target";
-
-/** One empty list, so the strip can say what happened with nothing waiting. */
-const NO_APPROVALS: ApprovalStripProps["approvals"] = [];
 
 /* ----------------------------------------------------------------------------
    The web session page body at phone width: timeline (with the question card
@@ -525,7 +522,8 @@ function SessionScreenBody({
   const status = controller.sessionStatus;
   const paused = queue.effectiveControl?.state === "paused";
   // Known without a layout, so the composer makes the card's room at once.
-  const approvalsShown = approvals.length > 0 && approvalsDecidable(status);
+  const shownApprovals = decidableApprovals(approvals, { status, archived: controller.archived });
+  const approvalsShown = shownApprovals.length > 0;
   const unsentShown = useUnsentToolReviews({ scope: controller.sessionId }).length > 0;
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";
   useAnswerNotUsedAlert(humanInput);
@@ -834,7 +832,7 @@ function SessionScreenBody({
                 <ApprovalStrip
                   unsentEditsScope={controller.sessionId}
                   onCopy={timelineProps.onCopy}
-                  approvals={approvalsShown ? approvals : NO_APPROVALS}
+                  approvals={shownApprovals}
                   collapsed={approvalsFolded}
                   onCollapsedChange={setApprovalsFolded}
                   messages={approvalMessages}

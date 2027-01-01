@@ -70,6 +70,17 @@ export const SESSION_SYSTEM_UPDATE_WAKE_CLASS: Record<
   capability_setup_completed: "immediate",
 };
 
+/** What an email that waited without its turn has come to. */
+export const CONNECTOR_ACTION_UPDATE_STATES = [
+  "approved",
+  "declined",
+  "sent",
+  "not_sent",
+  "unknown",
+] as const;
+
+export type ConnectorActionUpdateState = (typeof CONNECTOR_ACTION_UPDATE_STATES)[number];
+
 /**
  * Kinds a child session's lifecycle produces for its parent. Every one of them
  * travels through `session_system_update_outbox`, and none of them may
@@ -590,6 +601,21 @@ export const SessionSystemUpdatePayload = /* @__PURE__ */ defineSchema(() =>
             revision: primitives.positiveInteger,
             pick: primitives.nonEmptyString,
             choiceId: primitives.nullableString,
+          })
+          .optional(),
+        // Present when the wait was an email a person approves while the agent
+        // goes on: their decision, then what became of the send
+        // (docs/decision-cards.md, "Approvals and email").
+        connectorAction: z
+          .object({
+            requestId: primitives.uuid,
+            approvalId: primitives.nonEmptyString,
+            toolName: primitives.nonEmptyString,
+            state: z.enum(CONNECTOR_ACTION_UPDATE_STATES),
+            /** The person changed the email before approving it. */
+            edited: z.boolean(),
+            /** The person's own words when they declined, or why it wasn't sent. */
+            detail: boundedUtf8String(4 * 1024).optional(),
           })
           .optional(),
       })

@@ -8,6 +8,8 @@ type HistoryContext = {
   load: (approvalId: string) => Promise<ToolActionReview>;
   onViewDetails: (review: ToolActionReview, path: string) => void;
 };
+const asksApproval = (event: SessionEvent) =>
+  event.type === "session.requiresAction" || event.type === "session.approval.waiting";
 const History = createContext<HistoryContext | null>(null);
 
 /** Opt-in, authenticated history for the exact reviewed calls in the visible event window. */
@@ -26,22 +28,23 @@ export function ToolReviewHistoryProvider({
     () => ({
       approvalIds: new Set(
         events.flatMap((event) =>
-          event.type === "session.requiresAction"
+          asksApproval(event)
             ? approvalsFromRequiresAction(event.payload).map((approval) => approval.id)
             : [],
         ),
       ),
       revision:
-        [...events]
-          .reverse()
-          .find(
-            (event) =>
-              event.type === "session.requiresAction" ||
-              event.type === "agent.toolCall.output" ||
-              event.type.startsWith("turn.") ||
-              event.type === "user.approvalDecision" ||
-              event.type.startsWith("session.control."),
-          )?.sequence ?? 0,
+        [...events].reverse().find(
+          (event) =>
+            asksApproval(event) ||
+            // What became of an email that waited on its own.
+            event.type === "system.update.pending" ||
+            event.type === "session.approval.withdrawn" ||
+            event.type === "agent.toolCall.output" ||
+            event.type.startsWith("turn.") ||
+            event.type === "user.approvalDecision" ||
+            event.type.startsWith("session.control."),
+        )?.sequence ?? 0,
       load,
       onViewDetails,
     }),

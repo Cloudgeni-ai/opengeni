@@ -205,7 +205,9 @@ export function descendantRequestActivity(
   let approvalSequence: number | null = null;
   const requestSequences = new Map<string, number>();
   for (const event of ordered) {
-    if (event.type === "session.requiresAction") approvalSequence = event.sequence;
+    if (event.type === "session.requiresAction" || event.type === "session.approval.waiting") {
+      approvalSequence = event.sequence;
+    }
     const request = humanInputRequestFromEvent(event);
     if (request) requestSequences.set(request.id, event.sequence);
   }

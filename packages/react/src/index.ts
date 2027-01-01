@@ -463,6 +463,7 @@ export type {
 // Pending-approvals projection
 export {
   approvalsDecidable,
+  decidableApprovals,
   approvalsFromRequiresAction,
   projectPendingApprovals,
 } from "./approvals";

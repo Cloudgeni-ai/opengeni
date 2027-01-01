@@ -537,8 +537,18 @@ export {
   markSessionSystemUpdateOutboxFailed,
   markSessionSystemUpdateOutboxDeliveredInTransaction,
 } from "./system-update-outbox";
+export { listOutstandingSessionSystemUpdatesForAttempt } from "./system-updates";
 export {
-  listOutstandingSessionSystemUpdatesForAttempt,
+  type ApprovedConnectorActionWait,
+  type ConnectorActionWaitDecision,
+  openConnectorActionWait,
+  decideConnectorActionWait,
+  listApprovedConnectorActionWaits,
+  beginConnectorActionWait,
+  finishConnectorActionWait,
+  withdrawConnectorActionWaitInTransaction,
+} from "./connector-action-waits";
+export {
   type AddSessionSystemUpdateInput,
   type AddSessionSystemUpdateResult,
   type PrepareSessionSystemUpdateSourceResult,

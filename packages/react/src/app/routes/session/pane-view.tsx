@@ -9,7 +9,7 @@ import {
   type InteractiveAnswerStore,
 } from "../../../interactive-answer-model";
 import { inertProps } from "../../../lib/inert";
-import { approvalsDecidable } from "../../../session";
+import { decidableApprovals } from "../../../session";
 import {
   sessionAdmissionNeedsDifferentMachine,
   sessionAdmissionReason,
@@ -83,7 +83,6 @@ import {
   SubagentTree,
 } from "./lazy-parts";
 import { ChatCards, useChatCards } from "./chat-cards";
-import type { PendingApproval } from "../../../approvals";
 import { SessionAccessEndedNotice } from "../../components/session/session-admin-access";
 import type { PaneApprovals } from "./pane-approvals";
 import type { PaneDelivery } from "./pane-delivery";
@@ -95,9 +94,6 @@ import type { PaneSearch, SessionChatPaneProps } from "./pane-search";
 import type { PaneSending } from "./pane-sending";
 import type { PaneTools } from "./pane-tools";
 import type { PaneUsage } from "./pane-usage";
-
-/** One empty list, so a chat with nothing waiting never re-renders for it. */
-const NO_APPROVALS: PendingApproval[] = [];
 
 /** One object for every render: a new one would redraw the whole conversation. */
 const TURN_SUMMARY = { rolling: true };
@@ -427,11 +423,7 @@ export function SessionChatPaneView({
                         the person's own wasn't sent. */}
                                   <ApprovalSurface
                                     unsentEditsScope={props.session.id}
-                                    approvals={
-                                      approvalsDecidable(props.session.status)
-                                        ? props.approvals
-                                        : NO_APPROVALS
-                                    }
+                                    approvals={decidableApprovals(props.approvals, props.session)}
                                     selectedApprovalId={selectedApprovalId}
                                     onSelectedApprovalChange={setSelectedApprovalId}
                                     loadReview={loadToolReview}

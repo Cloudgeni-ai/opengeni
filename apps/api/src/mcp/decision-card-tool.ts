@@ -37,6 +37,7 @@ import {
   decisionCardAssumptionsAvailable,
   decisionCardChatAudience,
   getFilesForSubject,
+  getInboxItem,
   getMemberNotificationsAllowed,
   getSessionDecisionCard,
   getSessionInboxRecipient,
@@ -52,6 +53,7 @@ import {
   settleDecisionCardInTransaction,
   type StackItem,
   type StackRequestRow,
+  withdrawConnectorActionWaitInTransaction,
   withdrawDecisionCardInTransaction,
   withWorkspaceSubjectRls,
   WORKSPACE_CONTENT_FLOW_REFUSED_MESSAGE,
@@ -106,7 +108,11 @@ const cardInput = DecisionCardDraft.safeExtend({
 const decisionCardInput = {
   action: z.enum(["post", "priority", "withdraw", "list", "answer"]),
   key: z.string().trim().min(1).max(DECISION_CARD_KEY_MAX_CHARS).optional(),
-  cardId: z.string().max(60).optional().describe("As list returned it."),
+  cardId: z
+    .string()
+    .max(60)
+    .optional()
+    .describe("As list returned it, or as an email's result gave it."),
   workspaceId: z
     .string()
     .max(60)
@@ -242,7 +248,10 @@ export function registerDecisionCardTool(input: {
 
   /** Save a card with its chat event. False when `write` declined; the turn must still be ours. */
   const append = async (
-    event: { type: "session.card.posted" | "session.card.withdrawn"; payload: unknown },
+    event: {
+      type: "session.card.posted" | "session.card.withdrawn" | "session.approval.withdrawn";
+      payload: unknown;
+    },
     write: (tx: Database, eventSequence: number) => Promise<boolean>,
   ): Promise<boolean> => {
     const claims = attempt();
@@ -345,7 +354,7 @@ export function registerDecisionCardTool(input: {
             return json(await asItIsNow(() => post(owner.subjectId, args, read)));
           }
           case "withdraw":
-            return json(await asItIsNow(() => withdraw(args)));
+            return json(await asItIsNow(() => withdraw(owner.subjectId, args)));
           case "list":
             return json(await list(owner.subjectId, args));
           case "priority":
@@ -562,7 +571,32 @@ export function registerDecisionCardTool(input: {
     };
   };
 
-  const withdraw = async ({ key, because, chose }: Args) => {
+  /**
+   * An email of this chat that waits without its turn, by the id its tool
+   * result gave or the one it stands under in the person's list.
+   */
+  const withdrawEmail = async (subjectId: string, id: string, because: string | undefined) => {
+    const item = z.uuid().safeParse(id).success
+      ? await getInboxItem(db, { itemId: id, accountId, subjectId })
+      : null;
+    const approvalId =
+      item?.kind === "approval" && item.sessionId === sessionId ? item.sourceKey : id;
+    const withdrawn = await append(
+      {
+        type: "session.approval.withdrawn",
+        payload: { approvalId, ...(because ? { because } : {}) },
+      },
+      async (tx) =>
+        await withdrawConnectorActionWaitInTransaction(tx, { workspaceId, sessionId, approvalId }),
+    );
+    if (withdrawn) return { ok: true, cardId: id, withdrawn };
+    throw new ToolArgumentError(
+      `No undecided email of this chat has the id ${id}. An email that was already approved, declined or taken back can't be withdrawn. To withdraw one of your own cards, use its key.`,
+    );
+  };
+
+  const withdraw = async (subjectId: string, { key, cardId, because, chose }: Args) => {
+    if (!key && cardId) return await withdrawEmail(subjectId, cardId, because);
     if (!key) throw new ToolArgumentError("withdraw needs key");
     const card = await ownCard(key);
     if (!card) throw new ToolArgumentError(`This chat has no card with the key ${key}`);

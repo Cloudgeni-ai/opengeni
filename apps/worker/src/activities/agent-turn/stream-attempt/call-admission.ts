@@ -73,6 +73,9 @@ export async function revalidateModelCallAdmission(
   ]);
   const [pendingSteer, pendingAddition] = await waiting;
   if (history.status === "rejected") throw history.reason;
+  // An email approved while the agent works goes out now, not when it is done.
+  // The agent reads the outcome with its next updates.
+  if (checkSteer) await run.deps.eventing.sendApprovedEmails?.();
   // Only now: a response counts as settled once its history is durable.
   settleAnsweredWithNextSubscriptionRequest(providerTurn);
   try {

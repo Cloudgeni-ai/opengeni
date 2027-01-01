@@ -123,6 +123,7 @@ export const FORCE_RLS_TABLES = [
   "connections",
   "connector_action_policies",
   "connector_action_requests",
+  "connector_action_waits",
   "credential_profiles",
   "credit_debit_allocations",
   // 1576_credit_ledger_account_totals: per-account ledger sums its triggers keep.
@@ -800,6 +801,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "connections",
   "connector_action_policies",
   "connector_action_requests",
+  "connector_action_waits",
   "credential_profiles",
   "credit_ledger_entries",
   // 2076: custom API OAuth sign-in apps per workspace and provider domain.

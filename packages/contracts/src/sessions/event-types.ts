@@ -20,6 +20,11 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     "session.realtime.started",
     "session.realtime.ended",
     "session.requiresAction",
+    // An email that waits for the person's approval while the agent goes on. It
+    // names the approval as `session.requiresAction` does, but pauses nothing.
+    // Withdrawn: the agent took it back before anyone decided it.
+    "session.approval.waiting",
+    "session.approval.withdrawn",
     "session.humanInput.requested",
     // An agent's notification to the person who owns the session (notify_user),
     // and its withdrawal. They drive that person's inbox and phone notifications.
@@ -408,6 +413,8 @@ export const SESSION_EVENT_SEMANTIC_CLASS_TYPES = {
     "session.wait.started",
     "session.wait.finished",
     "session.requiresAction",
+    "session.approval.waiting",
+    "session.approval.withdrawn",
     "session.humanInput.requested",
     "session.notification.posted",
     "session.notification.withdrawn",

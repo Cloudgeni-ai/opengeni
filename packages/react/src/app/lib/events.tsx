@@ -371,6 +371,8 @@ export function eventLabel(type: string): string {
     "session.runtime.configured": "Restart setup configured",
     "session.status.changed": "Status changed",
     "session.requiresAction": "Approval required",
+    "session.approval.waiting": "Email waits for approval",
+    "session.approval.withdrawn": "Waiting email taken back",
     "user.message": "User message",
     "user.pause": "User paused",
     "user.approvalDecision": "Approval decision",

@@ -1,7 +1,7 @@
 import type { McpElicitationAnswer, ToolReviewEdits } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { approvalCardTitle, approvalReviewTitle } from "../../../components/approval-surface";
-import { type PendingApproval, approvalsDecidable } from "../../../session";
+import { type PendingApproval, approvalsDecidable, decidableApprovals } from "../../../session";
 import { workspaceAccessApproval } from "../../../session-admin-access-model";
 import { sessionAgentsSignal } from "../../../session-agents-model";
 import type { SessionChromeNeedsYou } from "../../../session-ui";
@@ -248,9 +248,9 @@ export function usePaneApprovals({
     },
     [timelineBoxRef],
   );
-  const waitingApprovals = approvalsDecidable(props.session.status)
-    ? props.approvals.filter((approval) => !approvalSettled[approvalDecisionKey(approval)])
-    : [];
+  const waitingApprovals = decidableApprovals(props.approvals, props.session).filter(
+    (approval) => !approvalSettled[approvalDecisionKey(approval)],
+  );
   // The approval the card shows, so the row names what opening it focuses.
   const firstWaitingApproval = needsYouApproval(waitingApprovals, selectedApprovalId);
   const firstQuestion =

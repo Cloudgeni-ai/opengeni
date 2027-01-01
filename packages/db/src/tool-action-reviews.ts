@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { parseVerifiedAttemptToolCatalog } from "@opengeni/codemode";
 import {
   approvalIdentifier,
@@ -187,6 +187,8 @@ async function reviewSnapshot(db: Database, input: ReviewScope) {
         request: schema.connectorActionRequests,
         turn: schema.sessionTurns,
         operation: schema.sessionAttemptCodemodeCalls,
+        wait: schema.connectorActionWaits,
+        archivedAt: schema.sessions.archivedAt,
       })
       .from(schema.connectorActionRequests)
       .innerJoin(
@@ -196,9 +198,20 @@ async function reviewSnapshot(db: Database, input: ReviewScope) {
           eq(schema.sessionTurns.workspaceId, input.workspaceId),
         ),
       )
+      .innerJoin(
+        schema.sessions,
+        and(
+          eq(schema.sessions.id, schema.connectorActionRequests.sessionId),
+          eq(schema.sessions.workspaceId, input.workspaceId),
+        ),
+      )
       .leftJoin(
         schema.sessionAttemptCodemodeCalls,
         eq(schema.sessionAttemptCodemodeCalls.approvalRequestId, schema.connectorActionRequests.id),
+      )
+      .leftJoin(
+        schema.connectorActionWaits,
+        eq(schema.connectorActionWaits.requestId, schema.connectorActionRequests.id),
       )
       .where(
         and(
@@ -429,7 +442,10 @@ export async function listPauseApprovals(
             eq(schema.sessionEvents.workspaceId, input.workspaceId),
             eq(schema.sessionEvents.sessionId, input.sessionId),
             eq(schema.sessionEvents.sequence, input.sequence),
-            eq(schema.sessionEvents.type, "session.requiresAction"),
+            inArray(schema.sessionEvents.type, [
+              "session.requiresAction",
+              "session.approval.waiting",
+            ]),
           ),
         )
         .limit(1),
@@ -468,7 +484,7 @@ export async function getToolActionReview(
   const { viewerSubjectId, viewerIsSignedInPerson, expectedTurnId, ...scope } = input;
   const record = await reviewSnapshot(db, scope);
   if (!record || (expectedTurnId !== undefined && record.turn.id !== expectedTurnId)) return null;
-  const { request, operation, turn } = record;
+  const { request, operation, turn, wait, archivedAt } = record;
   let status: ToolReviewStatus =
     request.status === "uncertain"
       ? "unknown"
@@ -486,7 +502,10 @@ export async function getToolActionReview(
   else if (operation?.state === "completed") status = "completed";
   else if (operation?.state === "failed") status = "failed";
   else if (operation?.executionStartedAt) status = "executing";
-  else if (
+  // An email that waits without its turn closes with its chat, not with that turn.
+  else if (wait) {
+    if (wait.closedAt && ["pending", "approved"].includes(status)) status = "cancelled";
+  } else if (
     ["completed", "failed", "cancelled", "superseded"].includes(turn.status) &&
     ["pending", "approved"].includes(status)
   )
@@ -500,7 +519,9 @@ export async function getToolActionReview(
   // actions "cancelled" above.
   const waiting =
     status === "pending" &&
-    (turn.status === "requires_action" ||
+    // An archived chat refuses the decision until it is restored.
+    ((wait !== null && archivedAt === null) ||
+      turn.status === "requires_action" ||
       (RESUMING_TURN_STATUSES.has(turn.status) &&
         (await decidableWhileResuming(db, scope, turn.id))));
   const args = request.reviewArguments;

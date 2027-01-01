@@ -100,7 +100,7 @@ async function readAnswered(
               case when jsonb_typeof(event.payload -> 'approvals') = 'array'
                 then event.payload -> 'approvals' else '[]'::jsonb end) approval
             where event.workspace_id = action.workspace_id and event.turn_id = action.turn_id
-              and event.type = 'session.requiresAction' and event.session_id = action.session_id
+              and event.type in ('session.requiresAction', 'session.approval.waiting') and event.session_id = action.session_id
               and approval.value ->> 'id' = action.approval_id
               and approval.value #>> '{display,title}' is not null
             order by event.sequence

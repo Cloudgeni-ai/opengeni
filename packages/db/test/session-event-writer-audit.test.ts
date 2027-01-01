@@ -326,6 +326,11 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "canonical",
   },
+  // An email that waited without its turn: decided under the same locks.
+  "packages/db/src/sessions/connector-action-waits.ts#decideConnectorActionWait": {
+    inserts: 1,
+    contract: "canonical",
+  },
   "packages/db/src/sessions/human-input.ts#acceptSessionHumanInputResponse": {
     inserts: 2,
     contract: "canonical",

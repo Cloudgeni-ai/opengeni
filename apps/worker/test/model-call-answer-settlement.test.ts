@@ -41,6 +41,7 @@ async function answeredTurn(checks: { history?: Error; usage?: Error; steer?: bo
       settings: {},
       db: {},
       billingState: {},
+      eventing: {},
       turn: { model: "model" },
       providerTurn: { claudeSubscriptionCore: { requests } },
       historySink: {

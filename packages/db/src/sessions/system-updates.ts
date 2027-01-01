@@ -41,7 +41,7 @@ import {
   type SessionGoalAutoResumedByExternalInput,
   autoResumeGoalPausedByCapInTransaction,
 } from "../session-goal-pacing";
-import { isStopHoldNewIntentKind, stopHoldSequenceTx } from "../session-input-hold";
+import { isStopHoldNewIntent, stopHoldSequenceTx } from "../session-input-hold";
 import { sessionRealtimeIsActiveInTransaction } from "../session-realtime";
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
 import { systemUpdateMayWakeSession } from "../system-update-wake-policy";
@@ -618,7 +618,7 @@ export async function addSessionSystemUpdateWithSourceMutation<
             goalStatus,
             sessionFailed: session.status === "failed",
           }) &&
-          (isStopHoldNewIntentKind(input.kind) ||
+          (isStopHoldNewIntent(input) ||
             (await stopHoldSequenceTx(
               tx as unknown as Database,
               input.workspaceId,

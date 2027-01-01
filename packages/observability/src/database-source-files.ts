@@ -407,6 +407,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/sessions/claim/scope.ts",
   "packages/db/src/sessions/codemode-settlement.ts",
   "packages/db/src/sessions/compaction-requests.ts",
+  "packages/db/src/sessions/connector-action-waits.ts",
   "packages/db/src/sessions/context-compaction.ts",
   "packages/db/src/sessions/context-channel-read.ts",
   "packages/db/src/sessions/context-snapshots.ts",

@@ -42,8 +42,12 @@ import {
 } from "@opengeni/core";
 import {
   beginConnectorActionExecution,
+  beginConnectorActionWait,
   buildSlackApiRateLimiter,
   completeConnectorActionExecution,
+  finishConnectorActionWait,
+  listApprovedConnectorActionWaits,
+  openConnectorActionWait,
   authorizeExternalLinkTurnSnapshot,
   getSessionCanUseChain,
   getSessionChainRoot,
@@ -212,6 +216,7 @@ import {
 } from "../unattended";
 import { sessionOffersVideoSkill, type TurnStartReads } from "../turn-start-reads";
 import { userSetupCardPoster } from "../user-setup-card";
+import { createWaitingEmails, waitingEmailApproval } from "../waiting-emails";
 import { turnWebSearchPlan, webSearchToolDefinitions } from "../web-search";
 import { withTaskToolsForTurn } from "./agent-tasks";
 import {
@@ -874,7 +879,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   });
   // An agent's request to attach a repository to this chat always waits for
   // a person; where nobody can answer it is refused.
-  const connectorActionPolicy: ConnectorActionPolicyHooks = withRepositoryAttachApproval(
+  const attachPolicy: ConnectorActionPolicyHooks = withRepositoryAttachApproval(
     slackBotSendPolicy,
     {
       interactive: chatInteractive,
@@ -890,6 +895,57 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       },
     },
   );
+  // Where the person has decision cards, an email waits on its own card while
+  // the agent goes on. Elsewhere it holds the turn, as every approval does. One
+  // approved before cards were turned off is still sent.
+  const waitingEmails = createWaitingEmails({
+    ledger: {
+      open: async (requestId, call) => {
+        const { waits, events } = await openConnectorActionWait(
+          db,
+          connectorActionIdentity,
+          requestId,
+          waitingEmailApproval(eventing.preparedTools?.mcpServers ?? [], call),
+        );
+        await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, events);
+        return waits;
+      },
+      list: async () => await listApprovedConnectorActionWaits(db, connectorActionIdentity),
+      begin: async (requestId) =>
+        await beginConnectorActionWait(db, connectorActionIdentity, requestId),
+      finish: async (outcome) =>
+        await retryDatabaseConnectionLoss(() =>
+          finishConnectorActionWait(
+            db,
+            {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+            },
+            outcome,
+          ),
+        ),
+    },
+    available: async () =>
+      sessionListsDecisionCards({
+        parentSessionId: session.parentSessionId,
+        workspaceSettings,
+      }) &&
+      !unattended &&
+      (await chatInteractive()),
+    environment: async () => {
+      const prepared = eventing.preparedTools;
+      prepared?.startDeferredPreparation?.();
+      return ((await prepared?.ready) ?? prepared)?.attemptToolEnvironment;
+    },
+    subjectId: `sandbox:${input.attemptId}`,
+    signal: cancellationSignal,
+    publish: async (events) =>
+      await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, events),
+    warn: (text, attributes) => observability.warn(text, attributes),
+  });
+  const connectorActionPolicy = waitingEmails.withWaitingEmails(attachPolicy);
+  eventing.sendApprovedEmails = waitingEmails.sendApproved;
   const bundledSkills =
     toolFamilies.skills === false
       ? []

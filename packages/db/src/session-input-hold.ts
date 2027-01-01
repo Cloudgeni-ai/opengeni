@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { SessionSystemUpdateKind } from "@opengeni/contracts";
 import type { Database } from "./database";
 import {
@@ -30,8 +30,18 @@ export const STOP_HOLD_NEW_INTENT_KINDS = [
 
 const STOP_HOLD_NEW_INTENT_KIND_SET: ReadonlySet<string> = new Set(STOP_HOLD_NEW_INTENT_KINDS);
 
-export function isStopHoldNewIntentKind(kind: string): boolean {
-  return STOP_HOLD_NEW_INTENT_KIND_SET.has(kind);
+/**
+ * Whether this input, committed after a Stop, may start a turn. Besides the
+ * kinds above that is the approval of an email that waits on its own: the
+ * person pressed Send after they stopped the chat. Keep in step with
+ * `systemUpdatePastHoldSql`.
+ */
+export function isStopHoldNewIntent(input: { kind: string; payload: unknown }): boolean {
+  if (STOP_HOLD_NEW_INTENT_KIND_SET.has(input.kind)) return true;
+  const { connectorAction } = (input.payload ?? {}) as {
+    connectorAction?: { state?: unknown } | undefined;
+  };
+  return connectorAction?.state === "approved";
 }
 
 /**
@@ -40,7 +50,7 @@ export function isStopHoldNewIntentKind(kind: string): boolean {
  * - `stop`: a person stopped the chat. Nothing the stopped work leaves behind
  *   (a child's result, a finished command, an approval answered late) starts
  *   a turn; it rides along with the next turn. Only a new message or new
- *   intent committed after the Stop (`STOP_HOLD_NEW_INTENT_KINDS`) runs. The
+ *   intent committed after the Stop (`isStopHoldNewIntent`) runs. The
  *   Stop cancels Agent Steers, goal continuations and the agent's own waits
  *   that ended and were already pending, so a pending Agent Steer is always
  *   new intent and lifts either hold.
@@ -190,5 +200,11 @@ export function systemUpdatePastHoldSql(
 ): SQL {
   const after = systemUpdatePendingAfterSequenceSql(db, workspaceId, sessionId, hold.sequence);
   if (hold.kind !== "stop") return after;
-  return and(after, inArray(schema.sessionSystemUpdates.kind, [...STOP_HOLD_NEW_INTENT_KINDS]))!;
+  return and(
+    after,
+    or(
+      inArray(schema.sessionSystemUpdates.kind, [...STOP_HOLD_NEW_INTENT_KINDS]),
+      sql`${schema.sessionSystemUpdates.payload} -> 'connectorAction' ->> 'state' = 'approved'`,
+    ),
+  )!;
 }

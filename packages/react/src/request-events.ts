@@ -11,6 +11,8 @@ export const OPEN_REQUEST_EVENT_TYPES: SessionEventType[] = [
   "session.humanInput.requested",
   "user.humanInputResponse",
   "session.requiresAction",
+  "session.approval.waiting",
+  "session.approval.withdrawn",
   "user.approvalDecision",
   "turn.completed",
   "turn.failed",

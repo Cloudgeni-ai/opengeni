@@ -271,6 +271,8 @@ export {
   CAPABILITY_SETUP_COMPLETED_NAME_MAX_CHARS,
   CapabilitySetupCompletedPayload,
   capabilitySetupCompletedSummary,
+  CONNECTOR_ACTION_UPDATE_STATES,
+  type ConnectorActionUpdateState,
   CHILD_TERMINAL_RESULT_FINAL_ANSWER_MAX_BYTES,
   ChildTerminalResultFinalAnswer,
   childTerminalResultFinalAnswerSequences,
