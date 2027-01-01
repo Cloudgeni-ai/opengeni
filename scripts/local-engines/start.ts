@@ -21,7 +21,6 @@ const choices = z
           ...common,
           engine: z.literal("cursor"),
           instructions: z.enum(["system", "project"]).default("system"),
-          verifiedVariant: z.enum(["composer-2.5-fast", "composer-2.5"]).optional(),
           apiKeyEnv: z.string().regex(/^CURSOR_[A-Z0-9_]+$/u),
         })
         .strict(),
@@ -84,11 +83,7 @@ const models = choices.map((choice) => {
       transports: { sse: on, responsesWebSocket: off, realtimeAudio: off },
       latencyModes: [{ id: "standard", ...on }],
     },
-    ...comparisonPrice(
-      engine,
-      model,
-      choice.engine === "cursor" ? choice.verifiedVariant : undefined,
-    ),
+    ...comparisonPrice(engine, model),
     label: `${engine === "claude" ? "Claude Code" : choice.instructions === "project" ? "Cursor Local · Project rules" : "Cursor Local"} · ${model} (${id})`,
     contextWindowTokens,
   };

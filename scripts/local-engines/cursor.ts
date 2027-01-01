@@ -110,7 +110,7 @@ async function open(
   return create(
     {
       apiKey,
-      model: { id: model },
+      model: cursorModel(model),
       tools: ["mcp"],
       ...(mode === "system" && system ? { systemPrompt: system } : {}),
       local: {
@@ -140,6 +140,14 @@ async function open(
     },
     resume,
   );
+}
+
+/** Cursor's own default is the fast variant, at six times the price. Opengeni
+ * asks for the standard one, so the variant and its list price are known. */
+export function cursorModel(id: string) {
+  return /^composer-2(?:\.5)?$/u.test(id)
+    ? { id, params: [{ id: "fast", value: "false" }] }
+    : { id };
 }
 
 /** Project rules rank below the message itself. A one-off request, such as a

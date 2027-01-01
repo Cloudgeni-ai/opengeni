@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { cursorFactory } from "./cursor.ts";
+import { cursorFactory, cursorModel } from "./cursor.ts";
 import { JsonlLocalAgentStore } from "@cursor/sdk";
 
 mkdirSync(".agent", { recursive: true, mode: 0o700 });
@@ -141,6 +141,8 @@ try {
     if (directory) assert.deepEqual(sent, ["What is a viola?"]);
     else assert.match(String(sent[0]), /^Name this chat\.[\s\S]*What is a viola\?$/u);
   }
+  assert.deepEqual(cursorModel("composer-2.5").params, [{ id: "fast", value: "false" }]);
+  assert.deepEqual(cursorModel("composer-9"), { id: "composer-9" });
   const unavailable = cursorFactory(root, "fixture", "test", async () => {
     throw new Error("Custom system prompt is not enabled for this account.");
   })("Host rules");

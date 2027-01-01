@@ -328,7 +328,8 @@ provider at `http://127.0.0.1:<port>/v1` a per-workspace, per-session digest as
 provider is installed by default. Do not register this in a hosted environment.
 The launcher declares inline image input for the tested model IDs. In local
 mode with billing disabled, the standard-rate comparisons use the reported
-Claude cache-write lifetimes or an explicitly verified Cursor price variant.
+Claude cache-write lifetimes, and the standard Composer variant that the
+engine always asks for.
 These estimates do not authorize charges. See the trial README for the two
 Cursor instruction modes and the limits of interrupted usage reporting.
 

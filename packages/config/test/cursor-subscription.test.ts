@@ -4,6 +4,7 @@ import {
   configuredModels,
   cursorSubscriptionEnabledFor,
   getSettings,
+  modelListPriceKnown,
   policyProviderIdForModel,
   resolveModelProviderForTurn,
   resolveTurnExecutionPolicyV1,
@@ -53,6 +54,7 @@ test("offers only the account's Composer models, paid by the person's plan", () 
   );
   expect(models.map((model) => model.id)).toEqual([modelId]);
   expect(models[0]?.cost).toBe("subscription");
+  expect(modelListPriceKnown(active, modelId)).toBe(true);
   const policy = resolveTurnExecutionPolicyV1(active, input);
   expect(policy).toMatchObject({
     providerId: "cursor-subscription",

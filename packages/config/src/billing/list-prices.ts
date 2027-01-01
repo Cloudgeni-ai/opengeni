@@ -419,9 +419,16 @@ function reviewedProviderModelPricing(
       if (upstream.startsWith("grok-")) priceId = upstream;
       break;
     case "cursor-subscription":
-      // Cursor serves a model in two speeds at different prices, and the
-      // reply does not say which one ran.
-      break;
+      // The engine service always asks for the standard variant; Cursor's own
+      // default is a faster one at another price (scripts/local-engines/cursor.ts).
+      // Reviewed 2026-12-31 against https://cursor.com/docs/models.
+      return upstream === "composer-2.5"
+        ? normalizeModelPricingSchedule({
+            inputMicrosPerMillionTokens: 500_000,
+            cachedInputMicrosPerMillionTokens: 200_000,
+            outputMicrosPerMillionTokens: 2_500_000,
+          })
+        : undefined;
     case "antigravity-subscription":
       // Each Gemini family is one model whose levels are reasoning efforts;
       // the API bills every level at the family's rate. Only reviewed

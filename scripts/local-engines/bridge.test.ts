@@ -117,10 +117,9 @@ test("accounts and model variants cannot silently share a price or identity", ()
   expect(profileIdentity(p)).not.toBe(profileIdentity({ ...p, email: "beta@example.test" }));
   expect(() => profileIdentity({ ...p, authMethod: "api-key" })).toThrow();
   expect(() => profileIdentity({ ...p, loggedIn: false })).toThrow();
-  expect(comparisonPrice("cursor", "composer-2.5")).toEqual({});
-  expect(comparisonPrice("cursor", "other", "composer-2.5-fast")).toEqual({});
+  expect(comparisonPrice("cursor", "other")).toEqual({});
 });
-function compare(engine: string, model: string, variant?: string) {
+function compare(engine: string, model: string) {
   const id = "local-engines/trial";
   const settings = getSettings({
     OPENGENI_ENV: "local",
@@ -131,7 +130,7 @@ function compare(engine: string, model: string, variant?: string) {
         api: "chat",
         baseUrl: "http://127.0.0.1:4021/v1",
         apiKey: "fixture",
-        models: [{ id, upstreamModelId: "trial", ...comparisonPrice(engine, model, variant) }],
+        models: [{ id, upstreamModelId: "trial", ...comparisonPrice(engine, model) }],
       },
     ]),
   });
@@ -161,13 +160,11 @@ test("standard list comparison survives usage normalization and settlement witho
     listByClassApprox: true,
     listByClassMicros: { uncachedInput: 200, cacheRead: 60, cacheWrite: 1200, output: 1000 },
   });
-  expect(compare("cursor", "composer-2.5", "composer-2.5-fast")).toMatchObject({
-    estimatedProviderCostMicros: 3000,
+  expect(compare("cursor", "composer-2.5")).toMatchObject({
+    estimatedProviderCostMicros: 570,
     pricedCostMicros: 0,
-    listByClassMicros: { uncachedInput: 1200, cacheRead: 300, cacheWrite: 0, output: 1500 },
+    listByClassMicros: { uncachedInput: 200, cacheRead: 120, cacheWrite: 0, output: 250 },
   });
-  expect(compare("cursor", "composer-2.5", "composer-2.5").estimatedProviderCostMicros).toBe(570);
-  expect(compare("cursor", "composer-2.5").estimatedProviderCostMicros).toBeNull();
 });
 test("progress before approval and terminal totals settle exactly once across the host tool", async () => {
   const host = bridge(
