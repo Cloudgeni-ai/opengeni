@@ -312,8 +312,8 @@ test("one model family's weekly limit says nothing about another family", () => 
     { status: "rejected" as const, rateLimitType: "seven_day_opus", resetsAt: 9_000 },
     { status: "allowed" as const, rateLimitType: "seven_day", utilization: 0.2, resetsAt: 9_000 },
   ];
-  const status = (model: string) =>
-    limitHeaders(applicable(spent, model), 1_000_000)["anthropic-ratelimit-unified-status"];
+  const status = (name: string) =>
+    limitHeaders(applicable(spent, name), 1_000_000)["anthropic-ratelimit-unified-status"];
   expect(status("claude-opus-5-6")).toBe("rejected");
   expect(status("claude-sonnet-5-6")).toBe("allowed");
 });
