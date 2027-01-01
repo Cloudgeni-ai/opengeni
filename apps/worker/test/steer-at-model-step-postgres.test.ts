@@ -944,8 +944,8 @@ test("a local engine Steer interrupts streaming, persists the handover and consu
     expect((await runTurn(ctx, session.id, runtime, bus)).status).toBe("idle");
     expect(stopped).toBe(true);
     expect(requests).toHaveLength(2);
-    expect(String(requests[1])).toContain("What is the status?");
-    expect(String(requests[1])).not.toContain("Unfinished answer");
+    expect(JSON.stringify(requests[1])).toContain("What is the status?");
+    expect(JSON.stringify(requests[1])).not.toContain("Unfinished answer");
     expect((await turns(session.id)).map((t) => t.status)).toEqual(["superseded", "completed"]);
     const timeline = await events(ctx, session.id);
     expect(timeline.filter((e) => e.type === "turn.superseded").map((e) => e.payload)).toEqual([
