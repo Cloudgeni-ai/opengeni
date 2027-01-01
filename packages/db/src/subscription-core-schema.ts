@@ -103,7 +103,7 @@ export const subscriptionConnections = pgTable(
     providerValid: check(
       "subscription_connections_provider_chk",
       sql`${table.provider} in ('codex', 'claude', 'xai') or
-        (${table.provider} = 'antigravity' and ${table.ownership} = 'personal'
+        (${table.provider} in ('antigravity', 'cursor') and ${table.ownership} = 'personal'
           and ${table.kind} = 'subscription' and not ${table.extraCreditsEnabled})`,
     ),
     disconnectedSecret: check(

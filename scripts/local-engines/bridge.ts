@@ -26,6 +26,7 @@ import {
   type Usage,
   type Message,
 } from "./protocol.ts";
+import { cursorLogins } from "./cursor-login.ts";
 
 function counts(usage: Usage | undefined) {
   return usage
@@ -182,17 +183,29 @@ export function bridge(
   models: Map<string, Factory>,
   root?: string,
   idleMs: number = IDLE_MS,
+  logins = cursorLogins(),
 ) {
   if (!/^[\da-f]{64}$/u.test(key) || !models.size)
     throw new Error("Set a random 32-byte hex key and at least one model");
   const auth = Buffer.from(`Bearer ${key}`);
   const sessions = new Map<string, Slot>();
   const server = createServer(async (req, res) => {
-    if (req.url !== "/v1/chat/completions" || req.method !== "POST")
-      return res.writeHead(404).end();
     const supplied = Buffer.from(req.headers.authorization ?? "");
     if (supplied.length !== auth.length || !timingSafeEqual(supplied, auth))
       return res.writeHead(401).end();
+    const json = (status: number, body: unknown) =>
+      res
+        .writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" })
+        .end(JSON.stringify(body));
+    if (req.url === "/v1/cursor/logins" && req.method === "POST")
+      return await logins.start().then(
+        (started) => json(200, started),
+        () => json(502, { error: { message: "Cursor sign-in could not start." } }),
+      );
+    const login = /^\/v1\/cursor\/logins\/([\da-f-]{36})\/take$/u.exec(req.url ?? "");
+    if (login && req.method === "POST") return json(200, logins.take(login[1]!));
+    if (req.url !== "/v1/chat/completions" || req.method !== "POST")
+      return res.writeHead(404).end();
     const controller = new AbortController();
     res.on("close", () => {
       if (!res.writableEnded) controller.abort();
@@ -333,6 +346,7 @@ export function bridge(
       return `http://127.0.0.1:${address.port}/v1`;
     },
     close() {
+      logins.close();
       for (const slot of sessions.values()) {
         clearTimeout(slot.idle);
         slot.session.close();
