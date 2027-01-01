@@ -28,7 +28,7 @@ const choices = z
     ]),
   )
   .parse(JSON.parse(process.env.LOCAL_CHAT_MODELS ?? "[]"));
-const root = resolve(".agent/local-engines");
+const root = resolve(process.env.LOCAL_CHAT_ROOT ?? ".agent/local-engines");
 mkdirSync(root, { recursive: true, mode: 0o700 });
 const factories = new Map<string, Factory>();
 for (const choice of choices) {
@@ -56,7 +56,10 @@ const app = bridge(
   undefined,
   (apiKey, model) => cursorFactory(root, model, apiKey, undefined, "project"),
 );
-const baseUrl = await app.listen(Number(process.env.LOCAL_CHAT_PORT ?? 4021));
+const baseUrl = await app.listen(
+  Number(process.env.LOCAL_CHAT_PORT ?? 4021),
+  process.env.LOCAL_CHAT_HOST,
+);
 const off = { upstream: "unknown", runnable: false };
 const on = { upstream: "supported", runnable: true };
 const models = choices.map((choice) => {

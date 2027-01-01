@@ -37,7 +37,7 @@ const service = Bun.serve({
 });
 afterAll(() => service.stop(true));
 
-function routes(enabled = true) {
+function routes(enabled = true, only?: string[]) {
   const deps = {
     bus: new MemoryEventBus(),
     workflowClient: {},
@@ -53,6 +53,7 @@ function routes(enabled = true) {
       betterAuthSecret: "cursor-route-secret-at-least-32-bytes",
       environmentsEncryptionKey: Buffer.alloc(32, 55).toString("base64"),
       cursorSubscriptionEnabled: enabled,
+      cursorSubscriptionUserIds: only,
       localEnginesUrl: `http://127.0.0.1:${service.port}/v1`,
       localEnginesKey: serviceKey,
     }),
@@ -181,6 +182,15 @@ describe.skipIf(!realDb)("Cursor sign-in on the restricted PostgreSQL role", () 
     expect((await list()).map((entry) => entry.id).sort()).toEqual(
       before.map((entry) => entry.id).sort(),
     );
+  });
+
+  test("a list of people keeps everyone else out", async () => {
+    const before = calls;
+    const others = routes(true, ["someone-else"]);
+    expect((await others("/accounts")).status).toBe(404);
+    expect((await others("/connect/start", "POST", { scope: "user" })).status).toBe(404);
+    expect(calls).toBe(before);
+    expect((await routes(true, ["someone-else", userId])("/accounts")).status).toBe(200);
   });
 
   test("needs the signed-in owner, the same site and the same workspace", async () => {

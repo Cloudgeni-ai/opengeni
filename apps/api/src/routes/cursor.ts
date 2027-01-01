@@ -1,4 +1,7 @@
-import { CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/config";
+import {
+  CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
+  cursorSubscriptionEnabledFor,
+} from "@opengeni/config";
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
 import {
   CursorAccount,
@@ -104,6 +107,8 @@ async function owner(c: Context, deps: ApiRouteDeps, from: string, step: "sign-i
     "own_personal_workspace",
   );
   if (scope.subjectId !== human.subjectId) throw new HTTPException(403);
+  if (!cursorSubscriptionEnabledFor(deps.settings, scope.subjectId))
+    throw new HTTPException(404, { message: "Cursor subscriptions are not enabled" });
   return scope;
 }
 

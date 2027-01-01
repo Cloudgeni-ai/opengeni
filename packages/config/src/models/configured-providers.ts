@@ -353,6 +353,16 @@ export function withAntigravitySubscriptionCatalogProvider(
   };
 }
 
+/** Whether this person may use Cursor accounts here. */
+export function cursorSubscriptionEnabledFor(
+  settings: Pick<Settings, "cursorSubscriptionEnabled" | "cursorSubscriptionUserIds">,
+  subjectId: string | null | undefined,
+): boolean {
+  if (!settings.cursorSubscriptionEnabled) return false;
+  const only = settings.cursorSubscriptionUserIds;
+  return !only || only.some((id) => subjectId === `user:${id}`);
+}
+
 /** Whether this deployment can run a model id on someone's own Cursor account. */
 export function cursorSubscriptionOffersModel(
   settings: Pick<Settings, "cursorSubscriptionEnabled">,

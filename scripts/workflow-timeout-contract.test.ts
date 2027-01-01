@@ -54,6 +54,9 @@ const EXPECTED_CAPS = [
   ["backup-image.yml", "publish", "Test operator runner", 5, "run"],
   ["backup-image.yml", "publish", "Restore a real backup inside the image", 10, "run"],
   ["backup-image.yml", "publish", "Retain digest receipt", 1, "run"],
+  ["local-engines-image.yml", "publish", "Test the service", 5, "run"],
+  ["local-engines-image.yml", "publish", "Start the image", 10, "run"],
+  ["local-engines-image.yml", "publish", "Retain digest receipt", 1, "run"],
   ["local-startup.yml", "docker", "Check startup ownership and prerequisite regressions", 2, "run"],
   ["local-startup.yml", "docker", "Verify the runner Docker dependency", 1, "run"],
   ["local-startup.yml", "docker", "Start the documented stack from a clean checkout", 50, "run"],
@@ -278,6 +281,7 @@ const EXPECTED_CAPS = [
 const EXPECTED_JOB_BUDGETS = {
   "agent-ci.yml:native-command-supervisor": { stepCaps: 5, needed: 6, jobCap: 6 },
   "backup-image.yml:publish": { stepCaps: 18, needed: 19, jobCap: 30 },
+  "local-engines-image.yml:publish": { stepCaps: 16, needed: 17, jobCap: 30 },
   "local-startup.yml:docker": { stepCaps: 88, needed: 89, jobCap: 90 },
   "local-startup.yml:platform-preflight": { stepCaps: 2, needed: 3, jobCap: 5 },
   "publish-artifact-runtime.yml:publish": { stepCaps: 12, needed: 13, jobCap: 15 },
@@ -332,7 +336,7 @@ describe("workflow timeout contract", () => {
     expect(validJobCap("ci.yml", "automation-admission", { ...job, steps: [] })).toBe(false);
     expect(validJobCap("other.yml", "plan", job)).toBe(false);
   });
-  test("all jobs and the exact 63 run plus 5 action steps use static native caps", async () => {
+  test("all jobs and the exact 66 run plus 5 action steps use static native caps", async () => {
     const workflows = await loadWorkflows();
     const capped: Array<readonly [string, string, string, number, "run" | "action"]> = [];
     const budgets: Record<string, { stepCaps: number; needed: number; jobCap: number }> = {};
@@ -372,7 +376,7 @@ describe("workflow timeout contract", () => {
       right: readonly [string, string, string, number, "run" | "action"],
     ) => left.slice(0, 3).join("\0").localeCompare(right.slice(0, 3).join("\0"));
     expect(capped.toSorted(byIdentity)).toEqual(EXPECTED_CAPS.toSorted(byIdentity));
-    expect(capped.filter((row) => row[4] === "run")).toHaveLength(63);
+    expect(capped.filter((row) => row[4] === "run")).toHaveLength(66);
     expect(capped.filter((row) => row[4] === "action")).toHaveLength(5);
     for (const [job, expected] of Object.entries(EXPECTED_JOB_BUDGETS)) {
       expect(budgets[job], job).toEqual(expected);

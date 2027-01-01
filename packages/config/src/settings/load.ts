@@ -383,6 +383,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       ...new Set(splitCsv(optional("OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS") ?? "")),
     ],
     cursorSubscriptionEnabled: optional("OPENGENI_CURSOR_SUBSCRIPTION_ENABLED"),
+    cursorSubscriptionUserIds: optional("OPENGENI_CURSOR_SUBSCRIPTION_USER_IDS")
+      ?.split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
     localEnginesUrl: optional("OPENGENI_LOCAL_ENGINES_URL"),
     localEnginesKey: optional("OPENGENI_LOCAL_ENGINES_KEY"),
     claudeSubscriptionEnabled: optional("OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED"),

@@ -71,6 +71,7 @@ export {
   withXaiSubscriptionCatalogProvider,
   antigravitySubscriptionOffersModel,
   withAntigravitySubscriptionCatalogProvider,
+  cursorSubscriptionEnabledFor,
   cursorSubscriptionOffersModel,
   withCursorSubscriptionCatalogProvider,
 } from "./configured-providers";

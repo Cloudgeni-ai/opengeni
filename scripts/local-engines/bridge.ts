@@ -4,9 +4,11 @@ import {
   appendFileSync,
   mkdirSync,
   readFileSync,
-  rmSync,
-  writeFileSync,
+  readdirSync,
   renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as setTimeoutAsync } from "node:timers/promises";
@@ -168,11 +170,21 @@ type Slot = {
   session: Session;
   scope: string;
   seen: Set<string>;
+  directory?: string | undefined;
   idle?: ReturnType<typeof setTimeout>;
 };
 // An idle chat gives its process back. The engine resumes the same saved
 // conversation on the next message, so this costs start-up time only.
 const IDLE_MS = 10 * 60_000;
+// An unused chat's files go after a day; the host's history then rebuilds it.
+const KEEP_MS = 24 * 60 * 60_000;
+export function prune(root: string, open: ReadonlySet<string>, now = Date.now()) {
+  for (const name of readdirSync(root)) {
+    const path = join(root, name);
+    if (open.has(path) || now - statSync(path).mtimeMs < KEEP_MS) continue;
+    rmSync(path, { recursive: true, force: true });
+  }
+}
 function save(session: Session, state: string) {
   const checkpoint = session.checkpoint();
   if (!checkpoint) return;
@@ -193,6 +205,7 @@ export function bridge(
   const auth = Buffer.from(`Bearer ${key}`);
   const sessions = new Map<string, Slot>();
   const server = createServer(async (req, res) => {
+    if (req.url === "/healthz" && req.method === "GET") return res.writeHead(200).end("ok");
     const supplied = Buffer.from(req.headers.authorization ?? "");
     if (supplied.length !== auth.length || !timingSafeEqual(supplied, auth))
       return res.writeHead(401).end();
@@ -298,7 +311,12 @@ export function bridge(
       // The engine's conversation moves on with this send. Until it settles
       // again, only the host's history can rebuild the chat.
       if (state) rmSync(state, { force: true });
-      owned = slot ?? { session: new Session(factory, system, saved, directory), scope, seen };
+      owned = slot ?? {
+        session: new Session(factory, system, saved, directory),
+        scope,
+        seen,
+        directory,
+      };
       if (id) sessions.set(id, owned);
       const output = response(res, request, directory);
       const reply = await owned.session.step(messages, tools, controller.signal, output.observe);
@@ -351,15 +369,16 @@ export function bridge(
           if (slot.session.running || slot.session.waiting) return;
           slot.session.close();
           if (sessions.get(chat) === slot) sessions.delete(chat);
+          if (root) prune(root, new Set([...sessions.values()].flatMap((s) => s.directory ?? [])));
         }, idleMs);
         slot.idle.unref();
       }
     }
   });
   return {
-    async listen(port: number) {
+    async listen(port: number, host = "127.0.0.1") {
       await new Promise<void>((resolve, reject) =>
-        server.once("error", reject).listen(port, "127.0.0.1", resolve),
+        server.once("error", reject).listen(port, host, resolve),
       );
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("No loopback listener");

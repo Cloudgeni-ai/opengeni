@@ -1,6 +1,13 @@
-# Local chat engine trial
+# Local engines
 
-This development harness runs one person's Claude Code CLI or Cursor SDK Local conversations next to a local Opengeni stack. It does not launch Cursor Cloud Agents, share credentials between users, or change an existing subscription connection. Local execution still sends prompts, images and tool results to the provider. Use synthetic chats with no secrets, billing disabled and additional usage off in the provider account.
+This service runs a provider's own agent software behind Opengeni's chat. It has two uses:
+
+- **Connected Cursor accounts.** Opengeni keeps the accounts, chooses one per chat and sends its key with each request. See [Cursor subscription](../../docs/model-providers.md#cursor-subscription-experimental-disabled-by-default). `docker/local-engines.Dockerfile` and the chart's `localEngines` deploy it. `LOCAL_CHAT_HOST`, `LOCAL_CHAT_PORT` and `LOCAL_CHAT_ROOT` set the address and the folder for open chats.
+- **A local trial**, described below, where you configure the accounts on the service itself.
+
+## Local trial
+
+The trial runs one person's Claude Code CLI or Cursor SDK Local conversations next to a local Opengeni stack. It does not launch Cursor Cloud Agents, share credentials between users, or change an existing subscription connection. Local execution still sends prompts, images and tool results to the provider. Use synthetic chats with no secrets, billing disabled and additional usage off in the provider account.
 
 ## Start on Linux
 
@@ -23,7 +30,7 @@ export LOCAL_CHAT_MODELS='[{"id":"primary","engine":"claude","model":"claude-son
 node --experimental-strip-types scripts/local-engines/start.ts
 ```
 
-Use separate IDs and profiles or environment names for separate accounts. There is no rotation or fallback. The listener binds to 127.0.0.1 on `LOCAL_CHAT_PORT` (default 4021). Add its printed JSON entries to the local API and worker's [provider registry](../../docs/model-providers.md#extra-openai-compatible-servers--opengeni_model_providers_json). Keep any existing entries. Start the local stack with environment and access mode `local`, then select the labelled model in a new chat. Stop the harness with Ctrl+C when finished and remove its registry entry. It is not part of the stack's startup or shutdown.
+Use separate IDs and profiles or environment names for separate accounts. Accounts configured here have no rotation or fallback. The listener binds to 127.0.0.1 on `LOCAL_CHAT_PORT` (default 4021). Add its printed JSON entries to the local API and worker's [provider registry](../../docs/model-providers.md#extra-openai-compatible-servers--opengeni_model_providers_json). Keep any existing entries. Start the local stack with environment and access mode `local`, then select the labelled model in a new chat. Stop the harness with Ctrl+C when finished and remove its registry entry. It is not part of the stack's startup or shutdown.
 
 ## What to verify
 
@@ -33,9 +40,9 @@ Run `bun test scripts/local-engines/bridge.test.ts apps/worker/test/prompt-cache
 
 - Only two callbacks are advertised: `discover` and `invoke`. They cannot run a host tool. The latter returns a function call to the worker and waits for a matching tool result. The worker owns authorization, tool search, execution and persistence. Simultaneous callbacks are serialized. Native shell, file and agent tools are not offered.
 - The worker stores user messages, visible assistant output and host tool calls and results. Deltas stream while the request is open. Goals, timers and schedules stay in the host. Vendor reasoning, local schema lookups and internal summaries are not a second host chat.
-- Each active Claude Code chat is one open CLI process holding one conversation. Host Steer interrupts the current answer and sends the new message to that same process. When the person steers while a tool runs, the message goes in together with the tool's receipt, and parallel requests the host has not seen yet do not run. Cursor has no such path here: an interruption closes its agent, and the next request rebuilds from host history.
+- Each active Claude Code chat is one open CLI process holding one conversation. Host Steer interrupts the current answer and sends the new message to that same process. When the person steers while a tool runs, the message goes in together with the tool's receipt, and parallel requests the host has not seen yet do not run. Cursor's agent also stays open after an interruption, but usually forgets the message it was answering and cannot take a message mid-turn, so the service stops the turn and sends the unanswered messages, and any tool receipt, as its next turn.
 - User and host tool images travel as native blocks, including on cold replay. Only inline PNG, JPEG, GIF and WebP data URLs are accepted. Remote image URLs, audio and arbitrary file parts are unsupported. Cold reconstruction projects history into a labelled transcript with separate images, not native roles.
-- The host's history is the only source of truth. A matching account, model, instructions, loopback key, session and completed host prefix allow the engine to continue its own conversation; otherwise the chat is rebuilt from host history. After ten idle minutes the process ends, and the next message resumes the same conversation. Nothing is copied or forked. A missing native record can fail the current request; a later host retry rebuilds. Never infer a cache hit from resume alone.
+- The host's history is the only source of truth. A matching account, model, instructions, loopback key, session and completed host prefix allow the engine to continue its own conversation; otherwise the chat is rebuilt from host history. After ten idle minutes the process ends, and the next message resumes the same conversation. Files of a chat unused for a day are removed. Nothing is copied or forked. A missing native record can fail the current request; a later host retry rebuilds. Never infer a cache hit from resume alone.
 - An approval can keep a process open. If the process is lost, the host can supply the paired receipt on restart. During recovery an exact repeat of that last call returns the saved receipt until another action or a new user request. This does not guarantee exactly-once effects when an action ran but the host did not record the result. Check receipts before retrying ambiguous failures.
 
 ## Measurements and cleanup

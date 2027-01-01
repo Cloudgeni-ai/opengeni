@@ -37,6 +37,8 @@ export const modelServingFields = {
   antigravityClientBuild: z.string().trim().min(1).optional(),
   antigravitySubscriptionModels: z.array(z.string().regex(ANTIGRAVITY_GEMINI_SLUG)).default([]),
   cursorSubscriptionEnabled: EnvBoolean.default(false), // OPENGENI_CURSOR_SUBSCRIPTION_ENABLED
+  /** Only these user ids may connect and use Cursor accounts. Unset means everyone. */
+  cursorSubscriptionUserIds: z.array(z.string().min(1)).min(1).optional(), // OPENGENI_CURSOR_SUBSCRIPTION_USER_IDS
   /** The private service that runs Cursor's own software (scripts/local-engines). */
   localEnginesUrl: z.url().optional(), // OPENGENI_LOCAL_ENGINES_URL
   localEnginesKey: z

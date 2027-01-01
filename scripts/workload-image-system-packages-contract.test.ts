@@ -370,6 +370,21 @@ describe("workload image system package contract", () => {
     expect(shipped.toSorted()).toEqual([...needed].toSorted());
   });
 
+  test("the local engines image takes Debian's updates and ships only what it runs", async () => {
+    const image = await readFile(resolve(root, "docker/local-engines.Dockerfile"), "utf8");
+    expect(image).toContain("apt-get upgrade -y --with-new-pkgs");
+    expect(image).toContain("grep -q ' 0 not upgraded\\.$'");
+    const transpiler = new Bun.Transpiler({ loader: "ts" });
+    const needed = new Set(["scripts/local-engines/start.ts", "scripts/local-engines/mcp.ts"]);
+    for (const file of needed)
+      for (const { path } of transpiler.scanImports(await readFile(resolve(root, file), "utf8")))
+        if (path.startsWith(".")) needed.add(join(dirname(file), path));
+    const shipped = [...image.matchAll(/^COPY ((?:scripts|packages)\/.*) \S+$/gmu)]
+      .flatMap((copy) => copy[1]!.split(" "))
+      .filter((file) => file.endsWith(".ts"));
+    expect(shipped.toSorted()).toEqual([...needed].toSorted());
+  });
+
   test("the static control and relay images use the maintained distroless release", async () => {
     for (const path of [
       "compute/docker/control.Dockerfile",

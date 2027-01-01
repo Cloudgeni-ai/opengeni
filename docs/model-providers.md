@@ -3658,6 +3658,13 @@ Set the same configuration for the API and worker of a managed deployment:
   ([`scripts/local-engines`](../scripts/local-engines/README.md)), ending in `/v1`.
   Keep it reachable only from the API and worker.
 - `OPENGENI_LOCAL_ENGINES_KEY`: 64 hex characters, shared with that service.
+- `OPENGENI_CURSOR_SUBSCRIPTION_USER_IDS` (optional): user ids separated by commas.
+  Only they may connect and use Cursor accounts. Unset means everyone.
+
+On Kubernetes, `localEngines.enabled` with a pinned `localEngines.image.digest` runs
+the service and sets its URL. It is one pod that holds open chats in memory: a
+restart cuts answers in progress, and the next message rebuilds the chat from
+Opengeni's history. The image is published by `.github/workflows/local-engines-image.yml`.
 
 The owner signs in on Cursor's page from Models. Cursor makes a personal key that
 they can revoke in Cursor's settings. Opengeni encrypts and stores it; the engine

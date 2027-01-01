@@ -1,5 +1,6 @@
 import {
   antigravitySubscriptionOffersModel,
+  cursorSubscriptionEnabledFor,
   cursorSubscriptionOffersModel,
   canonicalizeConfiguredModelId,
   CLAUDE_CONNECTION_KINDS,
@@ -584,10 +585,14 @@ export async function loadAntigravityModelIds(
 /** The models the person's own Cursor accounts listed. An unknown entitlement is empty. */
 export async function loadCursorModelIds(
   db: Database,
-  settings: Pick<Settings, "cursorSubscriptionEnabled">,
+  settings: Pick<Settings, "cursorSubscriptionEnabled" | "cursorSubscriptionUserIds">,
   context: SubscriptionReadinessContext,
 ): Promise<string[]> {
-  if (!settings.cursorSubscriptionEnabled || !context.subjectId?.startsWith("user:")) return [];
+  if (
+    !context.subjectId?.startsWith("user:") ||
+    !cursorSubscriptionEnabledFor(settings, context.subjectId)
+  )
+    return [];
   const { ready, allowedModelIds } = await readSubscriptionCoreReadiness(db, {
     provider: "cursor",
     accountId: context.accountId,

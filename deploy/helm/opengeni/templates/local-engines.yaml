@@ -1,0 +1,123 @@
+{{- if .Values.localEngines.enabled }}
+{{- $_ := required "localEngines.image.digest must pin an independently published engine image" .Values.localEngines.image.digest }}
+{{- $name := printf "%s-local-engines" (include "opengeni.fullname" .) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: local-engines
+spec:
+  # Open chats live in this pod's memory, so there is exactly one.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "opengeni.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: local-engines
+  template:
+    metadata:
+      labels:
+        {{- include "opengeni.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: local-engines
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: local-engines
+          image: {{ include "opengeni.image" (dict "root" . "image" .Values.localEngines.image) | quote }}
+          imagePullPolicy: {{ .Values.localEngines.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: LOCAL_CHAT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "opengeni.secretName" . }}
+                  key: OPENGENI_LOCAL_ENGINES_KEY
+          ports:
+            - name: http
+              containerPort: 4021
+          readinessProbe:
+            {{- include "opengeni.httpProbe" (dict "probe" (dict "path" "/healthz" "initialDelaySeconds" 1 "periodSeconds" 10 "timeoutSeconds" 2 "failureThreshold" 3)) | nindent 12 }}
+          livenessProbe:
+            {{- include "opengeni.httpProbe" (dict "probe" (dict "path" "/healthz" "initialDelaySeconds" 20 "periodSeconds" 20 "timeoutSeconds" 5 "failureThreshold" 6)) | nindent 12 }}
+          resources:
+            {{- toYaml .Values.localEngines.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: {{ .Values.localEngines.storage }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: local-engines
+spec:
+  type: ClusterIP
+  ports:
+    - port: 4021
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "opengeni.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: local-engines
+---
+# Applied whether or not networkPolicy.enabled is set: requests carry the key
+# of a person's own account, and only the API and the workers send them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: local-engines
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "opengeni.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: local-engines
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [api, worker, worker-control, worker-turns]
+      ports:
+        - protocol: TCP
+          port: 4021
+{{- end }}

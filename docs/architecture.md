@@ -2639,7 +2639,7 @@ Canonical: [`../agent/README.md`](../agent/README.md) and
 - `docs-site/`: public Mintlify docs at docs.opengeni.ai, published from
   `main:/docs-site`; product-facing pages link to engineering docs in `docs/`.
 - `scripts/`: development, static checks, release, deployment and operator utilities.
-- `scripts/local-engines/`: optional, separately installed [local chat trial](../scripts/local-engines/README.md). Not a service in the deployed stack.
+- `scripts/local-engines/`: the optional [engine service](../scripts/local-engines/README.md) that runs Cursor's and Claude Code's own software. Off by default; the chart's `localEngines` deploys it for Cursor accounts.
 - `test/`: integration, end-to-end and live suites; package tests remain local.
 - `docker/sandbox.Dockerfile`: stock headless sandbox;
   `docker/desktop.Dockerfile`: desktop/browser image.

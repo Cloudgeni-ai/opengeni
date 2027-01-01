@@ -5,6 +5,7 @@ import {
   azureOpenAIDeploymentIdentityAvailable,
   codeSearchDeploymentPolicy,
   configuredAllowedReasoningEfforts,
+  cursorSubscriptionEnabledFor,
   orgAgentsEnabledForAccount,
   selectableFirstPartyMcpToolPolicy,
   voiceInputPricingIssues,
@@ -131,6 +132,7 @@ export function registerClientConfigRoute(
     // Console agents are on for the caller's organization (its workspace's, or
     // an organization key's own).
     let orgAgentsEnabled = false;
+    let callerSubjectId: string | undefined;
     const requestedWorkspaceId = c.req.query("workspaceId");
     if (
       requestedWorkspaceId !== undefined &&
@@ -167,6 +169,7 @@ export function registerClientConfigRoute(
       if (context && workspaceId) {
         const grant = await requireAccessGrant(c, routeDeps, workspaceId);
         orgAgentsEnabled = orgAgentsEnabledForAccount(deps.settings, grant.accountId);
+        callerSubjectId = grant.subjectId;
         await withAccessGrantSessionRlsContext(routeDeps, grant, async () => {
           const readModels = async () => {
             // Catalog overlay and picker project the same live metadata, not two
@@ -308,7 +311,8 @@ export function registerClientConfigRoute(
         deps.settings.productAccessMode === "managed"
           ? { antigravitySubscriptionEnabled: true }
           : {}),
-        ...(deps.settings.cursorSubscriptionEnabled && deps.settings.productAccessMode === "managed"
+        ...(cursorSubscriptionEnabledFor(deps.settings, callerSubjectId) &&
+        deps.settings.productAccessMode === "managed"
           ? { cursorSubscriptionEnabled: true }
           : {}),
         ...(deps.settings.claudeCodeApiKeyEnabled ? { claudeCodeApiKeyEnabled: true } : {}),

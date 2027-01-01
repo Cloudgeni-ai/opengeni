@@ -2358,6 +2358,28 @@ computeRunners:
 # http://<fullname>-terraform-mcp:8080/mcp, then selecting it for a session with
 # an explicit {kind:mcp,id} ToolRef. This is Terraform Registry docs only; no
 # Terraform Enterprise token is wired.
+# Runs Cursor's own software for people's connected Cursor accounts, in one pod:
+# each open chat lives in its memory. A restart cuts answers in progress; the
+# next message rebuilds the chat from Opengeni's history. Only the API and the
+# workers may reach it. Also set config.OPENGENI_CURSOR_SUBSCRIPTION_ENABLED to
+# "true" and put OPENGENI_LOCAL_ENGINES_KEY (64 hex characters) in the runtime
+# Secret. The image is published on its own, so pin its digest.
+localEngines:
+  enabled: false
+  image:
+    repository: opengeni-local-engines
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  # Scratch space for open chats, lost with the pod.
+  storage: 2Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 2Gi
+
 terraformMcp:
   enabled: false
   image:

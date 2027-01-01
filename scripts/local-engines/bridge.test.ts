@@ -5,7 +5,7 @@ import { z } from "zod";
 import { OpenGeniChatCompletionsModel } from "../../packages/runtime/src/model-provider-routing";
 import { ReplayableJsonOpenAI } from "../../packages/runtime/src/replayable-json-body";
 import { promptCacheKeyForTurn } from "../../apps/worker/src/activities/agent-turn/prompt-cache-key";
-import { bridge } from "./bridge.ts";
+import { bridge, prune } from "./bridge.ts";
 import {
   Interrupted,
   Session,
@@ -38,7 +38,7 @@ import {
   isPreemptedModelResponse,
   preemptedResponseCutOffText,
 } from "../../packages/runtime/src/model-preemption";
-import { mkdtempSync, rmSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, readdirSync, utimesSync } from "node:fs";
 import { resolve } from "node:path";
 
 const key = randomBytes(32).toString("hex");
@@ -996,5 +996,19 @@ test("a chat's own Cursor account runs through the real client and the real serv
     expect(used).toHaveLength(5);
   } finally {
     app.close();
+  }
+});
+
+test("only files of chats unused for a day are removed", () => {
+  mkdirSync(".agent", { recursive: true });
+  const root = mkdtempSync(resolve(".agent/prune-"));
+  try {
+    const old = new Date(Date.now() - 25 * 60 * 60_000);
+    for (const name of ["fresh", "unused", "open"]) mkdirSync(resolve(root, name));
+    for (const name of ["unused", "open"]) utimesSync(resolve(root, name), old, old);
+    prune(root, new Set([resolve(root, "open")]));
+    expect(readdirSync(root).sort()).toEqual(["fresh", "open"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

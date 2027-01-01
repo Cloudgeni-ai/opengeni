@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   assertTurnExecutionPolicyMatchesConfigV1,
   configuredModels,
+  cursorSubscriptionEnabledFor,
   getSettings,
   policyProviderIdForModel,
   resolveModelProviderForTurn,
@@ -77,4 +78,15 @@ test("turning Cursor on needs the engine service, its key and managed mode", () 
   }
   expect(() => getSettings({ ...env, OPENGENI_LOCAL_ENGINES_KEY: "short" })).toThrow();
   expect(() => getSettings({ ...env, OPENGENI_PRODUCT_ACCESS_MODE: "local" })).toThrow();
+});
+
+test("a list of user ids limits who may use Cursor accounts", () => {
+  expect(cursorSubscriptionEnabledFor(getSettings(env), "user:anyone")).toBe(true);
+  const settings = getSettings({ ...env, OPENGENI_CURSOR_SUBSCRIPTION_USER_IDS: "one, two" });
+  expect(cursorSubscriptionEnabledFor(settings, "user:two")).toBe(true);
+  expect(cursorSubscriptionEnabledFor(settings, "user:three")).toBe(false);
+  expect(cursorSubscriptionEnabledFor(settings, "two")).toBe(false);
+  expect(cursorSubscriptionEnabledFor(settings, null)).toBe(false);
+  const off = getSettings({ ...env, OPENGENI_CURSOR_SUBSCRIPTION_ENABLED: "false" });
+  expect(cursorSubscriptionEnabledFor(off, "user:one")).toBe(false);
 });
