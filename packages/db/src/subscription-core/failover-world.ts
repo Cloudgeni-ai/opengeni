@@ -18,6 +18,7 @@ import {
 import { isTransactionHandle, rawRows, type Database } from "../database";
 import {
   modelIdsAllowedByWorkspacePolicy,
+  ownConnectionIds,
   sessionModelAllowlists,
   withSubscriptionCoreAcceptedTurn,
 } from "../subscription-core-placement-world";
@@ -499,6 +500,17 @@ export async function withSubscriptionCoreFailoverPlacementWorld<T>(
           })),
       ];
     }
+    input.session.personalAuthority = input.session.personalAuthority.map((entry) =>
+      entry.sharedSessionChoice
+        ? {
+            ...entry,
+            turnedOnConnectionIds: ownConnectionIds(
+              input.connections.filter((connection) => connection.provider === entry.provider),
+              entry.ownerMembershipId,
+            ),
+          }
+        : entry,
+    );
     if (identity.sessionOwnerMembershipId) {
       input.people = [{ membershipId: identity.sessionOwnerMembershipId, active: true }];
     }

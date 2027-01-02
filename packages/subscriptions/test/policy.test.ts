@@ -418,6 +418,32 @@ describe("eligibility", () => {
       connectionId: "codex-mine",
       personal: true,
     });
+    // Another own account turned on here serves too, and takes over when the
+    // named one runs out; one that is not turned on never does (D-59).
+    const second = { ...own, id: "codex-mine-too" };
+    const third = { ...own, id: "codex-mine-off" };
+    const several = (turnedOnConnectionIds: string[], connections: (typeof own)[]) =>
+      input({
+        session: {
+          visibility: "private",
+          personalAuthority: [
+            {
+              provider: "codex",
+              ownerMembershipId: "member-a",
+              sharedSessionChoice: { sessionId: "session-1", connectionId: "codex-mine" },
+              turnedOnConnectionIds,
+            },
+          ],
+        },
+        connections,
+      });
+    const off = { ...own, allocatorEnabled: false };
+    expect(
+      decidePlacement(several(["codex-mine", "codex-mine-too"], [off, second, third])),
+    ).toMatchObject({ kind: "run", connectionId: "codex-mine-too", personal: true });
+    expect(decidePlacement(several(["codex-mine"], [off, second, third]))).toMatchObject({
+      kind: "wait",
+    });
     // Authority for another provider does not count.
     const otherProvider = input({
       session: {
