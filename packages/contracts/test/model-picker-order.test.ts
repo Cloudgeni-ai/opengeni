@@ -66,6 +66,31 @@ describe("model picker shared ordering", () => {
   });
 
   test("derives the same billing rail from public model attribution", () => {
+    // A subscription added after this build: its own neutral group, never Codex.
+    for (const model of [
+      {
+        cost: "subscription" as const,
+        source: "newcomer",
+        provider: "newcomer-subscription",
+        credentialSource: { kind: "connected_subscription", provider: "newcomer" },
+      },
+      {
+        source: "newcomer",
+        billing: { upstreamPayer: "connected_subscription", metering: "external" },
+      },
+      { credentialSource: { kind: "connected_subscription", provider: "newcomer" } },
+    ])
+      expect(modelPickerBillingClassFor(model)).toBe("external");
+    expect(
+      modelPickerBillingClassFor({
+        credentialSource: { kind: "connected_subscription", provider: "codex" },
+      }),
+    ).toBe("codex_subscription");
+    expect(
+      modelPickerBillingClassFor({
+        billing: { upstreamPayer: "connected_subscription", metering: "external" },
+      }),
+    ).toBe("codex_subscription");
     expect(
       modelPickerBillingClassFor({
         billing: { upstreamPayer: "deployment", metering: "external" },

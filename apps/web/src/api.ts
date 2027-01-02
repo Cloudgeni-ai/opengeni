@@ -40,6 +40,7 @@ import {
 } from "@opengeni/contracts/console-sign-in";
 import { withAdminStepUp } from "./lib/admin-step-up";
 import { browserAccountBridgeBlockersSnapshot } from "@opengeni/react/app/lib/browser-account-bridge";
+import { decideDeploymentUpdate } from "./lib/deployment-update";
 import {
   decideVoiceDeployment,
   voiceRelaunchUrl,
@@ -1611,8 +1612,13 @@ function automaticReloadBlocked(): boolean {
     navigator.onLine === false ||
     managedActorForegroundRequestCount > 0 ||
     [...managedActorRequests].some((pendingRequest) => pendingRequest.mutation) ||
-    browserAccountBridgeBlockersSnapshot().some(({ inspect }) => inspect() !== null)
+    hasUnfinishedWork()
   );
+}
+
+/** An unsent message, an unsettled upload or an unfinished save in this tab. */
+function hasUnfinishedWork(): boolean {
+  return browserAccountBridgeBlockersSnapshot().some(({ inspect }) => inspect() !== null);
 }
 
 /** Whether live voice may start on this bundle, must reload first, or should prompt. */
@@ -1641,7 +1647,7 @@ function voiceReloadBlocked(): boolean {
     typeof window === "undefined" ||
     navigator.onLine === false ||
     [...managedActorRequests].some((pendingRequest) => pendingRequest.mutation) ||
-    browserAccountBridgeBlockersSnapshot().some(({ inspect }) => inspect() !== null)
+    hasUnfinishedWork()
   );
 }
 
@@ -1666,9 +1672,22 @@ export function voiceRealtimeClient<
 }
 
 function reloadIfStaleDeployment(config: ClientConfig): void {
-  if (automaticReloadBlocked()) return;
-  if (!shouldReloadForDeploymentRevision(config)) {
+  if (typeof window === "undefined" || typeof sessionStorage === "undefined") return;
+  const server = config.deploymentRevision ?? "";
+  const update = decideDeploymentUpdate(
+    { bundle: bundleDeploymentRevision, server },
+    {
+      alreadyReloaded:
+        sessionStorage.getItem(`${deploymentReloadStoragePrefix}${server}`) ===
+        bundleDeploymentRevision,
+      reloadBlocked: automaticReloadBlocked(),
+      unfinishedWork: hasUnfinishedWork(),
+    },
+  );
+  if (update === "prompt") {
+    showApiUpdateNotice(false);
     return;
   }
+  if (update === "none" || !shouldReloadForDeploymentRevision(config)) return;
   window.location.reload();
 }
