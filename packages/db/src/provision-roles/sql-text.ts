@@ -5,6 +5,6 @@ export function identifier(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
 }
 
-export function literal(value: string): string {
+export function literal(value: string): `'${string}'` {
   return `'${value.replace(/'/g, "''")}'`;
 }

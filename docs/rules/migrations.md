@@ -13,6 +13,11 @@ production baseline advancement separate from migration PRs. The initial pin
 is bootstrap evidence until this compatibility binary ships; see
 `docs/migrations-expand-contract.md#pinned-previous-binary-readiness`.
 
+A change to what role provisioning grants or withholds ships with a migration,
+so an older release's job recognizes the newer database and leaves its
+permissions alone; see
+`docs/migrations-expand-contract.md#an-older-releases-upgrade-job-on-a-newer-database`.
+
 Session tenancy uses a workspace advisory fence: database triggers reject
 every hot-table mutation unless the acting backend already holds that
 workspace's fence.

@@ -194,7 +194,7 @@
     },
     {
       "path": ".github/workflows/runtime-posture-compatibility.yml",
-      "sha256": "c8b16ae747a1facf79b7bfa09a49017ab4c207b7cec7c6bed443701ec695ebfe"
+      "sha256": "7243a6ae4a3457dba0f9a36bc004fa2cd0943e844019042b4fa04131913fd87b"
     },
     {
       "path": ".github/workflows/seal-release-head.yml",
@@ -3028,6 +3028,12 @@
       "job": "compatibility",
       "step": "Unit regressions and baseline validation",
       "sha256": "df1c3c249feaa261b1447215d1d76fbd344eeeab531733ca43c256171b9cf3f5"
+    },
+    {
+      "workflow": ".github/workflows/runtime-posture-compatibility.yml",
+      "job": "compatibility",
+      "step": "Upgrade job repairs what the previous release's job changed",
+      "sha256": "ea3c711bf04ba9dc577e499520cb78d3a8bfbd90932cc5385aa787b945f45702"
     },
     {
       "workflow": ".github/workflows/runtime-posture-compatibility.yml",

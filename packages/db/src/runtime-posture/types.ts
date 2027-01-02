@@ -123,6 +123,20 @@ export type RuntimePrivateTablePosture = {
   hasInheritance?: boolean | undefined;
 };
 
+/**
+ * Permissions of the runtime role that differ from what this release's role
+ * provisioning gives, where the strict contract has no finding of its own.
+ * Never a reason to refuse the database.
+ */
+export type RuntimePermissionDrift = {
+  /** This release uses it; the feature behind it fails. */
+  missing: string[];
+  /** More than this release needs. Nothing fails. The most telling come first. */
+  unexpected: string[];
+  /** Lists above that are incomplete because the database refused a lookup, and why. */
+  unread: { kind: "missing" | "unexpected"; reason: string }[];
+};
+
 export type RuntimeDatabasePosture = {
   identity: RuntimeDatabaseIdentity;
   /** Privilege-bearing role relationships; exact PG16+ management-only grants are excluded. */
@@ -152,4 +166,6 @@ export type RuntimeDatabasePosture = {
   subscriptionProviderCutoverReceipts: string[];
   /** Catalog evidence for dropping receipts only after their feature tables. */
   retiringFeatureTablesPresent?: { subscription: boolean; variableSets: boolean };
+  /** Absent in scoped mode, where the host owns the role's permissions. */
+  permissionDrift?: RuntimePermissionDrift;
 };

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { resolve } from "node:path";
+import { sql } from "drizzle-orm";
 import type postgres from "postgres";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -10,6 +11,7 @@ import {
   assertRuntimeDatabasePosture,
   assertRuntimeDatabaseReadiness,
   runtimeDatabaseReadyCheck,
+  type RuntimeDatabaseDegradedListener,
 } from "../src/runtime-posture/readiness";
 import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 import {
@@ -90,7 +92,7 @@ realTest("readiness inspects both namespaces once without caching posture", asyn
       expect(posture.privateTables.length).toBeGreaterThan(0);
       expect(posture.targetRoutines.length).toBeGreaterThan(0);
       expect(posture.privateRoutines.length).toBeGreaterThan(0);
-      expect(statements).toHaveLength(13);
+      expect(statements).toHaveLength(19);
       expect(
         statements.filter((query) => query.includes("row_security_active(c.oid)")),
       ).toHaveLength(1);
@@ -426,7 +428,6 @@ realTest(
         CREATE AGGREGATE opengeni_private.future_posture_aggregate(integer) (sfunc=opengeni_private.future_posture_sfunc, stype=text);
         RESET ROLE;`);
       await expectUnready("future_posture_sfunc(text, integer) exposes SECURITY DEFINER execution");
-      const { sql } = await import("drizzle-orm");
       await expect(
         Promise.resolve(
           client!.db.execute(sql`SELECT opengeni_private.future_posture_sfunc('x', 1)`),
@@ -618,6 +619,209 @@ realTest(
       await admin`GRANT EXECUTE ON FUNCTION opengeni_private.list_organization_compute_v1(uuid, uuid, text) TO opengeni_app`;
     }
     expect(await current()).toEqual([]);
+  },
+  180_000,
+);
+
+realTest(
+  "readiness reports missing and extra permissions the strict contract doesn't judge, and stays up",
+  async () => {
+    const admin = database!.admin;
+    // The first migration gives these to its owner. Provisioning takes them
+    // back only when it runs as that owner, which it doesn't here.
+    await admin.unsafe(
+      `ALTER DEFAULT PRIVILEGES FOR ROLE "${database!.ownerRole}" IN SCHEMA og_data REVOKE ALL ON TABLES FROM opengeni_app`,
+    );
+    // Any login may set default privileges for itself. Without CREATE in
+    // Opengeni's schemas they have no effect there.
+    const powerless = `${database!.ownerRole}_powerless`;
+    await admin.unsafe(`CREATE ROLE "${powerless}";
+      ALTER DEFAULT PRIVILEGES FOR ROLE "${powerless}" GRANT SELECT ON TABLES TO opengeni_app;
+      CREATE VIEW og_data.future_posture_view AS SELECT 1 AS one;`);
+    const [{ role: adminRole }] = (await admin`select current_user::text as role`) as unknown as [
+      { role: string },
+    ];
+    const reported: { degraded: readonly string[]; unexpected: readonly string[] | undefined }[] =
+      [];
+    const ready = runtimeDatabaseReadyCheck(
+      client!.db,
+      options,
+      (degraded, _fatal, unexpected, unread) => {
+        expect(unread).toEqual([]);
+        reported.push({ degraded, unexpected });
+      },
+      { ttlMs: 0 },
+    );
+    await ready();
+    expect(reported.at(-1)).toEqual({ degraded: [], unexpected: [] });
+    const jobs = "og_data_jobs";
+    const missing: [change: string, undo: string, finding: string][] = [
+      [
+        "REVOKE USAGE ON SEQUENCE og_data.site_host_generation_seq FROM opengeni_app",
+        "GRANT USAGE ON SEQUENCE og_data.site_host_generation_seq TO opengeni_app",
+        "runtime role lacks USAGE on sequence site_host_generation_seq",
+      ],
+      [
+        "REVOKE EXECUTE ON FUNCTION og_data.preference_registry_lock_heads(uuid[]) FROM opengeni_app, PUBLIC",
+        "GRANT EXECUTE ON FUNCTION og_data.preference_registry_lock_heads(uuid[]) TO opengeni_app",
+        "runtime role lacks EXECUTE on routine og_data.preference_registry_lock_heads(uuid[])",
+      ],
+      [
+        "REVOKE EXECUTE ON FUNCTION opengeni_private.continue_session_waiting_work_v1(uuid, uuid, uuid) FROM opengeni_app",
+        "GRANT EXECUTE ON FUNCTION opengeni_private.continue_session_waiting_work_v1(uuid, uuid, uuid) TO opengeni_app",
+        "runtime role lacks EXECUTE on routine opengeni_private.continue_session_waiting_work_v1(uuid, uuid, uuid)",
+      ],
+      ...["SELECT", "INSERT", "UPDATE"].map((privilege): [string, string, string] => [
+        `REVOKE ${privilege} ON opengeni_private.organization_signup_current_use_cases FROM opengeni_app`,
+        `GRANT ${privilege} ON opengeni_private.organization_signup_current_use_cases TO opengeni_app`,
+        `runtime role lacks ${privilege} on private table organization_signup_current_use_cases`,
+      ]),
+    ];
+    const extra: [change: string, undo: string, finding: string][] = [
+      [
+        `GRANT CREATE ON SCHEMA ${jobs} TO opengeni_app`,
+        `REVOKE CREATE ON SCHEMA ${jobs} FROM opengeni_app`,
+        `runtime role holds CREATE on schema ${jobs}`,
+      ],
+      [
+        `GRANT TRUNCATE ON ${jobs}.job TO opengeni_app`,
+        `REVOKE TRUNCATE ON ${jobs}.job FROM opengeni_app`,
+        `runtime role holds TRUNCATE on table ${jobs}.job`,
+      ],
+      [
+        "GRANT UPDATE ON SEQUENCE og_data.site_host_generation_seq TO opengeni_app",
+        "REVOKE UPDATE ON SEQUENCE og_data.site_host_generation_seq FROM opengeni_app",
+        "runtime role holds UPDATE on sequence og_data.site_host_generation_seq",
+      ],
+      [
+        "GRANT SELECT ON og_data.sessions TO opengeni_app WITH GRANT OPTION",
+        "REVOKE GRANT OPTION FOR SELECT ON og_data.sessions FROM opengeni_app",
+        "runtime role can grant SELECT on og_data.sessions to others",
+      ],
+      [
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA og_data GRANT SELECT ON TABLES TO opengeni_app",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA og_data REVOKE SELECT ON TABLES FROM opengeni_app",
+        `runtime role gets SELECT on future tables in schema og_data created by ${adminRole}`,
+      ],
+      [
+        "GRANT SELECT ON og_data.future_posture_view TO opengeni_app",
+        "REVOKE SELECT ON og_data.future_posture_view FROM opengeni_app",
+        "runtime role holds SELECT on view og_data.future_posture_view",
+      ],
+      [
+        "GRANT CREATE ON SCHEMA opengeni_host_export TO opengeni_app",
+        "REVOKE CREATE ON SCHEMA opengeni_host_export FROM opengeni_app",
+        "runtime role holds CREATE on schema opengeni_host_export",
+      ],
+      [
+        "GRANT EXECUTE ON FUNCTION opengeni_private.subscription_plan_definition(text) TO PUBLIC",
+        "REVOKE EXECUTE ON FUNCTION opengeni_private.subscription_plan_definition(text) FROM PUBLIC",
+        "runtime role holds EXECUTE on withheld private routine subscription_plan_definition(text)",
+      ],
+      [
+        "GRANT USAGE ON SCHEMA opengeni_host_export TO opengeni_app",
+        "REVOKE USAGE ON SCHEMA opengeni_host_export FROM opengeni_app",
+        "runtime role holds USAGE on schema opengeni_host_export",
+      ],
+      [
+        "GRANT EXECUTE ON FUNCTION opengeni_host_export.allocate_host_export_cursors(text, integer) TO opengeni_app",
+        "REVOKE EXECUTE ON FUNCTION opengeni_host_export.allocate_host_export_cursors(text, integer) FROM opengeni_app",
+        "runtime role holds EXECUTE on routine opengeni_host_export.allocate_host_export_cursors(text, integer)",
+      ],
+    ];
+    for (const [kind, cases] of [
+      ["degraded", missing],
+      ["unexpected", extra],
+    ] as const) {
+      for (const [change, undo, finding] of cases) {
+        try {
+          await admin.unsafe(change);
+          await ready();
+          expect(reported.at(-1)).toEqual({ degraded: [], unexpected: [], [kind]: [finding] });
+          // Release and CI gates are as strict as before.
+          await assertRuntimeDatabasePosture(client!.db, options);
+        } finally {
+          await admin.unsafe(undo);
+        }
+      }
+    }
+    await ready();
+    expect(reported.at(-1)).toEqual({ degraded: [], unexpected: [] });
+    await admin.unsafe(`DROP VIEW og_data.future_posture_view;
+      DROP OWNED BY "${powerless}"; DROP ROLE "${powerless}"`);
+  },
+  180_000,
+);
+
+realTest(
+  "a server whose role may not read the permission report still starts, and says what it couldn't check",
+  async () => {
+    const admin = database!.admin;
+    const reported: Parameters<RuntimeDatabaseDegradedListener>[] = [];
+    // One cached check, like a serving process, across all changes.
+    const ready = runtimeDatabaseReadyCheck(
+      client!.db,
+      options,
+      (...report) => reported.push(report),
+      { ttlMs: 0 },
+    );
+    const complete: Parameters<RuntimeDatabaseDegradedListener> = [[], [], [], []];
+    await ready();
+    expect(reported.at(-1)).toEqual(complete);
+    const privilegeFunction = "pg_catalog.has_sequence_privilege(name, oid, text)";
+    for (const [object, unread] of [
+      ["TABLE pg_catalog.pg_default_acl", ["unexpected"]],
+      [`FUNCTION ${privilegeFunction}`, ["missing", "unexpected"]],
+    ] as const) {
+      const privilege = object.startsWith("TABLE") ? "SELECT" : "EXECUTE";
+      try {
+        await admin.unsafe(`REVOKE ${privilege} ON ${object} FROM PUBLIC`);
+        // Startup inspects without a cache.
+        const startup = await assertRuntimeDatabaseReadiness(client!.db, options, (...report) =>
+          reported.push(report),
+        );
+        expect(startup.degraded).toEqual([]);
+        const refused = unread.map((kind) => ({
+          kind,
+          reason: expect.stringContaining("42501 permission denied"),
+        }));
+        expect(reported.at(-1)).toEqual([[], [], [], refused]);
+        await ready();
+        expect(reported.at(-1)).toEqual([[], [], [], refused]);
+        await assertRuntimeDatabasePosture(client!.db, options);
+      } finally {
+        await admin.unsafe(`GRANT ${privilege} ON ${object} TO PUBLIC`);
+      }
+      // An incomplete report isn't kept.
+      await ready();
+      expect(reported.at(-1)).toEqual(complete);
+    }
+    // Nor after a failure that leaves the catalogs as they were.
+    let failures = 2;
+    const flaky = new Proxy(client!.db, {
+      get(db, key) {
+        if (key !== "transaction") return Reflect.get(db, key);
+        return (run: (tx: typeof db) => Promise<unknown>, config?: object) =>
+          db.transaction(async (tx) => {
+            const savepoint = tx.transaction.bind(tx);
+            tx.transaction = (async (query: Parameters<typeof savepoint>[0]) =>
+              failures-- > 0
+                ? await savepoint((nested) => nested.execute(sql`select 1 / 0`))
+                : await savepoint(query)) as typeof tx.transaction;
+            return await run(tx as unknown as typeof db);
+          }, config);
+      },
+    });
+    const retried = runtimeDatabaseReadyCheck(
+      flaky,
+      options,
+      (...report) => reported.push(report),
+      { ttlMs: 0 },
+    );
+    await retried();
+    expect(reported.at(-1)?.[3]?.map(({ kind }) => kind)).toEqual(["missing", "unexpected"]);
+    await retried();
+    expect(reported.at(-1)).toEqual(complete);
   },
   180_000,
 );

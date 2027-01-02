@@ -5281,6 +5281,114 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
     });
   });
 
+  test("the reporter counts and names unexpected permissions apart from degraded ones", () => {
+    const gauges: Record<string, number>[] = [];
+    const logs: { level: string; message: string; attributes: Record<string, unknown> }[] = [];
+    const report = runtimePosture.reportRuntimeDatabaseDegraded(
+      {
+        setGauge: (input) => gauges.push({ [input.name]: input.value }),
+        warn: (message, attributes) => logs.push({ level: "warn", message, attributes }),
+        info: (message, attributes) => logs.push({ level: "info", message, attributes }),
+      },
+      "test",
+    );
+    const extra = "runtime role holds CREATE on schema opengeni_jobs";
+    report([], [], [extra]);
+    report([], [], [extra]);
+    report([], [], []);
+    const unexpected = runtimePosture.RUNTIME_DATABASE_UNEXPECTED_PERMISSIONS_GAUGE;
+    expect(gauges.filter((gauge) => unexpected in gauge).map((gauge) => gauge[unexpected])).toEqual(
+      [1, 1, 0],
+    );
+    const degraded = runtimePosture.RUNTIME_DATABASE_DEGRADED_GAUGE;
+    expect(gauges.filter((gauge) => degraded in gauge).map((gauge) => gauge[degraded])).toEqual([
+      0, 0, 0,
+    ]);
+    expect(logs.map((log) => log.level)).toEqual(["warn", "info"]);
+    expect(logs[0]!.message).toContain("holds more permissions than this version needs");
+    expect(logs[0]!.attributes).toMatchObject({ databasePostureFindings: extra });
+  });
+
+  test("unexpected permissions aren't logged for a process that stays unready anyway", () => {
+    const gauges: number[] = [];
+    const messages: string[] = [];
+    const report = runtimePosture.reportRuntimeDatabaseDegraded(
+      {
+        setGauge: (input) => {
+          if (input.name === runtimePosture.RUNTIME_DATABASE_UNEXPECTED_PERMISSIONS_GAUGE) {
+            gauges.push(input.value);
+          }
+        },
+        warn: (message) => messages.push(message),
+        info: () => {},
+      },
+      "test",
+    );
+    report([], ["runtime role is a superuser"], ["extra"]);
+    expect(messages).toEqual([expect.stringContaining("the process stays unready")]);
+    expect(gauges).toEqual([1]);
+    report([], [], ["extra"]);
+    expect(messages[1]).toContain("holds more permissions than this version needs");
+  });
+
+  test("the reporter says what couldn't be checked and doesn't call it a recovery", () => {
+    const gauges: number[] = [];
+    const logs: { level: string; message: string; findings: unknown }[] = [];
+    const log = (level: string) => (message: string, attributes: Record<string, unknown>) =>
+      logs.push({ level, message, findings: attributes.databasePostureFindings });
+    const report = runtimePosture.reportRuntimeDatabaseDegraded(
+      {
+        setGauge: (input) => {
+          if (input.name === runtimePosture.RUNTIME_DATABASE_UNEXPECTED_PERMISSIONS_GAUGE) {
+            gauges.push(input.value);
+          }
+        },
+        warn: log("warn"),
+        info: log("info"),
+      },
+      "test",
+    );
+    const reason = "42501 permission denied for table pg_default_acl";
+    const unread = (["missing", "unexpected"] as const).map((kind) => ({ kind, reason }));
+    // Findings keep the inspection's order, most telling first.
+    report([missing], [], ["z extra", "a default privilege"], []);
+    logs.length = 0;
+    report([], [], [], unread);
+    report([], [], [], unread);
+    report([], [], ["z extra"], unread);
+    expect(gauges).toEqual([2, -1, -1, 1]);
+    expect(logs).toEqual([
+      {
+        level: "warn",
+        message: expect.stringContaining("could not be checked"),
+        findings: `missing permissions: ${reason}; unexpected permissions: ${reason}`,
+      },
+      {
+        level: "warn",
+        message: expect.stringContaining("holds more permissions than this version needs"),
+        findings: "z extra",
+      },
+    ]);
+    logs.length = 0;
+    report([], [], [], []);
+    expect(gauges.at(-1)).toBe(0);
+    expect(logs.map(({ level }) => level)).toEqual(["info", "info", "info"]);
+  });
+
+  test("unexpected permissions are named in the order found", () => {
+    const named: unknown[] = [];
+    const report = runtimePosture.reportRuntimeDatabaseDegraded(
+      {
+        setGauge: () => {},
+        warn: (_message, attributes) => named.push(attributes.databasePostureFindings),
+        info: () => {},
+      },
+      "test",
+    );
+    report([], [], ["z extra", "a default privilege"]);
+    expect(named).toEqual(["z extra; a default privilege"]);
+  });
+
   test("the reporter names what keeps a process unready", () => {
     const logs: { level: string; message: string; attributes: Record<string, unknown> }[] = [];
     let clock = 0;

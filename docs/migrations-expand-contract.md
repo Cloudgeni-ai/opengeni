@@ -387,6 +387,40 @@ grant the previous binary still requires no longer takes the fleet out, but
 the release gates still catch it. Withhold and defer grants as described
 below.
 
+The strict check doesn't judge every permission. `runtime-posture/permission-drift.ts`
+lists what the running processes report beyond it. A missing permission that one
+feature uses counts as degraded, as above. Permissions the runtime role holds
+beyond this release's needs are logged as `Runtime database role holds more
+permissions than this version needs` and counted in
+`opengeni_runtime_database_unexpected_permissions`. Nothing fails because of
+them and there is no alert, since older servers see them during an ordinary
+upgrade. If they stay afterwards, run the newest release's upgrade job, then revoke
+by hand what it leaves. It doesn't take back UPDATE on a sequence, TRUNCATE,
+REFERENCES, TRIGGER or a grant option on a jobs table, anything on a view or on the
+host export schema, or default privileges that belong to another role. If
+provisioning runs as a different role than the migrations, run this once: `ALTER
+DEFAULT PRIVILEGES FOR ROLE <migration owner> IN SCHEMA <schema> REVOKE ALL ON TABLES
+FROM <app role>`.
+
+If the database refuses one of these lookups, for example because an operator
+restricted a system catalog, the process still starts. It logs `Some permissions of
+the runtime database role could not be checked` with the reason, and the gauge is -1
+when the rest found nothing. An older upgrade job on a newer database refuses
+instead if it can't check whether a permission it needs is there.
+
+The list of extra permissions isn't complete. It leaves out 11 private functions
+that role provisioning grants although they are declared internal, as long as they
+run with the expected rights and PUBLIC can't call them. It also doesn't look at
+tables and SECURITY DEFINER functions it doesn't know in the jobs schema, unknown
+ordinary functions and sequence reads in `opengeni_private`, foreign tables, views that
+belong to an extension, permissions on only some columns of a view, grant options on
+single columns, CREATE on `public` when that isn't the target schema, default
+privileges granted to PUBLIC, or system catalogs. The artifact and host export roles aren't
+covered: a process only inspects its own role.
+
+Neither list ever stops a process from starting, so add a permission there
+rather than to the strict contract if a release already running may lack it.
+
 **A new definer the runtime must call takes two releases.** Create it without
 runtime EXECUTE, and register it in `RUNTIME_DEFINER_ROUTINES` and
 `DEFERRED_RUNTIME_PRIVATE_ROUTINES` so readiness accepts it with or without
@@ -675,6 +709,36 @@ make an incompatibility disappear. Retain/fetch the exact pin commit when
 checking out shallow history. A legitimate incompatible maintenance change
 will fail this rolling-readiness proof and needs an explicitly coordinated
 compatibility release, not an automatic pin refresh or a skipped test.
+
+### An older release's upgrade job on a newer database
+
+An older job can run on a database a newer release has upgraded: a chart
+installed at an older tag, a retried deployment, or a hotfix from an older line.
+Role provisioning replaces permissions with its own release's list, which is
+wrong there both ways: it revokes grants on objects it doesn't know, and grants
+private functions it doesn't know to withhold. So `provisionRoles` compares
+`schema_migrations` with the files it ships, under the upgrade lock. If it finds
+a migration it doesn't know, it changes no permission and only checks that its
+roles can work (`packages/db/src/newer-database.ts`). Ordinals can't decide
+this, because migrations often merge out of order.
+
+This sets two rules:
+
+- **A change to what provisioning grants or withholds ships with a migration**,
+  even when it needs no schema change. Without one, an older job can't tell that
+  the database is newer and undoes the change.
+- **A migration grants its own new objects** to
+  `opengeni.migration_application_roles`. A hotfix job on a newer database adds
+  no grants afterwards.
+
+Releases from before this check can't be protected.
+`packages/db/test/upgrade-job-previous-release-postgres.test.ts` runs the pinned
+release's job on this release's database and requires this release's own job to
+restore every permission. In CI it also runs the job of the commit a change
+starts from. That fails a change that has no migration if that job would undo
+it, as when a permission is withheld. A new grant the older job leaves alone
+passes. In a merge batch, another change's migration can hide a failure; the
+pull request's own run can't.
 
 ### Migration declaration checks
 

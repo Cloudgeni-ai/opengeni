@@ -844,7 +844,7 @@ export type OpenGeniWorkerServiceOptions = Omit<WorkerOptions, "activityDependen
    */
   databasePosture?: RuntimeDatabasePostureOptions;
   /**
-   * Receives the degraded findings (missing required EXECUTE grants) of each
+   * Receives the degraded findings (missing permissions) of each
    * `databasePosture` readiness inspection. Defaults to a reporter that logs
    * them and sets `opengeni_runtime_database_degraded_findings`.
    */
