@@ -15,6 +15,7 @@ import {
 } from "@opengeni/sdk";
 import { modelDisplayName } from "@opengeni/sdk/model-display";
 import { findPickerRow, type PickerModelRow } from "./model-policy";
+import { billingClassForMissingSelection } from "./model-picker-model";
 import { sessionDisplayStatus, type SessionDisplayStatus } from "./session-status-model";
 import { createOpenGeniText, type OpenGeniText } from "./messages/runtime";
 import { formatRelativeTime } from "./lib/format";
@@ -530,7 +531,9 @@ export function recentSessionModelPresentation<TCatalog extends ClientModel>(
     logoUrl: row?.catalog.logoUrl,
     billingClass:
       row?.billingClass ??
-      (isCodexProductModel(modelId) ? "codex_subscription" : "opengeni_credits"),
+      (isCodexProductModel(modelId)
+        ? "codex_subscription"
+        : billingClassForMissingSelection(modelId)),
   };
 }
 
