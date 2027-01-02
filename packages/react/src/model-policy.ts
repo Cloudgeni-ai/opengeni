@@ -262,6 +262,9 @@ function subscriptionPayerSummary(t: OpenGeniText, model: ClientModel): string {
     case "claude":
       return t("modelPolicy.claudeSubscriptionExternalBilling");
     default:
+      // A subscription only a newer server knows is never called Codex.
+      if (modelPickerBillingClassFor(model) === "external")
+        return t("modelPolicy.externalProviderNoOpengeniCredits");
       return model.source === "supergrok"
         ? t("modelPolicy.supergrokSubscriptionExternalBilling")
         : t("modelPolicy.codexSubscriptionExternalBilling");

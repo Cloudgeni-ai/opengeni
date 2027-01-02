@@ -84,10 +84,17 @@ export function modelPickerBillingClassFor(
   }
   if (
     source === "codex" ||
-    credential?.kind === "connected_subscription" ||
-    payer === "connected_subscription"
+    (credential?.kind === "connected_subscription" && credential.provider === "codex")
   ) {
     return "codex_subscription";
+  }
+  if (credential?.kind === "connected_subscription" || payer === "connected_subscription") {
+    // Only older payloads name no subscription at all, and those were Codex. A
+    // named one this build doesn't know comes from a newer server: never call
+    // it Codex.
+    return source === undefined && credential?.provider === undefined
+      ? "codex_subscription"
+      : "external";
   }
   if (
     source === "workspace_gateway" ||
