@@ -27,7 +27,7 @@ COPY --from=packages /app/scripts/local-engines/node_modules scripts/local-engin
 RUN ln -s /app/scripts/local-engines/node_modules/@anthropic-ai/claude-code-linux-*/claude /usr/local/bin/claude \
     && claude --version
 COPY packages/runtime/src/chat-tool-images.ts packages/runtime/src/
-COPY scripts/local-engines/package.json scripts/local-engines/bridge.ts scripts/local-engines/claude.ts scripts/local-engines/cursor-login.ts scripts/local-engines/cursor.ts scripts/local-engines/mcp.ts scripts/local-engines/messages.ts scripts/local-engines/prices.ts scripts/local-engines/protocol.ts scripts/local-engines/start.ts scripts/local-engines/
+COPY scripts/local-engines/package.json scripts/local-engines/bridge.ts scripts/local-engines/claude.ts scripts/local-engines/cursor-login.ts scripts/local-engines/cursor-store.ts scripts/local-engines/cursor.ts scripts/local-engines/mcp.ts scripts/local-engines/messages.ts scripts/local-engines/prices.ts scripts/local-engines/protocol.ts scripts/local-engines/start.ts scripts/local-engines/
 RUN install -d -m 0700 -o 1000 -g 1000 /data
 ENV HOME=/data LOCAL_CHAT_HOST=0.0.0.0 LOCAL_CHAT_PORT=4021 LOCAL_CHAT_ROOT=/data/chats NODE_ENV=production
 USER 1000:1000
