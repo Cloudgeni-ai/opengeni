@@ -41,7 +41,7 @@ tracing = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tempfile = { workspace = true }
-rustix = { version = "=1.1.4", features = ["fs", "process"] }
+rustix = { version = "=1.1.7", features = ["fs", "process"] }
 
 [dev-dependencies]
 opengeni-agent-tls = { path = "../opengeni-agent-tls", features = ["test-support"] }
@@ -50,4 +50,4 @@ tempfile = { workspace = true }
 # The app transaction and cleanup logic is platform-neutral and its tests run
 # on every Unix CI runner; only the bundle verification is macOS-specific.
 [target.'cfg(unix)'.dev-dependencies]
-rustix = { version = "=1.1.4", features = ["fs", "process"] }
+rustix = { version = "=1.1.7", features = ["fs", "process"] }
