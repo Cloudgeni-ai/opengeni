@@ -58,6 +58,7 @@ import {
   verifyResolvedAdmissionAuthority,
   workspaceMutationAuthorityFailure,
 } from "./workspace-mutations";
+import { inStates } from "../sql-states";
 
 /** Promote one yielded provider exec into durable process authority. The parent
  * admission stays unsettled (`retained`) and a process holder is inserted in the
@@ -491,7 +492,7 @@ export async function findRunningSessionBackgroundProcess(
           eq(process.workspaceId, input.workspaceId),
           eq(process.sessionId, input.sessionId),
           eq(process.providerSessionId, input.providerSessionId),
-          eq(process.state, "active"),
+          inStates(process.state, ["active"]),
           eq(process.providerBackend, input.providerBackend),
           ...(input.providerInstanceId === undefined
             ? []
@@ -1072,7 +1073,7 @@ async function settleRetainedProcessWithAuthority(
           .where(
             and(
               eq(schema.sandboxPtySessions.retainedProcessId, process.id),
-              eq(schema.sandboxPtySessions.status, "open"),
+              inStates(schema.sandboxPtySessions.status, ["open"]),
             ),
           );
         const terminalProcess = mapRetainedProcess(process);
@@ -1204,7 +1205,7 @@ async function settleRetainedProcessWithAuthority(
         .where(
           and(
             eq(schema.sandboxPtySessions.retainedProcessId, process.id),
-            eq(schema.sandboxPtySessions.status, "open"),
+            inStates(schema.sandboxPtySessions.status, ["open"]),
           ),
         );
       const [priorRejectionBinding] = rejectedLaunch

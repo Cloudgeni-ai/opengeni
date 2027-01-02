@@ -22,6 +22,7 @@ import {
 } from "./child-outbox";
 import { mapEvent } from "./event-rows";
 import { markSteersRefused, selectQueuedSessionClaimBatch } from "./system-update-batches";
+import { inStates } from "../sql-states";
 
 /**
  * The message whose claim was refused. A claim takes the chat's active message
@@ -149,7 +150,7 @@ export async function blockSessionWorkBeforeAttemptClaim(
             and(
               eq(schema.sessionTurnAttempts.workspaceId, workspaceId),
               eq(schema.sessionTurnAttempts.sessionId, input.sessionId),
-              inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
+              inStates(schema.sessionTurnAttempts.state, ["claimed", "running"]),
             ),
           )
           .limit(1);

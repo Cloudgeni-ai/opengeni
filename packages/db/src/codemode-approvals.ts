@@ -9,6 +9,7 @@ import {
   mapCodemodeOperation,
 } from "./codemode-operations";
 import { declinedCallWords, personsDeclineWordsByEvent } from "./sessions/approval-decisions";
+import { inStates, UNSETTLED_CODEMODE_CALL_STATES } from "./sql-states";
 
 /** What a declined call's caller reads when the person wrote nothing of their own. */
 export const CODEMODE_CALL_DECLINED = "This action was declined or is no longer available.";
@@ -149,11 +150,7 @@ export async function listTurnCodemodeApprovals(
           eq(schema.sessionAttemptCodemodeCalls.sessionId, input.sessionId),
           eq(schema.sessionAttemptCodemodeCalls.turnId, input.turnId),
           eq(schema.sessionAttemptCodemodeCalls.durableApproval, true),
-          inArray(schema.sessionAttemptCodemodeCalls.state, [
-            "queued",
-            "running",
-            "waiting_for_approval",
-          ]),
+          inStates(schema.sessionAttemptCodemodeCalls.state, UNSETTLED_CODEMODE_CALL_STATES),
         ),
       )
       .orderBy(schema.sessionAttemptCodemodeCalls.createdAt)

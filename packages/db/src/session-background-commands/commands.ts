@@ -4,12 +4,13 @@ import {
   type SessionBackgroundCommandReconciliation,
   SessionCommandFailure,
 } from "@opengeni/contracts";
-import { type SQL, and, asc, desc, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm";
+import { type SQL, and, asc, desc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext, withSessionActivityRlsContext } from "../database";
 import { anyOf } from "../sql-arrays";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import type { SessionCommandIdentity } from "./identity";
+import { inStates } from "../sql-states";
 
 /** Reconciliation outcomes under which the retained process cannot currently be
  * observed. This is a read projection and a probe-backoff hint only; it is never
@@ -166,7 +167,7 @@ export async function backgroundCommandActivityForSessions(
           and(
             eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
             anyOf(schema.sessionBackgroundCommands.sessionId, input.sessionIds),
-            inArray(schema.sessionBackgroundCommands.state, ["running", "stopping"]),
+            inStates(schema.sessionBackgroundCommands.state, ["running", "stopping"]),
             visibleBackgroundCommand,
           ),
         )
@@ -251,7 +252,7 @@ export async function listSessionBackgroundCommands(
             eq(schema.sessionBackgroundCommands.sessionId, input.sessionId),
             visibleBackgroundCommand,
             ...(input.activeOnly
-              ? [inArray(schema.sessionBackgroundCommands.state, ["running", "stopping"])]
+              ? [inStates(schema.sessionBackgroundCommands.state, ["running", "stopping"])]
               : []),
           ),
         )
@@ -307,7 +308,7 @@ export async function listWorkspaceBackgroundCommandsInScope(
     .where(
       and(
         eq(command.workspaceId, workspaceId),
-        inArray(command.state, ["running", "stopping"]),
+        inStates(command.state, ["running", "stopping"]),
         visibleBackgroundCommand,
         ...(afterId ? [sql`${command.id} > ${afterId}::uuid`] : []),
         ...filters,

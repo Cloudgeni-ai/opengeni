@@ -11,6 +11,7 @@ import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import { SESSION_GOAL_SUPPRESSION_CLEARED } from "./session-goal-pacing";
 import { closePendingSessionToolCallsInTransaction } from "./session-tool-call-settlement";
 import { deleteSubscriptionCoreWaitersForTurns } from "./subscription-core/waiters";
+import { inStates } from "./sql-states";
 
 /**
  * Making a chat Only me never refuses because of what is in the chat. What is
@@ -121,7 +122,7 @@ export async function readSessionVisibilityWork(
       and(
         eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
         eq(schema.sessionTurnAttempts.sessionId, input.sessionId),
-        inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
+        inStates(schema.sessionTurnAttempts.state, ["claimed", "running"]),
       ),
     )
     .orderBy(schema.sessionTurnAttempts.id);
@@ -317,7 +318,7 @@ export async function settleSessionVisibilityWorkInTransaction(
         and(
           eq(schema.sessionHumanInputRequests.workspaceId, workspaceId),
           inArray(schema.sessionHumanInputRequests.turnId, turnIds),
-          eq(schema.sessionHumanInputRequests.status, "pending"),
+          inStates(schema.sessionHumanInputRequests.status, ["pending"]),
           eq(schema.sessionHumanInputRequests.origin, "tool_call"),
         ),
       )
@@ -388,7 +389,11 @@ export async function settleSessionVisibilityWorkInTransaction(
       and(
         eq(schema.sessionAttemptInterruptions.workspaceId, workspaceId),
         eq(schema.sessionAttemptInterruptions.sessionId, sessionId),
-        inArray(schema.sessionAttemptInterruptions.state, ["pending", "delivered", "acknowledged"]),
+        inStates(schema.sessionAttemptInterruptions.state, [
+          "pending",
+          "delivered",
+          "acknowledged",
+        ]),
         sql`exists (
           select 1 from ${schema.sessionTurnAttempts} attempt
           where attempt.workspace_id = ${schema.sessionAttemptInterruptions.workspaceId}

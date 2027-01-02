@@ -27,6 +27,10 @@ workspace's fence.
 
 A migration that adds runtime tables records how many fall into each privilege class in its own `packages/db/test/runtime-posture-migrations/<slug>.ts` entry (the migration's file name without ordinal and `.sql`), never by appending to the counts in `runtime-posture.test.ts`, so parallel migration PRs do not conflict there.
 
+## Queries that rely on a partial index
+
+Write the index's condition into the statement: `inStates(column, ["running", "stopping"])` from `packages/db/src/sql-states.ts`, or a literal in raw SQL. PostgreSQL uses a partial index only when the statement proves its condition, and in the reusable plan of a prepared statement a bound `inArray(column, [...])` or `eq(column, "running")` proves nothing, so the query reads the chat's or turn's whole history and filters it. `packages/db/test/partial-index-generic-plan.test.ts` counts the rows read with such plans forced; add a case for a new one on a table that grows.
+
 ## Ordinals
 
 Migration ordinals are taken from a shared linear ledger, so two candidates that each add the next free ordinal collide when the first one merges. The migrator orders by full file name and tolerates that, but harness stamps and docs pin the ordinal, so a colliding candidate must move to the next free ordinal as one source revision. Do it mechanically: `bun run migration:renumber <ordinal|basename> --next` (add `--also <path>` for docs/changesets that name the migration by number only; `--dry-run` shows the plan) renames the SQL and its `packages/db/test/migration-<ordinal>-*.test.ts` companions and rewrites every reference; `bun run check:migration-ordinals` (a CI guard) fails with that exact command when a head migration reuses an ordinal already on `main`.

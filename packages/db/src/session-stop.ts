@@ -46,6 +46,7 @@ import {
 } from "./session-realtime-mirror";
 import { closePendingSessionToolCallsInTransaction } from "./session-tool-call-settlement";
 import { deleteSubscriptionCoreWaitersForTurns } from "./subscription-core/waiters";
+import { inStates } from "./sql-states";
 
 /** The receipt action of a person's Stop; its interruptions name it. */
 export const SESSION_STOP_ACTION = "session.stop";
@@ -178,7 +179,7 @@ async function stopScopeBeyondReply(
       and(
         eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
         inArray(schema.sessionBackgroundCommands.sessionId, input.subtreeSessionIds),
-        eq(schema.sessionBackgroundCommands.state, "running"),
+        inStates(schema.sessionBackgroundCommands.state, ["running"]),
         visibleBackgroundCommand,
       ),
     );
@@ -550,7 +551,7 @@ export async function stopSessionWorkstreamInTransaction(
         and(
           eq(schema.sessionHumanInputRequests.workspaceId, input.workspaceId),
           inArray(schema.sessionHumanInputRequests.turnId, cancelledTurnIds),
-          eq(schema.sessionHumanInputRequests.status, "pending"),
+          inStates(schema.sessionHumanInputRequests.status, ["pending"]),
           eq(schema.sessionHumanInputRequests.origin, "tool_call"),
         ),
       )

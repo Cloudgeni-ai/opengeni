@@ -30,6 +30,7 @@ import { deleteSubscriptionCoreWaitersForTurns } from "../subscription-core/wait
 import { SessionControlConflictError, SessionControlInvariantError } from "./errors";
 import { SESSION_ANCESTRY_LIMIT, type SessionEventInsertWithPayload } from "./types";
 import { type SequencedSessionRow, lockSessionEventWriteRows } from "./write-lock";
+import { inStates } from "../sql-states";
 
 export async function loadSessionSubtreeIds(
   db: Database,
@@ -499,7 +500,7 @@ export async function cancelSessionSubtreeInTransaction(
         and(
           eq(schema.sessionHumanInputRequests.workspaceId, input.workspaceId),
           inArray(schema.sessionHumanInputRequests.turnId, immediatelyCancelledTurnIds),
-          eq(schema.sessionHumanInputRequests.status, "pending"),
+          inStates(schema.sessionHumanInputRequests.status, ["pending"]),
           eq(schema.sessionHumanInputRequests.origin, "tool_call"),
         ),
       )

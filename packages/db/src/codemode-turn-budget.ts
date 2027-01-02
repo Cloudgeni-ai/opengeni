@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Database } from "./database";
 import * as schema from "./schema";
 import { sent } from "./sent-together";
+import { inStates, UNSETTLED_CODEMODE_CALL_STATES } from "./sql-states";
 
 /** Unsettled Code Mode operations one turn may have at a time. */
 const TURN_BUDGET = 128;
@@ -69,7 +70,7 @@ export function readTurnBudgetTx(
         and(
           eq(calls.workspaceId, scope.workspaceId),
           eq(calls.turnId, scope.turnId),
-          sql`${calls.state} in ('queued', 'running', 'waiting_for_approval')`,
+          inStates(calls.state, UNSETTLED_CODEMODE_CALL_STATES),
         ),
       )
       .limit(TURN_BUDGET),

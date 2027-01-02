@@ -6,6 +6,7 @@ import { fromPostgresLosslessJson, LOSSLESS_CONTENT_CODEC_VERSION } from "./loss
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import * as schema from "./schema";
 import { cancelUnacceptedVideoGenerationsForToolCallsInTransaction } from "./video-generation";
+import { inStates, UNSETTLED_CODEMODE_CALL_STATES } from "./sql-states";
 
 export const TOOL_RESULT_TYPE_BY_CALL_TYPE: Readonly<Record<string, string>> = {
   function_call: "function_call_result",
@@ -287,11 +288,7 @@ export async function settleInterruptedCodemodeCallsInTransaction(
         eq(schema.sessionAttemptCodemodeCalls.workspaceId, input.workspaceId),
         eq(schema.sessionAttemptCodemodeCalls.sessionId, input.sessionId),
         eq(schema.sessionAttemptCodemodeCalls.turnId, input.turnId),
-        inArray(schema.sessionAttemptCodemodeCalls.state, [
-          "queued",
-          "running",
-          "waiting_for_approval",
-        ]),
+        inStates(schema.sessionAttemptCodemodeCalls.state, UNSETTLED_CODEMODE_CALL_STATES),
       ),
     );
 }

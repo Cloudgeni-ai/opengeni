@@ -17,6 +17,7 @@ import {
 import { withCompleteSandboxGroupScope } from "../sandbox/recovery-evidence";
 import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { collectSessionSkillSets } from "../session-skill-sets";
+import { inStates } from "../sql-states";
 
 export type DiscardUninitializedSessionShellResult =
   | "discarded"
@@ -361,7 +362,7 @@ export async function deleteSessionTreeIfQuiescent(
                   and(
                     eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
                     inArray(schema.sessionTurnAttempts.sessionId, sessionIds),
-                    inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
+                    inStates(schema.sessionTurnAttempts.state, ["claimed", "running"]),
                   ),
                 )
                 .for("update", { noWait: true }),
@@ -442,9 +443,9 @@ export async function deleteSessionTreeIfQuiescent(
                 eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
                 inArray(schema.sessionBackgroundCommands.sessionId, sessionIds),
                 or(
-                  eq(schema.sessionBackgroundCommands.state, "running"),
+                  inStates(schema.sessionBackgroundCommands.state, ["running"]),
                   and(
-                    eq(schema.sessionBackgroundCommands.state, "stopping"),
+                    inStates(schema.sessionBackgroundCommands.state, ["stopping"]),
                     or(
                       isNull(schema.sessionBackgroundCommands.enrollmentId),
                       notInArray(
@@ -540,7 +541,7 @@ export async function deleteSessionTreeIfQuiescent(
                 .where(
                   and(
                     inArray(schema.sandboxPtySessions.sessionId, sessionIds),
-                    eq(schema.sandboxPtySessions.status, "open"),
+                    inStates(schema.sandboxPtySessions.status, ["open"]),
                   ),
                 )
                 .for("update", { noWait: true }),
