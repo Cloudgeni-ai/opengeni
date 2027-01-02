@@ -493,7 +493,7 @@ export type NoticeItem = {
      * the facts the card showed (the decision's `shownFacts`).
      */
     facts?: Array<{ label: string; value: string }>;
-    /** `facts` are what the app's card showed: history always names one of them. */
+    /** `facts` are what the app's card showed: history names the first three. */
     factsShown?: true;
     /** automatic_reject: Opengeni declined it, not the person. */
     decision?: "approve" | "reject" | "automatic_reject";

@@ -101,12 +101,11 @@ export const ClientSessionEvent = /* @__PURE__ */ defineSchema(() =>
         edits: ToolReviewEdits.optional(),
         /**
          * Short facts the app showed on the card the person answered ("Who:
-         * Anna Berg"). History names the first beside the answer, or the one
-         * that tells two alike answers apart, and only where the server
-         * recorded no facts itself.
-         * They are the sending app's words: never checked, never shown to the
-         * model, and they change nothing about what was decided. Everyone who
-         * can read the chat can read them.
+         * Anna Berg"). History names the first three beside the answer, where
+         * the server recorded no facts itself. They are the sending app's
+         * words: never checked, not passed to the model with the answer, and
+         * without effect on what was decided. Everyone who can read the chat
+         * can read them.
          */
         shownFacts: z
           .array(

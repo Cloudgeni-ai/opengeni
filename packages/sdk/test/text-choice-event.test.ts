@@ -398,6 +398,20 @@ describe("projectTextChoiceEvent", () => {
     expect(projectTextChoiceEvent(decided)).toEqual(
       kept(decided, { approvalId: "call-3", decision: "reject", message: "Not now." }),
     );
+
+    const who = { label: "Who", value: "Anna Berg" };
+    const shown = raw("user.approvalDecision", {
+      approvalId: "call-3",
+      decision: "approve",
+      shownFacts: [
+        { ...who, id: "42" },
+        { label: "Day" },
+        { label: "Note", value: "x".repeat(257) },
+      ],
+    });
+    expect(projectTextChoiceEvent(shown)).toEqual(
+      kept(shown, { approvalId: "call-3", decision: "approve", shownFacts: [who] }),
+    );
   });
 
   test("lifecycle and queue indicators keep only conversational facts", () => {

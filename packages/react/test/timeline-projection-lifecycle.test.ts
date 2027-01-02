@@ -222,13 +222,13 @@ describe("an answered approval", () => {
         null as unknown as string,
       );
     const who = (value: string) => [
-      { label: "Type", value: "Holiday" },
       { label: "Who", value },
+      { label: "Type", value: "Holiday" },
     ];
     const read = (events: Parameters<typeof buildTimeline>[1]) =>
       noticeDisplayText(englishText, notice(buildTimeline(englishText, events)));
     const told =
-      "You approved “Answer leave request” (Who: Anna Berg).\nYou declined “Answer leave request” (Who: Bo Dahl).";
+      "You approved “Answer leave request” (Who: Anna Berg · Type: Holiday).\nYou declined “Answer leave request” (Who: Bo Dahl · Type: Holiday).";
 
     test("are told apart by what each card showed", () => {
       expect(
@@ -241,9 +241,19 @@ describe("an answered approval", () => {
     });
 
     test("are told apart when they were asked at different times", () => {
-      const first = [{ label: "Who", value: "Anna Berg" }];
-      expect(read([...asking([leave("call-1")]), answer(4, "call-1", "approve", first)])).toBe(
-        "You approved “Answer leave request” (Who: Anna Berg).",
+      const line = (day: string) =>
+        read([
+          ...asking([leave("call-1")]),
+          answer(4, "call-1", "approve", [
+            { label: "Who", value: "Anna Berg" },
+            { label: "Day", value: day },
+          ]),
+        ]);
+      expect(line("Monday")).toBe(
+        "You approved “Answer leave request” (Who: Anna Berg · Day: Monday).",
+      );
+      expect(line("Tuesday")).toBe(
+        "You approved “Answer leave request” (Who: Anna Berg · Day: Tuesday).",
       );
     });
 

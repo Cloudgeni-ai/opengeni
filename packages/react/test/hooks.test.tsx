@@ -2526,6 +2526,38 @@ describe("useSessionControl", () => {
     await hook.unmount();
   });
 
+  test("a fact too long to send never stops the answer", async () => {
+    const sent: unknown[] = [];
+    const client = fakeClient({
+      sendApprovalDecision: async (_ws, _session, decision) => {
+        sent.push(decision.shownFacts);
+        return makeEvent(3, "user.approvalDecision");
+      },
+    });
+    const hook = await renderHook(
+      () => useSessionControl(SESSION_ID, { client, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    const decide = async (shownFacts: Array<{ label: string; value: string }>) =>
+      await flushing(async () => {
+        await hook.result.current.approve("ap-1", undefined, undefined, { shownFacts });
+      });
+    await decide([
+      { label: "Who", value: " Anna Berg " },
+      { label: "Note", value: "" },
+      { label: "Reason", value: `${"x".repeat(254)}🎈 and more` },
+    ]);
+    await decide(Array.from({ length: 13 }, (_, index) => ({ label: "Day", value: `${index}` })));
+    await decide([]);
+    expect(sent[0]).toEqual([
+      { label: "Who", value: "Anna Berg" },
+      { label: "Reason", value: `${"x".repeat(254)}…` },
+    ]);
+    expect(sent[1]).toHaveLength(12);
+    expect(sent[2]).toBeUndefined();
+    await hook.unmount();
+  });
+
   test("reuses an approval idempotency key after a lost response", async () => {
     const clientEventIds: string[] = [];
     let attempts = 0;

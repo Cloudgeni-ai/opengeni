@@ -1691,13 +1691,16 @@ await client.sendApprovalDecision(workspaceId, sessionId, { approvalId, decision
 ```
 
 If your app words its own approval cards, send the few facts the card showed as
-`shownFacts: [{ label: "Who", value: "Anna Berg" }]`. Put the most
-telling one first. The chat's history names it beside the answer, or the one
-that tells two alike answers apart: "You approved “Answer leave request” (Who:
-Anna Berg)." They are display text from your app, kept as
-they were when the person answered: Opengeni doesn't check them or give them to
-the model, and facts it recorded itself come first. Everyone who can read the
-chat can read them, so leave out what only the person answering may see.
+`shownFacts: [{ label: "Who", value: "Anna Berg" }, { label: "Days", value: "3–5 March" }]`.
+The chat's history names the first three beside the answer, so two answers with
+the same title stay apart: "You approved “Answer leave request” (Who: Anna Berg
+· Days: 3–5 March)." Put the ones that identify the request first. At most 12
+facts are accepted, with labels up to 64 and values up to 256 characters; a
+decision with more or longer ones is refused, while `useSessionControl` shortens
+them for you. They are display text from your app, kept as they were when the
+person answered: Opengeni doesn't check them or pass them to the model with the
+answer, and facts it recorded itself come first. Everyone who can read the chat
+can read them, so leave out what only the person answering may see.
 
 ## Retry a failed session without changing its intent
 
