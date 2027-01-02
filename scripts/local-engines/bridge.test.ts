@@ -44,6 +44,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -1045,9 +1046,11 @@ test("only files of chats unused for an hour are removed", () => {
     const old = new Date(Date.now() - 61 * 60_000);
     for (const name of ["fresh", "unused", "open"]) mkdirSync(resolve(root, name));
     writeFileSync(resolve(root, "a.sock"), "");
+    // Listed but not there to read, like a folder removed in between.
+    symlinkSync(resolve(root, "nowhere"), resolve(root, "gone"));
     for (const name of ["unused", "open", "a.sock"]) utimesSync(resolve(root, name), old, old);
     prune(root, new Set([resolve(root, "open")]));
-    expect(readdirSync(root).sort()).toEqual(["a.sock", "fresh", "open"]);
+    expect(readdirSync(root).sort()).toEqual(["a.sock", "fresh", "gone", "open"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

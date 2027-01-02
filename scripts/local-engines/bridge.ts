@@ -203,8 +203,13 @@ export function prune(root: string, open: ReadonlySet<string>, now = Date.now())
     const path = join(root, name);
     // A socket belongs to a running process, which removes it itself.
     if (name.endsWith(".sock") || open.has(path)) continue;
-    if (now - statSync(path).mtimeMs < KEEP_MS) continue;
-    rmSync(path, { recursive: true, force: true });
+    // Runs on a timer: an error here would end the process and every open chat.
+    try {
+      if (now - statSync(path).mtimeMs < KEEP_MS) continue;
+      rmSync(path, { recursive: true, force: true });
+    } catch {
+      /* Gone already, or the next look removes it. */
+    }
   }
 }
 function save(session: Session, state: string) {
