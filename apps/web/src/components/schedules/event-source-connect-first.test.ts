@@ -10,6 +10,7 @@ import {
   connectSlackHref,
   githubConnectedFromStatus,
   ownSlackAccountsOf,
+  reconnectingSlackHelps,
 } from "./event-source-connect-first";
 
 test("a GitHub source asks to connect GitHub only when the workspace can and hasn't", () => {
@@ -57,4 +58,15 @@ test("a person's direct messages need their own Slack account, with access to th
     needs: null,
   });
   expect(connectSlackHref("ws 1")).toBe("/workspaces/ws%201/plugins?open=integration:slack");
+});
+
+test("a blocked direct message source offers Reconnect Slack only when that fixes it", () => {
+  const blocked = (statusReasonCode: string) =>
+    reconnectingSlackHelps({ kind: "slack_personal", status: "blocked", statusReasonCode });
+  expect(["reconnect", "missing_permission", "account_changed"].every(blocked)).toBe(true);
+  // Slack not answering, or no longer added to the workspace: signing in again changes nothing.
+  expect(["not_answering", "connector_removed"].some(blocked)).toBe(false);
+  expect(
+    reconnectingSlackHelps({ kind: "gmail", status: "blocked", statusReasonCode: "reconnect" }),
+  ).toBe(false);
 });

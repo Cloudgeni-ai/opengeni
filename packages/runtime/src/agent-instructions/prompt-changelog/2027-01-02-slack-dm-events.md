@@ -11,7 +11,9 @@ source instead of looking for one a person has to add:
   messages with other people,** and This workspace …"
 
 The source's own event types, fields and blocked reasons come only in the
-result of reading that source. No system prompt changes.
+result of reading that source. An event's summary, which the started chat also
+gets, reads "DM from Maya: …", "DM to Maya: …" or "Group DM from Maya: …". No
+system prompt changes.
 
 Not tried with a model.
 

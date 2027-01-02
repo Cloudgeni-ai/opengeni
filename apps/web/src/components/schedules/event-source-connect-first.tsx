@@ -14,7 +14,7 @@ import { githubConnectedOf, githubConnectHref } from "@opengeni/react/app/lib/gi
 import { Notice } from "@opengeni/react/ui/notice";
 import { normalizeSlackScopes } from "@opengeni/contracts/slack-rest-mcp";
 import { OPENGENI_SLACK_DIRECT_MESSAGE_EVENT_SCOPES } from "@opengeni/contracts/slack-bot-scopes";
-import type { ConnectionMetadata, GitHubAppInfo } from "@opengeni/sdk";
+import type { ConnectionMetadata, EventSource, GitHubAppInfo } from "@opengeni/sdk";
 
 /** Where Connected tools opens the GitHub connection. */
 export function connectGitHubHref(
@@ -123,6 +123,19 @@ export function useOwnSlackAccounts(workspaceId: string, enabled: boolean): OwnS
     };
   }, [accessContext.subjectId, client, enabled, workspaceId]);
   return enabled ? accounts : UNKNOWN_SLACK_ACCOUNTS;
+}
+
+/** Whether a source is held back by something that connecting the person's Slack again fixes. */
+export function reconnectingSlackHelps(
+  source: Pick<EventSource, "kind" | "status" | "statusReasonCode">,
+): boolean {
+  return (
+    source.kind === "slack_personal" &&
+    source.status === "blocked" &&
+    (source.statusReasonCode === "reconnect" ||
+      source.statusReasonCode === "missing_permission" ||
+      source.statusReasonCode === "account_changed")
+  );
 }
 
 /** Why a person's direct messages can't be added yet; the page's own action fixes it. */

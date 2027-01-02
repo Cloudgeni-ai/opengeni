@@ -16,7 +16,11 @@ import {
   ZapIcon,
 } from "lucide-react";
 
-import { eventStatusReasonText, type AutomationTemplate } from "@opengeni/react/automations";
+import {
+  eventSourceReasonName,
+  eventStatusReasonText,
+  type AutomationTemplate,
+} from "@opengeni/react/automations";
 import { t } from "@opengeni/react/app/lib/console-text";
 import type { EventSource } from "@opengeni/sdk";
 
@@ -682,6 +686,7 @@ function accessBadge({
     ? task.events?.triggers.find((trigger) => trigger.status === "blocked")
     : undefined;
   if (held) {
+    const heldSource = sources?.find((source) => source.id === held.sourceId);
     return (
       <StatusBadge
         variant="dot"
@@ -694,7 +699,7 @@ function accessBadge({
               code: held.statusReasonCode,
               detail: held.statusReasonDetail,
             },
-            sources?.find((source) => source.id === held.sourceId)?.name,
+            heldSource ? eventSourceReasonName(t, heldSource) : undefined,
           ) ?? "One of its event sources can't deliver events."
         }
       >

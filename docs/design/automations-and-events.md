@@ -579,8 +579,8 @@ first use; `POST /event-sources {kind: "github_personal"}` does too.
 ### Slack (your DMs)
 
 The direct messages between one person and other people in Slack, for that
-person's own automations: a source of kind `slack_personal` (migrations `2327`
-to `2330`). It never carries a conversation the Opengeni bot is in, so what
+person's own automations: a source of kind `slack_personal` (migrations `2329`
+to `2332`). It never carries a conversation the Opengeni bot is in, so what
 Opengeni writes to a person can't start their automations.
 
 - **One source per person and Slack account, private to them.** It is keyed by

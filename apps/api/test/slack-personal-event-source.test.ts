@@ -506,7 +506,7 @@ describe("Slack (your DMs)", () => {
     const mine = await f.events(f.ada, ada.sourceId);
     expect(mine.map((event) => event.type)).toEqual(["message.sent", "message.received"]);
     expect(mine[1]).toMatchObject({
-      summary: "Slack direct message from Grace: Can you look at the offer?",
+      summary: "DM from Grace: Can you look at the offer?",
       actor: { kind: "person", name: "Grace" },
       data: {
         conversation: { id: channel, type: "direct" },

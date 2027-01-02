@@ -319,6 +319,7 @@ export const automationsMessages = {
   "automations.source.gmail.description":
     "New messages in your connected mailbox. Only you can see them.",
   "automations.source.kind.appWebhook": "{app} webhook",
+  "automations.source.kind.slackPersonal": "Direct messages with other people",
   "automations.source.kind.webhook": "Webhook",
   "automations.source.kind.workspace": "Chats, meetings, apps and usage",
   "automations.source.linear.description":

@@ -169,6 +169,7 @@ export {
   eventSourceChoiceSecretIsOwn,
   eventSourceChoices,
   eventSourceKindLabel,
+  eventSourceReasonName,
   eventSourceProviderDomain,
   eventSourceStatusBadge,
   eventSourceSubjectOfChoice,

@@ -9,7 +9,7 @@ import type { EventSource, EventTrigger } from "@opengeni/sdk";
 
 import { useOpenGeniText } from "../../messages/runtime";
 import { StatusBadge } from "../../ui/status-badge";
-import { eventSourceStatusBadge } from "./event-source-model";
+import { eventSourceReasonName, eventSourceStatusBadge } from "./event-source-model";
 import { EventSourceTile, type EventSourceLogoResolver } from "./event-source-tile";
 import { eventTriggerWords } from "./event-trigger-model";
 
@@ -37,7 +37,11 @@ export function EventTriggerSummary({
       {triggers.map((trigger) => {
         const source = sources?.find((candidate) => candidate.id === trigger.sourceId);
         const words = eventTriggerWords(t, trigger, sources ?? []);
-        const held = eventSourceStatusBadge(t, trigger, source?.name ?? words.source);
+        const held = eventSourceStatusBadge(
+          t,
+          trigger,
+          source ? eventSourceReasonName(t, source) : words.source,
+        );
         return (
           <li key={trigger.id} className="flex min-w-0 items-start gap-3">
             <EventSourceTile

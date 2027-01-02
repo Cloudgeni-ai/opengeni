@@ -288,7 +288,20 @@ export function eventSourceKindLabel(t: OpenGeniText, source: EventSourceChoiceS
     return t("automations.source.kind.appWebhook", { app: eventSourceChoiceName(t, choice) });
   if (choice === "webhook") return t("automations.source.kind.webhook");
   if (choice === "workspace") return t("automations.source.kind.workspace");
+  if (choice === "slack_personal") return t("automations.source.kind.slackPersonal");
   return eventSourceChoiceName(t, choice);
+}
+
+/**
+ * What a held-back reason calls the source: what a person reconnects or asks
+ * about. That is the source itself, but the Slack account behind "Slack (your
+ * DMs)", whatever that source is named.
+ */
+export function eventSourceReasonName(
+  t: OpenGeniText,
+  source: Pick<EventSource, "kind" | "name">,
+): string {
+  return source.kind === "slack_personal" ? eventSourceChoiceName(t, "slack") : source.name;
 }
 
 /** The domain whose logo stands for the source, when it has one. */
@@ -390,14 +403,16 @@ export function eventStatusReasonText(
 export function eventSourceStatusBadge(
   t: OpenGeniText,
   item: Pick<EventSource, "status" | "statusReason"> &
-    Partial<Pick<EventSource, "statusReasonCode" | "statusReasonDetail" | "name">>,
+    Partial<Pick<EventSource, "statusReasonCode" | "statusReasonDetail" | "kind" | "name">>,
   sourceName?: string | null,
 ): { status: ProductStatus; label: string; reason: string | null } | null {
+  const { kind, name } = item;
+  const ownName = kind && name ? eventSourceReasonName(t, { kind, name }) : name;
   const reason = () =>
     eventStatusReasonText(
       t,
       { text: item.statusReason, code: item.statusReasonCode, detail: item.statusReasonDetail },
-      sourceName ?? item.name,
+      sourceName ?? ownName,
     );
   if (item.status === "blocked") {
     return {

@@ -96,7 +96,7 @@ describe("Slack direct message events", () => {
       externalId: "D1:1761220800.000200",
       type: "message.sent",
       subject: "D1:1761220800.000100",
-      summary: "Slack direct message to Grace: On my way",
+      summary: "DM to Grace: On my way",
       actor: { kind: "person", name: "Ada" },
       data: {
         conversation: { id: "D1", type: "direct" },

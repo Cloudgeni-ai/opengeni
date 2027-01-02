@@ -48300,6 +48300,7 @@
       "EventSourceLogoResolver": "type",
       "EventSourceLogoSubject": "type",
       "eventSourceProviderDomain": "value",
+      "eventSourceReasonName": "value",
       "EventSourceStandIns": "type",
       "EventSourceStandInsOptions": "type",
       "eventSourceStatusBadge": "value",

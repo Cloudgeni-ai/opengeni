@@ -147,7 +147,7 @@ export function slackPersonalMessageEvent(
 ): NormalizedEventInput {
   const sent = message.direction === "sent";
   const inThread = message.threadTs !== null && message.threadTs !== message.ts;
-  const where = message.kind === "group" ? "group direct message" : "direct message";
+  const where = message.kind === "group" ? "Group DM" : "DM";
   const who = sent
     ? message.toId
       ? ` to ${message.toName ?? message.toId}`
@@ -158,7 +158,7 @@ export function slackPersonalMessageEvent(
     type: sent ? SLACK_PERSONAL_MESSAGE_SENT : SLACK_PERSONAL_MESSAGE_RECEIVED,
     occurredAt: slackTime(message.ts) ?? receivedAt,
     subject: `${message.channelId}:${message.threadTs ?? message.ts}`,
-    summary: oneLine(`Slack ${where}${who}: ${message.text || "(no text)"}`, 300),
+    summary: oneLine(`${where}${who}: ${message.text || "(no text)"}`, 300),
     url: `https://app.slack.com/client/${encodeURIComponent(message.teamId)}/${encodeURIComponent(message.channelId)}`,
     actor: {
       kind: message.sentWithOpengeni ? "opengeni" : "person",

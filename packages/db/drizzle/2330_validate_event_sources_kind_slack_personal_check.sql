@@ -1,5 +1,5 @@
 -- deployment-mode: rolling
--- Validate 2327's checks. VALIDATE takes SHARE UPDATE EXCLUSIVE, so reads and
+-- Validate 2329's checks. VALIDATE takes SHARE UPDATE EXCLUSIVE, so reads and
 -- writes continue while it scans; every existing row satisfies them, as the
 -- old kind check is stricter and no row has the new kind yet.
 SET LOCAL lock_timeout = '5s';

@@ -14,6 +14,7 @@ import {
   TextCursorInputIcon,
   Trash2Icon,
 } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 
 import { EVENT_RETENTION_DAYS } from "@opengeni/contracts/event-triggers";
@@ -80,6 +81,7 @@ import {
   StandardWebhookHelp,
   WebhookUrlField,
 } from "./event-source-setup";
+import { connectSlackHref, reconnectingSlackHelps } from "./event-source-connect-first";
 import { useEventSourceLogo } from "./use-event-sources";
 
 const NAME_MAX_LENGTH = 120;
@@ -452,6 +454,7 @@ function Overview({
   onSharedChange: (shared: boolean) => void;
   onPasteSecret: () => void;
 }) {
+  const navigate = useNavigate();
   const manage = source.viewerAccess === "manage";
   const setup = pastedWebhookSetup(t, source);
   const waiting = source.awaitingSigningSecret && setup;
@@ -485,7 +488,24 @@ function Overview({
               : `Its owner still needs to paste the ${setup.secretName} from ${setup.app}.`}
           </Notice>
         ) : blockedReason ? (
-          <Notice tone="failed" title="It can't receive events" className="mb-4">
+          <Notice
+            tone="failed"
+            title="It can't receive events"
+            className="mb-4"
+            actionLayout="responsive"
+            action={
+              manage && reconnectingSlackHelps(source) ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void navigate({ href: connectSlackHref(workspaceId) })}
+                  className="pointer-coarse:h-11"
+                >
+                  Reconnect Slack
+                </Button>
+              ) : undefined
+            }
+          >
             {blockedReason}
           </Notice>
         ) : null}
@@ -564,7 +584,7 @@ function Connection({ source }: { source: EventSource }) {
           : source.kind === "gmail"
             ? "Through its owner's Gmail connection. Opengeni checks the mailbox for new mail."
             : source.kind === "slack_personal"
-              ? "Through its owner's Slack connection. Only messages that start an automation are kept, and never messages with the Opengeni bot."
+              ? "Through your Slack connection. Only messages that start an automation are kept, and never messages with the Opengeni bot."
               : "Through its owner's sign-in to the MCP server, using the server's own events."}
     </p>
   );

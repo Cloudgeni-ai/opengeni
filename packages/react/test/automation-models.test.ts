@@ -452,6 +452,9 @@ describe("event sources", () => {
     expect(eventSourceKindLabel(t, tailscale)).toBe("Tailscale webhook");
     expect(eventSourceKindLabel(t, { kind: "webhook", adapter: "standard" })).toBe("Webhook");
     expect(eventSourceKindLabel(t, { kind: "mcp", adapter: null })).toBe("MCP server");
+    expect(eventSourceKindLabel(t, { kind: "slack_personal", adapter: null })).toBe(
+      "Direct messages with other people",
+    );
     expect(eventSourceProviderDomain({ kind: "github", adapter: null })).toBe("github.com");
     expect(eventSourceProviderDomain(tailscale)).toBe("tailscale.com");
     expect(eventSourceProviderDomain({ kind: "webhook", adapter: "standard" })).toBeNull();
@@ -573,6 +576,16 @@ describe("event sources", () => {
         name: "Orders",
       })?.reason,
     ).toBe("Reconnect Orders to keep its events coming.");
+    // A person reconnects Slack, whatever they named the source of their direct messages.
+    expect(
+      eventSourceStatusBadge(t, {
+        status: "blocked",
+        statusReason: "Reconnect Slack to keep your direct messages coming",
+        statusReasonCode: "reconnect",
+        kind: "slack_personal",
+        name: "Slack (your DMs)",
+      })?.reason,
+    ).toBe("Reconnect Slack to keep its events coming.");
     expect(
       eventStatusReasonText(
         t,
