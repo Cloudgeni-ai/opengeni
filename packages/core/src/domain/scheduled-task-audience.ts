@@ -1,9 +1,10 @@
-import type {
-  AccessGrant,
-  HiddenChatScheduledTask,
-  PrivateScheduledTaskSummary,
-  ScheduledTask,
-  SessionVisibility,
+import {
+  PRIVATE_EVENT_SOURCE_NEEDS_AUDIENCE_CODE,
+  type AccessGrant,
+  type HiddenChatScheduledTask,
+  type PrivateScheduledTaskSummary,
+  type ScheduledTask,
+  type SessionVisibility,
 } from "@opengeni/contracts";
 import {
   getPrivateSessionCreatePolicy,
@@ -32,6 +33,7 @@ import {
   resolveOrganizationPrivacy,
   type PrivacySettings,
 } from "../application/organization-privacy";
+import type { PrivateEventSource } from "./event-triggers/automation-events";
 import { creationInitiatorForGrant } from "./sessions/initiator";
 import { isAuthenticatedPersonAuthorization } from "./slack-bot";
 
@@ -299,6 +301,20 @@ export const SCHEDULED_TASK_OWNERLESS_SHARE_MESSAGE =
 export const SCHEDULED_TASK_PRIVATE_DISABLED_MESSAGE =
   "Only me schedules are turned off for this organization.";
 
+/** Whether a refusal's `cause` says a client can offer to share the automation instead. */
+export function isPrivateEventSourceNeedsAudienceCause(value: unknown): boolean {
+  return (
+    (value as { code?: unknown } | null | undefined)?.code ===
+    PRIVATE_EVENT_SOURCE_NEEDS_AUDIENCE_CODE
+  );
+}
+
+/** Long source names are cut so the refusal keeps what to do about it. */
+function privateEventSourceNeedsAudienceMessage(source: PrivateEventSource): string {
+  const name = source.name.length > 80 ? `${source.name.slice(0, 79)}…` : source.name;
+  return `Only its owner can see "${name}", so an automation that listens to it is Only me, and they can't have Only me automations in this workspace. If they agree to share the automation and its chats with everyone in the workspace, send visibility "workspace".`;
+}
+
 /**
  * Whether this person may start something new as Only me in this workspace: a
  * chat, a schedule or a Site. In their Personal workspace, whenever the
@@ -328,6 +344,10 @@ export async function mayStartOnlyMe(
  * of that chat keeps it Only me unless the same edit chooses the workspace:
  * `current` is its audience as `withScheduledTaskAudience` reads it. Choosing
  * Only me needs a human owner who may create Only me chats in this workspace.
+ *
+ * An automation that starts listening to a source only its owner sees
+ * (`newPrivateSource`) is Only me unless the request names an audience. Where
+ * Only me isn't possible the request is refused, never shared instead.
  */
 export async function resolveScheduledTaskVisibility(input: {
   db: Database;
@@ -337,6 +357,7 @@ export async function resolveScheduledTaskVisibility(input: {
   current: Pick<ScheduledTask, "visibility"> | null;
   targetSessionId: string | null;
   ownerSubjectId: string | null;
+  newPrivateSource: PrivateEventSource | null;
 }): Promise<"user_private" | "workspace_shared"> {
   const targetPrivate =
     input.targetSessionId !== null &&
@@ -348,7 +369,8 @@ export async function resolveScheduledTaskVisibility(input: {
   const forced = targetPrivate;
   if (forced && input.requested === "workspace")
     throw new HTTPException(422, { message: SCHEDULED_TASK_PRIVATE_TARGET_MESSAGE });
-  const wanted = forced ? "private" : (input.requested ?? input.current?.visibility ?? "workspace");
+  const unasked = input.newPrivateSource ? "private" : (input.current?.visibility ?? "workspace");
+  const wanted = forced ? "private" : (input.requested ?? unasked);
   if (wanted === "workspace") return "workspace_shared";
   if (!input.ownerSubjectId)
     throw new HTTPException(422, { message: SCHEDULED_TASK_PRIVATE_OWNER_MESSAGE });
@@ -363,7 +385,12 @@ export async function resolveScheduledTaskVisibility(input: {
         input.ownerSubjectId,
       ))
     )
-      throw new HTTPException(403, { message: SCHEDULED_TASK_PRIVATE_DISABLED_MESSAGE });
+      throw input.newPrivateSource && !input.requested
+        ? new HTTPException(422, {
+            message: privateEventSourceNeedsAudienceMessage(input.newPrivateSource),
+            cause: { code: PRIVATE_EVENT_SOURCE_NEEDS_AUDIENCE_CODE },
+          })
+        : new HTTPException(403, { message: SCHEDULED_TASK_PRIVATE_DISABLED_MESSAGE });
   }
   return "user_private";
 }

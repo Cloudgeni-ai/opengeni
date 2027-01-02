@@ -72,8 +72,8 @@ import {
   withScheduledTaskOverlapChoice,
 } from "./scheduled-task-input";
 import {
+  savedScheduleFacts,
   pastScheduleWarnings,
-  scheduleTimeZoneReceiptFacts,
   scheduledTaskCreateToolInput,
   scheduledTaskReceipt,
   scheduledTaskUpdateChangesState,
@@ -207,6 +207,10 @@ function createSessionLinkWake(
       organizationAuthority: options.organizationAuthority,
       eventSourceFetch: deps.eventSourceFetch,
       githubPersonalFetch: deps.githubPersonalFetch,
+    }).catch((error: unknown) => {
+      // Their own GitHub is private and they can't have an Only me automation.
+      if (!scheduledTaskTargetAccessHttpError(error)) throw error;
+      throw new ToolArgumentError(`${errorMessage(error)} The link was added without a wake.`);
     });
     try {
       await syncCreatedScheduledTask({
@@ -444,7 +448,7 @@ export function registerScheduledTaskTools(
             warnings: [
               "The task database record committed, but Temporal schedule synchronization failed.",
             ],
-            ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
+            ...savedScheduleFacts(task, timeZoneDefault),
           }),
         );
       }
@@ -459,7 +463,7 @@ export function registerScheduledTaskTools(
       return json(
         scheduledTaskReceipt("scheduled_tasks_create", task, "created", true, {
           ...(warnings.length > 0 ? { warnings } : {}),
-          ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
+          ...savedScheduleFacts(task, timeZoneDefault),
         }),
       );
     },
@@ -558,7 +562,7 @@ export function registerScheduledTaskTools(
       return json(
         scheduledTaskReceipt("scheduled_tasks_update", task, "updated", true, {
           warnings: [...patchWarnings(task), ...sync.warnings],
-          ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
+          ...savedScheduleFacts(task, timeZoneDefault),
         }),
       );
     },

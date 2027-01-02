@@ -370,6 +370,7 @@ export function scheduledTaskMcpSummary(task: ScheduledTask) {
     name: name.value,
     executionDigest: task.executionDigest,
     status: task.status,
+    ...(task.visibility === "private" ? { visibility: task.visibility } : {}),
     schedule: schedule.schedule,
     runMode: task.runMode,
     overlapPolicy: task.steersAnyTurn ? SCHEDULED_TASK_INTERRUPT : task.overlapPolicy,

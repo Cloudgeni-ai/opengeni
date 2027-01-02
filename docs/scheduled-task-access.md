@@ -350,7 +350,8 @@ Canonical code: `packages/core/src/domain/scheduled-task-access.ts`,
 
 A schedule has an audience, like a chat: **Workspace** (everyone in the
 workspace, the default) or **Only me**. The form asks "Who can see it" when the
-organization allows Only me chats.
+organization allows Only me chats, or when the automation listens to a source
+only its owner sees.
 
 - A Workspace schedule is visible to every member. Only its owner changes or
   runs it (unchanged).
@@ -364,6 +365,24 @@ organization allows Only me chats.
   shared chat.
 - A schedule that posts into an Only me chat or saves to the owner's personal
   knowledge is always Only me. Widening it is refused while that holds.
+- A new automation that listens to an event source only its owner sees (the
+  source's own `visibility` is `private`: a mailbox, "This workspace", a
+  personal GitHub or MCP connection, a private webhook) is Only me unless the
+  request says `visibility: "workspace"`. This holds for the HTTP API, the SDK
+  and the agent's tools; the create and update receipts say
+  `facts.visibility: "private"`.
+  - An edit that adds such a source to a Workspace schedule makes it Only me
+    too, unless the edit names who can see it. If its runs shared one reusable
+    chat with the workspace, the next run starts a new, Only me chat. An edit
+    that keeps the sources it had changes nothing, so a schedule someone chose
+    to share stays shared.
+  - Where the owner can't have Only me schedules, the request is refused (422,
+    `details.code` `private_event_source_needs_audience`) instead of shared.
+    The web app then asks the person whether to share it.
+  - Schedules made before this rule keep the audience they had.
+  - The audience covers the schedule and the chats it starts. One that continues
+    a chat shared with the workspace still posts there, where everyone in the
+    workspace reads it.
 - A schedule runs as its owner, so one on the owner's own (personal) Connected
   Machine may be Only me or Workspace. See
   [Connected Machines](connected-machines.md) for how each run re-proves the

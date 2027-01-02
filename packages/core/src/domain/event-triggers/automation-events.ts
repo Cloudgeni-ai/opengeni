@@ -43,7 +43,12 @@ import { eventTriggersEnabled, mcpSourceHttpError, type McpEventSourceNetwork } 
 export type ValidatedEventTrigger = ParsedEventTriggerInput & { streamKey?: string };
 export type ValidatedScheduledTaskEvents = Omit<ParsedScheduledTaskEventsInput, "triggers"> & {
   triggers: ValidatedEventTrigger[];
+  /** The sources among the triggers that only the automation's owner sees. */
+  privateSources: PrivateEventSource[];
 };
+
+/** An event source only its owner sees, as a refusal names it. */
+export type PrivateEventSource = { id: string; name: string };
 
 /** Validate the requested triggers against the automation they will belong to. */
 export async function validateScheduledTaskEvents(
@@ -64,7 +69,7 @@ export async function validateScheduledTaskEvents(
   } & McpEventSourceNetwork,
 ): Promise<ValidatedScheduledTaskEvents> {
   const events = ScheduledTaskEventsInput.parse(input.events);
-  if (events.triggers.length === 0) return { triggers: [] };
+  if (events.triggers.length === 0) return { triggers: [], privateSources: [] };
   if (!eventTriggersEnabled(input.settings)) {
     throw new HTTPException(422, { message: "Event triggers are not enabled on this deployment" });
   }
@@ -196,7 +201,25 @@ export async function validateScheduledTaskEvents(
     }
     triggers.push(trigger);
   }
-  return { ...events, triggers };
+  const privateSources = [...sources.values()].flatMap((source) =>
+    source?.visibility === "private" ? [{ id: source.id, name: source.name }] : [],
+  );
+  return { ...events, triggers, privateSources };
+}
+
+/**
+ * The private source an edit adds: one the automation didn't already listen
+ * to. An edit that keeps its sources doesn't change who can see it.
+ */
+export async function newlyPrivateEventSource(
+  db: Database,
+  task: Pick<ScheduledTask, "workspaceId" | "id">,
+  events: ValidatedScheduledTaskEvents | null,
+): Promise<PrivateEventSource | null> {
+  if (!events || events.privateSources.length === 0) return null;
+  const current = (await getScheduledTaskEvents(db, task.workspaceId, [task.id])).get(task.id);
+  const known = new Set((current?.triggers ?? []).map((trigger) => trigger.sourceId));
+  return events.privateSources.find((source) => !known.has(source.id)) ?? null;
 }
 
 /** The MCP streams an automation already listens on, as `sourceId:streamKey`. */

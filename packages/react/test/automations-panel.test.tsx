@@ -457,6 +457,38 @@ test("a save that may have gone through says so, without claiming it failed", as
   );
 });
 
+test("an automation that can't be Only me is shared only after the person says so", async () => {
+  const { OpenGeniApiError } = await import("@opengeni/sdk");
+  const client = fakeClient({ sources: "off" });
+  const container = await render(client);
+  await click(button(container, "New automation"));
+  await change(container.querySelector("textarea")!, "Tell me about each new mail.");
+  client.createScheduledTask.mockImplementationOnce(async () => {
+    throw new OpenGeniApiError(
+      422,
+      JSON.stringify({
+        error: {
+          code: "validation_failed",
+          message: "send visibility",
+          details: { code: "private_event_source_needs_audience" },
+        },
+      }),
+      { mutation: true },
+    );
+  });
+  await click(button(container, "Create automation"));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "If you share it, everyone in the workspace can see it and its chats.",
+  );
+  const sent = () =>
+    client.createScheduledTask.mock.calls.map(
+      (call) => (call[1] as { visibility?: string }).visibility,
+    );
+  expect(sent()).toEqual([undefined]);
+  await click(button(container, "Share and save"));
+  expect(sent()).toEqual([undefined, "workspace"]);
+});
+
 test("the host's MCP server is offered before its source exists, and saving adds it once", async () => {
   const client = fakeClient({ sources: [] });
   const container = await render(client, {

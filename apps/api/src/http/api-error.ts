@@ -11,6 +11,7 @@ import {
   GitHubRepositoryUnavailableError,
   ModelPolicyRefusedError,
   ModelUnavailableError,
+  PRIVATE_EVENT_SOURCE_NEEDS_AUDIENCE_CODE,
   ScheduledTaskTargetAccessChange,
   type ErrorCode,
 } from "@opengeni/contracts";
@@ -31,6 +32,7 @@ import {
   AuthenticationRequiredRefusal,
   ConnectionAccountSelectionError,
   isAgentSetupIncompleteCause,
+  isPrivateEventSourceNeedsAudienceCause,
   MissingPermissionRefusal,
   ScheduledTaskScheduleRejectedError,
   ScheduledTaskSyncError,
@@ -175,7 +177,17 @@ export function approvalForbiddenHttpError(error: unknown): ApiHttpError | null 
 }
 
 export function scheduledTaskTargetAccessHttpError(error: unknown): ApiHttpError | null {
-  if (!(error instanceof HTTPException) || error.status !== 409) return null;
+  if (!(error instanceof HTTPException)) return null;
+  // A private event source whose automation can't be Only me: share it or not.
+  if (error.status === 422 && isPrivateEventSourceNeedsAudienceCause(error.cause))
+    return new ApiHttpError(422, {
+      code: "validation_failed",
+      message: error.message,
+      retryable: false,
+      outcomeUnknown: false,
+      details: { code: PRIVATE_EVENT_SOURCE_NEEDS_AUDIENCE_CODE },
+    });
+  if (error.status !== 409) return null;
   // A ready-made agent's trigger refused until its required connections are on.
   if (isAgentSetupIncompleteCause(error.cause))
     return new ApiHttpError(409, {

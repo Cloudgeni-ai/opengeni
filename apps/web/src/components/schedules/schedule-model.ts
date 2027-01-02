@@ -547,8 +547,17 @@ export function createRequestFromDraft(
   options: {
     now: Date;
     learningScope: "personal" | "workspace";
+    /**
+     * It listens to a source only its owner sees, and the form showed who can
+     * see it: Workspace is then sent, or it becomes Only me.
+     */
+    sharesPrivateSource?: boolean;
   },
 ): CreateScheduledTaskRequest {
+  const visibility =
+    draft.visibility === "private" || options.sharesPrivateSource
+      ? { visibility: draft.visibility }
+      : {};
   const schedule: ScheduledTaskScheduleSpec = draft.cadence
     ? specFromCadence(draft.cadence, options.now)
     : { type: "manual" };
@@ -559,7 +568,7 @@ export function createRequestFromDraft(
       schedule,
       runMode: "existing_session",
       targetSessionId: draft.targetSessionId,
-      ...(draft.visibility === "private" ? { visibility: "private" as const } : {}),
+      ...visibility,
       overlapPolicy: overlapPolicyForCreate(draft),
       ...(steersAnyTurn(draft) ? { steersAnyTurn: true } : {}),
       metadata: taskMetadataFromFormState(draft),
@@ -579,7 +588,7 @@ export function createRequestFromDraft(
       schedule,
       prompt: draft.prompt.trim(),
       targetSessionId: draft.targetSessionId,
-      ...(draft.visibility === "private" ? { visibility: "private" as const } : {}),
+      ...visibility,
       overlapPolicy: overlapPolicyForCreate(draft),
       ...(steersAnyTurn(draft) ? { steersAnyTurn: true } : {}),
       metadata: taskMetadataFromFormState(draft),
@@ -597,7 +606,7 @@ export function createRequestFromDraft(
       : {}),
     name: scheduleName(draft),
     schedule,
-    ...(draft.visibility === "private" ? { visibility: "private" as const } : {}),
+    ...visibility,
     runMode: draft.runMode,
     overlapPolicy: overlapPolicyForCreate(draft),
     ...(steersAnyTurn(draft) ? { steersAnyTurn: true } : {}),
@@ -628,6 +637,11 @@ export function updateRequestFromDraft(
   options: {
     now: Date;
     agentLearning?: ScheduleLearningUpdate;
+    /**
+     * It now listens to a source only its owner sees, with who can see it
+     * shown: Workspace is sent even when unchanged, or it becomes Only me.
+     */
+    sharesPrivateSource?: boolean;
   },
 ): UpdateScheduledTaskRequest & { agentLearning?: ScheduleLearningUpdate } {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -695,7 +709,9 @@ export function updateRequestFromDraft(
     ...(steersAnyTurn(initial) === steersAnyTurn(draft)
       ? {}
       : { steersAnyTurn: steersAnyTurn(draft) }),
-    ...(initial.visibility === draft.visibility ? {} : { visibility: draft.visibility }),
+    ...(initial.visibility === draft.visibility && !options.sharesPrivateSource
+      ? {}
+      : { visibility: draft.visibility }),
     // Triggers are sent whole, and only when they changed; none removes them all.
     ...(sameEventTriggers(initial.events, draft.events)
       ? {}

@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import {
   AGENT_TRIGGER_EVENT_MESSAGE,
   AGENT_TRIGGER_SCHEDULE_MESSAGE,
+  AGENT_TRIGGER_NEEDS_SHARING,
   AGENT_TRIGGER_SHARED_DENIED,
   agentTriggerChatWords,
   agentTriggerCreateRequest,
@@ -154,7 +155,7 @@ test("a one-click suggestion is added as it is, on the person's GitHub source", 
   expect(client.calls.map(([name]) => name)).toEqual(["createScheduledTask"]);
   const request = client.calls[0]![1] as any;
   expect(request.name).toBe("Bug fixer: Review when mentioned on a PR");
-  expect(request.visibility).toBe("workspace");
+  expect(request).not.toHaveProperty("visibility");
   expect(request.agentConfig.agentId).toBe(AGENT.id);
   expect(request.agentConfig.prompt).toBe(MENTIONED.instructions);
   const triggers = request.events.triggers;
@@ -412,7 +413,18 @@ test("it saves as a new chat with the agent each run, shared like the agent", ()
     now: NOW,
   }) as Record<string, any>;
   expect(shared.name).toBe("Bug fixer: When an issue is labelled bug");
-  expect(shared.visibility).toBe("workspace");
+  // The server decides: the workspace, or Only me on a source only they see.
+  expect(shared).not.toHaveProperty("visibility");
+  // Unless the person chose to share it; an Only me agent's stays Only me.
+  const shareWith = (visibility: "private" | "workspace") =>
+    agentTriggerCreateRequest(t, {
+      agent: { ...AGENT, visibility },
+      draft: { ...draft, visibility: "workspace" },
+      sources: [GITHUB],
+      now: NOW,
+    }) as { visibility?: string };
+  expect(shareWith("workspace").visibility).toBe("workspace");
+  expect(shareWith("private").visibility).toBe("private");
   expect(shared.runMode).toBe("new_session_per_run");
   expect(shared.agentConfig.agentId).toBe(AGENT.id);
   expect(shared.agentConfig.prompt).toBe(SUGGESTION.instructions);
@@ -420,14 +432,14 @@ test("it saves as a new chat with the agent each run, shared like the agent", ()
   expect(shared.events.triggers[0].conditions).toEqual([
     { field: "data.label", op: "equals", value: "bug" },
   ]);
-  // An organization agent's trigger is shared with the workspace too; an Only me agent's is Only me.
+  // An organization agent's trigger is left to the server too; an Only me agent's is Only me.
   const organization = agentTriggerCreateRequest(t, {
     agent: { ...AGENT, visibility: "organization" },
     draft: { ...draft, instructions: "  " },
     sources: [GITHUB],
     now: NOW,
   }) as Record<string, any>;
-  expect(organization.visibility).toBe("workspace");
+  expect(organization).not.toHaveProperty("visibility");
   expect(organization.agentConfig.prompt).toBe(AGENT_TRIGGER_EVENT_MESSAGE);
   expect(organization.name).toStartWith("Bug fixer: ");
   const schedule = agentTriggerDraftForPick({ kind: "schedule" }, { timeZone: "UTC" });
@@ -516,6 +528,14 @@ test("a refused shared trigger says who can add one", () => {
   });
   expect(agentTriggerSaveError(forbidden, "workspace")).toBe(AGENT_TRIGGER_SHARED_DENIED);
   expect(agentTriggerSaveError(forbidden, "private")).not.toBe(AGENT_TRIGGER_SHARED_DENIED);
+});
+
+test("a trigger that can't be Only me asks to be shared, also from a setup's answer", () => {
+  const details = { code: "private_event_source_needs_audience" };
+  const refused = Object.assign(new Error("Opengeni API 422"), { status: 422, details });
+  expect(agentTriggerSaveError(refused, "workspace")).toBe(AGENT_TRIGGER_NEEDS_SHARING);
+  const fromSetup = new Error("Its trigger isn't on.", { cause: { details } });
+  expect(agentTriggerSaveError(fromSetup, "workspace")).toBe(AGENT_TRIGGER_NEEDS_SHARING);
 });
 
 test("a schedule refused because Personal workspaces are off says so, not that sharing is denied", () => {

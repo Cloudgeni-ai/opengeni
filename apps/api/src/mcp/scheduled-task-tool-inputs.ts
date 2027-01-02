@@ -107,12 +107,19 @@ export const scheduledTaskUpdateToolInput = (events: boolean) =>
     ? scheduledTaskUpdateToolInputs.withEvents()
     : scheduledTaskUpdateToolInputs.withoutEvents();
 
-/** Report the zone a schedule uses when the agent's call left it out. */
-export function scheduleTimeZoneReceiptFacts(
+/**
+ * What a create or edit settled beyond the agent's call: the zone when the
+ * call left it out, and that only its owner sees it, when that is so.
+ */
+export function savedScheduleFacts(
+  task: Pick<ScheduledTask, "visibility">,
   timeZoneDefault: Parameters<typeof scheduleTimeZoneFacts>[0],
 ): { facts?: Record<string, string> } {
-  const facts = scheduleTimeZoneFacts(timeZoneDefault);
-  return facts ? { facts } : {};
+  const facts = {
+    ...scheduleTimeZoneFacts(timeZoneDefault),
+    ...(task.visibility === "private" ? { visibility: "private" } : {}),
+  };
+  return Object.keys(facts).length > 0 ? { facts } : {};
 }
 
 /**
@@ -177,6 +184,8 @@ export function scheduledTaskUpdateChangesState(
 ): boolean {
   if (update.name !== undefined && update.name !== task.name) return true;
   if (update.status !== undefined && update.status !== task.status) return true;
+  // Set only when the edit changes who can see it.
+  if (update.visibility !== undefined) return true;
   if (update.schedule !== undefined && stableJson(update.schedule) !== stableJson(task.schedule)) {
     return true;
   }

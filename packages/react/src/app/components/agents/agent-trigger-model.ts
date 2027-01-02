@@ -57,6 +57,7 @@ import {
   type EventTriggersDraft,
 } from "../../../components/automations/event-trigger-model";
 import type { OpenGeniText } from "../../../messages/runtime";
+import { automationNeedsSharing } from "../../../components/automations/automation-sharing";
 import {
   apiErrorFacts,
   ruleRefusalText,
@@ -70,6 +71,10 @@ import {
  */
 export const AGENT_TRIGGER_EVENT_MESSAGE = "Handle this event.";
 export const AGENT_TRIGGER_SCHEDULE_MESSAGE = "Do your scheduled work.";
+
+/** A trigger on a source only the person sees, where it can't be Only me: what sharing it means. */
+export const AGENT_TRIGGER_NEEDS_SHARING =
+  "Only you can see what it listens to, and you can't have Only me automations here. If you share it, everyone in the workspace can see it and its chats.";
 
 /** A refused shared trigger, in words. */
 export const AGENT_TRIGGER_SHARED_DENIED =
@@ -755,7 +760,9 @@ export function agentTriggerCreateRequest(
   return {
     ...base,
     name: agentTriggerName(t, input.agent, input.suggestion, base, input.sources, input.now),
-    visibility: input.agent.visibility === "private" ? "private" : "workspace",
+    // A shared agent's trigger leaves it to the server unless the person chose
+    // to share: Only me on a source only they see, else the workspace.
+    ...(input.agent.visibility === "private" ? { visibility: "private" as const } : {}),
     runMode: chat.mode,
     ...(chat.mode === "existing_session" ? { targetSessionId: chat.sessionId } : {}),
     agentConfig: {
@@ -783,6 +790,7 @@ export function agentTriggerSaveError(
 ): string {
   const setup = serverRefusalText(error, ["agent_setup_incomplete"]);
   if (setup) return setup;
+  if (automationNeedsSharing(error)) return AGENT_TRIGGER_NEEDS_SHARING;
   // A rule that stops everyone here is not about sharing with the workspace.
   const rule = ruleRefusalText(error);
   if (rule) return rule;
@@ -853,15 +861,21 @@ export async function addAgentSuggestedTrigger(
     };
   }
   if (draft.events.triggers.some((trigger) => !trigger.sourceId)) return { kind: "needs_setup" };
-  const task = await input.client.createScheduledTask(
-    input.workspaceId,
-    agentTriggerCreateRequest(t, {
-      agent: input.agent,
-      suggestion: input.suggestion,
-      draft,
-      sources,
-      now: input.now,
-    }),
-  );
-  return { kind: "created", task };
+  try {
+    const task = await input.client.createScheduledTask(
+      input.workspaceId,
+      agentTriggerCreateRequest(t, {
+        agent: input.agent,
+        suggestion: input.suggestion,
+        draft,
+        sources,
+        now: input.now,
+      }),
+    );
+    return { kind: "created", task };
+  } catch (error) {
+    // The dialog asks whether to share it.
+    if (automationNeedsSharing(error)) return { kind: "needs_setup" };
+    throw error;
+  }
 }

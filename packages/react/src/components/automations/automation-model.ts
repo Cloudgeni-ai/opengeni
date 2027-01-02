@@ -432,6 +432,11 @@ export interface AutomationDraft {
   cadence: CadenceValue | null;
   /** Its event triggers and their run policy; no triggers when it runs on a schedule only. */
   events: EventTriggersDraft;
+  /**
+   * The person chose to share it with the workspace. Absent: the server decides,
+   * which is Only me when it listens to a source only they see.
+   */
+  visibility?: "workspace" | undefined;
 }
 
 /** Where a new automation's runs go: on in one chat, or a new chat each run. */
@@ -535,6 +540,10 @@ export function hasAutomationDraftIssues(issues: AutomationDraftIssues): boolean
   return Object.values(issues).some(Boolean);
 }
 
+function visibilityForSave(draft: AutomationDraft) {
+  return draft.visibility ? { visibility: draft.visibility } : {};
+}
+
 /** The `events` of a create request: present only with triggers. */
 function eventsForCreate(draft: AutomationDraft) {
   return draft.events.triggers.length > 0 ? { events: eventTriggersInputFrom(draft.events) } : {};
@@ -562,6 +571,7 @@ export function automationCreateRequest(
       schedule,
       prompt,
       targetSessionId: destination.sessionId,
+      ...visibilityForSave(draft),
       ...eventsForCreate(draft),
     };
   }
@@ -577,6 +587,7 @@ export function automationCreateRequest(
       executionTarget: "workspace_default",
       metadata: {},
     },
+    ...visibilityForSave(draft),
     ...eventsForCreate(draft),
   };
 }
@@ -609,6 +620,7 @@ export function automationUpdateRequest(
               ? eventTriggersInputFrom(draft.events)
               : { triggers: [] },
         }),
+    ...visibilityForSave(draft),
   };
 }
 

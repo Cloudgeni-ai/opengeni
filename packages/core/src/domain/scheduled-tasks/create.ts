@@ -544,6 +544,7 @@ export async function createValidatedScheduledTask(input: {
     current: null,
     targetSessionId: target?.id ?? null,
     ownerSubjectId,
+    newPrivateSource: events?.privateSources[0] ?? null,
   });
   await validateScheduledTaskAgent(input.db, {
     grant: input.grant,

@@ -106,6 +106,10 @@ chat, use a separate agent (`new_session_per_run`) as with schedules. Runs get
 the same access as scheduled runs; do not narrow tools or connectors unless the
 user asks.
 
+An automation on a source only the user sees, such as their Gmail, is Only me
+unless you pass `visibility: "workspace"`. Pass it only when the user wants the
+whole workspace to see the automation and its chats.
+
 ## Precise triggers
 
 - `conditions` filter on event fields, for example

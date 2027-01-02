@@ -1031,8 +1031,8 @@ are added on first use, and any other kind asks the person to add a source.
 The destination, owner, accounts and access are never part of a template:
 they come from where the template is used, as for any new automation.
 A new automation that listens on a source only its owner sees ("This
-workspace", a mailbox, an MCP connection) starts out Only me in the web app;
-the person can still share it.
+workspace", a mailbox, an MCP connection) is Only me unless whoever makes it
+says otherwise; see [Who can see a schedule](../scheduled-task-access.md#who-can-see-a-schedule).
 
 The built-in **Meeting notes** template listens on "This workspace" for
 `recording.transcript.ready` where `data.purpose` is `meeting` and
