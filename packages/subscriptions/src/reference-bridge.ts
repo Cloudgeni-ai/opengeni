@@ -22,6 +22,7 @@
  *   own entries only, so the reference derives its own default order for a
  *   preferred model without an entry (D-35).
  */
+import { sharedChoiceCovers } from "./eligibility";
 import * as reference from "./reference-model";
 import type {
   CacheFacts,
@@ -147,8 +148,7 @@ export function toReferenceWorld(input: PlacementInput): {
           authority.provider === connection.provider &&
           authority.ownerMembershipId === owner &&
           (!authority.sharedSessionChoice ||
-            (authority.sharedSessionChoice.sessionId === session.id &&
-              authority.sharedSessionChoice.connectionId === connection.id)),
+            sharedChoiceCovers(authority, session.id, connection.id)),
       );
     }
     return true;
@@ -202,11 +202,14 @@ export function toReferenceWorld(input: PlacementInput): {
           sharedPersonalChoices: session.personalAuthority.flatMap((authority) =>
             authority.sharedSessionChoice?.sessionId === session.id
               ? [
-                  {
-                    connectionId: authority.sharedSessionChoice.connectionId,
-                    ownerId: authority.ownerMembershipId,
-                  },
-                ]
+                  ...new Set([
+                    authority.sharedSessionChoice.connectionId,
+                    ...(authority.turnedOnConnectionIds ?? []),
+                  ]),
+                ].map((connectionId) => ({
+                  connectionId,
+                  ownerId: authority.ownerMembershipId,
+                }))
               : [],
           ),
           preferredModelId: session.preferredModelId,

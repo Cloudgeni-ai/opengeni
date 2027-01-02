@@ -35,6 +35,8 @@ import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 import { subscriptionAuthorityV2ForAcceptanceInTransaction } from "../src/subscription-core-acceptance-authority";
 import { chooseSubscriptionCoreSessionAccount } from "../src/subscription-core/session-choice";
+import { SUBSCRIPTION_CORE_CODEX } from "../src/subscription-core-codex-adapter";
+import { subscriptionCoreTurns } from "../src/subscription-core/turns";
 import { withSubscriptionCoreAcceptedTurn } from "../src/subscription-core-placement-world";
 
 setDefaultTimeout(180_000);
@@ -763,7 +765,143 @@ describe.skipIf(!realDb)("shared personal choice with a FORCE-RLS-bound schema o
       EMPTY,
     );
   });
+
+  test("SUB-ELIG-05 D-59: every own account turned on here serves your turns, and another takes over when one runs out", async () => {
+    const f = await fixture();
+    const first = await connect(f, f.participant);
+    const second = await connect(f, f.participant);
+    const notTurnedOn = await connect(f, f.participant);
+    const someoneElses = await connect(f, f.creator);
+    await turnOn(f, f.participant, first);
+    const secondGrant = await turnOn(f, f.participant, second);
+    await turnOn(f, f.creator, someoneElses);
+
+    // The accepted entry still names one account.
+    const actor = await runningSend(f, f.participant);
+    expect(await authorityOf(actor.turnId)).toEqual(exact(f, f.participant, first));
+    expect(await usable(f, actor.turnId)).toEqual([first, second].sort());
+
+    // So can a worker this turn starts.
+    const child = await worker(f, f.participant, f.sessionId, actor);
+    expect(await usable({ ...f, sessionId: child.sessionId }, child.turnId)).toEqual(
+      [first, second].sort(),
+    );
+
+    // The same accepted turn moves between them as each one runs out.
+    const place = async (attempt: string) => {
+      const identity = await readSubscriptionCoreTurnIdentity(client!.db, {
+        ...f,
+        turnId: actor.turnId,
+      });
+      return await subscriptionCoreTurns(SUBSCRIPTION_CORE_CODEX).placeSubscriptionCoreTurn(
+        client!.db,
+        {
+          identity: identity!,
+          attemptId: actor.attemptId,
+          executionGeneration: actor.executionGeneration,
+          holderId: attempt,
+          productModelId: "codex/gpt-5.5",
+          reasoningLevel: "medium",
+          leaseTtlMs: 120_000,
+        },
+      );
+    };
+    await usedUp(f, second, false);
+    await usedUp(f, first, true);
+    expect(await place("a")).toMatchObject({ kind: "run", connectionId: second });
+    await usedUp(f, first, false);
+    await usedUp(f, second, true);
+    expect(await place("a")).toMatchObject({ kind: "run", connectionId: first });
+    const [binding] = await database!.admin<{ connection_id: string; choice: string }[]>`
+      select connection_id::text, choice from subscription_session_bindings
+      where session_id = ${f.sessionId}::uuid and provider = 'codex'`;
+    expect(binding).toEqual({ connection_id: first, choice: "automatic" });
+
+    // Turning off an account the entry does not name stops it at once.
+    await withSessionRlsActorContext({ subjectId: f.participant.subjectId }, () =>
+      revokeSelfUserResourceGrant(client!.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspaceId,
+        subjectId: f.participant.subjectId,
+        grantId: secondGrant.grantId,
+      }),
+    );
+    expect(await usable(f, actor.turnId)).toEqual([first]);
+    await usedUp(f, second, false);
+    await usedUp(f, first, true);
+    expect((await place("a")).kind).not.toBe("run");
+    expect(notTurnedOn).not.toBe(second);
+  });
+
+  test("D-59: an explicit choice for a chat uses only that account, also when it runs out", async () => {
+    const f = await fixture();
+    const chosen = await connect(f, f.participant);
+    const other = await connect(f, f.participant);
+    await turnOn(f, f.participant, other);
+    await turnOn(f, f.participant, chosen);
+    expect((await choose(f, f.participant, chosen)).outcome).toBe("changed");
+    const actor = await runningSend(f, f.participant);
+    expect(await authorityOf(actor.turnId)).toEqual(exact(f, f.participant, chosen));
+    await usedUp(f, chosen, true);
+    const identity = await readSubscriptionCoreTurnIdentity(client!.db, {
+      ...f,
+      turnId: actor.turnId,
+    });
+    const placed = await subscriptionCoreTurns(SUBSCRIPTION_CORE_CODEX).placeSubscriptionCoreTurn(
+      client!.db,
+      {
+        identity: identity!,
+        attemptId: actor.attemptId,
+        executionGeneration: actor.executionGeneration,
+        holderId: "a",
+        productModelId: "codex/gpt-5.5",
+        reasoningLevel: "medium",
+        leaseTtlMs: 120_000,
+      },
+    );
+    expect(placed.kind).not.toBe("run");
+  });
 });
+
+/** The personal accounts one accepted turn may use now, by id. */
+async function usable(f: Fixture, turnId: string): Promise<string[]> {
+  const identity = await readSubscriptionCoreTurnIdentity(client!.db, { ...f, turnId });
+  const entry = identity!.acceptedAuthorityV2!.personal[0]!;
+  const result = await withSubscriptionCoreAcceptedTurn(client!.db, identity!, async (tx) => {
+    await rawRows(
+      tx,
+      sql`select opengeni_private.authorize_subscription_personal_placement_access(
+        ${f.accountId}::uuid, ${f.workspaceId}::uuid, ${f.sessionId}::uuid, ${turnId}::uuid,
+        'codex', ${entry.ownerMembershipId}::uuid, ${entry.authorityGeneration}::bigint,
+        ${identity!.sessionOwnerSubjectId}, ${identity!.initiatingHumanSubjectId})`,
+    );
+    const rows = await rawRows<{ id: string }>(
+      tx,
+      sql`select id::text from subscription_connections where account_id = ${f.accountId}::uuid
+        and ownership = 'personal' order by id::text`,
+    );
+    return rows.map((row) => row.id);
+  });
+  if (result.status !== "completed") throw new Error("turn not visible");
+  return result.value;
+}
+
+/** Record that an account was refused for the next hour, or has room again. */
+async function usedUp(f: Fixture, connectionId: string, exhausted: boolean) {
+  const quota = {
+    source: "refusal",
+    windows: [],
+    usageReading: null,
+    modelCooldowns: {},
+    exhaustedKind: exhausted ? "rate_limit" : null,
+    exhaustedUntil: exhausted ? Date.now() + 3_600_000 : null,
+  };
+  await database!.admin`insert into subscription_connection_quota (
+      account_id, connection_id, quota, observed_refresh_generation)
+    select account_id, id, ${database!.admin.json(quota)}::jsonb, refresh_generation
+    from subscription_connections where id = ${connectionId}::uuid
+    on conflict (connection_id) do update set quota = excluded.quota`;
+}
 
 /**
  * A person's message in the fixture's shared chat, running: the attempt an

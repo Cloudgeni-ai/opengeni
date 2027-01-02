@@ -110,9 +110,8 @@ export async function withSessionTitleCustody<T>(
     turnId: operation.sourceTurnId,
   });
   if (!identity || !operation.holderId) throw provider.errors.accessLost();
-  if (operation.provider === "antigravity")
-    assertAntigravityAuthority(identity, operation.connectionId);
-  if (operation.provider === "cursor") assertCursorAuthority(identity, operation.connectionId);
+  if (operation.provider === "antigravity") assertAntigravityAuthority(identity);
+  if (operation.provider === "cursor") assertCursorAuthority(identity);
   const scope = { kind: "turn" as const, identity };
   const ref = {
     operationId: operation.id,

@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cursorFactory, cursorModel } from "./cursor.ts";
-import { JsonlLocalAgentStore } from "@cursor/sdk";
 
 mkdirSync(".agent", { recursive: true, mode: 0o700 });
 const root = mkdtempSync(resolve(".agent/check-cursor-"));
@@ -16,7 +15,7 @@ try {
       assert.equal(options.cloud, undefined);
       assert.equal(options.systemPrompt, "Host rules");
       assert.deepEqual(options.local?.settingSources, []);
-      assert.ok(options.local?.store instanceof JsonlLocalAgentStore);
+      assert.equal(options.local?.store?.persistRunEvents, false);
       const callbacks = options.local.customTools!;
       assert.deepEqual(Object.keys(callbacks), ["discover", "invoke"]);
       return {

@@ -22,6 +22,7 @@ import {
   digest,
 } from "./protocol.ts";
 import { LIST_TIMEOUT_MS, within } from "./cursor-login.ts";
+import { cursorStore } from "./cursor-store.ts";
 
 export function cursorMessage(prompt: Payload): string | SDKUserMessage {
   if (typeof prompt === "string") return prompt;
@@ -125,10 +126,10 @@ async function open(
   resume?: string,
   effort?: string,
 ) {
-  const { JsonlLocalAgentStore, tempFs } = await import("@cursor/sdk");
+  const sdk = await import("@cursor/sdk");
   // Opt-in project instructions keep the vendor system prompt. Never silently
   // switch modes on an account error or read a caller's checkout settings.
-  const fs = tempFs(
+  const fs = sdk.tempFs(
     mode === "project" && system
       ? { "/.cursor/rules/host.mdc": `---\nalwaysApply: true\n---\n${system}` }
       : {},
@@ -142,7 +143,7 @@ async function open(
       local: {
         cwd,
         fs,
-        store: new JsonlLocalAgentStore(join(cwd, "history")),
+        store: cursorStore(join(cwd, "history"), sdk),
         settingSources: mode === "project" ? ["project"] : [],
         loadParentRules: false,
         onToolApproval: async () => ({
@@ -357,6 +358,8 @@ export function cursorFactory(
       } satisfies import("./protocol.ts").Engine;
     },
     // Another thinking level continues the same conversation in a new agent.
-    { identity: digest(["cursor", apiKey, model, mode]), run: effort ?? "" },
+    // The number is the format of the chat's files. A chat in an older one is
+    // rebuilt from the host's history.
+    { identity: digest(["cursor", 2, apiKey, model, mode]), run: effort ?? "" },
   );
 }
