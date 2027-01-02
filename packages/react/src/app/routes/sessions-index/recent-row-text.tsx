@@ -1,6 +1,5 @@
-import { ModelMark } from "../../../components/model-mark";
 import { recentSessionModelPresentation, sessionRepoLabel } from "../../../session-list-model";
-import { BillingClassMark } from "../../components/billing-class-mark";
+import { ModelPlanMark } from "../../components/model-plan-mark";
 import type { PickerModelRow } from "../../lib/model-policy";
 import { sessionDisplayTitle } from "../../lib/session-rename";
 import type { Session } from "../../types";
@@ -24,16 +23,11 @@ export function RecentRowText({
       </span>
       {model.label || runsLabel || repo ? (
         <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-og-2xs text-og-fg-subtle">
-          <ModelMark
-            model={{ id: session.model, logoUrl: model.logoUrl }}
+          <ModelPlanMark
+            modelId={session.model}
+            billingClass={model.billingClass}
+            logoUrl={model.logoUrl}
             className="size-3 text-og-fg-muted"
-            fallback={
-              <BillingClassMark
-                billingClass={model.billingClass}
-                className="size-3"
-                aria-label=""
-              />
-            }
           />
           {runsLabel ? (
             // The count never gives way to a long model or repository name.

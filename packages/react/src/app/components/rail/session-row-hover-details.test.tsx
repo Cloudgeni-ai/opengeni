@@ -121,7 +121,7 @@ describe("SessionRowHoverDetails", () => {
     expect(host.querySelector("[data-slot=status-badge]")?.textContent).toBe("Working");
     expect(text).toContain("GPT-6 Astra");
     expect(text).toContain("Max reasoning");
-    expect(host.querySelector("[data-model-vendor=openai]")).not.toBeNull();
+    expect(host.querySelector("[data-testid=billing-class-icon-codex_subscription]")).toBeTruthy();
     expect(text).toContain("5 sub-agents · 1 needs you · 1 unread failure · 2 running · 1 paused");
     expect(text).toContain("2 background commands running");
     // Historical failures that were already reviewed and zero states stay out.
@@ -132,6 +132,32 @@ describe("SessionRowHoverDetails", () => {
     expect(text).toContain(
       `Created ${formatAbsoluteTime(minutesAgo(180), { now: NOW }).replace("Today", "today")}`,
     );
+  });
+
+  test("the icon is the subscription's, as in the chat's header, else the model maker's", () => {
+    const icon = (model: string) => {
+      const row = render(entry({ status: "running", model })).querySelector(
+        "[data-session-hover-activity]",
+      );
+      return row?.querySelector("[data-testid]") ?? row?.querySelector("[data-model-vendor]");
+    };
+    for (const model of ["cursor/gpt-6.3-astra", "cursor/claude-opus-5-6"])
+      expect(icon(model)?.getAttribute("data-testid")).toBe(
+        "billing-class-icon-cursor_subscription",
+      );
+    expect(icon("openrouter/anthropic/claude-opus-5-6")?.getAttribute("data-model-vendor")).toBe(
+      "anthropic",
+    );
+    // A maker without a logo of its own: the key that pays, never Opengeni.
+    for (const [model, billingClass] of [
+      ["workspace-openai-1a2b/deepseek-v4", "byok"],
+      ["workspace-azure-openai-1a2b/deepseek-v4", "byok"],
+      ["workspace-compatible-1a2b/deepseek-v4", "byok"],
+      ["organization-gateway/deepseek/deepseek-v4", "organization_byok"],
+      ["organization-openrouter/deepseek/deepseek-v4", "organization_byok"],
+      ["organization-opper/deepseek/deepseek-v4", "organization_byok"],
+    ] as const)
+      expect(icon(model)?.getAttribute("data-testid")).toBe(`billing-class-icon-${billingClass}`);
   });
 
   test("a session that needs you says for how long", () => {
