@@ -11,6 +11,11 @@ import {
   assertRuntimeDatabaseReadiness,
   runtimeDatabaseReadyCheck,
 } from "../src/runtime-posture/readiness";
+import {
+  heldTableRights,
+  readRuntimeAccessContract,
+  runtimeAccessContractDifferences,
+} from "../src/runtime-posture/access-contract";
 import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 import {
   inspectRuntimeDatabasePosture,
@@ -33,6 +38,13 @@ const liveProductionSource = process.env.OPENGENI_RUNTIME_POSTURE_LIVE_SOURCE?.t
 // Production can change without a commit, so pushes only warn on a live failure.
 const liveProductionAdvisory = process.env.OPENGENI_RUNTIME_POSTURE_LIVE_ADVISORY === "1";
 const options = { rlsStrategy: "force" as const, targetSchema: "og_data" };
+
+/** SQL that declares and grants runtime access as a migration does, in the statements it joins. */
+const declareAccess = (kind: "table" | "routine", object: string, rights: string) =>
+  `SELECT set_config('opengeni.migration_application_roles', '["opengeni_app"]', true);
+   SELECT opengeni_private.declare_runtime_access('${kind}', '${object}', '{${rights}}');`;
+const forgetFutureAccess = `DELETE FROM opengeni_private.runtime_access_contract
+  WHERE object_name LIKE 'future\\_%'`;
 
 beforeAll(async () => {
   // Explicit opt-in avoids a silent successful no-DB run in the dedicated CI
@@ -90,7 +102,12 @@ realTest("readiness inspects both namespaces once without caching posture", asyn
       expect(posture.privateTables.length).toBeGreaterThan(0);
       expect(posture.targetRoutines.length).toBeGreaterThan(0);
       expect(posture.privateRoutines.length).toBeGreaterThan(0);
-      expect(statements).toHaveLength(13);
+      expect(statements).toHaveLength(15);
+      // The rows of the few objects no list names; every other row stays unread.
+      expect(
+        statements.filter((query) => query.includes("runtime_access_contract c")),
+      ).toHaveLength(1);
+      expect(posture.runtimeAccessDeclarations?.length).toBeLessThan(10);
       expect(
         statements.filter((query) => query.includes("row_security_active(c.oid)")),
       ).toHaveLength(1);
@@ -279,9 +296,17 @@ realTest(
     // binary knows. Keep the originals: removing them would weaken the current
     // binary's named-object contract and would not simulate an additive change.
     const future = await inspectRuntimeDatabasePosture(client!.db, options);
+    future.runtimeAccessDeclarations = [...(future.runtimeAccessDeclarations ?? [])];
     for (const name of ["session_title_operations", "site_session_access"]) {
       const table = future.tables.find((entry) => entry.name === name)!;
       future.tables.push({ ...table, name: `future_${name}` });
+      future.runtimeAccessDeclarations.push({
+        kind: "table",
+        schema: "target",
+        name: `future_${name}`,
+        rights: heldTableRights(table),
+        columnRights: {},
+      });
     }
     const unsafeTriggerNames: string[] = [];
     for (const failure of failures) {
@@ -352,7 +377,7 @@ realTest(
       ALTER TABLE future_posture_rows ENABLE ROW LEVEL SECURITY;
       ALTER TABLE future_posture_rows FORCE ROW LEVEL SECURITY;
       CREATE POLICY future_posture_deny ON future_posture_rows USING (false);
-      GRANT SELECT, INSERT, UPDATE, DELETE ON future_posture_rows TO opengeni_app;
+      ${declareAccess("table", "future_posture_rows", "SELECT,INSERT,UPDATE,DELETE")}
       CREATE TABLE future_owner_only_rows (id integer);
       REVOKE ALL ON future_owner_only_rows FROM opengeni_app, PUBLIC;
       CREATE FUNCTION future_posture_invoker() RETURNS integer LANGUAGE sql AS 'SELECT 1';
@@ -382,7 +407,7 @@ realTest(
         ALTER TABLE future_parent ENABLE ROW LEVEL SECURITY;
         ALTER TABLE future_parent FORCE ROW LEVEL SECURITY;
         CREATE POLICY future_parent_any ON future_parent USING (true);
-        GRANT SELECT, DELETE ON future_parent TO opengeni_app;
+        ${declareAccess("table", "future_parent", "SELECT,DELETE")}
         ALTER TABLE deployment_model_catalog INHERIT future_parent;
         RESET ROLE;`);
       await expectUnready("future_parent");
@@ -486,6 +511,8 @@ realTest(
       await admin`ALTER TABLE future_posture_rows OWNER TO opengeni_app`;
       await expectUnready("runtime role owns");
       await admin.unsafe(`ALTER TABLE future_posture_rows OWNER TO "${owner}"`);
+      // Handing the table back took the declared rights along with it.
+      await admin`GRANT SELECT, INSERT, UPDATE, DELETE ON future_posture_rows TO opengeni_app`;
 
       await admin`GRANT EXECUTE ON FUNCTION opengeni_private.future_posture_definer() TO opengeni_app`;
       await expectUnready("exposes SECURITY DEFINER execution");
@@ -511,6 +538,7 @@ realTest(
     } finally {
       await admin.unsafe(`
       RESET ROLE;
+      ${forgetFutureAccess};
       DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_inherits WHERE inhrelid = 'deployment_model_catalog'::regclass AND inhparent = to_regclass('future_parent')) THEN ALTER TABLE deployment_model_catalog NO INHERIT future_parent; END IF; END $$;
       DROP TABLE IF EXISTS future_posture_rows, future_owner_only_rows, future_parent, future_partition_parent CASCADE;
       DROP TABLE IF EXISTS future_hidden_child, opengeni_private.future_hidden_child;
@@ -518,6 +546,338 @@ realTest(
       DROP FUNCTION IF EXISTS opengeni_private.future_posture_sfunc(text, integer);
       DROP FUNCTION IF EXISTS future_posture_invoker(), opengeni_private.future_posture_invoker(), opengeni_private.future_posture_definer(), opengeni_private.future_posture_trigger();
     `);
+    }
+  },
+  180_000,
+);
+
+realTest(
+  "the declared runtime access matches the migrated catalog, both ways",
+  async () => {
+    const admin = database!.admin;
+    const differences = async () =>
+      runtimeAccessContractDifferences(
+        await inspectRuntimeDatabasePosture(client!.db, options),
+        await readRuntimeAccessContract(client!.db),
+        options.targetSchema,
+      );
+    expect(await differences()).toEqual([]);
+    expect((await readRuntimeAccessContract(client!.db)).length).toBeGreaterThan(1_000);
+
+    const sweep = "list_due_recording_retention_v1(integer)";
+    const row = `object_kind = 'routine' AND object_name = '${sweep}'`;
+    // Every way the two can drift, as a statement and the statement that undoes it.
+    for (const [change, undo, difference] of [
+      [
+        `REVOKE EXECUTE ON FUNCTION opengeni_private.${sweep} FROM opengeni_app`,
+        `GRANT EXECUTE ON FUNCTION opengeni_private.${sweep} TO opengeni_app`,
+        `routine opengeni_private.${sweep}: the runtime holds nothing, its row says EXECUTE`,
+      ],
+      [
+        `DELETE FROM opengeni_private.runtime_access_contract WHERE ${row}`,
+        `INSERT INTO opengeni_private.runtime_access_contract
+        VALUES ('routine', 'opengeni_private', '${sweep}', '{EXECUTE}')`,
+        `routine opengeni_private.${sweep}: the runtime holds EXECUTE, its row says nothing`,
+      ],
+      [
+        `UPDATE opengeni_private.runtime_access_contract SET rights = '{SELECT}'
+        WHERE object_kind = 'table' AND object_name = 'site_data_records'`,
+        `UPDATE opengeni_private.runtime_access_contract SET rights = '{SELECT,INSERT,UPDATE,DELETE}'
+        WHERE object_kind = 'table' AND object_name = 'site_data_records'`,
+        "table target.site_data_records: the runtime holds DELETE, INSERT, SELECT, UPDATE, its row says SELECT",
+      ],
+      [
+        `INSERT INTO opengeni_private.runtime_access_contract
+        VALUES ('routine', 'target', 'future_dropped()', '{EXECUTE}')`,
+        forgetFutureAccess,
+        "routine target.future_dropped(): has a row but does not exist",
+      ],
+      [
+        "CREATE FUNCTION future_helper() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+        "DROP FUNCTION future_helper()",
+        "routine target.future_helper(): the runtime holds EXECUTE, its row says nothing",
+      ],
+    ] as const) {
+      try {
+        await admin.unsafe(change);
+        expect(await differences()).toEqual([difference]);
+      } finally {
+        await admin.unsafe(undo);
+      }
+    }
+    expect(await differences()).toEqual([]);
+  },
+  180_000,
+);
+
+realTest(
+  "a role provisioned after the migrations holds exactly the declared rights",
+  async () => {
+    // The migrations grant to the roles they were given; this one gets every
+    // right from provisioning alone.
+    const { provisionRoles } = await import("../src/provision-roles");
+    const role = `${database!.ownerRole}_late`;
+    const password = crypto.randomUUID();
+    const url = new URL(database!.appUrl);
+    url.username = role;
+    url.password = password;
+    let late: DbClient | null = null;
+    try {
+      await provisionRoles(database!.adminUrl, {
+        targetSchema: options.targetSchema,
+        appRole: role,
+        appPassword: password,
+        rlsStrategy: "force",
+      });
+      late = createDb(url.toString(), { searchPath: database!.schema, max: 1 });
+      expect(
+        runtimeAccessContractDifferences(
+          await inspectRuntimeDatabasePosture(late.db, options),
+          await readRuntimeAccessContract(late.db),
+          options.targetSchema,
+        ),
+      ).toEqual([]);
+    } finally {
+      await late?.close();
+      await database!.admin.unsafe(`DROP OWNED BY "${role}"; DROP ROLE "${role}"`);
+    }
+  },
+  180_000,
+);
+
+realTest(
+  "a definer the runtime calls needs one release when its migration declares it",
+  async () => {
+    const admin = database!.admin;
+    const owner = database!.ownerRole;
+    const current = async () =>
+      evaluateRuntimeDatabasePosture(
+        await inspectRuntimeDatabasePosture(client!.db, options),
+        options,
+      );
+    const pinned = async () =>
+      baseline!.module.evaluateRuntimeDatabasePosture(
+        await baseline!.module.inspectRuntimeDatabasePosture(client!.db, options),
+        options,
+      );
+    const signature = "opengeni_private.future_definer(uuid)";
+    const exposed =
+      "unknown routine opengeni_private.future_definer(uuid) exposes SECURITY DEFINER execution";
+    const asOwner = (statements: string) =>
+      admin.unsafe(`SET ROLE "${owner}"; ${statements}; RESET ROLE;`);
+    const row = async () =>
+      (await readRuntimeAccessContract(client!.db)).filter(
+        ({ name }) => name === "future_definer(uuid)",
+      );
+    try {
+      await asOwner(`
+        CREATE FUNCTION ${signature} RETURNS uuid LANGUAGE sql SECURITY DEFINER
+          SET search_path = pg_catalog, pg_temp AS 'SELECT $1';
+        ${declareAccess("routine", signature, "EXECUTE")}`);
+      expect(await row()).toEqual([
+        {
+          kind: "routine",
+          schema: "opengeni_private",
+          name: "future_definer(uuid)",
+          rights: ["EXECUTE"],
+          columnRights: {},
+        },
+      ]);
+      expect(await current()).toEqual([]);
+      // Releases before the contract never read it: they still refuse the grant,
+      // so the first declared definer waits until the pin contains 2151.
+      expect(await pinned()).toContain(exposed);
+
+      // The grant without its row, and the row next to an unsafe shape.
+      for (const [change, undo] of [
+        [
+          "DELETE FROM opengeni_private.runtime_access_contract WHERE object_name = 'future_definer(uuid)'",
+          "INSERT INTO opengeni_private.runtime_access_contract VALUES ('routine', 'opengeni_private', 'future_definer(uuid)', '{EXECUTE}')",
+        ],
+        [
+          `GRANT EXECUTE ON FUNCTION ${signature} TO PUBLIC`,
+          `REVOKE EXECUTE ON FUNCTION ${signature} FROM PUBLIC`,
+        ],
+        [
+          `ALTER FUNCTION ${signature} RESET search_path`,
+          `ALTER FUNCTION ${signature} SET search_path = pg_catalog, pg_temp`,
+        ],
+        [
+          `ALTER FUNCTION ${signature} OWNER TO CURRENT_USER`,
+          `ALTER FUNCTION ${signature} OWNER TO "${owner}"`,
+        ],
+        [
+          "GRANT UPDATE ON opengeni_private.runtime_access_contract TO opengeni_app",
+          "REVOKE UPDATE ON opengeni_private.runtime_access_contract FROM opengeni_app",
+        ],
+        [
+          "ALTER TABLE opengeni_private.runtime_access_contract NO FORCE ROW LEVEL SECURITY",
+          "ALTER TABLE opengeni_private.runtime_access_contract FORCE ROW LEVEL SECURITY",
+        ],
+      ] as const) {
+        try {
+          await admin.unsafe(change);
+          expect(await current()).toContain(exposed);
+        } finally {
+          await admin.unsafe(undo);
+        }
+      }
+      expect(await current()).toEqual([]);
+
+      // Taking the rights away takes the row away, and leaves nothing to refuse.
+      await asOwner(declareAccess("routine", signature, ""));
+      expect(await row()).toEqual([]);
+      expect(await current()).toEqual([]);
+      expect(await pinned()).toEqual([]);
+    } finally {
+      await admin.unsafe(`RESET ROLE; ${forgetFutureAccess}; DROP FUNCTION IF EXISTS ${signature}`);
+    }
+  },
+  180_000,
+);
+
+realTest(
+  "a declared definer that a temporary table can fool is refused",
+  async () => {
+    const { sql } = await import("drizzle-orm");
+    const admin = database!.admin;
+    const signature = "opengeni_private.future_definer(text)";
+    const violations = async () =>
+      evaluateRuntimeDatabasePosture(
+        await inspectRuntimeDatabasePosture(client!.db, options),
+        options,
+      );
+    // Whether the runtime gets a yes for a name it only wrote into its own temporary table.
+    const fooled = async () =>
+      await client!.db.transaction(async (tx) => {
+        await tx.execute(sql`CREATE TEMPORARY TABLE future_allowed (name text) ON COMMIT DROP`);
+        await tx.execute(sql`GRANT SELECT ON pg_temp.future_allowed TO PUBLIC`);
+        await tx.execute(sql`INSERT INTO pg_temp.future_allowed VALUES ('mallory')`);
+        const [answer] = await tx.execute<{ allowed: boolean }>(
+          sql`SELECT opengeni_private.future_definer('mallory') AS allowed`,
+        );
+        return answer!.allowed;
+      });
+    try {
+      await admin.unsafe(`
+        SET ROLE "${database!.ownerRole}";
+        CREATE TABLE future_allowed (name text);
+        REVOKE ALL ON future_allowed FROM PUBLIC, opengeni_app;
+        CREATE FUNCTION ${signature} RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+          SET search_path = ${options.targetSchema} AS
+          'BEGIN RETURN EXISTS (SELECT 1 FROM future_allowed a WHERE a.name = $1); END';
+        ${declareAccess("routine", signature, "EXECUTE")}
+        RESET ROLE;`);
+      expect(await fooled()).toBe(true);
+      expect(await violations()).toContain(
+        "unknown routine opengeni_private.future_definer(text) exposes SECURITY DEFINER execution",
+      );
+      await admin.unsafe(
+        `ALTER FUNCTION ${signature} SET search_path = ${options.targetSchema}, pg_temp`,
+      );
+      expect(await fooled()).toBe(false);
+      expect(await violations()).toEqual([]);
+    } finally {
+      await admin.unsafe(`RESET ROLE; ${forgetFutureAccess};
+        DROP FUNCTION IF EXISTS ${signature}; DROP TABLE IF EXISTS future_allowed`);
+    }
+  },
+  180_000,
+);
+
+realTest(
+  "a declaration grants exactly the rights it names, to every configured role",
+  async () => {
+    const admin = database!.admin;
+    const owner = database!.ownerRole;
+    const role = `${owner}_app`;
+    const configured = JSON.stringify([role, "missing_role"]);
+    const declare = (parameters: string, roles: string | null = configured) =>
+      admin.unsafe(`
+        SELECT set_config('opengeni.migration_application_roles', '${roles ?? ""}', true);
+        SET ROLE "${owner}";
+        SELECT opengeni_private.declare_runtime_access(${parameters});
+        RESET ROLE;`);
+    const failure = async (attempt: Promise<unknown>) => {
+      const error = await attempt.then(
+        () => null,
+        (caught: unknown) => caught as Error,
+      );
+      await admin.unsafe("RESET ROLE");
+      return error?.message ?? null;
+    };
+    const held = async (grantee: string) => {
+      const rows = await admin<{ right: string }[]>`
+        SELECT a.privilege_type AS right
+        FROM pg_class c, aclexplode(c.relacl) a LEFT JOIN pg_roles r ON r.oid = a.grantee
+        WHERE c.oid = 'future_declared'::regclass AND coalesce(r.rolname, 'PUBLIC') = ${grantee}
+        UNION ALL
+        SELECT a.privilege_type || ' ' || c.attname
+        FROM pg_attribute c, aclexplode(c.attacl) a JOIN pg_roles r ON r.oid = a.grantee
+        WHERE c.attrelid = 'future_declared'::regclass AND r.rolname = ${grantee}
+        ORDER BY 1`;
+      return rows.map(({ right }) => right);
+    };
+    try {
+      await admin.unsafe(`
+        CREATE ROLE "${role}" NOLOGIN;
+        SET ROLE "${owner}";
+        CREATE TABLE future_declared (id uuid, title text, state text);
+        GRANT ALL ON future_declared TO PUBLIC;
+        RESET ROLE;`);
+      await declare("'table', 'future_declared', '{SELECT,INSERT,UPDATE,DELETE}'");
+      for (const grantee of [role, "opengeni_app"])
+        expect(await held(grantee)).toEqual(["DELETE", "INSERT", "SELECT", "UPDATE"]);
+      expect(await held("PUBLIC")).toEqual([]);
+
+      // Declaring again replaces the rights, also column by column.
+      await declare(
+        "'table', 'future_declared', '{SELECT}', '{\"UPDATE\": [\"title\", \"state\"]}'",
+      );
+      for (const grantee of [role, "opengeni_app"])
+        expect(await held(grantee)).toEqual(["SELECT", "UPDATE state", "UPDATE title"]);
+      await declare("'table', 'future_declared', '{SELECT}'");
+      for (const grantee of [role, "opengeni_app"]) expect(await held(grantee)).toEqual(["SELECT"]);
+
+      for (const [parameters, message] of [
+        ["'table', 'future_declared', '{TRUNCATE}'", "runtime_access_contract_rights_check"],
+        ["'table', 'future_declared', NULL", "needs the rights to declare"],
+        ["'table', 'future_missing', '{SELECT}'", "does not exist"],
+        ["'routine', 'future_missing()', '{EXECUTE}'", "does not exist"],
+        ["'view', 'future_declared', '{SELECT}'", "knows tables and routines"],
+        ["'table', 'pg_catalog.pg_class', '{SELECT}'", "does not cover"],
+      ] as const)
+        expect(await failure(declare(parameters))).toContain(message);
+      expect(await failure(declare("'table', 'future_declared', '{INSERT}'", null))).toContain(
+        "runs only inside a migration",
+      );
+      expect(await held("opengeni_app")).toEqual(["SELECT"]);
+
+      await declare("'table', 'future_declared', '{}'");
+      for (const grantee of [role, "opengeni_app"]) expect(await held(grantee)).toEqual([]);
+      expect(
+        (await readRuntimeAccessContract(client!.db)).filter(
+          ({ name }) => name === "future_declared",
+        ),
+      ).toEqual([]);
+
+      // The runtime can read the contract and neither write it nor use the writer.
+      const { sql } = await import("drizzle-orm");
+      for (const statement of [
+        sql`DELETE FROM opengeni_private.runtime_access_contract`,
+        sql`SELECT opengeni_private.declare_runtime_access('table', 'sessions', '{SELECT}')`,
+      ]) {
+        const error = await Promise.resolve(client!.db.execute(statement)).then(
+          () => null,
+          (caught: unknown) => caught as Error,
+        );
+        expect(String(error?.cause ?? error)).toContain("permission denied");
+      }
+    } finally {
+      await admin.unsafe(
+        `RESET ROLE; ${forgetFutureAccess}; DROP TABLE IF EXISTS future_declared;
+         DROP ROLE IF EXISTS "${role}";`,
+      );
     }
   },
   180_000,

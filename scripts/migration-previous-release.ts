@@ -30,7 +30,15 @@
  * REVOKE followed by a GRANT of the same privileges to the same grantee, or a
  * DROP followed by a CREATE and the grants the release requires. SQL in DO
  * blocks, in EXECUTE strings, and in helper routines the migration creates
- * and calls is read too.
+ * and calls is read too. So is a call of
+ * `opengeni_private.declare_runtime_access`: it takes every right on its object
+ * from the runtime and PUBLIC, then grants the ones it names.
+ *
+ * `undeclarable-access` is about a fresh install instead. It runs the
+ * migrations in the order of their numbers, so one numbered below the access
+ * contract (2151) runs before `declare_runtime_access` exists, while the list
+ * of rights inside that migration can no longer change. A migration that
+ * changes rights must therefore have a higher number.
  */
 import { splitStatements, stripComments } from "../packages/db/src/migration-sql";
 import { stripRoutineBodies } from "./migration-rls-backfills";
@@ -83,7 +91,10 @@ export type PreviousReleaseContract = {
   requiredSchemas: ReadonlySet<string>;
 };
 
-export type PreviousReleaseFindingKind = "previous-release-dependency" | "unannotated-removal";
+export type PreviousReleaseFindingKind =
+  | "previous-release-dependency"
+  | "unannotated-removal"
+  | "undeclarable-access";
 
 export type PreviousReleaseFinding = {
   file: string;
@@ -606,10 +617,17 @@ const ROUTINE_HEAD =
  * are dropped unless `keepBodies` (a helper the migration calls).
  */
 export function executableFragments(statement: string, keepBodies = false): Fragment[] {
-  const text = stripComments(keepBodies ? statement : stripRoutineBodies(statement)).replace(
+  return fragmentsOf(executableText(statement, keepBodies));
+}
+
+function executableText(statement: string, keepBodies: boolean): string {
+  return stripComments(keepBodies ? statement : stripRoutineBodies(statement)).replace(
     /'\s*\|\|\s*'/g,
     "",
   );
+}
+
+function fragmentsOf(text: string): Fragment[] {
   return text
     .split(/;|'|\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$/)
     .map((fragment, index) => ({
@@ -847,18 +865,79 @@ function calledHelperBodies(statements: readonly string[]): Map<number, true> {
   return called;
 }
 
+/** Every mention of the function, quoted or not, in whatever expression. */
+const DECLARE_ACCESS_MENTION =
+  /(?:(?:"opengeni_private"|\bopengeni_private)\s*\.\s*)?(?:"declare_runtime_access"|\bdeclare_runtime_access\b)\s*\(?/gi;
+/** Text before a mention that names the function itself: its definition, grants or comment. */
+const NAMES_THE_ROUTINE = /\b(?:FUNCTION|PROCEDURE|ROUTINE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?$/i;
+/**
+ * The arguments as documented: kind, object, `'{...}'` rights and column
+ * rights, all literals. A right on some columns is not the table-level right a
+ * release requires, so what the last one says does not count as a grant.
+ */
+const DECLARE_ACCESS_ARGUMENTS =
+  /^\s*'(routine|table)'\s*,\s*'([^']+)'\s*,\s*'\{([^'{}]*)\}'\s*(?:,\s*'\{[^']*\}'\s*)?\)/i;
+
+/** What one `declare_runtime_access` call takes away and grants; `null` arguments can't be read. */
+function declaredAccessOperations(call: RegExpExecArray | null, sql: string): Operation[] {
+  const [, kind, object, rights] = call ?? [];
+  const revoke = (target: ObjectRef): Operation => ({
+    op: "revoke",
+    target,
+    privileges: new Set(["ALL"]),
+    grantees: ["public", DEFAULT_RUNTIME_ROLE],
+    sql,
+  });
+  if (!object) return [revoke(DYNAMIC)];
+  const granted = new Set(
+    rights!.split(",").flatMap((right) => right.trim().replaceAll('"', "").toUpperCase() || []),
+  );
+  const targets = refsFor(kind!.toLowerCase() === "table" ? "table" : "routine", object);
+  return targets.flatMap((target): Operation[] => [
+    revoke(target),
+    { op: "grant", target, privileges: granted, grantees: [DEFAULT_RUNTIME_ROLE] },
+  ]);
+}
+
+/** What one statement does, in the order it is written: calls between the SQL around them. */
+function statementOperations(statement: string, keepBodies: boolean): Operation[] {
+  const text = executableText(statement, keepBodies);
+  const operations: Operation[] = [];
+  let readTo = 0;
+  const readUpTo = (end: number) => {
+    const fragments = fragmentsOf(text.slice(readTo, end));
+    for (const [position, fragment] of fragments.entries())
+      operations.push(
+        ...fragmentOperations({
+          ...fragment,
+          topLevel: fragment.topLevel && readTo === 0,
+          args: fragments[position + 1]?.text ?? "",
+        }),
+      );
+  };
+  for (const mention of text.matchAll(DECLARE_ACCESS_MENTION)) {
+    if (NAMES_THE_ROUTINE.test(text.slice(0, mention.index))) continue;
+    readUpTo(mention.index);
+    const argumentsAt = mention.index + mention[0].length;
+    const call = mention[0].endsWith("(")
+      ? DECLARE_ACCESS_ARGUMENTS.exec(text.slice(argumentsAt))
+      : null;
+    readTo = argumentsAt + (call?.[0].length ?? 0);
+    operations.push(
+      ...declaredAccessOperations(call, text.slice(mention.index, argumentsAt + 120).trim()),
+    );
+  }
+  readUpTo(text.length);
+  return operations;
+}
+
 /** Operations in file order, read from top-level SQL and dynamic SQL alike. */
 export function migrationOperations(sql: string): Operation[] {
   const statements = splitStatements(sql.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n"));
   const helpers = calledHelperBodies(statements);
   const operations: Operation[] = [];
-  for (const [index, statement] of statements.entries()) {
-    const fragments = executableFragments(statement, helpers.has(index));
-    for (const [position, fragment] of fragments.entries())
-      operations.push(
-        ...fragmentOperations({ ...fragment, args: fragments[position + 1]?.text ?? "" }),
-      );
-  }
+  for (const [index, statement] of statements.entries())
+    operations.push(...statementOperations(statement, helpers.has(index)));
   return operations;
 }
 
@@ -1167,6 +1246,36 @@ export function migrationRemovals(
     if (removal.dependencies.length > 0 || removal.annotationReason) removals.push(removal);
   }
   return removals;
+}
+
+/** The migration that creates the access contract, whatever number it got. */
+const ACCESS_CONTRACT_MIGRATION = /^\d{4}_runtime_access_contract\.sql$/;
+
+/**
+ * An added migration that changes rights although it is numbered below the
+ * access contract, once a release ships that one (`shipped` holds the files of
+ * the merge base). Creating a routine counts, because PUBLIC can execute a new
+ * one; `CREATE OR REPLACE` keeps the rights of the one it replaces.
+ */
+export function undeclarableAccessFinding(
+  file: string,
+  sql: string,
+  shipped: Iterable<string>,
+): PreviousReleaseFinding | null {
+  const contract = [...shipped].find((name) => ACCESS_CONTRACT_MIGRATION.test(name));
+  if (!contract || file > contract) return null;
+  const changesAccess = migrationOperations(sql).some((operation) => {
+    const { op, target } = operation;
+    if (op === "create") return target.kind === "routine" && !operation.replace;
+    if (target.kind === "all-in-schema") return target.allOf !== "sequences";
+    return ["routine", "table", "view", "dynamic"].includes(target.kind);
+  });
+  if (!changesAccess) return null;
+  return {
+    file,
+    kind: "undeclarable-access",
+    detail: `changes what the runtime role may use, but a fresh install runs it before ${contract}, which declares those rights. Take a higher number, \`bun scripts/renumber-migration.ts ${file.replace(/\.sql$/, "")} --next\`, and declare the change with opengeni_private.declare_runtime_access`,
+  };
 }
 
 /**

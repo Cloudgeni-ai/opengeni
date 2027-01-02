@@ -82,9 +82,13 @@ export type RuntimeTablePosture = {
   columnPrivileges?: string[];
   /** Columns with their own runtime UPDATE grant (RUNTIME_UPDATE_COLUMNS). */
   updateColumns?: string[] | undefined;
+  columnRights?: RuntimeColumnRights | undefined;
   extraPrivileges?: string[];
   hasInheritance?: boolean | undefined;
 };
+
+/** Rights held on some columns only: right to column names, sorted. */
+export type RuntimeColumnRights = Readonly<Record<string, readonly string[]>>;
 
 export type RuntimeRoutinePosture = {
   name: string;
@@ -120,7 +124,20 @@ export type RuntimePrivateTablePosture = {
   /** Effective relation ACL privileges not represented by the named flags. */
   extraPrivileges?: string[];
   columnPrivileges?: string[];
+  columnRights?: RuntimeColumnRights | undefined;
   hasInheritance?: boolean | undefined;
+};
+
+/** One row of `opengeni_private.runtime_access_contract`. */
+export type RuntimeAccessDeclaration = {
+  kind: "table" | "routine";
+  /** `target` stands for the data schema, whatever it is called. */
+  schema: "target" | "opengeni_private";
+  /** A routine's name includes its argument types, as in the other inventories. */
+  name: string;
+  /** Rights on the whole object. */
+  rights: string[];
+  columnRights: RuntimeColumnRights;
 };
 
 export type RuntimeDatabasePosture = {
@@ -134,6 +151,10 @@ export type RuntimeDatabasePosture = {
   privateTables: RuntimePrivateTablePosture[];
   targetRoutines: RuntimeTargetRoutinePosture[];
   privateRoutines: RuntimeRoutinePosture[];
+  /** The declared rights of objects newer than this binary that hold any. */
+  runtimeAccessDeclarations?: RuntimeAccessDeclaration[];
+  /** Declared rights the runtime does not hold, on objects that exist. */
+  missingRuntimeAccess?: string[];
   /** Separate owner-only schema: not part of the previous binary's runtime API inventory. */
   subscriptionOwnerRoutines?: RuntimeRoutinePosture[];
   sessionVariableSetAttachmentsCutoverPresent: boolean;

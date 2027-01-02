@@ -14,7 +14,10 @@ import {
   RUNTIME_READ_UPDATE_TABLES,
   RUNTIME_TABLE_PRIVILEGES,
 } from "../src/runtime-posture/tables";
-import { RUNTIME_ALLOWANCE_PRIVATE_TABLES } from "../src/runtime-posture/private-tables";
+import {
+  RUNTIME_ACCESS_CONTRACT_TABLE,
+  RUNTIME_ALLOWANCE_PRIVATE_TABLES,
+} from "../src/runtime-posture/private-tables";
 import {
   RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES,
   RUNTIME_TARGET_SCHEMA_FORBIDDEN_ROUTINES,
@@ -38,10 +41,12 @@ import {
   SLACK_FILE_UPLOAD_OPERATIONS_TABLE,
 } from "../src/runtime-posture/authority-routines";
 import {
+  type RuntimeAccessDeclaration,
   type RuntimeDatabasePosture,
   type RuntimeDatabasePostureOptions,
   type RuntimePrivateTablePosture,
   type RuntimeTablePosture,
+  type RuntimeTargetRoutinePosture,
 } from "../src/runtime-posture/types";
 // Namespace access for the owner-routine lists, which other open PRs import
 // by name in the list above: a merge must not duplicate an imported binding.
@@ -418,6 +423,22 @@ function xaiAuthorityTables(): RuntimeTablePosture[] {
   }));
 }
 
+/** A row of the runtime access contract: every row right on a table, EXECUTE on a routine. */
+function declaredAccess(
+  name: string,
+  change: Partial<RuntimeAccessDeclaration> = {},
+): RuntimeAccessDeclaration {
+  const kind = name.includes("(") ? "routine" : "table";
+  return {
+    kind,
+    schema: "target",
+    name,
+    rights: kind === "routine" ? ["EXECUTE"] : ["SELECT", "INSERT", "UPDATE", "DELETE"],
+    columnRights: {},
+    ...change,
+  };
+}
+
 function safePosture(): RuntimeDatabasePosture {
   return {
     identity: {
@@ -515,6 +536,22 @@ function safePosture(): RuntimeDatabasePosture {
       })),
     ],
     privateTables: [
+      {
+        name: RUNTIME_ACCESS_CONTRACT_TABLE,
+        owner: "opengeni_migrator",
+        rlsEnabled: true,
+        rlsForced: true,
+        rlsActive: true,
+        policyCount: 2,
+        hasInheritance: false,
+        select: true,
+        insert: false,
+        update: false,
+        delete: false,
+        truncate: false,
+        references: false,
+        trigger: false,
+      },
       {
         name: "modal_native_origin_read_capabilities",
         owner: "opengeni_migrator",
@@ -3648,13 +3685,117 @@ describe("runtime database posture evaluator", () => {
     );
   });
 
-  test("tolerates grants on an unknown securely shaped table", () => {
+  test("accepts grants on an unknown securely shaped table only when its row declares exactly them", () => {
     const posture = safePosture();
-    posture.tables.push({
-      ...posture.tables[0]!,
-      name: "future_tenant_rows",
+    const table: RuntimeTablePosture = { ...posture.tables[0]!, name: "future_tenant_rows" };
+    posture.tables.push(table);
+    const findings = (...rows: RuntimeAccessDeclaration[]) => {
+      posture.runtimeAccessDeclarations = rows;
+      return evaluateRuntimeDatabasePosture(posture, options);
+    };
+    const excess = (rights: string) =>
+      `table future_tenant_rows grants excess runtime privileges: ${rights}`;
+    expect(findings(declaredAccess("future_tenant_rows"))).toEqual([]);
+    for (const rows of [
+      [],
+      [declaredAccess("another_table")],
+      [declaredAccess("future_tenant_rows", { schema: "opengeni_private" })],
+      [declaredAccess("future_tenant_rows", { rights: ["SELECT"] })],
+      [
+        declaredAccess("future_tenant_rows", {
+          rights: ["SELECT", "INSERT", "DELETE"],
+          columnRights: { UPDATE: ["title"] },
+        }),
+      ],
+    ]) {
+      expect(findings(...rows)).toContain(excess("SELECT, INSERT, UPDATE, DELETE"));
+    }
+
+    // A row may not promise more than the runtime holds either.
+    Object.assign(table, { insert: false, update: false, delete: false });
+    expect(findings(declaredAccess("future_tenant_rows"))).toContain(excess("SELECT"));
+    expect(findings(declaredAccess("future_tenant_rows", { rights: ["SELECT"] }))).toEqual([]);
+
+    // A right limited to columns must name exactly those columns.
+    for (const right of ["UPDATE", "INSERT"]) {
+      Object.assign(table, {
+        columnPrivileges: [right],
+        columnRights: { [right]: ["title", "state"] },
+      });
+      const limited = (rights: string[], columnRights: Record<string, string[]> = {}) =>
+        findings(declaredAccess("future_tenant_rows", { rights, columnRights }));
+      expect(limited(["SELECT"], { [right]: ["state", "title"] })).toEqual([]);
+      expect(limited(["SELECT"])).not.toEqual([]);
+      expect(limited(["SELECT", right])).not.toEqual([]);
+      expect(limited(["SELECT"], { DELETE: ["state", "title"] })).not.toEqual([]);
+      for (const columns of [["title"], ["title", "state", "owner"]]) {
+        expect(limited(["SELECT"], { [right]: columns })).not.toEqual([]);
+      }
+    }
+  });
+
+  test("a runtime access contract the runtime could write, or that is missing, declares nothing", () => {
+    for (const change of [
+      { insert: true },
+      { update: true },
+      { delete: true },
+      { truncate: true },
+      { columnPrivileges: ["UPDATE"] },
+      { extraPrivileges: ["MAINTAIN"] },
+      { owner: "opengeni_app" },
+      { owner: "someone_else" },
+      { rlsForced: false },
+      { policyCount: 0 },
+      { hasInheritance: true },
+    ]) {
+      const posture = safePosture();
+      Object.assign(
+        posture.privateTables.find(({ name }) => name === RUNTIME_ACCESS_CONTRACT_TABLE)!,
+        change,
+      );
+      posture.tables.push({ ...posture.tables[0]!, name: "future_tenant_rows" });
+      posture.runtimeAccessDeclarations = [declaredAccess("future_tenant_rows")];
+      const violations = evaluateRuntimeDatabasePosture(posture, options);
+      expect(violations).toContain(
+        "runtime access contract has unsafe ownership, row security or runtime privileges",
+      );
+      expect(violations).toContain(
+        "table future_tenant_rows grants excess runtime privileges: SELECT, INSERT, UPDATE, DELETE",
+      );
+    }
+    const unreadable = safePosture();
+    unreadable.privateTables.find(({ name }) => name === RUNTIME_ACCESS_CONTRACT_TABLE)!.select =
+      false;
+    expect(evaluateRuntimeDatabasePosture(unreadable, options)).toEqual([
+      "runtime role cannot read the runtime access contract",
+    ]);
+
+    // A declared right the runtime lacks fails the release gates.
+    const lacking = "runtime role lacks the declared SELECT on table target.future_tenant_rows";
+    const lacks = safePosture();
+    lacks.missingRuntimeAccess = [lacking];
+    expect(evaluateRuntimeDatabasePosture(lacks, options)).toEqual([lacking]);
+    // It exposes nothing, so a running process reports it and stays ready.
+    expect(runtimePosture.classifyRuntimeDatabasePosture(lacks, options)).toEqual({
+      fatal: [],
+      degraded: [lacking],
     });
-    expect(evaluateRuntimeDatabasePosture(posture, options)).toEqual([]);
+
+    const missing = safePosture();
+    missing.privateTables = missing.privateTables.filter(
+      ({ name }) => name !== RUNTIME_ACCESS_CONTRACT_TABLE,
+    );
+    const { protectedTables: _narrow, ...full } = options;
+    expect(evaluateRuntimeDatabasePosture(missing, options)).toEqual([]);
+    expect(evaluateRuntimeDatabasePosture(missing, full)).toContain(
+      "runtime access contract is missing",
+    );
+    expect(
+      evaluateRuntimeDatabasePosture(missing, {
+        ...full,
+        tablesCreatedByLaterMigrations: [`opengeni_private.${RUNTIME_ACCESS_CONTRACT_TABLE}`],
+      }),
+    ).not.toContain("runtime access contract is missing");
   });
 
   for (const unsafe of [
@@ -3669,6 +3810,7 @@ describe("runtime database posture evaluator", () => {
     test(`rejects unknown table with unsafe shape ${JSON.stringify(unsafe)}`, () => {
       const posture = safePosture();
       posture.tables.push({ ...posture.tables[0]!, name: "future_tenant_rows", ...unsafe });
+      posture.runtimeAccessDeclarations = [declaredAccess("future_tenant_rows")];
       expect(evaluateRuntimeDatabasePosture(posture, options)).toContain(
         "table future_tenant_rows grants excess runtime privileges: SELECT, INSERT, UPDATE, DELETE",
       );
@@ -3713,6 +3855,10 @@ describe("runtime database posture evaluator", () => {
       for (const inventory of ["tables", "privateTables"] as const) {
         const posture = safePosture();
         posture[inventory].push({ ...posture.tables[0]!, name: "future_rows", ...grants });
+        posture.runtimeAccessDeclarations = [
+          declaredAccess("future_rows"),
+          declaredAccess("future_rows", { schema: "opengeni_private" }),
+        ];
         expect(
           evaluateRuntimeDatabasePosture(posture, options).some((v) => v.includes("future_rows")),
         ).toBe(true);
@@ -3758,6 +3904,15 @@ describe("runtime database posture evaluator", () => {
       name: "future_private_rows",
     };
     posture.privateTables.push(table);
+    const undeclared = "unknown private table future_private_rows has unsafe runtime privileges";
+    expect(evaluateRuntimeDatabasePosture(posture, options)).toContain(undeclared);
+    posture.runtimeAccessDeclarations = [
+      declaredAccess("future_private_rows", { schema: "opengeni_private", rights: ["SELECT"] }),
+    ];
+    expect(evaluateRuntimeDatabasePosture(posture, options)).toContain(undeclared);
+    posture.runtimeAccessDeclarations = [
+      declaredAccess("future_private_rows", { schema: "opengeni_private" }),
+    ];
     expect(evaluateRuntimeDatabasePosture(posture, options)).toEqual([]);
     for (const unsafe of [
       { rlsEnabled: false },
@@ -3811,6 +3966,61 @@ describe("runtime database posture evaluator", () => {
           hasDependents: false,
         });
         expect(evaluateRuntimeDatabasePosture(posture, options)).toEqual([]);
+      }
+    });
+
+    test(`accepts an unknown definer the runtime executes only when it is declared, in ${inventory}`, () => {
+      const schema = inventory === "privateRoutines" ? "opengeni_private" : "target";
+      const definer: RuntimeTargetRoutinePosture = {
+        name: "future_helper(uuid)",
+        owner: "opengeni_migrator",
+        execute: true,
+        publicExecute: false,
+        securityDefiner: true,
+        triggerCallable: false,
+        hasDependents: false,
+        configuration: ["search_path=pg_catalog, public, opengeni_private, pg_temp"],
+      };
+      const findings = (
+        row: RuntimeAccessDeclaration | null,
+        change: Partial<RuntimeTargetRoutinePosture> = {},
+      ) => {
+        const posture = safePosture();
+        posture[inventory].push({ ...definer, ...change });
+        posture.runtimeAccessDeclarations = row ? [row] : [];
+        return evaluateRuntimeDatabasePosture(posture, options);
+      };
+      const row = declaredAccess("future_helper(uuid)", { schema });
+      expect(findings(row)).toEqual([]);
+      const exposed = expect.stringContaining("future_helper(uuid)");
+      for (const other of [
+        null,
+        { ...row, name: "future_helper(text)" },
+        { ...row, name: "future_helper()" },
+        { ...row, kind: "table" as const },
+        { ...row, schema: schema === "target" ? "opengeni_private" : "target" } as const,
+        { ...row, rights: [] },
+      ]) {
+        expect(findings(other)).toContainEqual(exposed);
+      }
+      // The row lends nothing to a definer that is unsafe by its own shape.
+      for (const unsafe of [
+        { owner: "opengeni_app" },
+        { owner: "someone_else" },
+        { publicExecute: true },
+        { triggerCallable: true },
+        { triggerCallable: undefined },
+        { hasDependents: true },
+        { hasDependents: undefined },
+        { configuration: null },
+        { configuration: [] },
+        { configuration: ["search_path="] },
+        { configuration: ["search_path=pg_temp, pg_catalog"] },
+        { configuration: ["search_path=pg_catalog, pg_temp, public"] },
+        { configuration: ["search_path=pg_catalog, somebody_elses"] },
+        { configuration: ["work_mem=64MB"] },
+      ]) {
+        expect(findings(row, unsafe)).toContainEqual(exposed);
       }
     });
 

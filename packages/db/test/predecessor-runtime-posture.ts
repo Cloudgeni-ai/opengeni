@@ -3,15 +3,22 @@ import { join } from "node:path";
 import {
   ACTIVITY_REVISION_SEED_ROUTINE,
   evaluateRuntimeDatabasePosture,
+  missingAccessViolations,
 } from "../src/runtime-posture/contract";
 import {
   inspectRuntimeDatabasePosture,
   RuntimeDatabasePostureError,
 } from "../src/runtime-posture/inspection";
+import { heldTableRights } from "../src/runtime-posture/access-contract";
 import { MAINTENANCE_PROBE_OWNER_ROUTINES } from "../src/runtime-posture/maintenance-probes";
+import {
+  DECLARED_PRIVATE_TABLES,
+  RUNTIME_ACCESS_CONTRACT_TABLE,
+} from "../src/runtime-posture/private-tables";
 import {
   type RuntimeDatabasePosture,
   type RuntimeDatabasePostureOptions,
+  type RuntimePrivateTablePosture,
   type RuntimeRoutinePosture,
 } from "../src/runtime-posture/types";
 
@@ -183,6 +190,22 @@ export function postureThroughMigration(
   };
 }
 
+const ACCESS_CONTRACT_MIGRATION = "2151_runtime_access_contract.sql";
+
+/** The rights 2151 declares for each `opengeni_private` table. */
+function declaredPrivateTableRights(): Map<string, string> {
+  const sql = readFileSync(join(migrationsDirectory, ACCESS_CONTRACT_MIGRATION), "utf8");
+  const declared = new Map<string, string>();
+  for (const [, rights, names] of sql.matchAll(
+    /\('table', 'opengeni_private', '\{([A-Z,]+)\}', '\{\}', ARRAY\[([^\]]+)\]\)/g,
+  )) {
+    for (const [, name] of names!.matchAll(/'([^']+)'/g))
+      declared.set(name!, rights!.split(",").sort().join());
+  }
+  if (declared.size === 0) throw new Error("2151 declares no private table");
+  return declared;
+}
+
 /**
  * The catalog snapshot of a database stopped at an older migration, as the
  * later settings- and ACL-only migrations leave it. 1866 and 1931 pin pg_temp
@@ -192,6 +215,11 @@ export function postureThroughMigration(
  * the activity revision seed.
  * Current readiness requires both, and neither changes what an older
  * migration under test creates or drops.
+ *
+ * Before 2151 there is no access contract. A few private tables that no list
+ * in readiness names are bounded only by their rows there, so a table that
+ * holds exactly the rights 2151 declares for it counts as declared here: its
+ * rights are left out. Any other right on it is still refused.
  */
 export function asLaterPathAndAclMigrationsLeaveIt(
   posture: RuntimeDatabasePosture,
@@ -218,8 +246,25 @@ export function asLaterPathAndAclMigrationsLeaveIt(
       ...(ownerTrigger ? { execute: false, publicExecute: false } : {}),
     };
   };
+  const beforeContract = !posture.privateTables.some(
+    (table) => table.name === RUNTIME_ACCESS_CONTRACT_TABLE,
+  );
+  const declared = beforeContract ? declaredPrivateTableRights() : new Map<string, string>();
+  const withoutDeclaredRights = (table: RuntimePrivateTablePosture): RuntimePrivateTablePosture =>
+    DECLARED_PRIVATE_TABLES.has(table.name) ||
+    declared.get(table.name) !== heldTableRights(table).join()
+      ? table
+      : {
+          ...table,
+          select: false,
+          insert: false,
+          update: false,
+          delete: false,
+          columnPrivileges: [],
+        };
   return {
     ...posture,
+    privateTables: posture.privateTables.map(withoutDeclaredRights),
     privateRoutines: posture.privateRoutines.map((routine) => repin(routine, true)),
     targetRoutines: posture.targetRoutines.map((routine) => repin(routine, false)),
   };
@@ -239,5 +284,23 @@ export async function assertPredecessorRuntimePosture(
     options,
   );
   const violations = evaluateRuntimeDatabasePosture(posture, options);
+  if (violations.length > 0) throw new RuntimeDatabasePostureError(violations);
+}
+
+/**
+ * {@link assertRuntimeDatabasePosture} for a database that was provisioned
+ * before some of its migrations and not since. Provisioning then still has to
+ * grant declared rights on routines those migrations added; nothing else may
+ * be wrong.
+ */
+export async function assertPostureBeforeProvisioning(
+  db: Parameters<typeof inspectRuntimeDatabasePosture>[0],
+  options: RuntimeDatabasePostureOptions,
+): Promise<void> {
+  const posture = await inspectRuntimeDatabasePosture(db, options);
+  const missing = new Set(missingAccessViolations(posture, options));
+  const violations = evaluateRuntimeDatabasePosture(posture, options).filter(
+    (violation) => !missing.has(violation),
+  );
   if (violations.length > 0) throw new RuntimeDatabasePostureError(violations);
 }

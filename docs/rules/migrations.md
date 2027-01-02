@@ -6,8 +6,12 @@ Read this before you change this area. Background: `docs/migrations-expand-contr
 
 Every new SQL migration must declare its reviewed production path on line 1: `-- deployment-mode: rolling` for online-compatible expand-and-contract work, or `-- deployment-mode: maintenance` for an incompatible one-way cutover. Rolling is the default: one maintenance migration drains every API, control and turn worker for its whole release. A new maintenance migration must carry `-- maintenance-justification: <why no expand/contract sequence works>` in its leading comment block, and a rolling migration that drops, renames, retypes or sets NOT NULL on an existing table must carry `-- contract-step: <migration or PR after which nothing uses the old shape, or why the previous release is unaffected>`; `bun run check:migration-deployment-mode` is the CI guard. A rolling migration runs while earlier releases still serve, so it must never revoke, drop or rename a routine grant, table privilege or schema USAGE that their runtime posture requires (definer, capability and public-predicate routines, `RUNTIME_TABLE_PRIVILEGES`); stop needing it in one release and remove it in a later one. `bun run check:migration-previous-release` judges added migrations against the posture of the pinned production baseline, the main merge base and every posture revision between them. Follow [`docs/migrations-expand-contract.md`](../migrations-expand-contract.md). Shipped migrations are immutable: `bun run check:migration-immutability` (a CI guard) fails when a head edits, renames or deletes one; add a new migration instead.
 
-Runtime posture tolerates securely shaped unknown tables and invoker routines,
-not changes to known contracts or unknown callable SECURITY DEFINER routines.
+A migration that gives, changes or takes a runtime right on a table or routine
+calls `opengeni_private.declare_runtime_access`, which grants and records it
+(`docs/migrations-expand-contract.md#declaring-runtime-access`). Runtime posture
+accepts an object newer than the binary only when its rights are declared and its
+shape is safe; it accepts no change to a known contract.
+Such a migration needs a number above 2151, where the contract starts.
 Run the pinned previous-binary readiness test for schema changes and keep its
 production baseline advancement separate from migration PRs. The initial pin
 is bootstrap evidence until this compatibility binary ships; see
