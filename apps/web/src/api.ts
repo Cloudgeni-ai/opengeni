@@ -40,7 +40,7 @@ import {
 } from "@opengeni/contracts/console-sign-in";
 import { withAdminStepUp } from "./lib/admin-step-up";
 import { browserAccountBridgeBlockersSnapshot } from "@opengeni/react/app/lib/browser-account-bridge";
-import { decideDeploymentUpdate } from "./lib/deployment-update";
+import { decideDeploymentUpdate, type DeploymentUpdate } from "./lib/deployment-update";
 import {
   decideVoiceDeployment,
   voiceRelaunchUrl,
@@ -1483,6 +1483,9 @@ export async function fetchClientConfig(
 /** Check the deployment without changing the mounted app's auth or configuration. */
 export async function checkDeploymentRevision(signal: AbortSignal): Promise<void> {
   const config = await request<ClientConfig>("/v1/config/client", { signal });
+  signal.throwIfAborted();
+  // Only a reload waits for quiet: one stalled read must not hold the notice back.
+  updateDeploymentNotice(config);
   await waitForManagedActorForegroundIdle(signal);
   signal.throwIfAborted();
   reloadIfStaleApiContract(config);
@@ -1572,7 +1575,12 @@ export function showApiUpdateNotice(willReload: boolean): void {
     const reload = document.createElement("button");
     reload.type = "button";
     reload.textContent = "Reload";
-    reload.addEventListener("click", () => window.location.reload());
+    reload.addEventListener("click", () => {
+      // Counts as this tab's one reload for that build, like an automatic one.
+      if (noticedDeploymentRevision)
+        shouldReloadForDeploymentRevision({ deploymentRevision: noticedDeploymentRevision });
+      window.location.reload();
+    });
     notice.replaceChildren(message, reload);
   }
   if (!existing) {
@@ -1671,8 +1679,12 @@ export function voiceRealtimeClient<
   });
 }
 
-function reloadIfStaleDeployment(config: ClientConfig): void {
-  if (typeof window === "undefined" || typeof sessionStorage === "undefined") return;
+/** The server build the notice on screen is about, when a newer build put it there. */
+let noticedDeploymentRevision: string | null = null;
+
+/** Shows or removes the notice for a newer build, and says what this tab should do. */
+function updateDeploymentNotice(config: ClientConfig): DeploymentUpdate {
+  if (typeof window === "undefined" || typeof sessionStorage === "undefined") return "none";
   const server = config.deploymentRevision ?? "";
   const update = decideDeploymentUpdate(
     { bundle: bundleDeploymentRevision, server },
@@ -1685,9 +1697,21 @@ function reloadIfStaleDeployment(config: ClientConfig): void {
     },
   );
   if (update === "prompt") {
+    noticedDeploymentRevision = server;
     showApiUpdateNotice(false);
-    return;
+  } else if (
+    // While a release rolls out, an old server can answer a new page.
+    noticedDeploymentRevision !== null &&
+    server === bundleDeploymentRevision &&
+    config.apiContractRevision === OPENGENI_API_CONTRACT_REVISION
+  ) {
+    noticedDeploymentRevision = null;
+    document.getElementById("opengeni-api-update-notice")?.remove();
   }
-  if (update === "none" || !shouldReloadForDeploymentRevision(config)) return;
-  window.location.reload();
+  return update;
+}
+
+function reloadIfStaleDeployment(config: ClientConfig): void {
+  if (updateDeploymentNotice(config) !== "reload") return;
+  if (shouldReloadForDeploymentRevision(config)) window.location.reload();
 }
