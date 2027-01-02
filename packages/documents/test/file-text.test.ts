@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { LiteParse } from "@llamaindex/liteparse";
 import type { FileAsset } from "@opengeni/contracts";
+import sharp from "sharp";
 import {
   DocumentTooLargeToReadError,
   type DocumentParserMemory,
@@ -11,14 +13,26 @@ import { LiteParseDocumentParser } from "../src/parsing";
 
 const MIB = 1024 * 1024;
 
-function pdf(lines: string[]): Uint8Array {
-  const content = `BT /F1 12 Tf 72 720 Td 14 TL ${lines.map((line) => `(${line}) Tj T*`).join(" ")} ET`;
+const stream = (content: string, entries = "") =>
+  `<< ${entries} /Length ${content.length} >>\nstream\n${content}\nendstream`;
+
+/** One page with these lines; `font` and `after` are PDF objects, from number 5 on. */
+function pdf(
+  lines: string[],
+  {
+    font = ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"],
+    after = [] as string[],
+  } = {},
+): Uint8Array {
+  const show = after.length ? " /Fm1 Do" : "";
+  const content = `BT /F1 12 Tf 72 720 Td 14 TL ${lines.map((line) => `${line.startsWith("<") ? line : `(${line})`} Tj T*`).join(" ")} ET${show}`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << ${after.length ? `/Fm1 ${5 + font.length} 0 R` : ""} >> >> >>`,
+    stream(content),
+    ...font,
+    ...after,
   ];
   let out = "%PDF-1.4\n";
   const offsets = objects.map((object, index) => {
@@ -27,10 +41,94 @@ function pdf(lines: string[]): Uint8Array {
     return offset;
   });
   const table = out.length;
-  out += `xref\n0 6\n0000000000 65535 f \n${offsets
+  const size = objects.length + 1;
+  out += `xref\n0 ${size}\n0000000000 65535 f \n${offsets
     .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
-    .join("")}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n`;
+    .join("")}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n`;
   return new TextEncoder().encode(out);
+}
+
+/** A TrueType font of 127 empty glyphs that says nothing of which characters they are. */
+function blankFont(): Buffer {
+  const glyphs = 127;
+  const shorts = (...values: number[]) => {
+    const bytes = Buffer.alloc(values.length * 2);
+    values.forEach((value, index) => bytes.writeUInt16BE(value, index * 2));
+    return bytes;
+  };
+  const tables: Array<[string, Buffer]> = [
+    ["glyf", Buffer.alloc(4)],
+    [
+      "head",
+      shorts(
+        1,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0x5f0f,
+        0x3cf5,
+        0,
+        1000,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        500,
+        700,
+        0,
+        8,
+        2,
+        0,
+        0,
+      ),
+    ],
+    ["hhea", shorts(1, 0, 700, 0, 0, 600, 0, 0, 500, 1, 0, 0, 0, 0, 0, 0, 0, 1)],
+    ["hmtx", shorts(600, ...Array<number>(glyphs).fill(0))],
+    ["loca", shorts(...Array<number>(glyphs + 1).fill(0))],
+    ["maxp", shorts(1, 0, glyphs, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0)],
+  ];
+  const header = [shorts(1, 0, tables.length, 64, 2, 32)];
+  let offset = 12 + tables.length * 16;
+  const bodies = tables.map(([name, body]) => {
+    const entry = Buffer.alloc(16);
+    entry.write(name, 0, "latin1");
+    entry.writeUInt32BE(offset, 8);
+    entry.writeUInt32BE(body.length, 12);
+    header.push(entry);
+    const padded = Buffer.concat([body, Buffer.alloc((4 - (body.length % 4)) % 4)]);
+    offset += padded.length;
+    return padded;
+  });
+  return Buffer.concat([...header, ...bodies]);
+}
+
+/** A picture of these lines inside a form, for a page with one font object. */
+async function hiddenPicture(lines: string[], firstObject = 6): Promise<string[]> {
+  // The picture is another page, so the reader needs no font of this machine.
+  const [shot] = await new LiteParse({ quiet: true, dpi: 200 }).screenshot(pdf(lines), [1]);
+  const { data, info } = await sharp(shot!.imageBuffer)
+    .extract({ left: 150, top: 100, width: 800, height: 250 })
+    .greyscale()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return [
+    stream(
+      "q 480 0 0 150 0 0 cm /Im1 Do Q",
+      `/Type /XObject /Subtype /Form /BBox [0 0 480 150] /Matrix [1 0 0 1 60 60] /Resources << /XObject << /Im1 ${firstObject + 1} 0 R >> >>`,
+    ),
+    stream(
+      `${data.toString("hex")}>`,
+      `/Type /XObject /Subtype /Image /Width ${info.width} /Height ${info.height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode`,
+    ),
+  ];
 }
 
 const file = (filename: string, contentType: string) =>
@@ -68,6 +166,48 @@ describe("reading a file in its own process", () => {
     expect(share.asked).toHaveLength(1);
     expect(share.held()).toBe(0);
   }, 60_000);
+
+  test("keeps stored text in a font that doesn't name its characters", async () => {
+    const shown = ["Fire door closed at night", "Insulated wall with plaster"];
+    const lines = [...shown, "Drawing number A-201"];
+    const codes = (line: string) => `<${Buffer.from(line, "utf16le").swap16().toString("hex")}>`;
+    const parsed = await new LiteParseDocumentParser().parse(
+      pdf(lines.map(codes), {
+        font: [
+          "<< /Type /Font /Subtype /Type0 /BaseFont /Blank /Encoding /Identity-H /DescendantFonts [6 0 R] >>",
+          "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Blank /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /CIDToGIDMap /Identity /FontDescriptor 7 0 R /DW 600 >>",
+          "<< /Type /FontDescriptor /FontName /Blank /Flags 4 /FontBBox [0 0 500 700] /ItalicAngle 0 /Ascent 700 /Descent 0 /CapHeight 700 /StemV 80 /FontFile2 8 0 R >>",
+          stream(`${blankFont().toString("hex")}>`, "/Filter /ASCIIHexDecode"),
+        ],
+        after: await hiddenPicture([...shown, "Inspected every second winter"], 9),
+      }),
+      file("a.pdf", "application/pdf"),
+    );
+    for (const line of lines) expect(parsed.text).toContain(line);
+    expect(parsed.text.replace(/\s+/gu, " ")).toContain("Inspected every second winter");
+  }, 60_000);
+
+  test("reads a picture inside another object of a page full of text", async () => {
+    const lines = Array.from(
+      { length: 32 },
+      (_, index) =>
+        `Paragraph ${index + 1} explains at some length how the old bridge was built, by whom and why`,
+    );
+    const parsed = await new LiteParseDocumentParser().parse(
+      pdf(lines, {
+        after: await hiddenPicture([
+          "Bearing capacity twelve tonnes",
+          "Inspected every second winter",
+        ]),
+      }),
+      file("a.pdf", "application/pdf"),
+    );
+    expect(parsed.text).toContain(lines[31]!);
+    expect(parsed.text.split("Paragraph 3 ")).toHaveLength(2);
+    const text = parsed.text.replace(/\s+/gu, " ");
+    expect(text).toContain("Bearing capacity twelve tonnes");
+    expect(text).toContain("Inspected every second winter");
+  }, 120_000);
 
   test("keeps the parser's own errors, and plain text of an unknown type", async () => {
     const parser = new LiteParseDocumentParser();

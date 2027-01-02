@@ -241,7 +241,7 @@ RUN --mount=type=bind,from=debian-package-plan-script,target=/mnt \
   && echo 'Acquire::https::CAInfo "/run/opengeni-ca-certificates/ca-certificates.crt";' \
     >/etc/apt/apt.conf.d/opengeni-package-plan-ca \
   && sh /mnt/debian-package-plan.sh /target /out "$TARGETARCH" \
-    "worker=ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini docker-ce-cli" \
+    "worker=ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tesseract-ocr-nor tini docker-ce-cli" \
     "api=ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client docker-ce-cli" \
     "artifact-materializer=bubblewrap ca-certificates util-linux tini"
 FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-package-plans-off
@@ -460,10 +460,10 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
     'path-exclude=/usr/lib/libreoffice/share/gallery/*' 'path-exclude=/usr/lib/libreoffice/share/template/common/presnt/*' \
     > /etc/dpkg/dpkg.cfg.d/opengeni-unused-files \
   && apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini \
+  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tesseract-ocr-nor tini \
   && install -d -o root -g root -m 0555 /opt/opengeni/tessdata \
-  && find /usr/share/tesseract-ocr -name eng.traineddata -exec ln {} /opt/opengeni/tessdata/eng.traineddata \; \
-  && chmod 0444 /opt/opengeni/tessdata/eng.traineddata \
+  && find /usr/share/tesseract-ocr \( -name eng.traineddata -o -name nor.traineddata \) -exec ln -t /opt/opengeni/tessdata {} + \
+  && chmod 0444 /opt/opengeni/tessdata/eng.traineddata /opt/opengeni/tessdata/nor.traineddata \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
   && chmod a+r /etc/apt/keyrings/docker.asc \

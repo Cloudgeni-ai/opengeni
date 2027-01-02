@@ -2845,6 +2845,7 @@ describe("sandbox preparation profiles", () => {
   test("parses document indexing settings", () => {
     withEnv(
       {
+        OPENGENI_DOCUMENT_OCR_LANGUAGES: "nor+eng",
         OPENGENI_DOCUMENT_CHUNK_SIZE: "2000",
         OPENGENI_DOCUMENT_CHUNK_OVERLAP: "200",
         OPENGENI_DOCUMENT_EMBEDDING_PROVIDER: "deterministic",
@@ -2854,6 +2855,7 @@ describe("sandbox preparation profiles", () => {
       () => {
         const settings = getSettings();
         expect(settings.documentParser).toBe("liteparse");
+        expect(settings.documentOcrLanguages).toBe("nor+eng");
         expect(settings.documentChunkSize).toBe(2000);
         expect(settings.documentChunkOverlap).toBe(200);
         expect(settings.documentEmbeddingProvider).toBe("deterministic");

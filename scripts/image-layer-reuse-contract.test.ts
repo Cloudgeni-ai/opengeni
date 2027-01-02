@@ -153,7 +153,7 @@ test("server image system packages hold no known duplicate or unread files", asy
 
   const worker = stage(await read("docker/opengeni.Dockerfile"), "worker");
   expect(worker).toContain(
-    "-name eng.traineddata -exec ln {} /opt/opengeni/tessdata/eng.traineddata",
+    "\\( -name eng.traineddata -o -name nor.traineddata \\) -exec ln -t /opt/opengeni/tessdata {} +",
   );
   const install = runs(worker).find((run) => run.includes("apt-get install"))!;
   for (const path of ["gallery", "template/common/presnt"]) {

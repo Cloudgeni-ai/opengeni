@@ -72,10 +72,10 @@ const sharedBuild = {
   sourcemap: "none" as const,
 };
 
-// LiteParse and Sharp must resolve from the workload package's node_modules at
-// runtime. Both load platform-specific native packages dynamically, so bundling
-// either one detaches those bindings from their installed dependency graph.
-const nativeRuntimeExternals = ["@llamaindex/liteparse", "sharp"];
+// LiteParse, PDFium and Sharp must resolve from the workload package's
+// node_modules at runtime. They load native packages or a WebAssembly file
+// dynamically, so bundling one detaches it from what it loads.
+const nativeRuntimeExternals = ["@hyzyla/pdfium", "@llamaindex/liteparse", "sharp"];
 
 // Packages that read a file next to their own module at load time. Bundling
 // freezes that location to the build machine's path, so the asset is missing

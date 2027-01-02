@@ -23,8 +23,11 @@ import {
  * they are written.
  */
 
-/** Text read by another version of the parser is not reused. A test ties it to the package. */
-export const KNOWLEDGE_FILE_PARSER_VERSION = "liteparse-2.14.2";
+/**
+ * Text read by another version of the parser is not reused. A test ties it to
+ * the package; the last part counts our own changes to how files are read.
+ */
+export const KNOWLEDGE_FILE_PARSER_VERSION = "liteparse-2.14.2-2";
 
 const MINUTE_MS = 60_000;
 /** The worker stops this long after the read was asked for. */

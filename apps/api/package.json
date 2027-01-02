@@ -40,6 +40,7 @@
   "dependencies": {
     "@1password/sdk": "0.6.0",
     "@hono/zod-validator": "^0.9.2",
+    "@hyzyla/pdfium": "3.0.1",
     "@keeper-security/secrets-manager-core": "17.6.0",
     "@llamaindex/liteparse": "2.14.2",
     "@microsoft/teams.apps": "2.2.3",

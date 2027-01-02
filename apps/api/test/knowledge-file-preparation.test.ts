@@ -806,7 +806,7 @@ describe("an API without the parser has the worker read the file", () => {
       readFileSync(new URL("../../../packages/documents/package.json", import.meta.url), "utf8"),
     );
     expect(KNOWLEDGE_FILE_PARSER_VERSION).toBe(
-      `liteparse-${dependencies["@llamaindex/liteparse"]}`,
+      `liteparse-${dependencies["@llamaindex/liteparse"]}-2`,
     );
   });
 

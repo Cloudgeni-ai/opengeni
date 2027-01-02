@@ -389,6 +389,9 @@ sandbox leases retain their image and open tabs.
 Document indexing depends on:
 
 - `OPENGENI_DOCUMENT_PARSER`
+- `OPENGENI_DOCUMENT_OCR_LANGUAGES`: the languages scans and pictures are read in, such as
+  `nor+eng` (default `eng`). The worker image has data for `eng` and `nor`; a language without
+  data is left out, with a warning in the log.
 - `OPENGENI_DOCUMENT_EMBEDDING_PROVIDER`
 - `OPENGENI_DOCUMENT_EMBEDDING_MODEL`
 - `OPENGENI_DOCUMENT_EMBEDDING_DIMENSIONS`

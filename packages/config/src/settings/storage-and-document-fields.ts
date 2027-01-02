@@ -53,6 +53,13 @@ export const objectStorageFields = {
 
 export const documentFields = {
   documentParser: z.string().min(1).default("liteparse"),
+  // Languages scanned pages and pictures are read in, as Tesseract names them,
+  // joined with "+": "nor+eng". The worker image has data for eng and nor.
+  // OPENGENI_DOCUMENT_OCR_LANGUAGES
+  documentOcrLanguages: z
+    .string()
+    .regex(/^[A-Za-z_]+(?:\+[A-Za-z_]+)*$/u)
+    .default("eng"),
   documentChunkSize: z.coerce.number().int().positive().default(1200),
   documentChunkOverlap: z.coerce.number().int().nonnegative().default(160),
   documentEmbeddingProvider: z.enum(["openai", "deterministic"]).default("openai"),

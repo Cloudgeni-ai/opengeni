@@ -69,6 +69,9 @@ if (process.env.OPENGENI_VERIFY_SERVER_RUNTIME === "1") {
           if (${JSON.stringify(role)} === 'worker') {
             const {LiteParse} = runtimeRequire('@llamaindex/liteparse');
             new LiteParse({ocrEnabled:false,numWorkers:1});
+            const {PDFiumLibrary} = runtimeRequire('@hyzyla/pdfium');
+            (await PDFiumLibrary.init()).destroy();
+            if (!existsSync(join(dirname(runtimeRequire.resolve('@hyzyla/pdfium/package.json')),'THIRD_PARTY_NOTICES.md'))) throw new Error('missing PDFium licences');
             await module.createDefaultWorkerActivities('control',{});
             await module.createDefaultWorkerActivities('turn',{});
             const definition = module.resolveOpenGeniWorkflowDefinition(new URL('./apps/worker/dist/process/index.js',import.meta.url).href);

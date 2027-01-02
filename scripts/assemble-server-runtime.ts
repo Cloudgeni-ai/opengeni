@@ -33,6 +33,7 @@ export const API_RUNTIME_EXTERNALS = [
   "ws",
 ];
 export const WORKER_RUNTIME_EXTERNALS = [
+  "@hyzyla/pdfium",
   "@llamaindex/liteparse",
   "sharp",
   "@1password/sdk",
@@ -71,6 +72,8 @@ export const WORKER_UNLOADED_DEPENDENCIES: Readonly<Record<string, readonly stri
  */
 export const WORKER_UNLOADED_FILES: Readonly<Record<string, (path: string) => boolean>> = {
   "@llamaindex/liteparse": (path) => !path.includes("/") && /\.(?:node|so(?:\.\d+)*)$/u.test(path),
+  // Its builds for browsers, and two that carry the WebAssembly file inside.
+  "@hyzyla/pdfium": (path) => /^dist\/(?:index\.esm\.|pdfium\.wasm\.|worker\/)/u.test(path),
 };
 
 /**

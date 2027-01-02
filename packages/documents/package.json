@@ -35,6 +35,7 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
+    "@hyzyla/pdfium": "3.0.1",
     "@llamaindex/liteparse": "2.14.2",
     "@opengeni/config": "workspace:*",
     "@opengeni/contracts": "workspace:*",

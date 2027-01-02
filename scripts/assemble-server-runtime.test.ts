@@ -206,12 +206,14 @@ test("every kept API root script resolves to a file the image bundles", async ()
 test("only the worker image retains the native Documents parser", () => {
   expect(API_RUNTIME_EXTERNALS).not.toContain("@llamaindex/liteparse");
   expect(WORKER_RUNTIME_EXTERNALS).toContain("@llamaindex/liteparse");
+  expect(API_RUNTIME_EXTERNALS).not.toContain("@hyzyla/pdfium");
+  expect(WORKER_RUNTIME_EXTERNALS).toContain("@hyzyla/pdfium");
   expect(API_RUNTIME_EXTERNALS).toContain("sharp");
   expect(API_RUNTIME_EXTERNALS).toContain("ws");
   expect(WORKER_RUNTIME_EXTERNALS).toContain("ws");
 });
 
-test("the worker closure leaves out only the workflow compiler and LiteParse's fallback natives", async () => {
+test("the worker closure leaves out only the workflow compiler and parser builds that never load", async () => {
   // Production loads the prebuilt workflow bundle; the patched SDK requires
   // its bundler (the only user of these packages) only when it is called.
   expect(WORKER_UNLOADED_DEPENDENCIES).toEqual({
@@ -239,7 +241,13 @@ test("the worker closure leaves out only the workflow compiler and LiteParse's f
   expect(unloaded("dist/lib.js")).toBe(false);
   expect(unloaded("package.json")).toBe(false);
   // The per-platform package, whose build the loader resolves first, is kept whole.
-  expect(Object.keys(WORKER_UNLOADED_FILES)).toEqual(["@llamaindex/liteparse"]);
+  expect(Object.keys(WORKER_UNLOADED_FILES)).toEqual(["@llamaindex/liteparse", "@hyzyla/pdfium"]);
+  // PDFium keeps the build that require() resolves, its WebAssembly file and its licences.
+  const pdfium = WORKER_UNLOADED_FILES["@hyzyla/pdfium"]!;
+  expect(pdfium("dist/index.esm.base64.js")).toBe(true);
+  expect(pdfium("dist/pdfium.wasm.base64-B7PS-qOK.js")).toBe(true);
+  for (const kept of ["dist/index.cjs", "dist/pdfium.wasm", "LICENSE.md", "THIRD_PARTY_NOTICES.md"])
+    expect(pdfium(kept)).toBe(false);
 });
 
 test("the API closure leaves out only ExcelJS's browser bundles", async () => {
