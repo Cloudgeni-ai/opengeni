@@ -1,4 +1,4 @@
-//! Linux process hardening behind one small, audited unsafe boundary.
+//! Linux process start and hardening behind one small, audited unsafe boundary.
 //!
 //! Rust requires [`std::os::unix::process::CommandExt::pre_exec`] to be called
 //! from `unsafe` because the closure runs after `fork` in a potentially
@@ -24,6 +24,12 @@ pub use inherited::claim_inherited_fd;
 mod process_group;
 #[cfg(target_os = "macos")]
 pub use process_group::process_group_has_live_children;
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod spawn;
+#[cfg(target_os = "linux")]
+pub use spawn::{open_child_exit, spawn_sharing_memory, SpawnCgroup, SpawnOptions};
 
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]

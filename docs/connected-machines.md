@@ -1218,13 +1218,19 @@ agent. The default operation leaf has no
 memory maximum or throttle. Each leaf sets `memory.oom.group=1`, so a memcg OOM terminates
 the complete operation instead of leaving sibling descendants with partial state.
 Before user code executes, the agent creates the operation leaf, applies any
-explicit policy, pre-opens `cgroup.procs`, and uses an async-signal-safe pre-exec
-hook to migrate each direct process into that leaf. Linux cgroup inheritance then
+explicit policy, opens the leaf, and creates each direct process inside it
+(`clone3` with `CLONE_INTO_CGROUP`). Where the kernel cannot do that, and for a
+command that runs as another user, the process moves itself through the pre-opened
+`cgroup.procs` before it starts the program. Linux cgroup inheritance then
 puts even an immediate `setsid` or double-fork descendant in the operation leaf.
-After spawn, the agent verifies both direct roots. Once the manager exists, any
-leaf creation, policy, pre-open, pre-exec placement, or live-root verification
-failure aborts the operation and recursively kills its cgroup; there is no racy
-post-spawn fork repair. Daemon-mediated work remains
+A process that is not in the leaf never starts its program, so a successful start
+proves placement and nothing writes `cgroup.procs` again: every such write waits
+for a lock the whole machine shares. Once the manager exists, any leaf creation,
+policy, open or placement failure aborts the operation and recursively kills its
+cgroup; there is no racy post-spawn fork repair. Starting a command does not copy
+the agent's memory map: the new process borrows the agent's memory until it starts
+its program, so the cost of a command does not grow with the agent's own size.
+Only a command that runs as another user still uses `fork`. Daemon-mediated work remains
 subject to the external-daemon boundary above. Commands therefore keep the same
 machine resources and authority as commands launched by an unrestricted local
 agent; the OS scheduler owns contention, while a containment degradation is loud.

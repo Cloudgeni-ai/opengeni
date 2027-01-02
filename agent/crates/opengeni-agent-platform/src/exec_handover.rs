@@ -164,8 +164,9 @@ pub(crate) fn claim(fd: RawFd) -> std::io::Result<OwnedFd> {
     opengeni_agent_linux_ffi::claim_inherited_fd(fd)
 }
 
-/// A direct child: tokio-owned when this process image spawned it, or adopted
-/// by PID after an in-place `exec` (it is still our child, so `waitpid` works).
+/// A direct child: tokio-owned when tokio spawned it, or followed by PID when
+/// the agent started it itself or adopted it after an in-place `exec` (it is
+/// still our child, so `waitpid` works).
 #[derive(Debug)]
 pub(crate) enum UnixProc {
     Owned(tokio::process::Child),
@@ -176,17 +177,42 @@ pub(crate) enum UnixProc {
 pub(crate) struct AdoptedChild {
     pid: i32,
     status: Option<ExitStatus>,
+    /// Becomes readable when the child exits. Opened by the first wait;
+    /// without it (an older kernel) the wait follows SIGCHLD.
+    #[cfg(target_os = "linux")]
+    exit: Option<tokio::io::unix::AsyncFd<OwnedFd>>,
+}
+
+impl AdoptedChild {
+    fn new(pid: i32, status: Option<ExitStatus>) -> Self {
+        Self {
+            pid,
+            status,
+            #[cfg(target_os = "linux")]
+            exit: None,
+        }
+    }
 }
 
 impl UnixProc {
+    /// Owns a child this process just started without tokio. Unlike a tokio
+    /// child it is not killed on drop; its process group's owner does that.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn started(pid: u32) -> Self {
+        Self::Adopted(AdoptedChild::new(
+            i32::try_from(pid).expect("a Unix PID fits pid_t"),
+            None,
+        ))
+    }
+
     pub(crate) fn adopt(handover: ProcHandover) -> Self {
-        Self::Adopted(AdoptedChild {
-            pid: handover.pid.unwrap_or(0),
-            status: handover
+        Self::Adopted(AdoptedChild::new(
+            handover.pid.unwrap_or(0),
+            handover
                 .status
                 .map(ExitStatus::from_raw)
                 .or_else(|| handover.pid.is_none().then(|| ExitStatus::from_raw(0))),
-        })
+        ))
     }
 
     /// The PID while the child has not been reaped.
@@ -212,10 +238,7 @@ impl UnixProc {
 
     /// A placeholder for a child whose ownership moved elsewhere.
     pub(crate) fn released() -> Self {
-        Self::Adopted(AdoptedChild {
-            pid: 0,
-            status: Some(ExitStatus::from_raw(0)),
-        })
+        Self::Adopted(AdoptedChild::new(0, Some(ExitStatus::from_raw(0))))
     }
 
     /// The carried form, without changing ownership (fallible, so it runs
@@ -257,6 +280,19 @@ impl AdoptedChild {
             }
             // Subscribe before checking so an exit between the check and the
             // await still wakes this wait.
+            #[cfg(target_os = "linux")]
+            if self.exit.is_none() {
+                self.exit = open_exit(self.pid);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(exit) = &self.exit {
+                // The handle stays readable once the child has exited, and
+                // only the wait below reaps it. An error means the runtime that
+                // opened the handle ended; the wait below still works then.
+                if exit.readable().await.is_err() {
+                    self.exit = None;
+                }
+            }
             let mut exits = child_exit_signal();
             exits.borrow_and_update();
             match waitpid(Pid::from_raw(self.pid), Some(WaitPidFlag::WNOHANG)) {
@@ -279,6 +315,16 @@ impl AdoptedChild {
             }
         }
     }
+}
+
+/// The exit handle of our child `pid`, or `None` where the kernel has none.
+#[cfg(target_os = "linux")]
+// The flagged unsoundness needs an `AsRawFd` that changes its descriptor; an
+// `OwnedFd` never does. The replacement is missing from older tokio 1.x.
+#[allow(deprecated)]
+fn open_exit(pid: i32) -> Option<tokio::io::unix::AsyncFd<OwnedFd>> {
+    let fd = opengeni_agent_linux_ffi::open_child_exit(u32::try_from(pid).ok()?).ok()?;
+    tokio::io::unix::AsyncFd::with_interest(fd, tokio::io::Interest::READABLE).ok()
 }
 
 /// One process-wide SIGCHLD listener fanned out to every adopted wait.
