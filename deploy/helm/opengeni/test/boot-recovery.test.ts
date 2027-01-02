@@ -15,6 +15,7 @@ type Probe = {
   initialDelaySeconds?: number;
   periodSeconds?: number;
   failureThreshold?: number;
+  timeoutSeconds?: number;
 };
 type Container = {
   name: string;
@@ -54,9 +55,9 @@ async function render(args: string[]): Promise<Manifest[]> {
     .filter((manifest) => manifest && typeof manifest.kind === "string");
 }
 
-function container(manifests: Manifest[], deployment: string): Container {
+function container(manifests: Manifest[], name: string, kind = "Deployment"): Container {
   const found = manifests.find(
-    (manifest) => manifest.kind === "Deployment" && manifest.metadata.name === deployment,
+    (manifest) => manifest.kind === kind && manifest.metadata.name === name,
   );
   expect(found).toBeDefined();
   return found!.spec!.template!.spec!.containers![0]!;
@@ -67,6 +68,20 @@ const startupWindowSeconds = (probe: Probe | undefined) =>
   (probe?.periodSeconds ?? 10) * (probe?.failureThreshold ?? 3);
 
 describe("recovery after a machine boots", () => {
+  test("Postgres isn't restarted while it recovers from a crash or answers slowly", async () => {
+    const postgres = container(
+      await render(["-f", singleNode]),
+      "boot-opengeni-postgres",
+      "StatefulSet",
+    );
+    // pg_isready fails for the whole of crash recovery.
+    expect(startupWindowSeconds(postgres.startupProbe)).toBeGreaterThanOrEqual(1_800);
+    // The Kubernetes default of 1 s fails on a busy machine.
+    expect(postgres.readinessProbe?.timeoutSeconds).toBeGreaterThanOrEqual(5);
+    expect(postgres.livenessProbe?.timeoutSeconds).toBeGreaterThanOrEqual(5);
+    expect(startupWindowSeconds(postgres.livenessProbe)).toBeGreaterThanOrEqual(120);
+  });
+
   test("Temporal waits for Postgres with a connect timeout, and liveness waits for it to start", async () => {
     const temporal = container(await render(["-f", singleNode]), "boot-opengeni-temporal");
     expect(temporal.command).toEqual(["/bin/sh", "-c"]);

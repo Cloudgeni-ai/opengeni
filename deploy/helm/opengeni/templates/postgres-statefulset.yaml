@@ -128,22 +128,38 @@ spec:
                   key: {{ .Values.postgres.auth.passwordKey }}
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
+          # Crash recovery after a power loss or a node failure replays the
+          # write-ahead log, which can take many minutes, and the server refuses
+          # connections meanwhile. Liveness must not stop it, because recovery
+          # would then begin again. A server that fails to start exits by itself.
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 720
           readinessProbe:
             exec:
               command:
                 - /bin/sh
                 - -c
                 - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
-            initialDelaySeconds: 10
             periodSeconds: 10
+            timeoutSeconds: 5
+          # A busy machine can delay the check. Restarting the only database then
+          # turns a slow minute into an outage, so only a lasting failure counts.
           livenessProbe:
             exec:
               command:
                 - /bin/sh
                 - -c
                 - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
-            initialDelaySeconds: 30
             periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
           {{- with .Values.postgres.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
