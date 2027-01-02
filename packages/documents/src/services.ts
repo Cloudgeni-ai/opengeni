@@ -25,7 +25,12 @@ export function createDocumentServices(
   parserOptions?: LiteParseOptions,
 ): DocumentServices {
   return {
-    parser: overrides.parser ?? new LiteParseDocumentParser(parserOptions),
+    parser:
+      overrides.parser ??
+      new LiteParseDocumentParser({
+        ocrLanguages: settings?.documentOcrLanguages,
+        ...parserOptions,
+      }),
     chunker:
       overrides.chunker ??
       new RecursiveTextChunker(

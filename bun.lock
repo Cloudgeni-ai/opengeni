@@ -71,6 +71,7 @@
       "dependencies": {
         "@1password/sdk": "0.6.0",
         "@hono/zod-validator": "^0.9.2",
+        "@hyzyla/pdfium": "3.0.1",
         "@keeper-security/secrets-manager-core": "17.6.0",
         "@llamaindex/liteparse": "2.14.2",
         "@microsoft/teams.apps": "2.2.3",
@@ -233,6 +234,7 @@
       },
       "dependencies": {
         "@1password/sdk": "0.6.0",
+        "@hyzyla/pdfium": "3.0.1",
         "@keeper-security/secrets-manager-core": "17.6.0",
         "@llamaindex/liteparse": "2.14.2",
         "@opengeni/agent-proto": "workspace:*",
@@ -635,6 +637,7 @@
       "name": "@opengeni/documents",
       "version": "6.61.1",
       "dependencies": {
+        "@hyzyla/pdfium": "3.0.1",
         "@llamaindex/liteparse": "2.14.2",
         "@opengeni/config": "workspace:*",
         "@opengeni/contracts": "workspace:*",
@@ -1767,6 +1770,8 @@
     "@hono/node-server": ["@hono/node-server@2.1.6", "", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-p/KH9MnfNcsm3sR6x4lNgm5j+QN4Et8srKredl9DZfXiyZ1UQ3aQ2YVpFLbqktYN5JI+DB+VZFKM2PqE5hLKjQ=="],
 
     "@hono/zod-validator": ["@hono/zod-validator@0.9.2", "", { "peerDependencies": { "hono": ">=4.11.2", "zod": "^3.25.0 || ^4.0.0" } }, "sha512-ZQYspiuCcxcy3vPEIegrs+8NcSnDzdQYRzJmu/Y8rZJi0DFJX73IYCK8jXp+ulLRZ/R14LwElylyGURaQWGJaw=="],
+
+    "@hyzyla/pdfium": ["@hyzyla/pdfium@3.0.1", "", {}, "sha512-/SyNGvZh/XVIKRrKtLpAzowo8nLKWXRz3bQ2yJxoHrYsvhkIuW1q2MlmvMqekMtfy7+eAHp5gOHlp2xwGj9niQ=="],
 
     "@iarna/toml": ["@iarna/toml@2.2.5", "", {}, "sha512-trnsAYxU3xnS1gPHPyU961coFyLkh4gAD/0zQ5mymY4yOZ+CYvsPqUbOFSw0aDM4y0tV7tiFxL/1XfXPNC6IPg=="],
 

@@ -677,6 +677,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     objectStorageGcsKeyFilename: optional("OPENGENI_OBJECT_STORAGE_GCS_KEY_FILENAME"),
     objectStorageGcsApiEndpoint: optional("OPENGENI_OBJECT_STORAGE_GCS_API_ENDPOINT"),
     documentParser: optional("OPENGENI_DOCUMENT_PARSER"),
+    documentOcrLanguages: optional("OPENGENI_DOCUMENT_OCR_LANGUAGES"),
     documentChunkSize: optional("OPENGENI_DOCUMENT_CHUNK_SIZE"),
     documentChunkOverlap: optional("OPENGENI_DOCUMENT_CHUNK_OVERLAP"),
     documentEmbeddingProvider: optional("OPENGENI_DOCUMENT_EMBEDDING_PROVIDER"),

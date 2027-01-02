@@ -69,6 +69,8 @@ export type LiteParseOptions = {
   memory?: DocumentParserMemory | undefined;
   /** Read one file at a time and refuse the rest at once, with a message to try again. */
   oneAtATime?: boolean | undefined;
+  /** Languages to read scans and pictures in, as Tesseract names them: "nor+eng". */
+  ocrLanguages?: string | undefined;
 };
 
 export class LiteParseDocumentParser implements DocumentParser {
@@ -136,6 +138,7 @@ export class LiteParseDocumentParser implements DocumentParser {
         memory: this.options.memory,
         waitMilliseconds: options.wait?.milliseconds,
         large: options.large,
+        ocrLanguages: this.options.ocrLanguages,
       });
     } catch (error) {
       // Source code and configuration often arrive without a text type.

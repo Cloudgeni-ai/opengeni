@@ -57,7 +57,7 @@ function keepsSpecializedWorkloadPackagesCoalesced(source: string): boolean {
     worker.startsWith("FROM server-runtime-base AS worker") &&
     aptTransactions(worker) === 1 &&
     worker.includes(
-      "apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini",
+      "apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tesseract-ocr-nor tini",
     ) &&
     worker.includes('ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]') &&
     worker.includes("TESSDATA_PREFIX=/opt/opengeni/tessdata") &&
@@ -438,7 +438,7 @@ describe("workload image system package contract", () => {
     expect(keepsSpecializedWorkloadPackagesCoalesced(inheritedWorkerCommonInstall)).toBe(false);
 
     const missingWorkerSourceControlTools = dockerfile.replaceAll(
-      "ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini",
+      "ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tesseract-ocr-nor tini",
       "ca-certificates curl ffmpeg gnupg python3",
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(missingWorkerSourceControlTools)).toBe(false);

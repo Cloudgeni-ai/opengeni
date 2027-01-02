@@ -54,6 +54,7 @@
   },
   "dependencies": {
     "@1password/sdk": "0.6.0",
+    "@hyzyla/pdfium": "3.0.1",
     "@keeper-security/secrets-manager-core": "17.6.0",
     "@llamaindex/liteparse": "2.14.2",
     "@opengeni/agent-proto": "workspace:*",

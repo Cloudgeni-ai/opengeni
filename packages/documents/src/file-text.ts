@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, symlink, unlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { connect } from "node:net";
@@ -11,6 +12,8 @@ import {
   isolatedProcessAvailable,
   runIsolatedProcess,
 } from "./isolated-process";
+import { DEFAULT_OCR_LANGUAGES } from "./limits";
+import { type PageReading, pageText, repairUtf8 } from "./page-text";
 
 const MIB = 1024 * 1024;
 
@@ -74,19 +77,123 @@ export class DocumentReadStoppedError extends Error {
 }
 
 // Reads a few pages at a time, so a long document never holds all its pages in
-// memory. Batches joined like this give the text of a whole parse.
+// memory. Writes one line of JSON per page: a `PageReading`.
+//
+// The parser reads a page's picture when the page has little or no text or
+// shows a picture. Two things it misses in a PDF:
+// - When a font doesn't say which characters it holds, the parser drops all of
+//   the page's stored text. Then no text on the page is the stored one, and
+//   the page is read again without pictures.
+// - It doesn't see pictures inside other objects of a page (form XObjects).
+//   PDFium finds them, and the parser reads the page as a picture.
 const SCRIPT = `
 import { readFileSync } from "node:fs";
 export default async ({ args, write }) => {
-  const module = await import(args.library);
-  const { LiteParse } = module.LiteParse ? module : module.default;
-  const parser = new LiteParse({ ocrEnabled: true, numWorkers: 1, quiet: true });
-  let first = true;
-  for await (const { result } of parser.parseBatches(readFileSync("file"), { batchSize: 25 })) {
-    write((first ? "" : "\\n\\n") + result.text);
-    first = false;
+  const load = async (url) => {
+    const module = await import(url);
+    return { ...module.default, ...module };
+  };
+  const { LiteParse } = await load(args.library);
+  const common = { numWorkers: 1, quiet: true, ocrLanguage: args.ocrLanguages };
+  const parser = new LiteParse({ ...common, ocrEnabled: true, includeComplexity: true });
+  const bytes = readFileSync("file");
+  const pdf = bytes.subarray(0, 1024).includes("%PDF-");
+  let pictures;
+  const showsHiddenPicture = async (number) => {
+    if (!args.pdfium) return false;
+    try {
+      pictures ??= hiddenPictures((await load(args.pdfium)).PDFiumLibrary, bytes);
+      return (await pictures)(number);
+    } catch {
+      return false;
+    }
+  };
+  for await (const { result } of parser.parseBatches(bytes, { batchSize: 25 })) {
+    const stored = new Map();
+    const dropped = pdf
+      ? result.pages.filter((page) => page.textItems.every((item) => item.confidence != null))
+      : [];
+    if (dropped.length) {
+      const again = new LiteParse({
+        ...common,
+        ocrEnabled: false,
+        targetPages: dropped.map((page) => page.pageNum).join(","),
+      });
+      for (const page of (await again.parse(bytes)).pages) stored.set(page.pageNum, page.text);
+    }
+    for (const page of result.pages) {
+      const reading = { text: page.text, stored: stored.get(page.pageNum) || undefined };
+      if (pdf && !page.complexity?.needsOcr && (await showsHiddenPicture(page.pageNum))) {
+        try {
+          const [shot] = await new LiteParse({ ...common, dpi: 200 }).screenshot(bytes, [
+            page.pageNum,
+          ]);
+          reading.pictures = (await parser.parse(shot.imageBuffer)).text;
+        } catch {}
+      }
+      write(JSON.stringify(reading) + "\\n");
+    }
   }
 };
+
+const PAGE_SHARE = 0.05;
+const IMAGE = 3;
+const FORM = 5;
+/** Tells whether a page has a picture inside a form that covers a twentieth of it or more. */
+async function hiddenPictures(PDFiumLibrary, bytes) {
+  const pdfium = (await PDFiumLibrary.init()).module;
+  // PDFium asks for the parts it needs, so it holds no second copy of a large file.
+  const readPart = pdfium.addFunction((_, position, buffer, size) => {
+    pdfium.HEAPU8.set(bytes.subarray(position, position + size), buffer);
+    return 1;
+  }, "iiiii");
+  const access = pdfium.wasmExports.malloc(12);
+  new Uint32Array(pdfium.HEAPU8.buffer, access, 3).set([bytes.length, readPart, 0]);
+  const document = pdfium._FPDF_LoadCustomDocument(access, 0);
+  const matrix = pdfium.wasmExports.malloc(24);
+  const multiply = (a, b) => [
+    a[0] * b[0] + a[1] * b[2],
+    a[0] * b[1] + a[1] * b[3],
+    a[2] * b[0] + a[3] * b[2],
+    a[2] * b[1] + a[3] * b[3],
+    a[4] * b[0] + a[5] * b[2] + b[4],
+    a[4] * b[1] + a[5] * b[3] + b[5],
+  ];
+  const placed = (object, outer) => {
+    pdfium._FPDFPageObj_GetMatrix(object, matrix);
+    return multiply([...new Float32Array(pdfium.HEAPU8.buffer, matrix, 6)], outer);
+  };
+  const largest = (form, outer, depth) => {
+    let area = 0;
+    for (let index = 0; index < pdfium._FPDFFormObj_CountObjects(form); index++) {
+      const object = pdfium._FPDFFormObj_GetObject(form, index);
+      const type = pdfium._FPDFPageObj_GetType(object);
+      if (type === IMAGE) {
+        const [a, b, c, d] = placed(object, outer);
+        area = Math.max(area, Math.abs(a * d - b * c));
+      } else if (type === FORM && depth < 10) {
+        area = Math.max(area, largest(object, placed(object, outer), depth + 1));
+      }
+    }
+    return area;
+  };
+  return (number) => {
+    const page = document && pdfium._FPDF_LoadPage(document, number - 1);
+    if (!page) return false;
+    const pageArea = pdfium._FPDF_GetPageWidthF(page) * pdfium._FPDF_GetPageHeightF(page);
+    try {
+      for (let index = 0; index < pdfium._FPDFPage_CountObjects(page); index++) {
+        const object = pdfium._FPDFPage_GetObject(page, index);
+        if (pdfium._FPDFPageObj_GetType(object) !== FORM) continue;
+        const area = largest(object, placed(object, [1, 0, 0, 1, 0, 0]), 0);
+        if (area >= PAGE_SHARE * pageArea) return true;
+      }
+      return false;
+    } finally {
+      pdfium._FPDF_ClosePage(page);
+    }
+  };
+}
 `;
 
 /** The text of a PDF, Office file or image, read in a separate process. */
@@ -99,6 +206,8 @@ export async function readFileText(
     waitMilliseconds?: number | undefined;
     /** Start with the large share, for a file that already ran out of the ordinary one. */
     large?: boolean | undefined;
+    /** Languages to read pictures in, as Tesseract names them: "eng", "nor+eng". */
+    ocrLanguages?: string | undefined;
     /** One reading within limits; replaced in tests. */
     readWithin?: typeof readFileTextWithin;
   } = {},
@@ -120,6 +229,7 @@ export async function readFileText(
           resultBytes: RESULT_BYTES,
         },
         signal,
+        options.ocrLanguages,
       );
     } finally {
       release?.();
@@ -164,9 +274,18 @@ async function takeMemory(
   }
 }
 
-/** The library stays outside bundles, so its own location is looked up here. */
-function libraryPath(): string {
-  return createRequire(import.meta.url).resolve("@llamaindex/liteparse");
+/** The libraries stay outside bundles, so their own locations are looked up here. */
+function libraryPath(name = "@llamaindex/liteparse"): string {
+  return createRequire(import.meta.url).resolve(name);
+}
+
+/** Without it, only pictures inside other objects of a PDF page are missed. */
+function pdfiumUrl(): string | undefined {
+  try {
+    return pathToFileURL(libraryPath("@hyzyla/pdfium")).href;
+  } catch {
+    return undefined;
+  }
 }
 
 let installed: boolean | undefined;
@@ -188,20 +307,32 @@ export async function readFileTextWithin(
   bytes: Uint8Array,
   limits: IsolatedProcessLimits,
   signal?: AbortSignal,
+  ocrLanguages?: string,
 ): Promise<string> {
-  if (!isolatedProcessAvailable()) return await readFileTextHere(bytes);
+  const languages = installedLanguages(ocrLanguages);
+  if (!isolatedProcessAvailable()) return await readFileTextHere(bytes, languages);
   const library = libraryPath();
   try {
-    const text = await runIsolatedProcess({
+    const pages = await runIsolatedProcess({
       script: SCRIPT,
-      args: { library: pathToFileURL(library).href },
+      args: {
+        library: pathToFileURL(library).href,
+        pdfium: pdfiumUrl(),
+        ocrLanguages: languages,
+      },
       files: { file: bytes },
       env: ocrEnvironment(),
       limits,
       signal,
       prepare: linkOcrData,
     });
-    return Buffer.from(text.buffer, text.byteOffset, text.byteLength).toString("utf8");
+    // Pages joined like this give the text of a whole parse.
+    return Buffer.from(pages.buffer, pages.byteOffset, pages.byteLength)
+      .toString("utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((page) => pageText(JSON.parse(page) as PageReading))
+      .join("\n\n");
   } catch (error) {
     await removeAbandonedOfficePipes().catch(() => undefined);
     if (error instanceof IsolatedProcessLimitError) {
@@ -215,11 +346,31 @@ export async function readFileTextWithin(
 }
 
 /** For a host whose executable can't run a script, such as a compiled one. */
-async function readFileTextHere(bytes: Uint8Array): Promise<string> {
+async function readFileTextHere(bytes: Uint8Array, ocrLanguage: string): Promise<string> {
   const { LiteParse } = await import("@llamaindex/liteparse");
-  const parser = new LiteParse({ ocrEnabled: true, numWorkers: 1, quiet: true });
+  const parser = new LiteParse({ ocrEnabled: true, numWorkers: 1, quiet: true, ocrLanguage });
   const result = await parser.parse(Buffer.from(bytes));
-  return typeof result?.text === "string" ? result.text : "";
+  return typeof result?.text === "string" ? repairUtf8(result.text) : "";
+}
+
+const warnedLanguages = new Set<string>();
+/**
+ * The wanted languages this host has OCR data for. One without it would fail
+ * every scanned file. Where no place is named, the parser downloads the data.
+ */
+export function installedLanguages(
+  wanted = DEFAULT_OCR_LANGUAGES,
+  directory = process.env.TESSDATA_PREFIX,
+): string {
+  if (!directory) return wanted;
+  const has = (language: string) => existsSync(join(directory, `${language}.traineddata`));
+  const languages = wanted.split("+");
+  for (const missing of languages.filter((language) => !has(language))) {
+    if (warnedLanguages.has(missing)) continue;
+    warnedLanguages.add(missing);
+    console.warn(`No OCR data for "${missing}" in ${directory}; pictures are read without it`);
+  }
+  return languages.filter(has).join("+") || DEFAULT_OCR_LANGUAGES;
 }
 
 /**

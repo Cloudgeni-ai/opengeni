@@ -1,5 +1,7 @@
 export const DEFAULT_DOCUMENT_PARSER = "liteparse";
 
+export const DEFAULT_OCR_LANGUAGES = "eng";
+
 export const DEFAULT_DOCUMENT_EMBEDDING_MODEL = "text-embedding-3-large";
 
 export const DEFAULT_DOCUMENT_EMBEDDING_DIMENSIONS = 3072;
