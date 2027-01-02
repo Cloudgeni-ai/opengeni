@@ -896,8 +896,10 @@ async function usedUp(f: Fixture, connectionId: string, exhausted: boolean) {
     exhaustedKind: exhausted ? "rate_limit" : null,
     exhaustedUntil: exhausted ? Date.now() + 3_600_000 : null,
   };
-  await database!.admin`insert into subscription_connection_quota (account_id, connection_id, quota)
-    values (${f.accountId}::uuid, ${connectionId}::uuid, ${database!.admin.json(quota)}::jsonb)
+  await database!.admin`insert into subscription_connection_quota (
+      account_id, connection_id, quota, observed_refresh_generation)
+    select account_id, id, ${database!.admin.json(quota)}::jsonb, refresh_generation
+    from subscription_connections where id = ${connectionId}::uuid
     on conflict (connection_id) do update set quota = excluded.quota`;
 }
 
