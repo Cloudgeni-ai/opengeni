@@ -611,8 +611,9 @@ impl OpCgroups {
     ///
     /// Only for a leaf whose processes have all started. Until a new process
     /// runs its program it shares the agent's memory, and a group kill ends every
-    /// process that shares memory with the group: the agent too. A single
-    /// out-of-memory kill passes over such a process.
+    /// process that shares memory with the group: the agent too. By
+    /// default, a single out-of-memory kill passes over such a process
+    /// (`in_vfork` in the kernel's `mm/oom_kill.c`).
     #[cfg(target_os = "linux")]
     fn kill_as_one_on_oom(&self, dir: &Path) -> std::io::Result<()> {
         std::fs::write(dir.join("memory.oom.group"), "1").map_err(|error| {
