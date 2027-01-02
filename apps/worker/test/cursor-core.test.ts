@@ -566,11 +566,15 @@ describe("Cursor refusals", () => {
         expect.objectContaining({
           kind: "settle",
           // Cursor's own models and other makers' have separate allowances, so
-          // a spent one rests only this model.
+          // a refusal rests only this model and the account keeps its others.
           health: expect.objectContaining(
-            code === "limit"
-              ? { kind: "model_cooldown", modelId: productModelId, cause: "quota" }
-              : { kind: code === "busy" ? "quota" : "quarantine" },
+            code === "sign_in"
+              ? { kind: "quarantine" }
+              : {
+                  kind: "model_cooldown",
+                  modelId: productModelId,
+                  cause: code === "limit" ? "quota" : "rate_limit",
+                },
           ),
         }),
         expect.objectContaining({ refreshGeneration: 4 }),

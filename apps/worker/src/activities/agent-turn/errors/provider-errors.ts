@@ -343,7 +343,9 @@ export function classifyCursorProviderError(
         ...(modelId ? { modelId } : {}),
       };
     case "busy":
-      return { kind: "rate_limited", retryAfterMs };
+      // Cursor also answers this when only other makers' models are spent, so
+      // it must not hold back the account's other models.
+      return { kind: "rate_limited", retryAfterMs, ...(modelId ? { modelId } : {}) };
     default:
       return null;
   }
