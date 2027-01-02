@@ -448,6 +448,112 @@ same caller check and a per-workspace count in its place. 1996 only grants it;
 the same release's application change removes the caller check and the
 per-workspace count. Both the pinned previous release (a7626732) and
 production already contain 1982.
+
+1972 withheld the Spend charge fold. The pinned release contains the day
+rollups (1977) and the additional Spend levels (2002). Migration 2318 first
+updates the owner-only charge backfill helper and the worker's handling of
+skipped scopes, then grants only the
+maintenance function to the configured application roles (default
+`opengeni_app`). Supply the complete role list for a custom installation.
+Run migrations before provisioning and starting the new images, even if a
+previous provisioner ran first. The migration does not backfill data itself.
+
+Reconciliation needs both complete charge queues for its scope in one
+snapshot. If either has more than 5,000 rows, the step yields without
+advancing readiness or backing off folds. Skipped candidates release their
+scope locks before the worker tries another scope. Once
+folds reduce both queues to at most 5,000 rows, backfill can proceed even
+with live writes. Sustained arrivals above fold capacity can keep a scope
+on raw reads; check that each queue is shrinking. Even then a single dense
+hour is indivisible and can exceed the statement timeout.
+
+Existing control workers can start as soon as the grant commits. Every five
+seconds the `insights-usage-charge-fold` job checks for access and alternates
+folds (a 5,000-row target per queue, not a combined cap; 20,000 for a workspace
+with more than 20,000 queued charge or call-change rows) with backfill
+steps. The three-second budget is checked between pairs, not a deadline:
+each statement has a 60-second timeout. Overlapping ticks on one worker
+skip. A successful tick can hide a timeout caught inside a scope. Check
+oldest pending age, backfill progress, unready scopes and
+`opengeni_private.insights_usage_fold_backoff` as the backlog drains.
+Spend reads raw charges until the scope is ready, then includes
+pending changes alongside the rollups. Higher levels have their own readiness.
+
+Rolling back the binaries to the preceding release does **not** disable a
+granted fold. Never run an older provisioner to roll back: it can expose
+unrelated definers and remove required table privileges. Do not run pre-1972
+binaries against the granted routine. Keep the guard, schema, queues and
+rollups intact.
+
+**Emergency stop.** The fold reads an owner-only switch before anything else,
+so every worker version obeys it, also after a restart or a FORCE provisioning
+run. While it is off, the queues keep every change and Spend stays exact, but
+its reads get slower as the queue grows. Use it for short emergencies only.
+Run it as the fold's owner, outside a transaction, with `statement_timeout`
+off or at least 300 seconds:
+
+```sql
+CALL opengeni_insights_internal.set_spend_fold('paused', 'why');
+SELECT * FROM opengeni_insights_internal.spend_fold_status();
+CALL opengeni_insights_internal.set_spend_fold('active', 'why');
+```
+
+- A returned row confirms the change: no fold is still running. New calls do
+  nothing from the moment the CALL starts; it waits for the running ones.
+- `NOT CHANGED` means the previous state still applies. `NOT CONFIRMED` means
+  the switch was set, but an older transaction may still fold or someone else
+  changed it. After either, a lost connection or a database failover, check
+  the status before you repeat the CALL.
+- The first CALL after 2318, or after a repaired guard, also waits up to 90
+  seconds for transactions that were already open, because they may still run
+  the older fold. After the upgrade, check the status and repeat the state it
+  shows once (`active`, or `paused` if someone paused it), so that a real
+  emergency does not have to wait for them.
+- `needs_attention` in the status says when to act: paused for more than an
+  hour, a missing or changed guard, or more than 45,000 queued calls in one
+  workspace, about where its current-hour Spend reads reach their time limit.
+- A safe pause is about 45,000 divided by the busiest workspace's calls per
+  second: roughly 12 hours at 1 call a second, 75 minutes at 10 and 7 minutes
+  at 100. After that its Spend pages can time out until the fold catches up;
+  the charges themselves are kept however long the pause lasts.
+- If one workspace's reads get too slow during a pause,
+  `SELECT opengeni_insights_internal.read_spend_raw_while_paused('<account>', '<workspace>')`
+  makes it read raw charges. Resuming then backfills that workspace again.
+- Before resuming a large queue, end sessions in `pg_stat_activity` that have
+  been in a transaction for long: they keep folded rows from being cleaned up,
+  and each fold then rereads them. Then `VACUUM (ANALYZE)` the queues:
+  `insights_usage_charge_pending`, `insights_usage_charge_call_changes`,
+  `insights_usage_call_deltas` and `insights_usage_attr_changes` in
+  `opengeni_private`.
+- After a restore or a major PostgreSQL upgrade, also run `ANALYZE` on
+  `credit_ledger_entries` and `model_call_facts`. Without their statistics even
+  a small batch can take close to the 60-second limit.
+- If the status says `NOT PROTECTED`, run
+  `SELECT opengeni_insights_internal.install_spend_fold_pause_guard()`. It
+  repairs the guard and leaves the switch as it is. If it reports code it does
+  not recognize, find out who added it. If the fold itself was damaged, copy
+  it with `pg_get_functiondef` from another database on the same release and
+  with the same data schema, then run the same function again. The fold names
+  its schema, so a copy made for another one fails on every call. An older
+  release's fold also accepts the guard but folds long queues slower.
+  A later migration that replaces the fold must call this function before it
+  ends.
+- The status cannot see a worker that is not allowed to fold. If it stays at
+  `active, work queued` and the queue does not shrink, check that the
+  application role has EXECUTE on the fold and does not default to
+  `repeatable read` or `serializable`: the fold only runs in `read committed`.
+- A host whose app connects as the owner can change the switch itself.
+
+If the guard itself cannot be trusted, revoke only EXECUTE on
+`opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)`
+from each configured application role, verify that access is gone and restart
+older workers that cached it. This release's FORCE provisioning grants it
+again; the previous release's revokes it. The previous
+release stays ready without the grant; this one reports degraded readiness and
+fails strict posture. Scoped hosts must check access directly, because scoped
+provisioning skips the application role. To resume, grant EXECUTE on that
+signature to the same roles; the ledger will not replay 2318.
+
 1991 created the workspace content collector and its inventory withheld and
 2064 grants them; the same release stores tool catalog entries as references,
 which the previous release already resolves. It ships once the pinned

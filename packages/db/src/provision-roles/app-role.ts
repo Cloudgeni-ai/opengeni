@@ -44,6 +44,7 @@ DECLARE
   runtime_table text;
   cutover_pair text[];
   cutover_committed boolean;
+  spend_fold_granted boolean := false;
   routine_signature text;
 BEGIN
   EXECUTE format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), ${literal(role)});

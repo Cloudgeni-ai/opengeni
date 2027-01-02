@@ -5,7 +5,7 @@ import {
   SUBSCRIPTION_RENAMED_ROUTINES,
 } from "../runtime-posture/subscription-objects";
 import { MAINTENANCE_PROBE_OWNER_ROUTINES } from "../runtime-posture/maintenance-probes";
-import { type AppRoleTarget, literal } from "./sql-text";
+import { type AppRoleTarget, identifier, literal } from "./sql-text";
 
 /** The `opengeni_private` schema: every routine is granted, then the owner-only ones are taken back. */
 export function privateRoutineGrants({ role, schema }: AppRoleTarget): string {
@@ -57,6 +57,18 @@ export function privateRoutineGrants({ role, schema }: AppRoleTarget): string {
           routine_signature, ${literal(role)});
       END IF;
     END LOOP;
+    -- An upgraded provisioner can run before migrations. Do not start a
+    -- worker on an earlier implementation of the Spend fold. Keep this in
+    -- the same transaction as the schema-wide grant above.
+    IF to_regprocedure('opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)') IS NOT NULL THEN
+      IF to_regclass(format('%I.schema_migrations', ${literal(schema)})) IS NOT NULL THEN
+        SELECT EXISTS (SELECT 1 FROM ${identifier(schema)}.schema_migrations
+          WHERE name = '2318_insights_usage_charge_rollups_runtime_grant.sql') INTO spend_fold_granted;
+      END IF;
+      IF NOT spend_fold_granted THEN
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean) FROM %I', ${literal(role)});
+      END IF;
+    END IF;
     FOREACH routine_signature IN ARRAY ${retiringOwnerOnlyRoutines} LOOP
       IF to_regprocedure(routine_signature) IS NOT NULL THEN
         EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I',

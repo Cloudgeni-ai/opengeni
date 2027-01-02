@@ -242,10 +242,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1715 granted both.
  * 1746 withholds the automation inventory summary; until it is granted, the
  * control worker does not export the opengeni_automations gauge.
- * 1972 withholds the charge rollups' fold and backfill; until it is granted,
- * the charge queues only grow, no scope becomes ready and Spend reads the
- * debits as before. Since 1977 the same routine also folds the day rollups,
- * so their two queues (call deltas and chat attribute changes) grow too.
+ * 1972 withheld the charge rollups' fold and backfill; 2318 grants it after the
+ * previous binary learned the day and Spend levels through 2002.
  * 1982 withheld the organization-wide large compute box count and 1996
  * granted it.
  * 1991 withheld the workspace content collector and its inventory and 2064
@@ -298,7 +296,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "summarize_automation_inventory_v1()",
-  "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "list_due_event_trigger_tasks_v2(integer)",
   "sync_decision_card_pushes_v1(uuid)",
   "check_usage_allowance_balances_v1(integer, integer)",
@@ -552,7 +549,8 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "summarize_automation_inventory_v1()": ["scheduled_tasks", "scheduled_task_event_settings"],
   // It also reads credit_ledger_entries, model_call_facts, sessions and
   // insights_usage_hourly_rollups; its own private tables, created with it in
-  // 1972 and 1977, pin its owner.
+  // 1972 and 1977, pin its owner. 2318 adds insights_usage_fold_control: naming
+  // it here would refuse to start on a database that does not have it yet.
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)": [
     "opengeni_private.insights_usage_charge_pending",
     "opengeni_private.insights_usage_charge_call_changes",

@@ -88,9 +88,9 @@ export const SANDBOX_REAPER_SCHEDULE_ID = "opengeni-sandbox-lease-reaper";
 export const SUBSCRIPTION_PLAN_MAINTENANCE_PERIOD_MS = 60_000;
 /** How often one process checks whether a subscription pool is about to run out. */
 export const SUBSCRIPTION_POOL_NOTICE_PERIOD_MS = 10 * 60_000;
-/** Spend's charge queues are folded within a few seconds of a charge. */
+/** Poll interval, not a bound on how long a queue takes to drain. */
 export const INSIGHTS_USAGE_CHARGE_FOLD_PERIOD_MS = 5_000;
-/** Each tick folds and backfills for at most this long, so ticks stay short. */
+/** Checked between fold/backfill pairs; each SQL call has its own timeout. */
 export const INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS = 3_000;
 /**
  * Allowance debits are queued (2020) and folded into the counters here, then
@@ -406,16 +406,12 @@ export async function internalMaintenanceCadences(input: {
     });
   }
   if (jobs.has("insights-usage-charge-fold")) {
-    // Until a release grants the definer (DEFERRED_RUNTIME_PRIVATE_ROUTINES),
-    // there is nothing this process can do: Spend reads the debits.
-    let available = false;
+    // Older provisioners withhold this grant. Recheck even after success
+    // so a role rollback also stops a worker that was already running.
     cadences.push({
       job: "insights-usage-charge-fold",
       periodMs: INSIGHTS_USAGE_CHARGE_FOLD_PERIOD_MS,
-      hasWork: async () => {
-        available ||= await insightsUsageChargeRollupMaintenanceAvailable(db);
-        return available;
-      },
+      hasWork: async () => await insightsUsageChargeRollupMaintenanceAvailable(db),
       start: async () => {
         await maintainInsightsUsageChargeRollups(db, {
           budgetMs: INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS,

@@ -1,6 +1,7 @@
 // opengeni:test-bounds-tolerate-load: the time limits are 2 s for under 0.2 s of work; the rest count rows, scans and blocks
 import { expect, test } from "bun:test";
 import { InsightsUsageQuery } from "@opengeni/contracts/insights-usage";
+import { sql as drizzleSql } from "drizzle-orm";
 import postgres from "postgres";
 import {
   createDb,
@@ -40,6 +41,188 @@ import {
 // shared setup, helpers and the suite's overview.
 
 useChargeRollupsDatabase();
+
+test("rolled-back Spend backfill steps return numeric zero and still back off", async () => {
+  await maintain();
+  const first = await workspace();
+  const second = await workspace();
+  const outcomes: Array<number | null> = [];
+  for (const failure of ["helper", "cleanup", "timeout"]) {
+    const rollback = new Error("discard fault injection");
+    await expect(
+      shared.admin.begin(async (tx) => {
+        await tx`insert into opengeni_private.insights_usage_charge_rollup_scopes(account_id,workspace_id)
+        values (${first.accountId},${first.workspaceId})`;
+        if (failure === "timeout") {
+          // Either scope can be picked. A timeout must stop after the first.
+          await tx`insert into opengeni_private.insights_usage_charge_rollup_scopes(account_id,workspace_id)
+          values (${second.accountId},${second.workspaceId})`;
+        }
+        await tx`create function pg_temp.fail_step() returns trigger language plpgsql as $$
+        begin raise exception 'Skipped Spend backfill step' using errcode=TG_ARGV[0]; end $$`;
+        if (failure === "cleanup") {
+          // The helper has returned true by the time the capability is deleted.
+          await tx`create trigger fail_step before delete on opengeni_private.insights_fact_read_runtime_capabilities
+          for each row execute function pg_temp.fail_step('P0001')`;
+        } else if (failure === "helper") {
+          // Even the sentinel's exact SQLSTATE and message are not a skip here.
+          await tx`create trigger fail_step before update on opengeni_private.insights_usage_charge_rollup_scopes
+          for each row execute function pg_temp.fail_step('OG316')`;
+        } else {
+          await tx`create trigger fail_step before update on opengeni_private.insights_usage_charge_rollup_scopes
+          for each row execute function pg_temp.fail_step('57014')`;
+        }
+        await tx`set local role opengeni_app`;
+        const [row] =
+          await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true) as units`;
+        await tx`reset role`;
+        const failures = await tx`select failures from opengeni_private.insights_usage_fold_backoff
+        where account_id in (${first.accountId},${second.accountId})`;
+        expect(failures.map((entry) => entry.failures)).toEqual([1]);
+        expect(
+          await tx`select 1 from opengeni_private.insights_usage_charge_rollup_scopes
+        where workspace_id in (${first.workspaceId},${second.workspaceId}) and ready`,
+        ).toHaveLength(0);
+        outcomes.push(row!.units);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  }
+  expect(outcomes).toEqual([0, 0, 0]);
+}, 300_000);
+
+test("charge backfill yields to either large queue without penalizing folds or other scopes", async () => {
+  await maintain();
+  for (const queue of ["debits", "calls"]) {
+    const hot = await workspace();
+    const other = await workspace();
+    const { accountId, workspaceId } = hot;
+    const sessionId = await chat(hot);
+    await maintain();
+    await shared.admin`insert into opengeni_private.insights_usage_charge_rollup_scopes
+      (account_id,workspace_id) values (${accountId},${workspaceId}),(${other.accountId},${other.workspaceId})
+      on conflict (account_id,workspace_id) do update set ready=false, backfilled_from=null`;
+    if (queue === "debits") {
+      await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+          source_type,source_id,idempotency_key,occurred_at,metadata)
+        select ${accountId},${workspaceId},'model_usage_debit',-1,'model_response',gen_random_uuid()::text,
+          gen_random_uuid()::text,now(),'{}' from generate_series(1,5001)`;
+    } else {
+      await shared.admin`insert into model_call_facts (account_id,workspace_id,session_id,turn_id,
+          source_key,provider,provider_api,model,billing_path,priced_cost_micros,occurred_at)
+        select ${accountId},${workspaceId},${sessionId},gen_random_uuid(),'response:'||gen_random_uuid(),
+          'openai','responses','m-a','opengeni_credits',1,now() from generate_series(1,5001)`;
+    }
+    const ready = async (id: string) =>
+      (
+        await shared.admin`select ready from opengeni_private.insights_usage_charge_rollup_scopes
+        where workspace_id=${id}`
+      )[0]!.ready;
+    const step = async () =>
+      (
+        await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true) as advanced`
+      )[0]!.advanced;
+    const backoff = () => shared.admin`select 1 from opengeni_private.insights_usage_fold_backoff
+      where account_id=${accountId}`;
+    // Let the other scope and any level step advance in either order. A
+    // zero-work pass must visit the still-unready charge scope and yield.
+    expect(await step()).toBe(1);
+    if ((await step()) === 1) expect(await step()).toBe(0);
+    expect(await ready(other.workspaceId)).toBe(true);
+    expect(await ready(workspaceId)).toBe(false);
+    expect(await backoff()).toHaveLength(0);
+    // Keep the zero-work worker's transaction open. The scope was locked
+    // before checking its queues; another worker must already be able to fold.
+    await owner.begin(async (tx) => {
+      const [skip] =
+        await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true) as advanced`;
+      expect(skip!.advanced).toBe(0);
+      const [fold] =
+        await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,false) as units`;
+      expect(fold!.units).toBeGreaterThan(0);
+      expect(
+        await tx`select 1 from pg_locks where pid=pg_backend_pid() and locktype='advisory'`,
+      ).toHaveLength(0);
+    });
+    // Folding calls can also make a level step eligible. Either may win first.
+    await step();
+    if (!(await ready(workspaceId))) await step();
+    expect(await ready(workspaceId)).toBe(true);
+    const pending =
+      queue === "calls"
+        ? await shared.admin`select 1 from opengeni_private.insights_usage_charge_call_changes where account_id=${accountId}`
+        : await shared.admin`select 1 from opengeni_private.insights_usage_charge_pending where account_id=${accountId}`;
+    expect(pending).toHaveLength(1);
+    expect(await backoff()).toHaveLength(0);
+    await expectRollupsExact(accountId, [workspaceId]);
+  }
+}, 300_000);
+
+test("a long queue folds 20,000 at a time for the workers' usual batch, less for a smaller one or after a failure", async () => {
+  await maintain();
+  const hot = await workspace();
+  const small = await workspace();
+  const { accountId, workspaceId } = hot;
+  const sessionId = await chat(hot);
+  await chat(small);
+  await maintain();
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  // One debit per call, so each queue holds 24,000 rows.
+  // In small transactions: each updates its totals once per row.
+  for (let added = 0; added < 24_000; added += 1_000) {
+    await shared.admin`with calls as (
+        insert into model_call_facts (account_id,workspace_id,session_id,turn_id,source_key,provider,
+          provider_api,model,billing_path,priced_cost_micros,occurred_at)
+        select ${accountId},${workspaceId},${sessionId},gen_random_uuid(),'response:'||gen_random_uuid(),
+          'openai','responses','m-a','opengeni_credits',1,${at}::timestamptz from generate_series(1,1000)
+        returning turn_id, source_key)
+      insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,source_type,source_id,
+        idempotency_key,occurred_at,metadata)
+      select ${accountId},${workspaceId},'model_usage_debit',-1,'model_response',turn_id||':'||source_key,
+        gen_random_uuid()::text,${at}::timestamptz,'{}' from calls`;
+  }
+  await shared.admin`insert into opengeni_private.insights_usage_attr_changes (account_id,workspace_id,session_id)
+    select ${accountId},${workspaceId},${sessionId} from generate_series(1,6000)`;
+  // As autovacuum does on a live database; without statistics each call's
+  // ledger lookup reads all of the account's debits.
+  await shared.admin`analyze model_call_facts, credit_ledger_entries,
+    opengeni_private.insights_usage_charge_pending, opengeni_private.insights_usage_charge_call_changes,
+    opengeni_private.insights_usage_attr_changes`;
+  const left = async () => {
+    const [row] = await shared.admin<{ debits: number; calls: number; moves: number }[]>`select
+      (select count(*)::int from opengeni_private.insights_usage_charge_pending
+        where account_id=${accountId} and workspace_key=${workspaceId}) as debits,
+      (select count(*)::int from opengeni_private.insights_usage_charge_call_changes
+        where account_id=${accountId} and workspace_id=${workspaceId}) as calls,
+      (select count(*)::int from opengeni_private.insights_usage_attr_changes
+        where account_id=${accountId} and workspace_id=${workspaceId}) as moves`;
+    return row!;
+  };
+  const fold = (rows: number) =>
+    client.db.execute(
+      drizzleSql`select opengeni_private.maintain_insights_usage_charge_rollups_v1(${rows}::integer, false)`,
+    );
+  expect(await left()).toEqual({ debits: 24_000, calls: 24_000, moves: 6_000 });
+  // A caller that asks for less gets less.
+  await fold(1_000);
+  expect(await left()).toEqual({ debits: 23_000, calls: 23_000, moves: 5_000 });
+  // After a failure the larger batch is halved like any other.
+  await shared.admin`insert into opengeni_private.insights_usage_fold_backoff
+      (account_id, workspace_key, failures, wins, retry_at, last_error)
+    values (${accountId}, ${workspaceId}, 3, 0, now() - interval '1 second', 'test')`;
+  await fold(5_000);
+  expect(await left()).toEqual({ debits: 20_500, calls: 20_500, moves: 2_500 });
+  await shared.admin`delete from opengeni_private.insights_usage_fold_backoff where account_id=${accountId}`;
+  await shared.admin`insert into opengeni_private.insights_usage_attr_changes (account_id,workspace_id,session_id)
+    select ${accountId},${workspaceId},${sessionId} from generate_series(1,3500)`;
+  // The worker's own 5,000: 20,000 of each queue, chat moves still 5,000. A
+  // scope with little queued, visited first or not, takes none of it.
+  await debit(small, { at, micros: 3 });
+  await fold(5_000);
+  expect(await left()).toEqual({ debits: 500, calls: 500, moves: 1_000 });
+  await expectRollupsExact(accountId, [workspaceId]);
+  await expectRollupsExact(small.accountId, [small.workspaceId]);
+}, 300_000);
 
 /** A member of the grant's workspace who is not its owner. */
 async function member(grant: Grant): Promise<string> {

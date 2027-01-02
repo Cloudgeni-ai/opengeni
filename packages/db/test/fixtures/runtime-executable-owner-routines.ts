@@ -456,6 +456,8 @@ export const RUNTIME_EXECUTABLE_OWNER_DEFINERS: readonly string[] = [
   "opengeni_private.list_unobservable_command_drain_candidates(integer)",
   "opengeni_private.locate_connected_command_completion(uuid,uuid,text,text)",
   "opengeni_private.maintain_activity_hours_v1()",
+  // Control worker: insights-usage-charge-fold (2318).
+  "opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)",
   "opengeni_private.maintenance_claim_active(text,text)",
   "opengeni_private.maintenance_title_event_visible(text,uuid)",
   "opengeni_private.make_room_for_retained_screenshot(uuid,uuid,bigint)",
