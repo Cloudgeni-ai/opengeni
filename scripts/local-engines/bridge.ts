@@ -192,15 +192,24 @@ const IDLE_MS = 10_000;
 // A chat waiting for a tool or an approval keeps its process longer. After this
 // the host's history rebuilds it when the result comes.
 const WAITING_MS = 60 * 60_000;
-// An unused chat's files go after a day; the host's history then rebuilds it.
-const KEEP_MS = 24 * 60 * 60_000;
+// An unused chat's files go after an hour; the host's history then rebuilds it.
+// An answer leaves about half a megabyte, so thousands of short chats an hour
+// would otherwise fill the volume and take every chat down with it.
+const KEEP_MS = 60 * 60_000;
+// Looking through the kept files blocks the process, so closing chats share it.
+const PRUNE_MS = 60_000;
 export function prune(root: string, open: ReadonlySet<string>, now = Date.now()) {
   for (const name of readdirSync(root)) {
     const path = join(root, name);
     // A socket belongs to a running process, which removes it itself.
     if (name.endsWith(".sock") || open.has(path)) continue;
-    if (now - statSync(path).mtimeMs < KEEP_MS) continue;
-    rmSync(path, { recursive: true, force: true });
+    // Runs on a timer: an error here would end the process and every open chat.
+    try {
+      if (now - statSync(path).mtimeMs < KEEP_MS) continue;
+      rmSync(path, { recursive: true, force: true });
+    } catch {
+      /* Gone already, or the next look removes it. */
+    }
   }
 }
 function save(session: Session, state: string) {
@@ -226,6 +235,7 @@ export function bridge(
     throw new Error("Set a random 32-byte hex key and at least one model");
   const auth = Buffer.from(`Bearer ${key}`);
   const sessions = new Map<string, Slot>();
+  let pruned = 0;
   const server = createServer(async (req, res) => {
     if (req.url === "/healthz" && req.method === "GET") return res.writeHead(200).end("ok");
     // A Claude request's own authorization is the account's.
@@ -456,8 +466,9 @@ export function bridge(
             if (slot.session.running || slot.session.waiting !== waiting) return;
             slot.session.close();
             if (sessions.get(chat) === slot) sessions.delete(chat);
-            if (root)
-              prune(root, new Set([...sessions.values()].flatMap((s) => s.directory ?? [])));
+            if (!root || Date.now() - pruned < PRUNE_MS) return;
+            pruned = Date.now();
+            prune(root, new Set([...sessions.values()].flatMap((s) => s.directory ?? [])));
           },
           waiting ? waitingMs : idleMs,
         );
