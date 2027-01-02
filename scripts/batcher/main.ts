@@ -2,7 +2,7 @@
 // One merge batcher pass, run by .github/workflows/merge-batcher.yml.
 // `--dry-run` prints what it would do with read-only calls.
 import { parseArgs } from "node:util";
-import { RestGitHub } from "./github";
+import { GitHubRateLimitError, RestGitHub } from "./github";
 import { DEFAULT_SETTINGS, type Settings } from "./model";
 import { run } from "./pass";
 
@@ -41,11 +41,22 @@ if (import.meta.main) {
   if (!token) throw new Error("GITHUB_TOKEN is required");
   const repository = process.env.GITHUB_REPOSITORY ?? "Cloudgeni-ai/opengeni";
   const minutes = Number(values["max-minutes"] ?? 8);
-  await run(new RestGitHub(repository, token), {
-    settings: settings(process.env),
-    deadline: Date.now() + minutes * 60_000,
-    dryRun: values["dry-run"] === true,
-  });
+  const gh = new RestGitHub(repository, token);
+  try {
+    await run(gh, {
+      settings: settings(process.env),
+      deadline: Date.now() + minutes * 60_000,
+      dryRun: values["dry-run"] === true,
+    });
+  } catch (error) {
+    if (!(error instanceof GitHubRateLimitError)) throw error;
+    // Nothing is broken: the first pass after the reset goes on from here.
+    console.log(
+      `::warning title=Merge batcher rate limited::GitHub's rate limit stopped this pass (${error.path}). It resets at ${new Date(error.resetAt).toISOString()}; the next pass after that goes on.`,
+    );
+  } finally {
+    console.log(`GitHub API: ${gh.usage()}`);
+  }
 }
 
 export { settings };

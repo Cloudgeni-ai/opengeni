@@ -9,7 +9,7 @@ import type {
   PullSummary,
   RunSummary,
 } from "./github";
-import { GitHubError, GitHubNetworkError } from "./github";
+import { GitHubError, GitHubNetworkError, GitHubRateLimitError } from "./github";
 import {
   CI_WORKFLOW,
   DEFAULT_SETTINGS,
@@ -18,7 +18,7 @@ import {
   QUEUE_LABEL,
   parseManifest,
 } from "./model";
-import { LandingMismatch, PR_WORKFLOW, run } from "./pass";
+import { LandingMismatch, LandingUnchecked, PR_WORKFLOW, run } from "./pass";
 import type { Regeneration } from "./regenerate";
 import type { RepoFile, TreeEntry } from "./renumber";
 
@@ -198,6 +198,18 @@ class FakeGitHub implements GitHub {
 
   async pullFiles(number: number): Promise<PullFile[] | null> {
     return this.pulls.get(number)!.files.map((path) => ({ path, status: "added" }));
+  }
+
+  async checks(headShas: string[]) {
+    return new Map(
+      await Promise.all(headShas.map(async (sha) => [sha, await this.check(sha)] as const)),
+    );
+  }
+
+  async changedFiles(numbers: number[]) {
+    return new Map(
+      await Promise.all(numbers.map(async (n) => [n, await this.pullFiles(n)] as const)),
+    );
   }
 
   async coAuthors(number: number) {
@@ -452,6 +464,16 @@ class FakeGitHub implements GitHub {
   async commentBodies(number: number, since: number) {
     this.commentLookups.push(since);
     return this.comments.filter((c) => c.number === number).map((c) => c.body);
+  }
+
+  async commentsSinceHead(pulls: { number: number; headSha: string }[], skewMs: number) {
+    const bodies = new Map<number, string[]>();
+    for (const { number, headSha } of pulls)
+      bodies.set(
+        number,
+        await this.commentBodies(number, (await this.commit(headSha)).date - skewMs),
+      );
+    return bodies;
   }
 
   async removeLabel(number: number, label: string) {
@@ -1941,5 +1963,134 @@ describe("a batch built on the running batch", () => {
     expect(rebuilt.manifest.stackedOn).toBeUndefined();
     expect(rebuilt.manifest.base).toBe(await gh.mainSha());
     expect(rebuilt.manifest.members.map((m) => m.number)).toEqual([2]);
+  });
+});
+
+describe("GitHub's rate limit", () => {
+  const limit = (resetAt: number) =>
+    new GitHubRateLimitError(403, "pulls", "API rate limit exceeded", resetAt);
+
+  /** A clock that only sleeping moves. */
+  const clock = (deadline: number) => {
+    const time = { now: NOW, slept: [] as number[] };
+    return {
+      time,
+      limited: {
+        ...options(),
+        deadline: NOW + deadline,
+        now: () => time.now,
+        sleep: async (ms: number) => {
+          time.slept.push(ms);
+          time.now += ms;
+        },
+      },
+    };
+  };
+
+  test("a pass waits for a reset inside its time and then looks at everything again", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    gh.addPull(2);
+    const { time, limited } = clock(480_000);
+    const mergeInto = gh.mergeInto.bind(gh);
+    let refused = false;
+    gh.mergeInto = async (...input) => {
+      if (refused) return mergeInto(...input);
+      refused = true;
+      // While the pass waits, #1 is pushed and has no passing PR CI any more.
+      gh.pulls.get(1)!.head = hash("pushed while waiting");
+      gh.pulls.get(1)!.green = false;
+      throw limit(NOW + 300_000);
+    };
+    await run(gh, limited);
+    expect(time.slept[0]).toBe(301_000);
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([2]);
+    expect([...gh.refs.keys()].filter((name) => name.startsWith("batch-build/"))).toEqual([]);
+  });
+
+  test("a pass ends at once when the reset comes after its time", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    const { time, limited } = clock(480_000);
+    gh.checks = async () => {
+      throw limit(NOW + 480_001);
+    };
+    await expect(run(gh, limited)).rejects.toBeInstanceOf(GitHubRateLimitError);
+    expect(time.slept).toEqual([]);
+    expect(gh.comments).toEqual([]);
+    expect([...gh.refs.keys()]).toEqual(["main"]);
+  });
+
+  test("a limited recheck of a pushed member does not end its batch", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    await run(gh, options());
+    const built = gh.batch();
+    gh.pulls.get(1)!.head = hash("main merged in");
+    gh.sameContent.set(hash("main merged in"), hash("head:1"));
+    gh.mergeInto = async () => {
+      throw limit(NOW + 3_600_000);
+    };
+    await expect(run(gh, options())).rejects.toBeInstanceOf(GitHubRateLimitError);
+    expect(gh.batch().sha).toBe(built.sha);
+    expect(gh.comments).toEqual([]);
+  });
+
+  // Two resets: one the pass could wait out and start over after, one it could not.
+  for (const [when, resetIn] of [
+    ["inside", 300_000],
+    ["after", 3_600_000],
+  ] as const) {
+    /** A green batch of two whose first landing goes wrong. */
+    const wrongLanding = async () => {
+      const gh = new FakeGitHub();
+      gh.addPull(1);
+      gh.addPull(2);
+      await run(gh, options());
+      gh.finishCi(gh.batch().sha, "success");
+      gh.landedExtra = ["unexpected"];
+      return gh;
+    };
+    const stopped = async (gh: FakeGitHub, error: typeof LandingMismatch, lines: string[]) => {
+      const { time, limited } = clock(480_000);
+      const batch = gh.batch().sha;
+      await expect(run(gh, { ...limited, log: (line) => lines.push(line) })).rejects.toBeInstanceOf(
+        error,
+      );
+      // It neither starts over nor builds #2 on the main nobody tested.
+      expect(time.slept).toEqual([]);
+      expect(gh.batch().sha).toBe(batch);
+      expect(gh.pulls.get(2)!.merged).toBeFalsy();
+    };
+
+    test(`a refused comment does not hide a landing mismatch, with the reset ${when} its time`, async () => {
+      const gh = await wrongLanding();
+      gh.commentFailure = limit(NOW + resetIn);
+      const lines: string[] = [];
+      await stopped(gh, LandingMismatch, lines);
+      expect(lines.join("\n")).toContain("Could not tell #1 about the mismatch");
+    });
+
+    test(`a landed tree it cannot read fails the run, with the reset ${when} its time`, async () => {
+      const gh = await wrongLanding();
+      const commit = gh.commit.bind(gh);
+      gh.commit = async (sha) => {
+        if (sha === gh.refs.get("main") && gh.pulls.get(1)!.merged) throw limit(NOW + resetIn);
+        return commit(sha);
+      };
+      await stopped(gh, LandingUnchecked, []);
+    });
+  }
+
+  test("a refused scratch cleanup does not hide why a build failed", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    gh.mergeInto = async () => {
+      throw new Error("the real failure");
+    };
+    gh.deleteBranch = async () => {
+      throw limit(NOW + 3_600_000);
+    };
+    await expect(run(gh, options())).rejects.toThrow("the real failure");
   });
 });
