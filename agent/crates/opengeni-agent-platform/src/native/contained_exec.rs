@@ -85,11 +85,11 @@ pub(super) struct ExecProcessGroup {
 impl ExecProcessGroup {
     #[allow(clippy::too_many_lines)] // one ordered containment sequence; each step's failure unwinds the previous ones
     pub(super) fn spawn(
-        mut command: tokio::process::Command,
+        #[cfg_attr(target_os = "linux", allow(unused_mut))] mut command: tokio::process::Command,
         cgroups: Option<&OpCgroups>,
         requested_policy: OpCgroupConfig,
         run_as: Option<&RunAsChild>,
-    ) -> std::io::Result<Self> {
+    ) -> std::io::Result<(Self, ContainedPipes)> {
         #[cfg(not(target_os = "linux"))]
         if run_as.is_some() {
             return Err(std::io::Error::new(
@@ -97,14 +97,19 @@ impl ExecProcessGroup {
                 "run_as requires Linux",
             ));
         }
-        // Create and configure the operation leaf before either child is forked.
-        // Their pre-exec hooks migrate them before user code can create a
-        // session-detached or double-forked descendant.
+        // Create and configure the operation leaf before either child exists.
+        // Both start inside it, before user code can create a session-detached
+        // or double-forked descendant.
         #[cfg(target_os = "linux")]
         let prepared_op = if let Some(cgroups) = cgroups {
             cgroups.prepare_op(requested_policy)?
         } else {
             None
+        };
+        #[cfg(target_os = "linux")]
+        let placement = match (cgroups, prepared_op.as_ref()) {
+            (Some(cgroups), Some(prepared)) => Some(cgroups.open_placement(prepared)?),
+            _ => None,
         };
 
         // `/bin/sh`, or dash or bash when it was moved away, so a machine
@@ -121,26 +126,28 @@ impl ExecProcessGroup {
             .arg(UNIX_EXEC_ANCHOR)
             .arg("opengeni-exec-anchor")
             .arg(cgroup_kill_path.as_deref().unwrap_or_else(|| Path::new("")))
-            .process_group(0)
-            .kill_on_drop(true)
-            .stdin(Stdio::piped())
-            // The retained null device, never `/dev/null` by path: a machine
-            // whose `/dev/null` was removed must still start programs.
-            .stdout(crate::null_device::null_stdio())
-            .stderr(crate::null_device::null_stdio());
+            .process_group(0);
         #[cfg(target_os = "linux")]
-        let _ = crate::cgroup::configure_exec_oom_score_adj_before_exec(&mut anchor_command);
-        #[cfg(target_os = "linux")]
-        if let (Some(cgroups), Some(prepared)) = (cgroups, prepared_op.as_ref()) {
-            cgroups.configure_process_cgroup_before_exec(prepared, &mut anchor_command)?;
-        }
-        let anchor = anchor_command.spawn()?;
+        let (anchor, lease) = start_anchor(&anchor_command, placement.as_ref())?;
+        #[cfg(not(target_os = "linux"))]
+        let (anchor, lease) = {
+            let mut anchor = anchor_command
+                .kill_on_drop(true)
+                .stdin(Stdio::piped())
+                // The retained null device, never `/dev/null` by path: a machine
+                // whose `/dev/null` was removed must still start programs.
+                .stdout(crate::null_device::null_stdio())
+                .stderr(crate::null_device::null_stdio())
+                .spawn()?;
+            let lease = anchor.stdin.take();
+            (crate::exec_handover::UnixProc::Owned(anchor), lease)
+        };
         let pgid = i32::try_from(anchor.id().expect("new anchor must have a pid"))
             .expect("a Unix PID fits pid_t");
         // Own cleanup as soon as the first child exists, including every later
         // setup/spawn error. Signaling a child is not an exit receipt.
         let mut group = Self {
-            anchor: crate::exec_handover::UnixProc::Owned(anchor),
+            anchor,
             runner_lease: None,
             child: crate::exec_handover::UnixProc::released(),
             pgid,
@@ -152,33 +159,33 @@ impl ExecProcessGroup {
             op_cgroup: None,
             running_command: Some(crate::command_activity::RunningCommand::start()),
         };
-        let crate::exec_handover::UnixProc::Owned(anchor) = &mut group.anchor else {
-            unreachable!("new anchor is owned");
-        };
-        group.runner_lease = Some(
-            anchor
-                .stdin
-                .take()
-                .ok_or_else(|| {
-                    std::io::Error::other("exec anchor did not expose its runner-death lease")
-                })?
-                .into_owned_fd()?,
-        );
-
-        command.process_group(pgid);
         #[cfg(target_os = "linux")]
-        let child_oom_score = crate::cgroup::configure_exec_oom_score_adj_before_exec(&mut command);
-        #[cfg(target_os = "linux")]
-        if let (Some(cgroups), Some(prepared)) = (cgroups, prepared_op.as_ref()) {
-            cgroups.configure_process_cgroup_before_exec(prepared, &mut command)?;
+        {
+            group.runner_lease = Some(lease);
         }
-        // Registered last: the hooks above still need the agent's privileges.
+        #[cfg(not(target_os = "linux"))]
+        {
+            group.runner_lease = Some(
+                lease
+                    .ok_or_else(|| {
+                        std::io::Error::other("exec anchor did not expose its runner-death lease")
+                    })?
+                    .into_owned_fd()?,
+            );
+        }
+
         // A failure here, like any later one, is cleaned up by `group`.
         #[cfg(target_os = "linux")]
-        if let Some(run_as) = run_as {
-            crate::run_as::configure_child(run_as, &mut command)?;
-        }
-        group.child = crate::exec_handover::UnixProc::Owned(command.spawn()?);
+        let (child, pipes, child_oom_score) = match run_as {
+            None => start_sharing_memory(&command, pgid, placement.as_ref())?,
+            Some(run_as) => start_as_user(command, pgid, placement.as_ref(), run_as)?,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (child, pipes) = {
+            command.process_group(pgid);
+            owned_child(command.spawn()?)
+        };
+        group.child = child;
 
         // Make this child (and its inheriting descendants) the kernel OOM
         // killer's preferred victim over an unprotected supervisor (see
@@ -190,19 +197,12 @@ impl ExecProcessGroup {
             crate::cgroup::raise_exec_oom_score_adj(child_pid, child_oom_score);
         }
 
-        // Verify both live direct roots in the prepared leaf. The pre-exec
-        // migration is the race-free admission boundary; this does not attempt a
-        // changing-member repair. Any failure kills the owned cgroup before spawn
-        // returns an error. This is a no-op when isolation is unavailable/off Linux.
+        // Both children started inside the leaf or not at all, so there is
+        // nothing to place or repair here.
         #[cfg(target_os = "linux")]
-        let op_cgroup = if let (Some(cg), Some(prepared)) = (cgroups, prepared_op) {
-            let pids: Vec<u32> = [group.anchor.id(), group.child.id()]
-                .into_iter()
-                .flatten()
-                .collect();
-            Some(cg.place_process_group(pgid, &pids, prepared)?)
-        } else {
-            None
+        let op_cgroup = match (cgroups, prepared_op) {
+            (Some(cgroups), Some(prepared)) => Some(cgroups.finish_start(prepared)?),
+            _ => None,
         };
         #[cfg(not(target_os = "linux"))]
         let op_cgroup = if let Some(cg) = cgroups {
@@ -216,18 +216,7 @@ impl ExecProcessGroup {
         };
 
         group.op_cgroup = op_cgroup;
-        Ok(group)
-    }
-
-    /// Removes the child's stdio handles for the streaming [`ContainedExec`]; after
-    /// this the group only tracks lifecycle (wait/terminate), the caller owns I/O.
-    pub(super) fn take_pipes(&mut self) -> ContainedPipes {
-        match &mut self.child {
-            crate::exec_handover::UnixProc::Owned(child) => {
-                (child.stdin.take(), child.stdout.take(), child.stderr.take())
-            }
-            crate::exec_handover::UnixProc::Adopted(_) => (None, None, None),
-        }
+        Ok((group, pipes))
     }
 
     pub(super) fn terminate(&mut self) -> std::io::Result<()> {
@@ -247,6 +236,17 @@ impl ExecProcessGroup {
         }
     }
 
+    /// Whether anything but the anchor is still alive in this command. With an
+    /// operation cgroup the kernel keeps that list; without one, every process
+    /// on the machine is inspected.
+    fn has_live_children(&self) -> std::io::Result<bool> {
+        #[cfg(target_os = "linux")]
+        if let Some(cgroup) = &self.op_cgroup {
+            return cgroup.has_live_children(self.pgid);
+        }
+        crate::process_cleanup::group_has_live_children(self.pgid)
+    }
+
     /// Waits for the DIRECT command to exit, then tears the group down in the #344
     /// order: kill the process group (so descendants that inherited the pipes are
     /// gone before the caller drains to EOF), THEN reap the stopped anchor fence.
@@ -260,28 +260,14 @@ impl ExecProcessGroup {
     pub(super) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
         let status = self.child.wait().await?;
         if !self.wait_killed_group {
-            let had_children = if self.termination_requested {
-                false
-            } else {
-                #[cfg(target_os = "linux")]
-                {
-                    self.op_cgroup.as_ref().map_or_else(
-                        || crate::process_cleanup::group_has_live_children(self.pgid),
-                        |group| group.has_live_children(self.pgid),
-                    )?
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    crate::process_cleanup::group_has_live_children(self.pgid)?
-                }
-            };
+            let had_children = !self.termination_requested && self.has_live_children()?;
             self.terminate()?;
             self.background_children_stopped = had_children;
             self.wait_killed_group = true;
         }
         // A successful signal (including macOS EPERM for a zombie) is not a
         // completed tree. Keep the anchor unreaped while observing descendants.
-        while crate::process_cleanup::group_has_live_children(self.pgid)? {
+        while self.has_live_children()? {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // Reap the fence only after the group kill. Tokio wait is cancel-safe; if
@@ -457,6 +443,105 @@ impl ExecProcessGroup {
             (stdin, stdout, stderr),
         ))
     }
+}
+
+/// A tokio child and the stdio handles taken from it.
+#[cfg(unix)]
+fn owned_child(
+    mut child: tokio::process::Child,
+) -> (crate::exec_handover::UnixProc, ContainedPipes) {
+    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    (crate::exec_handover::UnixProc::Owned(child), pipes)
+}
+
+/// Starts the anchor and returns it with the writer of its death lease.
+#[cfg(target_os = "linux")]
+fn start_anchor(
+    command: &tokio::process::Command,
+    placement: Option<&crate::cgroup::OpCgroupPlacement>,
+) -> std::io::Result<(crate::exec_handover::UnixProc, std::os::fd::OwnedFd)> {
+    use std::os::fd::AsFd as _;
+
+    let (stdin, lease) = private_pipe()?;
+    // The retained null device, never `/dev/null` by path: a machine whose
+    // `/dev/null` was removed must still start programs.
+    let null = crate::null_device::null_file()?;
+    let pid = opengeni_agent_linux_ffi::spawn_sharing_memory(
+        command.as_std(),
+        &opengeni_agent_linux_ffi::SpawnOptions {
+            stdio: [stdin.as_fd(), null.as_fd(), null.as_fd()],
+            process_group: 0,
+            oom_score_adj: crate::cgroup::exec_oom_score_adj(),
+            cgroup: placement.map(crate::cgroup::OpCgroupPlacement::for_spawn),
+        },
+    )?;
+    Ok((crate::exec_handover::UnixProc::started(pid), lease))
+}
+
+/// Starts a command as the agent's own user, without copying the agent's
+/// memory map.
+#[cfg(target_os = "linux")]
+fn start_sharing_memory(
+    command: &tokio::process::Command,
+    pgid: i32,
+    placement: Option<&crate::cgroup::OpCgroupPlacement>,
+) -> std::io::Result<(crate::exec_handover::UnixProc, ContainedPipes, Option<u16>)> {
+    use std::os::fd::AsFd as _;
+
+    let (child_stdin, stdin) = private_pipe()?;
+    let (stdout, child_stdout) = private_pipe()?;
+    let (stderr, child_stderr) = private_pipe()?;
+    // Before the start, so a failure here leaves no process behind.
+    let pipes = (
+        Some(tokio::process::ChildStdin::from_std(stdin.into())?),
+        Some(tokio::process::ChildStdout::from_std(stdout.into())?),
+        Some(tokio::process::ChildStderr::from_std(stderr.into())?),
+    );
+    let oom_score_adj = crate::cgroup::exec_oom_score_adj();
+    let started = opengeni_agent_linux_ffi::spawn_sharing_memory(
+        command.as_std(),
+        &opengeni_agent_linux_ffi::SpawnOptions {
+            stdio: [
+                child_stdin.as_fd(),
+                child_stdout.as_fd(),
+                child_stderr.as_fd(),
+            ],
+            process_group: pgid,
+            oom_score_adj,
+            cgroup: placement.map(crate::cgroup::OpCgroupPlacement::for_spawn),
+        },
+    )?;
+    Ok((
+        crate::exec_handover::UnixProc::started(started),
+        pipes,
+        oom_score_adj,
+    ))
+}
+
+/// Starts a command as another user with `fork`. A child that borrowed the
+/// agent's memory would briefly hold it under that user's identity.
+#[cfg(target_os = "linux")]
+fn start_as_user(
+    mut command: tokio::process::Command,
+    pgid: i32,
+    placement: Option<&crate::cgroup::OpCgroupPlacement>,
+    run_as: &RunAsChild,
+) -> std::io::Result<(crate::exec_handover::UnixProc, ContainedPipes, Option<u16>)> {
+    command.process_group(pgid);
+    let oom_score_adj = crate::cgroup::configure_exec_oom_score_adj_before_exec(&mut command);
+    if let Some(placement) = placement {
+        placement.configure_before_exec(&mut command)?;
+    }
+    // Registered last: the hooks above still need the agent's privileges.
+    crate::run_as::configure_child(run_as, &mut command)?;
+    let (child, pipes) = owned_child(command.spawn()?);
+    Ok((child, pipes, oom_score_adj))
+}
+
+/// A pipe as (read end, write end), closed in every other program.
+#[cfg(target_os = "linux")]
+fn private_pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).map_err(std::io::Error::from)
 }
 
 #[cfg(unix)]
@@ -833,7 +918,8 @@ pub(super) fn spawn_contained_with_policy(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
-    let mut group = ExecProcessGroup::spawn(command, cgroups, requested_policy, run_as)?;
+    let (group, (stdin, stdout, stderr)) =
+        ExecProcessGroup::spawn(command, cgroups, requested_policy, run_as)?;
     #[cfg(windows)]
     let mut group = {
         if run_as.is_some() {
@@ -846,6 +932,7 @@ pub(super) fn spawn_contained_with_policy(
         let _ = (cgroups, requested_policy);
         ExecProcessGroup::spawn(command)?
     };
+    #[cfg(windows)]
     let (stdin, stdout, stderr) = group.take_pipes();
     Ok(ContainedExec {
         stdin,

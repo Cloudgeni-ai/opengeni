@@ -94,14 +94,30 @@ fn open_null_device(path: &Path) -> Option<File> {
 /// hands out a duplicate of the retained handle. Falls back to
 /// [`Stdio::null`] only when no handle could ever be opened.
 pub(crate) fn null_stdio() -> Stdio {
+    retained_null_device().map_or_else(Stdio::null, Stdio::from)
+}
+
+/// The null device as an open file, for a process started without [`Stdio`].
+/// Checked, repaired and duplicated as for [`null_stdio`].
+#[cfg(target_os = "linux")]
+pub(crate) fn null_file() -> std::io::Result<File> {
+    retained_null_device().map_or_else(
+        || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(NULL_DEVICE_PATH)
+        },
+        Ok,
+    )
+}
+
+fn retained_null_device() -> Option<File> {
     prime();
     let retained = RETAINED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    retained
-        .as_ref()
-        .and_then(|file| file.try_clone().ok())
-        .map_or_else(Stdio::null, Stdio::from)
+    retained.as_ref().and_then(|file| file.try_clone().ok())
 }
 
 /// Checks `/dev/null` and, on Linux as root, puts it back when it is missing or

@@ -422,61 +422,37 @@ impl OpCgroups {
         policy.cpu_max_millicores.is_none() || self.cpu_quota_supported()
     }
 
-    /// Installs the pre-exec migration hook on one direct operation child. Opening
-    /// `cgroup.procs` occurs in the parent; the post-fork hook performs only the
-    /// async-signal-safe PID write. After a manager exists, migration failure always
-    /// fails spawn before user code runs, including for an unlimited operation.
+    /// Opens the prepared leaf for the processes about to start in it.
+    ///
+    /// Once a cgroup manager prepared a leaf, placement is the admission
+    /// boundary even for an unlimited request: a process either starts in the
+    /// leaf or its start fails before user code runs. A successful start is
+    /// therefore the proof of placement. Nothing writes `cgroup.procs` again to
+    /// check it, because each such write waits for a system-wide lock.
     #[cfg(target_os = "linux")]
-    pub(crate) fn configure_process_cgroup_before_exec(
+    pub(crate) fn open_placement(
         &self,
         prepared: &PreparedOpCgroup,
-        command: &mut tokio::process::Command,
-    ) -> std::io::Result<()> {
-        let procs_path = prepared
+    ) -> std::io::Result<OpCgroupPlacement> {
+        let dir = prepared
             .handle
             .dir
             .as_deref()
-            .expect("a prepared operation must own its cgroup path")
-            .join("cgroup.procs");
-        let procs = match std::fs::OpenOptions::new().write(true).open(&procs_path) {
-            Ok(procs) => procs,
-            Err(error) => {
-                self.note_admission_failure(format_args!(
-                    "cannot pre-open {} for atomic operation placement: {error}",
-                    procs_path.display()
-                ));
-                return Err(contextual_io_error(
-                    "prepare atomic pre-exec operation-cgroup placement",
-                    &error,
-                ));
-            }
+            .expect("a prepared operation must own its cgroup path");
+        let procs_path = dir.join("cgroup.procs");
+        let open = || {
+            Ok(OpCgroupPlacement {
+                dir: std::fs::File::open(dir)?,
+                procs: std::fs::OpenOptions::new().write(true).open(&procs_path)?,
+            })
         };
-        // Once a cgroup manager prepared a leaf, placement is the admission
-        // boundary even for an unlimited request. Failing the pre-exec write
-        // aborts spawn before user code can fork; there is no racy repair loop.
-        opengeni_agent_linux_ffi::configure_process_cgroup_before_exec(command, procs);
-        Ok(())
-    }
-
-    /// Verifies both direct operation roots after spawn. Every child already had
-    /// to migrate in the pre-exec hook before user code ran, so descendants inherit
-    /// the leaf and there is no changing-member repair/fork-storm loop.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn place_process_group(
-        &self,
-        _pgid: i32,
-        direct_pids: &[u32],
-        prepared: PreparedOpCgroup,
-    ) -> std::io::Result<OpCgroupHandle> {
-        let PreparedOpCgroup { handle } = prepared;
-        self.verify_pids_in(
-            handle
-                .dir
-                .as_deref()
-                .expect("a live operation handle must own its cgroup path"),
-            direct_pids,
-        )?;
-        Ok(handle)
+        open().map_err(|error: std::io::Error| {
+            self.note_admission_failure(format_args!(
+                "cannot pre-open {} for atomic operation placement: {error}",
+                procs_path.display()
+            ));
+            contextual_io_error("prepare atomic operation-cgroup placement", &error)
+        })
     }
 
     /// Creates and configures one fresh `op-<n>` leaf before any operation child
@@ -548,6 +524,7 @@ impl OpCgroups {
             applied,
         };
         self.configure_op_cgroup(dir, applied)?;
+        self.kill_as_one_on_oom(dir)?;
         Ok(handle)
     }
 
@@ -610,21 +587,45 @@ impl OpCgroups {
         Ok(dir)
     }
 
+    /// Gives the operation to its owner once every direct process has started in
+    /// the leaf.
+    ///
+    /// # Errors
+    ///
+    /// The leaf could not be made one unit for the OOM killer; it is then killed.
     #[cfg(target_os = "linux")]
-    fn configure_op_cgroup(&self, dir: &Path, config: OpCgroupConfig) -> std::io::Result<()> {
-        // If this leaf is selected by a memcg OOM, kill the complete operation
-        // instead of leaving sibling descendants running with partial state.
-        if let Err(error) = std::fs::write(dir.join("memory.oom.group"), "1") {
+    pub(crate) fn finish_start(
+        &self,
+        prepared: PreparedOpCgroup,
+    ) -> std::io::Result<OpCgroupHandle> {
+        let handle = prepared.handle;
+        if let Some(dir) = &handle.dir {
+            self.kill_as_one_on_oom(dir)?;
+        }
+        Ok(handle)
+    }
+
+    /// If this leaf is selected by a memcg OOM, the kernel kills the complete
+    /// operation instead of leaving sibling descendants running with partial
+    /// state.
+    ///
+    /// Only for a leaf whose processes have all started. Until a new process
+    /// runs its program it shares the agent's memory, and a group kill ends every
+    /// process that shares memory with the group: the agent too. A single
+    /// out-of-memory kill passes over such a process.
+    #[cfg(target_os = "linux")]
+    fn kill_as_one_on_oom(&self, dir: &Path) -> std::io::Result<()> {
+        std::fs::write(dir.join("memory.oom.group"), "1").map_err(|error| {
             self.note_admission_failure(format_args!(
                 "cannot set memory.oom.group on {}: {error}",
                 dir.display()
             ));
-            return Err(contextual_io_error(
-                "set the operation cgroup OOM ownership boundary",
-                &error,
-            ));
-        }
+            contextual_io_error("set the operation cgroup OOM ownership boundary", &error)
+        })
+    }
 
+    #[cfg(target_os = "linux")]
+    fn configure_op_cgroup(&self, dir: &Path, config: OpCgroupConfig) -> std::io::Result<()> {
         // Optional per-op caps (default: unset). Explicit policy is fail-closed:
         // silently continuing would turn an operator's ceiling into unlimited work.
         if let Some(max) = config.memory_max {
@@ -663,32 +664,6 @@ impl OpCgroups {
                     dir.display()
                 ));
                 return Err(policy_enforcement_error("set cpu.max", &error));
-            }
-        }
-        Ok(())
-    }
-
-    /// Rewrites each live direct PID to the already-inherited operation leaf.
-    /// `cgroup.procs` returns only after placement is visible, making this a
-    /// post-spawn verification rather than a race-closing repair mechanism.
-    #[cfg(target_os = "linux")]
-    fn verify_pids_in(&self, dir: &Path, pids: &[u32]) -> std::io::Result<()> {
-        let procs = dir.join("cgroup.procs");
-        for pid in pids {
-            if let Err(error) = std::fs::write(&procs, pid.to_string()) {
-                // A direct child may complete between spawn and placement. With no
-                // live process left at that PID there is no policy to enforce.
-                if !Path::new(&format!("/proc/{pid}")).exists() {
-                    continue;
-                }
-                self.note_admission_failure(format_args!(
-                    "cannot verify pid {pid} in {}: {error}",
-                    dir.display()
-                ));
-                return Err(contextual_io_error(
-                    &format!("verify live pid {pid} in the operation cgroup"),
-                    &error,
-                ));
             }
         }
         Ok(())
@@ -809,6 +784,36 @@ impl OpCgroups {
                 "operation-cgroup admission failed; the affected operation is rejected while control service continues (logged once)"
             );
         }
+    }
+}
+
+/// Open handles to one leaf, through which processes start inside it.
+#[cfg(target_os = "linux")]
+pub(crate) struct OpCgroupPlacement {
+    dir: std::fs::File,
+    procs: std::fs::File,
+}
+
+#[cfg(target_os = "linux")]
+impl OpCgroupPlacement {
+    pub(crate) fn for_spawn(&self) -> opengeni_agent_linux_ffi::SpawnCgroup<'_> {
+        use std::os::fd::AsFd as _;
+        opengeni_agent_linux_ffi::SpawnCgroup {
+            dir: self.dir.as_fd(),
+            procs: self.procs.as_fd(),
+        }
+    }
+
+    /// The placement of a command started through a pre-exec hook.
+    pub(crate) fn configure_before_exec(
+        &self,
+        command: &mut tokio::process::Command,
+    ) -> std::io::Result<()> {
+        opengeni_agent_linux_ffi::configure_process_cgroup_before_exec(
+            command,
+            self.procs.try_clone()?,
+        );
+        Ok(())
     }
 }
 
