@@ -184,6 +184,19 @@ try {
       { id: "fast", value: "false" },
     ]);
   assert.throws(() => cursorModel("claude-opus-5-6", listed), /doesn't list/u);
+  // Claude costs the same per token in the largest context.
+  const opus = {
+    id: "claude-opus-5-6",
+    displayName: "",
+    parameters: [
+      choice("context", "300k", "1m"),
+      choice("reasoning_effort", "low", "medium", "high"),
+    ],
+  };
+  assert.deepEqual(cursorModel("claude-opus-5-6", [opus], "low").params, [
+    { id: "context", value: "1m" },
+    { id: "reasoning_effort", value: "low" },
+  ]);
   // Cursor never picks a variant because its list was incomplete.
   const bare = ["composer-2.5", "gpt-6.3-astra"].map((id) => ({ id, displayName: "" }));
   assert.deepEqual(cursorModel("composer-2.5", bare).params, [{ id: "fast", value: "false" }]);

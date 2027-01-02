@@ -2,6 +2,9 @@
 export const CURSOR_SUBSCRIPTION_PROVIDER_ID = "cursor-subscription";
 export const CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX = "cursor/";
 
+/** The context of a Cursor model without reviewed limits of its own. */
+export const CURSOR_CONTEXT_TOKENS = 128_000;
+
 /** The models offered through Cursor, best first. The engine service keeps the
  * same list (scripts/local-engines/cursor-login.ts). Composer and Grok draw on
  * the plan's allowance for Cursor's models, the others on its second one. */

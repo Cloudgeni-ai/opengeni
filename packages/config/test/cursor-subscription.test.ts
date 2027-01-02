@@ -111,6 +111,39 @@ test("GPT-6.3 Astra, Claude Opus 5.6 and Grok 5 run through Cursor with a thinki
   }
 });
 
+test("Astra and Opus have the limits of their own subscriptions, and accepted turns stay valid", () => {
+  const ids = ["cursor/gpt-6.3-astra", "cursor/claude-opus-5-6", "cursor/composer-2.5"];
+  const settings = getSettings(env);
+  const active = withCursorSubscriptionCatalogProvider(settings, ids);
+  const limits = (id: string) => {
+    const model = configuredModels(active).find((candidate) => candidate.id === id)!;
+    return [
+      model.contextWindowTokens,
+      model.effectiveContextWindowTokens,
+      model.autoCompactTokenLimit,
+    ];
+  };
+  expect(limits("cursor/gpt-6.3-astra")).toEqual([272_000, 258_400, 244_800]);
+  expect(limits("cursor/claude-opus-5-6")).toEqual([1_000_000, 872_000, 300_000]);
+  expect(limits("cursor/composer-2.5")).toEqual([128_000, undefined, undefined]);
+  // Digests published when every Cursor model had 128,000 tokens.
+  const first = {
+    "cursor/gpt-6.3-astra":
+      "sha256:2ee7b1748f23eb224f61060267ba38bc135970fbad7617605e3a4c1a0060910d",
+    "cursor/claude-opus-5-6":
+      "sha256:a1f890195e0f9851b4463035b73428344e0a4c1a588e81333d43819c1511a111",
+  };
+  for (const [id, definitionVersion] of Object.entries(first)) {
+    const policy = resolveTurnExecutionPolicyV1(active, {
+      ...input,
+      modelId: id,
+      requestedModelId: id,
+      reasoningEffort: "high",
+    });
+    expect(policy.definitionVersion).toBe(definitionVersion);
+  }
+});
+
 test("turning Cursor on needs the engine service, its key and managed mode", () => {
   for (const missing of ["OPENGENI_LOCAL_ENGINES_URL", "OPENGENI_LOCAL_ENGINES_KEY"]) {
     expect(() => getSettings({ ...env, [missing]: undefined })).toThrow();

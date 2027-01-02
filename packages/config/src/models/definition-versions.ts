@@ -16,6 +16,7 @@ import type { CapabilityStateV1 } from "./capabilities";
 import { claudeProfileDigestInput } from "./claude-models";
 import type { ConfiguredModel, ResolvedModelProvider } from "./configured-model";
 import { resolvedExecutionLimits } from "./context-limits";
+import { CURSOR_CONTEXT_TOKENS } from "./cursor-subscription-ids";
 import { residencyIsDeclared } from "./residency";
 
 function staticRequestMetadataForDigest(provider: ResolvedModelProvider): {
@@ -115,9 +116,18 @@ export function definitionVersionFor(
   // it made a changed default strand every in-flight turn of that model.
   // Only the pre-exclusion compatibility digests below still include it.
   const { autoCompactTokenLimit, ...executableLimits } = model.executionLimits;
-  const executionLimits = options.includeAutoCompactTokenLimit
-    ? { ...executableLimits, autoCompactTokenLimit }
-    : executableLimits;
+  const executionLimits = {
+    ...executableLimits,
+    ...(options.includeAutoCompactTokenLimit ? { autoCompactTokenLimit } : {}),
+    // Every Cursor model was first published with one window. The larger ones
+    // change when a chat is summarized, not what an accepted turn runs, so the
+    // digest keeps the first one: old and new processes would otherwise refuse
+    // each other's accepted turns during a rollout or rollback.
+    ...(provider.kind === "cursor-subscription" &&
+    executableLimits.contextWindowTokens !== CURSOR_CONTEXT_TOKENS
+      ? { contextWindowTokens: CURSOR_CONTEXT_TOKENS, effectiveContextWindowTokens: null }
+      : {}),
+  };
   const digestInput = canonicalJson({
     schemaVersion: model.schemaVersion,
     id: model.id,
