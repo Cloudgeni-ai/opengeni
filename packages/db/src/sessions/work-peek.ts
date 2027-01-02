@@ -46,6 +46,7 @@ import {
   sandboxSetupRecoveryExhaustedFromTurnMetadata,
   sessionTurnRecoveryRetryFromMetadata,
 } from "./turn-metadata";
+import { inStates } from "../sql-states";
 
 export type SessionAttemptActivityRef = {
   workflowId: string;
@@ -1218,7 +1219,7 @@ export async function peekSessionWork(
         and(
           eq(schema.sessionAttemptInterruptions.workspaceId, workspaceId),
           eq(schema.sessionAttemptInterruptions.sessionId, sessionId),
-          inArray(schema.sessionAttemptInterruptions.state, [
+          inStates(schema.sessionAttemptInterruptions.state, [
             "pending",
             "delivered",
             "acknowledged",

@@ -31,6 +31,7 @@ import type {
   SandboxWorkspaceReadiness,
 } from "./lease-types";
 import type { LostProviderWorkspaceSettlement } from "./warming";
+import { inStates } from "../sql-states";
 
 export type MarkWarmLeaseInstanceLostResult =
   | {
@@ -296,7 +297,7 @@ export async function settleExactLostProviderWorkspaceBlockersTx(
         eq(schema.sandboxRetainedProcesses.leaseEpoch, input.lostEpoch),
         eq(schema.sandboxRetainedProcesses.providerBackend, input.lostBackend),
         eq(schema.sandboxRetainedProcesses.providerInstanceId, input.lostInstanceId),
-        eq(schema.sandboxRetainedProcesses.state, "active"),
+        inStates(schema.sandboxRetainedProcesses.state, ["active"]),
       ),
     )
     .returning({
@@ -338,7 +339,7 @@ export async function settleExactLostProviderWorkspaceBlockersTx(
         eq(schema.sandboxPtySessions.leaseEpoch, input.lostEpoch),
         eq(schema.sandboxPtySessions.providerBackend, input.lostBackend),
         eq(schema.sandboxPtySessions.providerInstanceId, input.lostInstanceId),
-        eq(schema.sandboxPtySessions.status, "open"),
+        inStates(schema.sandboxPtySessions.status, ["open"]),
       ),
     )
     .returning({ id: schema.sandboxPtySessions.id });

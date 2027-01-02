@@ -49,6 +49,7 @@ import { isPauseResponseTriggerOf, sessionEventPayloadRecord } from "./turn-meta
 import { isTerminalSessionTurnStatus } from "./turn-settlement";
 import type { RefusedSystemUpdate } from "./update-refusal";
 import { pendingSystemUpdateWakeClassesTx } from "./work-peek";
+import { inStates } from "../sql-states";
 
 export type FailSessionWorkBeforeAttemptClaimInput = {
   accountId: string;
@@ -461,7 +462,7 @@ export async function settleSessionWorkBeforeAttemptClaim(
             and(
               eq(schema.sessionTurnAttempts.workspaceId, workspaceId),
               eq(schema.sessionTurnAttempts.sessionId, input.sessionId),
-              inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
+              inStates(schema.sessionTurnAttempts.state, ["claimed", "running"]),
             ),
           )
           .limit(1);

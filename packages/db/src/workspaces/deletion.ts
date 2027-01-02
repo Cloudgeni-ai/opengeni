@@ -16,6 +16,7 @@ import {
   type WorkspaceDeletionCleanupClaim,
   recordWorkspaceDeletionCleanups,
 } from "../workspace-deletion-cleanup";
+import { inStates } from "../sql-states";
 
 export async function deleteWorkspace(db: Database, workspaceId: string): Promise<void> {
   await db.transaction(async (txRaw) => {
@@ -346,7 +347,7 @@ export async function deleteWorkspaceIfQuiescent(
             .where(
               and(
                 eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
-                inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
+                inStates(schema.sessionTurnAttempts.state, ["claimed", "running"]),
               ),
             )
             .for("update", { noWait: true });
@@ -505,7 +506,7 @@ export async function deleteWorkspaceIfQuiescent(
             .where(
               and(
                 eq(schema.sandboxRetainedProcesses.workspaceId, input.workspaceId),
-                eq(schema.sandboxRetainedProcesses.state, "active"),
+                inStates(schema.sandboxRetainedProcesses.state, ["active"]),
               ),
             )
             .for("update", { noWait: true });
@@ -524,7 +525,7 @@ export async function deleteWorkspaceIfQuiescent(
             .where(
               and(
                 eq(schema.sandboxPtySessions.workspaceId, input.workspaceId),
-                eq(schema.sandboxPtySessions.status, "open"),
+                inStates(schema.sandboxPtySessions.status, ["open"]),
               ),
             )
             .for("update", { noWait: true });

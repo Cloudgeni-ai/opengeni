@@ -25,6 +25,7 @@ import type {
   ClaimSessionWorkForAttemptInput,
   ClaimSessionWorkForAttemptResult,
 } from "./claim/contract";
+import { inStates } from "../sql-states";
 
 export type {
   ClaimSessionWorkForAttemptInput,
@@ -189,7 +190,7 @@ export async function claimSessionWorkForAttempt(
             and(
               eq(schema.sessionTurnAttempts.workspaceId, workspaceId),
               eq(schema.sessionTurnAttempts.sessionId, sessionId),
-              inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
+              inStates(schema.sessionTurnAttempts.state, ["claimed", "running"]),
             ),
           )
           .limit(1);
