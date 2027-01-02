@@ -196,3 +196,44 @@ describe("control worker shutdown", () => {
     }
   }, 60_000);
 });
+
+describe("session peeks", () => {
+  test("a burst of due sessions peeks a few at a time", async () => {
+    if (!client) return;
+    const queue = "peek-turns";
+    const sessions = 20;
+    for (let index = 0; index < sessions; index += 1) await addSession(queue, "postgres");
+    let running = 0;
+    let most = 0;
+    const peeked = new Set<string>();
+    const all = Promise.withResolvers<void>();
+    const worker = new PostgresSessionCoordinator({
+      db: client.db,
+      workflow: async (host) => {
+        await host.peek({ workspaceId, sessionId: host.input.sessionId } as never);
+        peeked.add(host.input.sessionId);
+        if (peeked.size === sessions) all.resolve();
+        await host.close();
+      },
+      taskQueue: queue,
+      activities: {
+        peekSessionWork: async () => {
+          running += 1;
+          most = Math.max(most, running);
+          await Bun.sleep(50);
+          running -= 1;
+          return { kind: "idle" };
+        },
+      },
+      claimPollMs: 100,
+      maxConcurrentPeeks: 3,
+    });
+    worker.start();
+    try {
+      await all.promise;
+      expect(most).toBe(3);
+    } finally {
+      await worker.shutdown();
+    }
+  }, 60_000);
+});

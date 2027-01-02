@@ -53,6 +53,55 @@ export class SessionLoopStopped extends Error {
 
 type ActivityFn = (...args: never[]) => Promise<unknown>;
 
+/**
+ * Lets at most `limit` activity attempts run at once; the others wait in
+ * order. Temporal starts an attempt's time limit when a worker has a slot for
+ * it. Attempts started here all at once share one database pool, so without
+ * this the time spent waiting for a connection counts against the limit: with
+ * a slow database every attempt then times out, runs on for nothing, holds up
+ * the next ones and is started again.
+ */
+export class ActivityAttemptGate {
+  private running = 0;
+  private readonly waiting: Array<() => void> = [];
+
+  constructor(private readonly limit: number) {
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new Error("an activity gate must let at least one attempt run");
+    }
+  }
+
+  /** Wait for a turn; call the result once the attempt ended or was abandoned. */
+  async enter(stop: AbortSignal): Promise<() => void> {
+    const stopped = () => new SessionLoopStopped(String(stop.reason ?? "stopped"));
+    if (stop.aborted) throw stopped();
+    if (this.running < this.limit) this.running += 1;
+    else {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          this.waiting.splice(this.waiting.indexOf(start), 1);
+          reject(stopped());
+        };
+        // The attempt that leaves hands its place over, so `running` stays.
+        const start = () => {
+          stop.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        this.waiting.push(start);
+        stop.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    let left = false;
+    return () => {
+      if (left) return;
+      left = true;
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.running -= 1;
+    };
+  }
+}
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -77,9 +126,12 @@ export async function runControlActivity<T>(
   options: ControlActivityOptions,
   identity: Omit<OrchestratorActivityIdentity, "attempt">,
   stop: AbortSignal,
+  gate?: ActivityAttemptGate,
 ): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     if (stop.aborted) throw new SessionLoopStopped(String(stop.reason ?? "stopped"));
+    // Before the attempt's clock starts, and never held over a retry delay.
+    const leave = await gate?.enter(stop);
     const execution = createOrchestratorActivityExecution(
       { ...identity, attempt, startToCloseTimeoutMs: options.startToCloseTimeoutMs },
       { heartbeat: () => undefined },
@@ -101,6 +153,7 @@ export async function runControlActivity<T>(
       ]);
       return result as T;
     } catch (error) {
+      leave?.();
       if (error instanceof SessionLoopStopped) throw error;
       const encoded =
         error instanceof StartToCloseTimeout
@@ -138,6 +191,7 @@ export async function runControlActivity<T>(
       );
       await sleep(delayMs, stop);
     } finally {
+      leave?.();
       clearTimeout(timer);
     }
   }
