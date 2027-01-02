@@ -4,11 +4,19 @@ import { databaseBootConnectOptions } from "./boot-connect";
 import type { RlsStrategy } from "./database";
 import { acquireUpgradeLock } from "./migration-upgrade-lock";
 import {
+  assertRolesFitNewerDatabase,
+  MigrationListError,
+  newerDatabaseNotice,
+  type ProvisionedRole,
+  readNewerMigrations,
+} from "./newer-database";
+import {
   classifyRoleRelationships,
   roleRelationshipsCatalogQuery,
   type RoleRelationshipCatalogRow,
 } from "./role-relationships";
 import { grantAppRoleIfSchemaExists } from "./provision-roles/app-role";
+import { ARTIFACT_CAPABILITY_ROUTINES } from "./provision-roles/capability-routines";
 import { retrySharedCatalogConflicts } from "./provision-roles/shared-catalog-conflicts";
 import { identifier, literal } from "./provision-roles/sql-text";
 
@@ -138,31 +146,73 @@ export async function provisionRoles(
     // An upgrade or another provisioning run changes the same grants, and
     // PostgreSQL fails one of two overlapping changes.
     await acquireUpgradeLock(sql, { label: "provision-roles" });
-    // Converge PUBLIC drift even for dedicated-only/scoped provisioning. The
-    // ordinary app grant below includes these policy predicates; dedicated
-    // artifact roles must only receive their explicit entry points.
-    await sql.unsafe(`DO $maintenance_predicates$
-      DECLARE signature text;
-      BEGIN
-        FOREACH signature IN ARRAY ARRAY[
-          'opengeni_private.maintenance_claim_active(text,text)',
-          'opengeni_private.maintenance_title_event_visible(text,uuid)'
-        ] LOOP
-          IF to_regprocedure(signature) IS NOT NULL THEN
-            EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC',signature);
-          END IF;
-        END LOOP;
-      END $maintenance_predicates$;`);
+    // Decided under that lock, so a newer release can't upgrade in between.
+    const newerMigrations = await readNewerMigrations(
+      sql,
+      rlsStrategy === "scoped" && options.targetSchema === undefined ? null : schema,
+    ).catch((error: unknown) => {
+      // A scoped host may provision no role with Opengeni permissions, and then
+      // it never had to say where its tables are.
+      if (
+        error instanceof MigrationListError &&
+        rlsStrategy === "scoped" &&
+        options.targetSchema === undefined &&
+        !artifactOutboxDispatcherPassword &&
+        !artifactMaterializerPassword &&
+        !hostExportPassword
+      ) {
+        console.warn(
+          `[provision-roles] ${error.problem} A database upgraded by a newer release can't be recognized without it, so no Opengeni permission was changed.`,
+        );
+        return null;
+      }
+      throw error;
+    });
+    const newerDatabase = newerMigrations !== null && newerMigrations.length > 0;
+    if (newerMigrations?.length === 0) {
+      // Converge PUBLIC drift even for dedicated-only/scoped provisioning. The
+      // ordinary app grant below includes these policy predicates; dedicated
+      // artifact roles must only receive their explicit entry points.
+      await sql.unsafe(`DO $maintenance_predicates$
+        DECLARE signature text;
+        BEGIN
+          FOREACH signature IN ARRAY ARRAY[
+            'opengeni_private.maintenance_claim_active(text,text)',
+            'opengeni_private.maintenance_title_event_visible(text,uuid)'
+          ] LOOP
+            IF to_regprocedure(signature) IS NOT NULL THEN
+              EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC',signature);
+            END IF;
+          END LOOP;
+        END $maintenance_predicates$;`);
+    }
     // FORCE strategy provisions the non-owner app role Opengeni connects as.
     // SCOPED strategy: the host owns the connection role; Opengeni provisions no
     // app role (skipped here), only the optional Temporal role.
     let provisionedAppRole: string | null = null;
-    if (rlsStrategy === "force") {
-      if (!appPassword) {
-        throw new Error(
-          "OPENGENI_APP_DATABASE_PASSWORD (or appPassword) is required for rlsStrategy 'force'",
-        );
+    if (rlsStrategy === "force" && !appPassword) {
+      throw new Error(
+        "OPENGENI_APP_DATABASE_PASSWORD (or appPassword) is required for rlsStrategy 'force'",
+      );
+    }
+    if (newerMigrations !== null && newerMigrations.length > 0) {
+      const roles: ProvisionedRole[] = [
+        ...(rlsStrategy === "force" ? [{ role: appRole, needs: "app" as const }] : []),
+        ...(artifactOutboxDispatcherPassword
+          ? [{ role: artifactOutboxDispatcherRole, needs: "outbox" as const }]
+          : []),
+        ...(artifactMaterializerPassword
+          ? [{ role: artifactMaterializerRole, needs: "materializer" as const }]
+          : []),
+        ...(hostExportPassword ? [{ role: hostExportRole, needs: "hostExport" as const }] : []),
+      ];
+      for (const { role, needs } of roles) {
+        if (needs !== "hostExport") await assertAppRoleSafeToNormalize(sql, role);
       }
+      await assertRolesFitNewerDatabase(sql, schema, newerMigrations, roles);
+      console.warn(`[provision-roles] ${newerDatabaseNotice(newerMigrations)}`);
+    }
+    if (rlsStrategy === "force" && appPassword) {
       // Ownership and privilege-bearing role-graph edges cannot be safely
       // guessed away. Refuse to mutate an existing role until an operator has
       // explicitly transferred objects/removed those memberships; role
@@ -180,14 +230,16 @@ export async function provisionRoles(
         artifactOutboxDispatcherRole,
         artifactOutboxDispatcherPassword,
       );
-      await retrySharedCatalogConflicts(() =>
-        grantArtifactCapabilityRoleIfSchemaExists(
-          sql,
-          artifactOutboxDispatcherRole,
-          schema,
-          "outbox",
-        ),
-      );
+      if (!newerDatabase) {
+        await retrySharedCatalogConflicts(() =>
+          grantArtifactCapabilityRoleIfSchemaExists(
+            sql,
+            artifactOutboxDispatcherRole,
+            schema,
+            "outbox",
+          ),
+        );
+      }
       provisionedArtifactOutboxDispatcherRole = artifactOutboxDispatcherRole;
     }
 
@@ -198,14 +250,16 @@ export async function provisionRoles(
         artifactMaterializerRole,
         artifactMaterializerPassword,
       );
-      await retrySharedCatalogConflicts(() =>
-        grantArtifactCapabilityRoleIfSchemaExists(
-          sql,
-          artifactMaterializerRole,
-          schema,
-          "materializer",
-        ),
-      );
+      if (!newerDatabase) {
+        await retrySharedCatalogConflicts(() =>
+          grantArtifactCapabilityRoleIfSchemaExists(
+            sql,
+            artifactMaterializerRole,
+            schema,
+            "materializer",
+          ),
+        );
+      }
       provisionedArtifactMaterializerRole = artifactMaterializerRole;
     }
 
@@ -219,12 +273,14 @@ export async function provisionRoles(
 
     if (hostExportPassword) {
       await ensureLoginRole(sql, hostExportRole, hostExportPassword);
-      await retrySharedCatalogConflicts(() =>
-        grantHostExportRoleIfSchemaExists(sql, hostExportRole),
-      );
+      if (!newerDatabase) {
+        await retrySharedCatalogConflicts(() =>
+          grantHostExportRoleIfSchemaExists(sql, hostExportRole),
+        );
+      }
     }
 
-    if (rlsStrategy === "force") {
+    if (rlsStrategy === "force" && !newerDatabase) {
       await retrySharedCatalogConflicts(() => grantAppRoleIfSchemaExists(sql, appRole, schema));
     }
 
@@ -270,26 +326,9 @@ async function grantArtifactCapabilityRoleIfSchemaExists(
   sql: postgres.Sql,
   role: string,
   dataSchema: string,
-  capability: "outbox" | "materializer",
+  capability: keyof typeof ARTIFACT_CAPABILITY_ROUTINES,
 ): Promise<void> {
-  const routines =
-    capability === "outbox"
-      ? [
-          "claim_editable_artifact_live_outbox(text,integer,integer,name)",
-          "mark_editable_artifact_live_outbox_published(text,text,integer,name)",
-          "renew_editable_artifact_live_outbox(text,text,integer,integer,name)",
-          "retry_editable_artifact_live_outbox(text,text,integer,integer,text,name)",
-          "dead_letter_editable_artifact_live_outbox(text,text,integer,text,name)",
-          "release_editable_artifact_live_outbox(text,text,integer,name)",
-        ]
-      : [
-          "claim_editable_artifact_materializations(text,integer,integer,name)",
-          "claim_editable_artifact_conversions(text,integer,integer,name)",
-          "renew_editable_artifact_materialization(uuid,uuid,text,text,text,integer,integer,name)",
-          "succeed_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,text,text,bigint,text,text,timestamp with time zone,name)",
-          "fail_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,name)",
-        ];
-  const routineArray = `ARRAY[${routines.map(literal).join(", ")}]`;
+  const routineArray = `ARRAY[${ARTIFACT_CAPABILITY_ROUTINES[capability].map(literal).join(", ")}]`;
   await sql.unsafe(`
 DO $$
 DECLARE routine_signature text;

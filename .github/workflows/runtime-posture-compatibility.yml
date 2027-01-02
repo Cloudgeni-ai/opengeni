@@ -131,3 +131,10 @@ jobs:
           OPENGENI_REQUIRE_REAL_DB: "1"
           OPENGENI_TEST_PG_URL: postgres://postgres:x@127.0.0.1:5432/postgres
         run: bun test --max-concurrency=1 --timeout 600000 packages/db/test/file-read-through-previous-release-postgres.test.ts
+      - name: Upgrade job repairs what the previous release's job changed
+        # The pinned release's own migrate and provision-roles, over a database
+        # this source has upgraded, then this source's job.
+        env:
+          OPENGENI_REQUIRE_REAL_DB: "1"
+          OPENGENI_TEST_PG_URL: postgres://postgres:x@127.0.0.1:5432/postgres
+        run: bun test --max-concurrency=1 --timeout 600000 packages/db/test/upgrade-job-previous-release-postgres.test.ts

@@ -19,7 +19,8 @@ export type ClassifiedRoleRelationships = {
   unsafeRelationships: string[];
 };
 
-type RoleTargetExpression = "current_user" | "$1";
+/** The connected role, a bound name, or a quoted name literal. */
+export type RoleTargetExpression = "current_user" | "$1" | `'${string}'::name`;
 
 /**
  * One PostgreSQL 15-compatible catalog query for both provisioning and runtime

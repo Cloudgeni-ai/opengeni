@@ -2,9 +2,11 @@ import { sql } from "drizzle-orm";
 import type { Database } from "../database";
 import {
   type RoleRelationshipCatalogRow,
+  type RoleTargetExpression,
   classifyRoleRelationships,
   roleRelationshipsCatalogQuery,
 } from "../role-relationships";
+import { literal } from "../provision-roles/sql-text";
 import { RETIRING_FEATURE_TABLES } from "./retiring-features";
 import {
   RETIRED_POLICY_ENTRIES,
@@ -167,8 +169,12 @@ async function inspectRuntimeCatalogPostureUnlessUnchanged(
   tx: Database,
   targetSchema: string,
   cache: RuntimeDatabaseCatalogPostureCache | undefined,
+  subjectRole: string | undefined,
 ): Promise<RuntimeCatalogPosture> {
-  if (!cache) return await inspectRuntimeCatalogPosture(tx, targetSchema);
+  // The fingerprint covers the connected role only.
+  if (!cache || subjectRole !== undefined) {
+    return await inspectRuntimeCatalogPosture(tx, targetSchema, subjectRole);
+  }
   const fingerprint = resultRows<{ fingerprint: string }>(
     await tx.execute(RUNTIME_CATALOG_FINGERPRINT),
   )[0]?.fingerprint;
@@ -177,7 +183,7 @@ async function inspectRuntimeCatalogPostureUnlessUnchanged(
   }
   const key = `${targetSchema}\u0000${fingerprint}`;
   if (cache.entry?.key === key) return structuredClone(cache.entry.catalog);
-  const catalog = await inspectRuntimeCatalogPosture(tx, targetSchema);
+  const catalog = await inspectRuntimeCatalogPosture(tx, targetSchema, undefined);
   cache.entry = { key, catalog: structuredClone(catalog) };
   return catalog;
 }
@@ -187,16 +193,29 @@ async function inspectRuntimeCatalogPostureUnlessUnchanged(
  * With `catalogCache`, the standalone catalog queries run again only when the
  * catalog fingerprint changed since the cached inspection; identity,
  * activation predicates, retired objects and cutover receipts are always read live.
+ *
+ * `subjectRole` answers for that existing role instead of the connected one, so
+ * role provisioning can check a role over its admin connection. `sessionUser`
+ * stays the connected login.
  */
 export async function inspectRuntimeDatabasePosture(
   db: Database,
   options: RuntimeDatabasePostureOptions,
   catalogCache?: RuntimeDatabaseCatalogPostureCache,
+  subjectRole?: string,
 ): Promise<RuntimeDatabasePosture> {
   const targetSchema = options.targetSchema?.trim() || "public";
+  const role = sql.raw(inspectedRole(subjectRole));
 
   return await db.transaction(
     async (tx) => {
+      if (subjectRole !== undefined) {
+        // Routine signatures print type names relative to the search path, so
+        // read them under the one the runtime connects with.
+        const path =
+          targetSchema === "public" ? "public" : `"${targetSchema}", "opengeni_private", "public"`;
+        await tx.execute(sql`select set_config('search_path', ${path}, true)`);
+      }
       const identityRows = resultRows<
         IdentityRow & {
           variable_set_cutover_present: boolean;
@@ -208,11 +227,11 @@ export async function inspectRuntimeDatabasePosture(
       >(
         await tx.execute(sql`
           select
-            current_user::text as current_user,
+            ${role}::text as current_user,
             session_user::text as session_user,
             pg_get_userbyid(d.datdba)::text as database_owner,
-            has_database_privilege(current_user, d.oid, 'CONNECT') as can_connect_database,
-            has_database_privilege(current_user, d.oid, 'CREATE') as can_create_in_database,
+            has_database_privilege(${role}, d.oid, 'CONNECT') as can_connect_database,
+            has_database_privilege(${role}, d.oid, 'CREATE') as can_create_in_database,
             current_setting('row_security')::text as row_security,
             r.rolcanlogin,
             r.rolsuper,
@@ -243,7 +262,7 @@ export async function inspectRuntimeDatabasePosture(
             ) as retiring_variable_sets_present
           from pg_roles r
           join pg_database d on d.datname = current_database()
-          where r.rolname = current_user
+          where r.rolname = ${role}
         `),
       );
       const identity = identityRows[0];
@@ -305,7 +324,12 @@ export async function inspectRuntimeDatabasePosture(
               targetRoutines: [],
               privateRoutines: [],
             }
-          : await inspectRuntimeCatalogPostureUnlessUnchanged(tx, targetSchema, catalogCache);
+          : await inspectRuntimeCatalogPostureUnlessUnchanged(
+              tx,
+              targetSchema,
+              catalogCache,
+              subjectRole,
+            );
       return {
         identity: mappedIdentity,
         memberships: catalog.memberships,
@@ -392,12 +416,24 @@ async function inspectRetiredSubscriptionObjects(
   ).map((row) => row.object);
 }
 
+/** The connected role, or a named one as a quoted literal. */
+function inspectedRole(subjectRole: string | undefined): RoleTargetExpression {
+  return subjectRole === undefined ? "current_user" : `${literal(subjectRole)}::name`;
+}
+
 async function inspectRuntimeCatalogPosture(
   tx: Database,
   targetSchema: string,
+  subjectRole: string | undefined,
 ): Promise<RuntimeCatalogPosture> {
+  const role = sql.raw(inspectedRole(subjectRole));
+  // row_security_active() answers for the connected role only.
+  const rlsActive =
+    subjectRole === undefined
+      ? sql.raw("row_security_active(c.oid)")
+      : sql`(c.relrowsecurity and (c.relforcerowsecurity or not pg_has_role(${role}, c.relowner, 'USAGE')))`;
   const relationshipRows = resultRows<RoleRelationshipCatalogRow>(
-    await tx.execute(sql.raw(roleRelationshipsCatalogQuery("current_user"))),
+    await tx.execute(sql.raw(roleRelationshipsCatalogQuery(inspectedRole(subjectRole)))),
   );
   const memberships = classifyRoleRelationships(relationshipRows).unsafeRelationships;
 
@@ -411,8 +447,8 @@ async function inspectRuntimeCatalogPosture(
       select
         n.nspname::text as name,
         pg_get_userbyid(n.nspowner)::text as owner,
-        has_schema_privilege(current_user, n.oid, 'USAGE') as usage,
-        has_schema_privilege(current_user, n.oid, 'CREATE') as create
+        has_schema_privilege(${role}, n.oid, 'USAGE') as usage,
+        has_schema_privilege(${role}, n.oid, 'CREATE') as create
       from pg_namespace n
       where n.nspname in (${targetSchema}, 'opengeni_private')
       order by n.nspname
@@ -424,7 +460,7 @@ async function inspectRuntimeCatalogPosture(
       select n.nspname::text as name
       from pg_namespace n
       join pg_roles r on r.oid = n.nspowner
-      where r.rolname = current_user
+      where r.rolname = ${role}
         and n.nspname <> 'information_schema'
         and n.nspname !~ '^pg_'
       order by n.nspname
@@ -437,7 +473,7 @@ async function inspectRuntimeCatalogPosture(
       from pg_class c
       join pg_namespace n on n.oid = c.relnamespace
       join pg_roles r on r.oid = c.relowner
-      where r.rolname = current_user
+      where r.rolname = ${role}
         and c.relkind in ('r', 'p', 'S', 'v', 'm', 'f')
         and n.nspname <> 'information_schema'
         and n.nspname !~ '^pg_'
@@ -476,22 +512,22 @@ async function inspectRuntimeCatalogPosture(
         pg_get_userbyid(c.relowner)::text as owner,
         c.relrowsecurity as rls_enabled,
         c.relforcerowsecurity as rls_forced,
-        row_security_active(c.oid) as rls_active,
+        ${rlsActive} as rls_active,
         coalesce(policies.policy_count, 0) as policy_count,
         coalesce(policies.artifact_outbox_dispatcher_policy, false) as artifact_outbox_dispatcher_policy,
         coalesce(policies.artifact_materializer_policy, false) as artifact_materializer_policy,
-        has_table_privilege(current_user, c.oid, 'SELECT') as can_select,
-        has_table_privilege(current_user, c.oid, 'INSERT') as can_insert,
-        has_table_privilege(current_user, c.oid, 'UPDATE') as can_update,
-        has_table_privilege(current_user, c.oid, 'DELETE') as can_delete,
-        has_table_privilege(current_user, c.oid, 'TRUNCATE') as can_truncate,
-        has_table_privilege(current_user, c.oid, 'REFERENCES') as can_references,
-        has_table_privilege(current_user, c.oid, 'TRIGGER') as can_trigger,
+        has_table_privilege(${role}, c.oid, 'SELECT') as can_select,
+        has_table_privilege(${role}, c.oid, 'INSERT') as can_insert,
+        has_table_privilege(${role}, c.oid, 'UPDATE') as can_update,
+        has_table_privilege(${role}, c.oid, 'DELETE') as can_delete,
+        has_table_privilege(${role}, c.oid, 'TRUNCATE') as can_truncate,
+        has_table_privilege(${role}, c.oid, 'REFERENCES') as can_references,
+        has_table_privilege(${role}, c.oid, 'TRIGGER') as can_trigger,
         exists(select 1 from pg_inherits i where i.inhrelid = c.oid or i.inhparent = c.oid) as has_inheritance,
         ARRAY(
           SELECT DISTINCT acl.privilege_type FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
           WHERE acl.privilege_type NOT IN ('SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER')
-            AND CASE WHEN acl.grantee = 0 THEN true ELSE pg_has_role(current_user, acl.grantee, 'USAGE') END
+            AND CASE WHEN acl.grantee = 0 THEN true ELSE pg_has_role(${role}, acl.grantee, 'USAGE') END
           ORDER BY acl.privilege_type
         ) AS extra_privileges,
         -- Same answer as has_any_column_privilege(current_user, c.oid, privilege):
@@ -501,16 +537,16 @@ async function inspectRuntimeCatalogPosture(
         -- column through the catalog cache, which on a fresh connection loads
         -- thousands of pg_attribute rows one by one on each readiness probe.
         ARRAY(SELECT privilege FROM unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) privilege
-          WHERE has_table_privilege(current_user, c.oid, privilege)
+          WHERE has_table_privilege(${role}, c.oid, privilege)
             OR EXISTS (SELECT 1 FROM unnest(column_acls.attnums) attnum
-              WHERE has_column_privilege(current_user, c.oid, attnum, privilege))) as column_privileges,
+              WHERE has_column_privilege(${role}, c.oid, attnum, privilege))) as column_privileges,
         -- Only for the few tables with a column-limited UPDATE contract.
         CASE WHEN c.relname IN (${sql.join(
           Object.keys(RUNTIME_UPDATE_COLUMNS).map((name) => sql`${name}`),
           sql`, `,
         )}) THEN ARRAY(SELECT a.attname::text FROM pg_attribute a
           WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-            AND has_column_privilege(current_user, c.oid, a.attnum, 'UPDATE')
+            AND has_column_privilege(${role}, c.oid, a.attnum, 'UPDATE')
           ORDER BY a.attname) END as update_columns
       from pg_class c
       join pg_namespace n on n.oid = c.relnamespace
@@ -598,7 +634,7 @@ async function inspectRuntimeCatalogPosture(
         (n.nspname = 'opengeni_private') as private_schema,
         (p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')')::text as name,
         pg_get_userbyid(p.proowner)::text as owner,
-        has_function_privilege(current_user, p.oid, 'EXECUTE') as can_execute,
+        has_function_privilege(${role}, p.oid, 'EXECUTE') as can_execute,
         coalesce(public_acl.public_execute, false) as public_execute,
         p.prosecdef as security_definer,
         (p.prorettype in ('pg_catalog.trigger'::regtype, 'pg_catalog.event_trigger'::regtype)
@@ -652,9 +688,9 @@ async function inspectRuntimeCatalogPosture(
     await tx.execute(sql`
       select (p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')')::text as name,
         pg_get_userbyid(p.proowner)::text as owner,
-        (has_function_privilege(current_user, p.oid, 'EXECUTE')
-          or has_schema_privilege(current_user, n.oid, 'USAGE')
-          or has_schema_privilege(current_user, n.oid, 'CREATE')) as execute,
+        (has_function_privilege(${role}, p.oid, 'EXECUTE')
+          or has_schema_privilege(${role}, n.oid, 'USAGE')
+          or has_schema_privilege(${role}, n.oid, 'CREATE')) as execute,
         coalesce(public_acl.public_execute, false) as "publicExecute",
         p.prosecdef as "securityDefiner", p.proconfig as configuration
       from pg_proc p join pg_namespace n on n.oid = p.pronamespace
