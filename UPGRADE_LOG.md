@@ -1,21 +1,39 @@
 # Dependency Upgrade Log
 
+## 2026-12-28 — Compute Cargo lockfile
+
+Selected three patch updates from [Dependabot #9913](https://github.com/Cloudgeni-ai/opengeni/pull/9913):
+
+- `anyhow` 1.0.104 → 1.0.105 fixes downcasting of reallocated boxed errors.
+- `bytes` 1.12.1 → 1.12.2 fixes sign extension in fallible integer reads and
+  preserves buffer order when collecting vectored chunks.
+- `flate2` 1.1.10 → 1.1.11 fixes sync flushes across output-buffer boundaries
+  and preserves gzip header read progress after input errors.
+
+The root Bun patches already landed in #9825 and #9845. The open `bun-held`
+group remains out of scope. The rest of the Cargo group is deferred, including
+agent updates that need Rust 1.82 validation and artifact kernel lockfile changes
+that require rebuilding the committed WASM binaries and their source identities.
+Mobile, Bun, overrides, and vendored code are unchanged.
+
+## 2026-07-14 — Session-control cutover
+
 **Date:** 2026-07-14 (updated 2026-08-08)
 **Project:** Opengeni  
 **Language:** TypeScript  
 **Manifests:** `package.json`, `packages/runtime/package.json`,
 `packages/testing/package.json`, `apps/worker/package.json`
 
-## Summary
+### Summary
 
 This log covers every dependency changed during the session-control clean
 cutover. Direct packages were updated within their declared stable ranges, and
 the root resolution contract now pins patched transitive releases so production
 does not ship advisories hidden behind older dependency trees.
 
-## Updates
+### Updates
 
-### Bun: 1.3.14 → 1.4.x
+#### Bun: 1.3.14 → 1.4.x
 
 - Made `.bun-version` the canonical exact runtime pin and added
   `bun run check:bun-version` to verify package-manager, type-package, workflow,
@@ -34,7 +52,7 @@ does not ship advisories hidden behind older dependency trees.
   public SDK and React barrels, so replacing that boundary would be a
   correctness regression rather than a migration win.
 
-### OpenAI Agents JS: 0.13.3 → 0.14.3
+#### OpenAI Agents JS: 0.13.3 → 0.14.3
 
 - Upgraded every direct `@openai/agents`, `@openai/agents-core`, and
   `@openai/agents-extensions` declaration together. The resolved
@@ -51,7 +69,7 @@ does not ship advisories hidden behind older dependency trees.
   validate every Responses terminal failure shape. Those remain application
   hardening work, not assumptions attributed to the dependency upgrade.
 
-### OpenAI Agents JS: 0.11.6 → 0.13.3
+#### OpenAI Agents JS: 0.11.6 → 0.13.3
 
 - Bound all direct `@openai/agents`, `@openai/agents-core`, and
   `@openai/agents-extensions` declarations to the same latest stable release.
@@ -62,7 +80,7 @@ does not ship advisories hidden behind older dependency trees.
 - Upstream source: `openai/openai-agents-js` tag `v0.13.3`, commit
   `7833c50d6bb9ca1d63a43c84b330c46d024b1cfd`.
 
-### Modal JS: 0.7.4 → 0.9.0
+#### Modal JS: 0.7.4 → 0.9.0
 
 - Pinned Modal 0.9.0 globally so the Agents Extensions adapter and Opengeni's
   direct lifecycle operators cannot resolve different SDK implementations.
@@ -80,7 +98,7 @@ does not ship advisories hidden behind older dependency trees.
 - Earlier scheduling evidence remains distinct: a pending `SandboxGetTaskId`
   was provider capacity pressure, not fixed by this API upgrade.
 
-### OpenAI Node: 6.36.0 → 6.47.0
+#### OpenAI Node: 6.36.0 → 6.47.0
 
 - Aligned Opengeni's direct runtime dependency with the current client required
   by Agents JS 0.13.3. Keeping 6.36.0 installed a second `OpenAI` class whose
@@ -88,7 +106,7 @@ does not ship advisories hidden behind older dependency trees.
 - The upstream changelog from 6.37.0 through 6.47.0 contains additive API work
   and bug fixes; no Opengeni call-site migration was required.
 
-### Compatible workspace updates
+#### Compatible workspace updates
 
 - Temporal JS `1.17.0` → `1.20.2`.
 - Playwright `1.59.1` → `1.61.1`.
@@ -97,7 +115,7 @@ does not ship advisories hidden behind older dependency trees.
   `@uiw/react-codemirror` `4.25.10` → `4.25.11`.
 - Changesets CLI `2.27.11` → `2.31.0`.
 
-### Patched transitive security floor
+#### Patched transitive security floor
 
 The root override map binds the dependency graph to patched stable releases of
 `@grpc/grpc-js`, `dompurify`, `esbuild`, `form-data`, `hono`, `ip-address`,
