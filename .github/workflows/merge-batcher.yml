@@ -26,8 +26,13 @@ on:
 permissions: {}
 
 jobs:
-  pass:
-    name: Merge batcher pass
+  # Labels and finished runs come in bursts, and one pass reads everything. Each
+  # event that wakes the batcher waits here a moment and is cancelled by the
+  # next one, so a burst gives one pass, after its last event. A scheduled or
+  # manual run starts at once and is never cancelled, so a steady stream of
+  # events cannot keep the batcher waiting.
+  wake:
+    name: Merge batcher wake
     # Finished runs are matched by workflow file: CI names each run after its
     # commit message, so workflow_run.name is not "CI".
     if: >-
@@ -46,6 +51,19 @@ jobs:
           (github.event.workflow_run.path == '.github/workflows/pr-ci.yml' && github.event.workflow_run.conclusion == 'success') ||
           (github.event.workflow_run.path == '.github/workflows/regenerate-generated.yml' && github.event.workflow_run.head_branch == 'main') ||
           (github.event.workflow_run.path == '.github/workflows/ci.yml' && startsWith(github.event.workflow_run.head_branch, 'batch/'))))) }}
+    concurrency:
+      group: merge-batcher-wake-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id || 'event' }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Wait for the rest of a burst of events
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+        run: sleep 20
+  pass:
+    name: Merge batcher pass
+    # Skipped when the wake was skipped or gave way to a later event.
+    needs: wake
     # One pass at a time. The group is on the job, not the workflow, so a run
     # whose job is skipped never replaces a pending pass. A pass never runs PR
     # code: it checks out only scripts/batcher and the modules it imports (the

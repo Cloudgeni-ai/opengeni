@@ -1,11 +1,14 @@
 import {
   GitHubError,
+  GitHubLimitError,
   isTransientGitHubFailure,
   refusesRetry,
+  type CheckSummary,
   type CommitSummary,
   type GitHub,
   type PullFile,
   type PullSummary,
+  type RegenerationRun,
   type RunSummary,
 } from "./github";
 import { MIGRATIONS_DIR } from "../migration-ordinals";
@@ -13,6 +16,7 @@ import {
   REGENERATION_ARTIFACT,
   REGENERATION_FILE,
   parseRegeneration,
+  regenerationTitle,
   type Regeneration,
 } from "./regenerate";
 import { planMigrationMoves, type TreeEntry } from "./renumber";
@@ -137,6 +141,12 @@ interface Context {
    * the PRs behind them get their turn.
    */
   conflicted: Set<string>;
+  /** Changed files of the PR heads read in this pass, keyed by number and head. */
+  files: Map<string, PullFile[] | null>;
+  /** PR heads already told that they conflict with main and are skipped. */
+  noted: Set<string>;
+  /** The regeneration runs, read once per round and only when needed. */
+  regenerations: Promise<RegenerationRun[]> | null;
   /** Batch runs GitHub refused to run again in this pass, by run ID: their failure is final. */
   unretryable: Set<number>;
 }
@@ -155,6 +165,9 @@ function context(gh: GitHub, options: PassOptions & { dryRun?: boolean }): Conte
     dryRun: options.dryRun ?? false,
     ejected: new Set(),
     conflicted: new Set(),
+    files: new Map(),
+    noted: new Set(),
+    regenerations: null,
     unretryable: new Set(),
   };
 }
@@ -168,6 +181,7 @@ async function observe(ctx: Context): Promise<Observation> {
   ctx.renumbering.clear();
   ctx.regenerating.clear();
   ctx.queuedSlots.clear();
+  ctx.regenerations = null;
   // Main's numbered files per directory, read once a pass and only when needed.
   const mainNumbered = new Map<string, Promise<NumberedFile[]>>();
   const onMain = (directory: string) => {
@@ -190,8 +204,9 @@ async function observe(ctx: Context): Promise<Observation> {
     }
   }
   const testing = new Set(candidates.flatMap((b) => b.manifest.members.map((m) => m.number)));
-  for (const pull of await gh.queuedPulls(QUEUE_LABEL)) {
-    if (pull.draft) continue;
+  const queue = (await gh.queuedPulls(QUEUE_LABEL)).filter((pull) => !pull.draft);
+  const { heads, files: changedFiles } = await readQueue(ctx, queue, testing);
+  for (const pull of queue) {
     if (pull.autoMergeAt !== null) ctx.autoMerge.set(pull.number, pull.id);
     const queuedAt = Math.min(
       ...[pull.labeledAt, pull.autoMergeAt].filter((t): t is number => t !== null),
@@ -200,12 +215,10 @@ async function observe(ctx: Context): Promise<Observation> {
       pulls.push(forkPull(pull, queuedAt));
       continue;
     }
-    const check = await gh.check(pull.headSha, PR_CHECK);
-    const ownRun = check?.workflow === PR_WORKFLOW && check.runHeadSha === pull.headSha;
-    const current = ownRun && check?.status === "completed";
-    const green = current && check?.conclusion === "success";
+    const { check, date } = heads.get(pull.headSha)!;
+    const { ownRun, current, green } = prCi(pull, check);
     const version = pull.headRef === VERSION_BRANCH;
-    const changed = green ? await gh.pullFiles(pull.number) : [];
+    const changed = green ? changedFiles.get(pull.number)! : [];
     const files = changed?.flatMap((f) => (f.previous ? [f.path, f.previous] : [f.path])) ?? null;
     const added = numberedFiles(
       (changed ?? []).filter((f) => ADDED.has(f.status)).map((f) => f.path),
@@ -228,7 +241,7 @@ async function observe(ctx: Context): Promise<Observation> {
     if (ctx.conflicted.has(pull.headSha)) parked = { reason: CONFLICTING, noted: true };
     else if (
       (conflicting || (unsettled && !testing.has(pull.number))) &&
-      (await parkNoted(gh, pull.number, pull.headSha))
+      ctx.noted.has(pull.headSha)
     )
       parked = { reason: CONFLICTING, noted: true };
     else if (conflicting && pull.headRef === PRODUCTION_BRANCH)
@@ -242,7 +255,7 @@ async function observe(ctx: Context): Promise<Observation> {
       ctx.regenerating.set(pull.number, { headSha: pull.headSha, headRef: pull.headRef });
     let headAt: number | undefined;
     if (version) {
-      headAt = (await gh.commit(pull.headSha)).date;
+      headAt = date;
       // It holds the queue, so it leaves when its PR CI failed, or when no run
       // passed or is running an hour after it was queued (or pushed). A
       // cancelled or skipped run is not a failure: a rerun can still pass.
@@ -335,6 +348,56 @@ async function observe(ctx: Context): Promise<Observation> {
     batches.push(batch);
   }
   return { now, mainSha, pulls, batches };
+}
+
+/** Whether PR CI itself ran on this head, finished and passed. */
+function prCi(pull: PullSummary, check: CheckSummary | null) {
+  const ownRun = check?.workflow === PR_WORKFLOW && check.runHeadSha === pull.headSha;
+  const current = ownRun && check?.status === "completed";
+  return { ownRun, current, green: current && check?.conclusion === "success" };
+}
+
+/**
+ * What a round needs to know about the queued PRs, asked for many PRs at a
+ * time so a pass costs about the same however long the queue is. A head's
+ * files and the notice it was given do not change, so they are read once a
+ * pass; its check can, as PR CI may run again on the same head.
+ */
+async function readQueue(ctx: Context, queue: PullSummary[], testing: Set<number>) {
+  const { gh } = ctx;
+  const own = queue.filter((pull) => pull.sameRepository);
+  const heads = await gh.heads(
+    own.map((pull) => pull.headSha),
+    PR_CHECK,
+  );
+  const key = (pull: PullSummary) => `${pull.number} ${pull.headSha}`;
+  const green = own.filter((pull) => prCi(pull, heads.get(pull.headSha)!.check).green);
+  const unread = green.filter((pull) => !ctx.files.has(key(pull)));
+  if (unread.length) {
+    const read = await gh.filesOf(unread);
+    for (const pull of unread) ctx.files.set(key(pull), read.get(pull.number)!);
+  }
+  // Only a PR that conflicts, or may, can have been told so (see `observe`).
+  const told = own.filter(
+    (pull) =>
+      pull.headRef !== VERSION_BRANCH &&
+      (pull.mergeable === "CONFLICTING" ||
+        (pull.mergeable === "UNKNOWN" && !testing.has(pull.number))) &&
+      !ctx.conflicted.has(pull.headSha) &&
+      !ctx.noted.has(pull.headSha),
+  );
+  if (told.length) {
+    const comments = await gh.commentsOf(
+      told.map(({ id, number, headSha }) => ({
+        id,
+        number,
+        since: noticesSince(heads.get(headSha)!.date),
+      })),
+    );
+    for (const { number, headSha } of told)
+      if (hasNotice(comments.get(number)!, headSha)) ctx.noted.add(headSha);
+  }
+  return { heads, files: new Map(green.map((pull) => [pull.number, ctx.files.get(key(pull))!])) };
 }
 
 /** A queued PR from a fork, which only leaves the queue: it is told so and not looked at further. */
@@ -521,13 +584,19 @@ async function eject(ctx: Context, number: number, reason: string) {
   if (autoMerge) await ctx.gh.disableAutoMerge(autoMerge);
 }
 
+/**
+ * A notice for a head is newer than that head, give or take a skewed commit
+ * date (a commit's date is set by whoever made it).
+ */
+const noticesSince = (headDate: number) => headDate - COMMIT_DATE_SKEW_MS;
+
+const hasNotice = (comments: string[], headSha: string) =>
+  comments.some((body) => body.includes(conflictMarker(headSha)));
+
 /** Whether a PR was already told that this head conflicts with main and is skipped. */
 async function parkNoted(gh: GitHub, number: number, headSha: string): Promise<boolean> {
-  // A notice for a head is newer than that head, give or take a skewed
-  // commit date (a commit's date is set by whoever made it).
-  const since = (await gh.commit(headSha)).date - COMMIT_DATE_SKEW_MS;
-  const marker = conflictMarker(headSha);
-  return (await gh.commentBodies(number, since)).some((body) => body.includes(marker));
+  const since = noticesSince((await gh.commit(headSha)).date);
+  return hasNotice(await gh.commentBodies(number, since), headSha);
 }
 
 /**
@@ -798,17 +867,20 @@ async function tryRegenerate(
   pull: { headSha: string; headRef: string },
 ) {
   const { gh } = ctx;
+  ctx.regenerations ??= gh.regenerations();
+  const title = regenerationTitle(number, pull.headSha);
+  // Only a run for exactly this head counts.
+  const latest = (await ctx.regenerations).find((candidate) => candidate.title === title);
+  if (latest && latest.status !== "completed") {
+    ctx.log(`Waiting for #${number}'s regeneration: ${latest.url}`);
+    return;
+  }
   const mainSha = await gh.mainSha();
   const dispatch = async () => {
     ctx.log(`Regenerating #${number}'s generated files on main ${mainSha.slice(0, 10)}`);
     await gh.dispatchRegeneration(number, pull.headSha, mainSha);
   };
-  const [latest] = await gh.regenerations(number, pull.headSha);
   if (!latest) return await dispatch();
-  if (latest.status !== "completed") {
-    ctx.log(`Waiting for #${number}'s regeneration: ${latest.url}`);
-    return;
-  }
   if (latest.conclusion !== "success")
     return await park(
       ctx,
@@ -1226,19 +1298,43 @@ export function describe(action: Action): string {
 
 /**
  * Observe, decide and act until nothing is left to do now. Waits for the
- * batching window inside the pass when it ends before `deadline`.
+ * batching window inside the pass when it ends before `deadline`. When
+ * GitHub's request limit is used up, the pass starts over once it resets if
+ * that is before `deadline`, and otherwise ends quietly: the next one reads
+ * everything again and carries on.
  */
-export async function run(
-  gh: GitHub,
-  options: PassOptions & {
-    deadline: number;
-    dryRun?: boolean;
-    sleep?: (ms: number) => Promise<void>;
-  },
-): Promise<Action[]> {
-  const ctx = context(gh, options);
+export async function run(gh: GitHub, options: RunOptions): Promise<Action[]> {
+  const now = options.now ?? Date.now;
+  const log = options.log ?? ((line: string) => console.log(line));
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
   const done: Action[] = [];
+  for (;;) {
+    try {
+      await pass(gh, options, done);
+      return done;
+    } catch (error) {
+      if (!(error instanceof GitHubLimitError)) throw error;
+      const reset = new Date(error.resetAt).toISOString();
+      if (error.resetAt >= options.deadline) {
+        log(`GitHub's request limit is used up until ${reset}; a later pass carries on`);
+        return done;
+      }
+      log(`GitHub's request limit is used up; starting over when it resets at ${reset}`);
+      await sleep(Math.max(0, error.resetAt - now()) + 1_000);
+    }
+  }
+}
+
+type RunOptions = PassOptions & {
+  deadline: number;
+  dryRun?: boolean;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+async function pass(gh: GitHub, options: RunOptions, done: Action[]) {
+  const ctx = context(gh, options);
+  const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
+  let limited = false;
   for (const branch of await gh.branches(BUILD_PREFIX))
     if (!options.dryRun) await gh.deleteBranch(branch.name);
   try {
@@ -1249,7 +1345,10 @@ export async function run(
         break;
       }
       for (const action of actions) ctx.log(`Plan: ${describe(action)}`);
-      if (options.dryRun) return actions;
+      if (options.dryRun) {
+        done.push(...actions);
+        return;
+      }
       let waitUntil: number | null = null;
       const unretryable = ctx.unretryable.size;
       const conflicted = ctx.conflicted.size;
@@ -1275,8 +1374,10 @@ export async function run(
       )
         break;
     }
+  } catch (error) {
+    limited = error instanceof GitHubLimitError;
+    throw error;
   } finally {
-    if (!options.dryRun) await markMembers(ctx);
+    if (!options.dryRun && !limited) await markMembers(ctx);
   }
-  return done;
 }

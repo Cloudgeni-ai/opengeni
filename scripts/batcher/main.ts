@@ -41,11 +41,20 @@ if (import.meta.main) {
   if (!token) throw new Error("GITHUB_TOKEN is required");
   const repository = process.env.GITHUB_REPOSITORY ?? "Cloudgeni-ai/opengeni";
   const minutes = Number(values["max-minutes"] ?? 8);
-  await run(new RestGitHub(repository, token), {
-    settings: settings(process.env),
-    deadline: Date.now() + minutes * 60_000,
-    dryRun: values["dry-run"] === true,
-  });
+  const gh = new RestGitHub(repository, token);
+  try {
+    await run(gh, {
+      settings: settings(process.env),
+      deadline: Date.now() + minutes * 60_000,
+      dryRun: values["dry-run"] === true,
+    });
+  } finally {
+    const { rest, graphql, left } = gh.usage;
+    const hourly = [...left].map(([name, amount]) => `${name} ${amount}`).join(", ");
+    console.log(
+      `Sent ${rest} REST and ${graphql} GraphQL requests; left this hour: ${hourly || "unknown"}`,
+    );
+  }
 }
 
 export { settings };
