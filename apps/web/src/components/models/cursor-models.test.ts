@@ -65,6 +65,50 @@ test("says which allowance runs out before the next reset, and how work is sprea
   expect(notes[1]).toContain("spread across your accounts");
 });
 
+test("a busy account keeps what it has left", () => {
+  const busy = account(20, 30);
+  busy.usage!.exhaustedUntil = new Date(NOW + 60_000).toISOString();
+  busy.usage!.exhaustedKind = "rate_limit";
+  expect(left([busy])).toEqual([
+    ["Composer and Grok", 80],
+    ["GPT and Claude", 70],
+  ]);
+});
+
+test("an allowance is empty when every model that uses it is refused", () => {
+  const limitedUntil = new Date(RESET).toISOString();
+  const model = (id: string, refused: boolean) => ({
+    id: `cursor/${id}`,
+    label: id,
+    ...(refused ? { limitedUntil } : {}),
+  });
+  const refused = account(10, 92, {
+    models: [
+      model("composer-2.5", false),
+      model("grok-5", false),
+      model("gpt-6.3-astra", true),
+      model("claude-opus-5-6", true),
+    ],
+  });
+  expect(left([refused])).toEqual([
+    ["Composer and Grok", 90],
+    ["GPT and Claude", 0],
+  ]);
+  // One model refused leaves the allowance to the other.
+  delete refused.models[3]!.limitedUntil;
+  expect(left([refused])[1]).toEqual(["GPT and Claude", 8]);
+});
+
+test("a refused account with an old reading counts as empty, not as unread", () => {
+  const spent = account(10, 40);
+  spent.usage!.observedAt = new Date(NOW - 2 * 60 * 60_000).toISOString();
+  spent.usage!.exhaustedUntil = new Date(RESET).toISOString();
+  spent.usage!.exhaustedKind = "quota";
+  const overview = cursorOverview([spent, account(10, 40)], NOW);
+  expect(overview.unread).toBe(0);
+  expect(overview.windows.map((window) => Math.round(window.leftPercent))).toEqual([45, 30]);
+});
+
 test("an account without a current reading is left out and counted", () => {
   const unread = account(0, 0, { usage: null } as Partial<CursorAccount>);
   const overview = cursorOverview([account(5, 5), unread], NOW);

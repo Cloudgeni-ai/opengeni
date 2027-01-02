@@ -116,8 +116,14 @@ const READING_MAX_AGE_MS = 60 * 60_000;
 
 /** What is left of the month; empty when Cursor's number isn't known now. */
 export function cursorUsageWindows(account: CursorAccount, now: number = Date.now()) {
-  const observed = Date.parse(account.usage?.observedAt ?? "");
-  if (!(now - observed < READING_MAX_AGE_MS)) return [];
+  return readingIsCurrent(account, now) ? readWindows(account, now) : [];
+}
+
+function readingIsCurrent(account: CursorAccount, now: number): boolean {
+  return now - Date.parse(account.usage?.observedAt ?? "") < READING_MAX_AGE_MS;
+}
+
+function readWindows(account: CursorAccount, now: number) {
   return subscriptionWindows("cursor", account.usage?.windows ?? [], now).filter(
     (window) => window.leftPercent !== null,
   );
@@ -151,6 +157,22 @@ function monthBefore(reset: number): number {
 
 const DAY_MS = 24 * 60 * 60_000;
 
+/** Composer and Grok draw on Cursor's own allowance, every other model on the second one. */
+function allowanceOf(modelId: string): string {
+  return /^cursor\/(composer|grok)-/.test(modelId) ? "month" : "month_other_models";
+}
+
+/** Cursor refuses this allowance, whatever the last reading said. */
+function allowanceIsOut(account: CursorAccount, allowance: string, now: number): boolean {
+  const ahead = (until: string | null | undefined) => Date.parse(until ?? "") > now;
+  // A busy account rests for about a minute and still has its allowance.
+  if (account.usage?.exhaustedKind !== "rate_limit" && ahead(account.usage?.exhaustedUntil))
+    return true;
+  // A refusal for one model rests only that model.
+  const models = account.models.filter((model) => allowanceOf(model.id) === allowance);
+  return models.length > 0 && models.every((model) => ahead(model.limitedUntil));
+}
+
 /** What is left across the accounts that take work, and how long it lasts at this month's pace. */
 export function cursorOverview(accounts: readonly CursorAccount[], now: number = Date.now()) {
   const on = accounts.filter((account) => statusOf(account) === "connected");
@@ -158,11 +180,13 @@ export function cursorOverview(accounts: readonly CursorAccount[], now: number =
   const resets: number[] = [];
   let unread = 0;
   for (const account of on) {
-    const windows = cursorUsageWindows(account, now);
-    if (windows.length === 0) unread += 1;
-    // An account Cursor refuses has nothing to give, whatever its last reading said.
-    const out = cursorUsageText(account, now) !== null;
+    const current = readingIsCurrent(account, now);
+    // An old reading says nothing about what is left, but a refused allowance is empty anyway.
+    const all = readWindows(account, now);
+    const windows = all.filter((window) => current || allowanceIsOut(account, window.id, now));
+    if (windows.length === 0 || windows.length < all.length) unread += 1;
     for (const window of windows) {
+      const out = allowanceIsOut(account, window.id, now);
       const total = totals.get(window.id) ?? { window, left: [], perMs: 0 };
       total.left.push(out ? 0 : window.leftPercent!);
       if (window.resetsAt !== null) {
@@ -215,7 +239,7 @@ export function cursorOverviewNotes(
     );
   if (on > 1)
     notes.push(
-      "New chats are spread across your accounts. When one runs out, its chats move to another.",
+      "New chats are spread across your accounts. When one runs out, its chats move to another, unless you chose the account for the chat.",
     );
   return notes;
 }
