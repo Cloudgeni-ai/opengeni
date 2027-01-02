@@ -21,10 +21,10 @@ const wait = (ms: number) => React.act(async () => void jest.advanceTimersByTime
 test("a modal the phone never showed is mounted again until it is", async () => {
   const hook = await render();
   const first = hook.result.current.key;
-  await wait(1_000);
+  await wait(2_000);
   const second = hook.result.current.key;
   expect(second).not.toBe(first);
-  await wait(1_000);
+  await wait(2_000);
   const third = hook.result.current.key;
   expect(third).not.toBe(second);
   await React.act(async () => hook.result.current.onShow());
@@ -51,7 +51,38 @@ test("nothing is mounted again while closed, and the next opening is watched ane
   await wait(60_000);
   expect(hook.result.current.key).toBe(closed);
   await hook.rerender({ open: true });
-  await wait(1_000);
+  await wait(2_000);
   expect(hook.result.current.key).not.toBe(closed);
+  await hook.unmount();
+});
+
+test("a modal reported shown just before its time runs out stays", async () => {
+  const hook = await render();
+  const first = hook.result.current.key;
+  await React.act(async () => {
+    hook.result.current.onShow();
+    jest.advanceTimersByTime(2_000);
+  });
+  expect(hook.result.current.key).toBe(first);
+  await wait(60_000);
+  expect(hook.result.current.key).toBe(first);
+  await hook.unmount();
+});
+
+test("a report for a replaced modal doesn't count for the new one", async () => {
+  const hook = await render();
+  const first = hook.result.current;
+  await React.act(async () => {
+    jest.advanceTimersByTime(2_000);
+    first.onShow();
+  });
+  const second = hook.result.current.key;
+  expect(second).not.toBe(first.key);
+  await wait(2_000);
+  const third = hook.result.current.key;
+  expect(third).not.toBe(second);
+  await React.act(async () => hook.result.current.onShow());
+  await wait(60_000);
+  expect(hook.result.current.key).toBe(third);
   await hook.unmount();
 });

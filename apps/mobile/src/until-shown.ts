@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
-/** Longer than an iPhone takes to slide a sheet up and report it. */
-const SHOWN_WITHIN_MS = 1_000;
+/** Well over the half second an iPhone takes to slide a sheet up and report it. */
+const SHOWN_WITHIN_MS = 2_000;
 
 /**
  * Keep presenting a `Modal` until the phone has really shown it. iOS refuses one
@@ -10,16 +10,26 @@ const SHOWN_WITHIN_MS = 1_000;
  * `onShow`: a modal not shown in time is mounted again, one shown never is.
  */
 export function useUntilShown(open: boolean): { key: number; onShow: () => void } {
-  const [attempt, setAttempt] = useState(0);
-  const [shown, setShown] = useState(false);
+  // One value, so a report and a timer handled in the same update can't both count.
+  const [{ attempt, shown }, setState] = useState({ attempt: 0, shown: false });
   useEffect(() => {
     if (!open) {
-      setShown(false);
+      setState((last) => (last.shown ? { ...last, shown: false } : last));
       return;
     }
     if (shown) return;
-    const timer = setTimeout(() => setAttempt((last) => last + 1), SHOWN_WITHIN_MS);
+    const timer = setTimeout(
+      () =>
+        setState((last) =>
+          last.attempt === attempt && !last.shown ? { attempt: attempt + 1, shown: false } : last,
+        ),
+      SHOWN_WITHIN_MS,
+    );
     return () => clearTimeout(timer);
   }, [attempt, open, shown]);
-  return { key: attempt, onShow: useCallback(() => setShown(true), []) };
+  const onShow = useCallback(
+    () => setState((last) => (last.attempt === attempt ? { attempt, shown: true } : last)),
+    [attempt],
+  );
+  return { key: attempt, onShow };
 }
