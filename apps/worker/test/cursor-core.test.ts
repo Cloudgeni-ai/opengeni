@@ -9,13 +9,21 @@ import {
   ToolCallError,
   cursorSubscriptionRequestStorage,
   resolveTurnModel,
+  summarizeForCompaction,
 } from "@opengeni/runtime";
+import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 import { testSettings } from "@opengeni/testing/settings";
+import {
+  rememberPreparedModelRequest,
+  withPreparedCompactionRequest,
+} from "../../../packages/runtime/src/prepared-compaction-request";
+import * as admission from "../src/activities/agent-turn/admission";
 import {
   turnExecutionPolicyBillingIdentity,
   turnExecutionPolicyOwnFunding,
 } from "../src/activities/agent-turn/admission";
 import type { CapacityPhaseDeps } from "../src/activities/agent-turn/codex-capacity";
+import { prepareCompaction } from "../src/activities/agent-turn/compaction-prep";
 import { createTurnCredentialLeases } from "../src/activities/agent-turn/credential-leases";
 import {
   cursorRequestContexts,
@@ -36,6 +44,9 @@ import {
   CURSOR_CORE_WAIT_BINDING,
   subscriptionCoreWaitBindings,
 } from "../src/activities/subscription-core-wait-bindings";
+
+// Fake databases have no per-task usage limit state.
+useNoSessionUsageLimitForFakeDatabases();
 
 const productModelId = "cursor/composer-2.5";
 const connectionId = "personal-connection";
@@ -387,6 +398,96 @@ describe("Cursor requests", () => {
       });
     await expect(sent()).rejects.toThrow();
     expect(seen).toHaveLength(0);
+  });
+
+  test("one checkpoint may take several requests: a history read in parts, or a tool call instead of a summary", async () => {
+    const { deps, contexts, reserve, finish } = fixture();
+    await selectCursorTurnCapacity(deps);
+    const { main } = contexts();
+    spyOn(db, "recordUsageEvent").mockResolvedValue(undefined as never);
+    spyOn(db, "recordModelCallFact").mockResolvedValue(undefined as never);
+    spyOn(admission, "ensureRunAllowedBetweenModelCalls").mockResolvedValue(undefined);
+    const prepared = await prepareCompaction({
+      ...deps,
+      agentPrompt: null,
+      claimedModelUsageSourceKeys: new Set(),
+      emittedModelUsageSourceKeys: new Set(),
+      modelUsageDispatchId: "dispatch",
+      resolvedModel: resolveTurnModel(settings, productModelId),
+      summarizeContextForCompaction: summarizeForCompaction,
+      withProviderRequestContext: (send: () => Promise<unknown>) =>
+        cursorSubscriptionRequestStorage.run(main, send),
+    } as never);
+    if (!("ok" in prepared)) throw new Error("Compaction was not prepared");
+    const agent = {};
+    await withPreparedCompactionRequest(agent, () =>
+      rememberPreparedModelRequest({
+        systemInstructions: "instructions",
+        input: [],
+        modelSettings: {},
+        tools: [
+          {
+            type: "function",
+            name: "read_file",
+            description: "Read a file",
+            parameters: {
+              type: "object",
+              properties: {},
+              required: [],
+              additionalProperties: false,
+            },
+            strict: false,
+          },
+        ],
+        handoffs: [],
+        outputType: "text",
+        tracing: false,
+      }),
+    );
+    prepared.ok.remotePrefix.agent = agent as never;
+    const toolCall = `data: ${JSON.stringify({
+      id: "a",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: "composer-2.5",
+      choices: [
+        {
+          index: 0,
+          delta: {
+            tool_calls: [
+              {
+                index: 0,
+                id: "c",
+                type: "function",
+                function: { name: "read_file", arguments: "{}" },
+              },
+            ],
+          },
+          finish_reason: "tool_calls",
+        },
+      ],
+    })}\n\n`;
+    const answers = [chunk("part one", "stop"), toolCall, chunk("the whole", "stop")];
+    reply = () => stream(`${answers.shift()}data: [DONE]\n\n`);
+    const summarize = prepared.ok.compactionSummarizerFor();
+    const part = (content: string) => [{ type: "message", role: "user", content }];
+
+    expect(await summarize(settings, part("oldest"))).toBe("part one");
+    expect(await summarize(settings, part("the rest"))).toBe("the whole");
+
+    expect(seen).toHaveLength(3);
+    // Every request is still reserved once, and settles the answer before it.
+    const ids = await Promise.all(reserve.mock.results.map(({ value }) => value));
+    expect(reserve.mock.calls.map((call) => (call[3] as any).answeredOperationIds)).toEqual([
+      undefined,
+      [ids[0].operationId],
+      [ids[1].operationId],
+    ]);
+    expect(finish).not.toHaveBeenCalled();
+    const core = subscriptionCoreTurnOf(deps.providerTurn)!;
+    await core.requests!.checkpoint();
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(core.requests!.canRecover()).toBe(true);
   });
 
   test("an answer that is cut off recovers this attempt", async () => {
