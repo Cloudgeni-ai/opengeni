@@ -82,7 +82,6 @@ import {
   throwIfTurnOperationCancelled,
   waitForTurnOperation,
   classifySandboxLogicalProvisionFailure,
-  isLazySandboxProvisionRetryable,
   createTurnSandboxProvisioner,
   trackPhysicalSandboxResume,
 } from "./sandbox-provision";
@@ -100,6 +99,7 @@ import type { ClaimTurnOk } from "./claim";
 import type { GovernanceModelOk } from "./governance-model";
 import type { SandboxTurnRuntime } from "./sandbox-runtime";
 import type { AttemptIdentityState, EventingState, SandboxRuntimeState } from "./turn-context";
+import { joinEarlySandboxStart } from "./early-sandbox-start";
 import { createSharedRigSetupCoordinator } from "./sandbox-shared-preparation";
 import {
   createSandboxSetupReplayGuard,
@@ -812,24 +812,24 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
             })
           ) {
             startRunGitCredentialsMint();
-            const started = waitForTurnOperation(
+            sandboxState.prefetchedManagedBox = joinEarlySandboxStart(
               sandboxState.resumeManagedGroupBox(),
-              sandboxResumeSignal,
-              releaseLateSandbox,
-            );
-            const joined = started.catch((error) => {
-              if (isLazySandboxProvisionRetryable(error)) {
-                sandboxState.prefetchedManagedBox = null;
-              }
-              throw error;
-            });
-            sandboxState.prefetchedManagedBox = joined;
-            void joined.then(
-              (box) => {
-                if (sandboxResumeSignal.aborted) return;
-                startLeaseHeartbeat(box, activeSandboxBackend ?? groupBoxBackend);
+              {
+                signal: sandboxResumeSignal,
+                disposeLateResult: releaseLateSandbox,
+                onRetryable: () => {
+                  sandboxState.prefetchedManagedBox = null;
+                },
+                onReady: (box) => {
+                  startLeaseHeartbeat(box, activeSandboxBackend ?? groupBoxBackend);
+                },
+                observability,
+                backend: groupBoxBackend,
+                workspaceId: input.workspaceId,
+                sessionId: input.sessionId,
+                attemptId: input.attemptId,
+                sandboxGroupId: lazyGroupId,
               },
-              () => undefined,
             );
           }
         }

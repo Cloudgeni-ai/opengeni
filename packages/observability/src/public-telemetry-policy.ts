@@ -258,6 +258,13 @@ export const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp
   ["streamStage", /^after_first_byte$/],
   ["providerKind", /^[a-z][a-z0-9_-]{0,31}$/],
   ["failureCode", /^[a-z][a-z0-9_]{0,63}$/],
+  // Background sandbox starts that gave their turn no box (worker "early
+  // sandbox start did not complete", which also sets failureCode from its own
+  // closed codes): the closed provision stage. Never provider text.
+  [
+    "sandboxStartStage",
+    /^(?:create|resume|exec_readiness|sibling_warming|lease_admission|lifecycle_wait|archive_recovery|configuration|provider_transport|unknown)$/,
+  ],
   ["providerErrorClass", /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/],
   [
     "realtimeSetupPhase",

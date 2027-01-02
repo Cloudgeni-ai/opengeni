@@ -1,4 +1,8 @@
-import type { Observability } from "@opengeni/observability";
+import {
+  sandboxLeaseTelemetryKey,
+  turnExecutionTelemetryKey,
+  type Observability,
+} from "@opengeni/observability";
 import { TURN_STARTUP_DURATION_BUCKETS } from "./turn-startup";
 
 export type TurnSandboxEstablishPolicy = "eager" | "on-demand";
@@ -149,6 +153,69 @@ export function recordSandboxLogicalProvision(
       buckets: [1, 2, 3, 4, 5, 8],
       labels,
       value: Math.max(1, input.internalAttempts),
+    });
+  } catch {
+    try {
+      observability.incrementCounter({
+        name: "opengeni_observability_observer_errors_total",
+        help: "Observability observer failures isolated from product execution.",
+        labels: { observer: "sandbox_provision" },
+      });
+    } catch {
+      // The registry itself is unhealthy; provisioning remains authoritative.
+    }
+  }
+}
+
+/** Why a turn's background sandbox start gave it no box. The code is always one
+ * of the taxonomy's closed codes, never provider text. */
+export type SandboxEarlyStartMiss =
+  | { reason: "cancelled" }
+  | {
+      reason: SandboxLogicalProvisionCategory;
+      stage: SandboxLogicalProvisionStage;
+      code: string;
+      expected: boolean;
+    };
+
+/**
+ * A turn starts its box in the background and goes on without waiting, so a
+ * failed start is otherwise silent: the turn can finish without needing the
+ * box. Count every miss once. A failure also warns; an expected lifecycle
+ * transition (a parked turn repeats it every minute) logs the same line as
+ * info, and a start the turn itself cancelled is only counted.
+ */
+export function recordSandboxEarlyStartMiss(
+  observability: Observability,
+  start: {
+    backend: string;
+    workspaceId: string;
+    sessionId: string;
+    attemptId: string;
+    sandboxGroupId: string;
+    durationMs: number;
+  },
+  miss: SandboxEarlyStartMiss,
+): void {
+  try {
+    observability.incrementCounter({
+      name: "opengeni_sandbox_early_start_misses_total",
+      help: "Background sandbox starts that gave their turn no box, by bounded reason.",
+      labels: {
+        backend: start.backend,
+        stage: miss.reason === "cancelled" ? "unknown" : miss.stage,
+        reason: miss.reason,
+      },
+    });
+    if (miss.reason === "cancelled") return;
+    observability[miss.expected ? "info" : "warn"]("early sandbox start did not complete", {
+      backend: start.backend,
+      reason: miss.reason,
+      sandboxStartStage: miss.stage,
+      failureCode: miss.code,
+      durationMs: Math.max(0, Math.round(start.durationMs)),
+      sandboxLeaseKey: sandboxLeaseTelemetryKey(start.workspaceId, start.sandboxGroupId),
+      correlationId: turnExecutionTelemetryKey(start.workspaceId, start.sessionId, start.attemptId),
     });
   } catch {
     try {
