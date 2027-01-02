@@ -176,7 +176,10 @@ const tokens = (size: string) => {
 };
 /** Cursor's own default can be a fast variant at several times the price, or a
  * long context that costs more. Opengeni asks for the standard speed and the
- * smallest context, so the variant and its list price are known. */
+ * smallest context, so the variant and its list price are known. Claude costs the
+ * same per token in any context, so it gets the largest: Cursor's software would
+ * otherwise summarize a chat before Opengeni does.
+ * https://cursor.com/docs/models-and-pricing */
 export function cursorModel(id: string, models: ModelListItem[], effort?: string) {
   const model = models.find((candidate) => candidate.id === id);
   // Without its settings, Cursor would pick the variant.
@@ -189,7 +192,9 @@ export function cursorModel(id: string, models: ModelListItem[], effort?: string
       name === "fast"
         ? "false"
         : name === "context"
-          ? offered.toSorted((left, right) => tokens(left) - tokens(right))[0]
+          ? offered
+              .toSorted((left, right) => tokens(left) - tokens(right))
+              .at(id.startsWith("claude-") ? -1 : 0)
           : /^(?:reasoning|effort|reasoning_effort)$/u.test(name) &&
               effort &&
               offered.includes(effort)

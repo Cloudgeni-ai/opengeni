@@ -1,4 +1,6 @@
+import { claudeNativeModelProfile } from "./claude-models";
 import {
+  CURSOR_CONTEXT_TOKENS,
   CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
   CURSOR_SUBSCRIPTION_PROVIDER_ID,
   cursorModelTakesEffort,
@@ -423,9 +425,7 @@ export function withCursorSubscriptionCatalogProvider(
           reasoningEffort: leveled,
           hostedWebSearch: false,
           capabilities,
-          // Cursor's software adds its own instructions and summarizes by
-          // itself, so stay well below the model's window.
-          contextWindowTokens: CURSOR_CONTEXT_TOKENS,
+          ...cursorContextLimits(upstreamModelId),
           toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
         };
       }),
@@ -435,4 +435,24 @@ export function withCursorSubscriptionCatalogProvider(
   return { ...settings, modelProvidersJson: JSON.stringify(providers) };
 }
 
-const CURSOR_CONTEXT_TOKENS = 128_000;
+/** The limits these models have on their makers' own subscriptions. The engine
+ * service asks Cursor for a context at least this large, since Cursor's software
+ * summarizes by itself when its context fills up. */
+function cursorContextLimits(upstreamModelId: string) {
+  const claude = claudeNativeModelProfile(upstreamModelId);
+  if (claude)
+    return {
+      contextWindowTokens: claude.contextWindowTokens,
+      effectiveContextWindowTokens: claude.contextWindowTokens - claude.maxOutputTokens,
+      ...(claude.autoCompactTokenLimit === undefined
+        ? {}
+        : { autoCompactTokenLimit: claude.autoCompactTokenLimit }),
+    };
+  if (upstreamModelId === GPT63_ASTRA_SLUG)
+    return {
+      contextWindowTokens: CODEX_MODEL_CONTEXT_WINDOW_TOKENS,
+      effectiveContextWindowTokens: CODEX_MODEL_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
+      autoCompactTokenLimit: CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT,
+    };
+  return { contextWindowTokens: CURSOR_CONTEXT_TOKENS };
+}
