@@ -3,7 +3,11 @@ import type {
   SubscriptionWaitAccount,
 } from "@opengeni/contracts/subscription-capacity-wait";
 import {
+  automaticallyUsable,
+  connectionIneligibility,
+  failoverCandidateModels,
   isPinnedAccountWaitReason,
+  modelPermitted,
   type PlacementDecision,
   type PlacementInput,
   type WaitReason,
@@ -43,15 +47,51 @@ function pinnedWaitAccount(input: PlacementInput): SubscriptionWaitAccount | und
     : undefined;
 }
 
+/**
+ * The session's model, when every account the turn may use was refused it, and
+ * any other model it may fall back to, because its plan does not include it.
+ * An account that is also out of usage or signed out proves nothing.
+ */
+function planRefusedModel(input: PlacementInput): string | undefined {
+  const binding = input.session.binding;
+  const pinned = binding?.choice === "explicit" ? binding.connectionId : null;
+  const models = failoverCandidateModels(input).filter((model) => modelPermitted(input, model));
+  let refused = false;
+  for (const connection of input.connections) {
+    if (pinned ? pinned !== connection.id : !automaticallyUsable(input, connection)) continue;
+    for (const model of models) {
+      const reasons = connectionIneligibility(input, connection, model);
+      // A model of another provider, or one a policy keeps off this account.
+      if (
+        reasons.some((reason) => !["model_cooling_down", "unhealthy", "exhausted"].includes(reason))
+      )
+        continue;
+      if (
+        reasons.length !== 1 ||
+        reasons[0] !== "model_cooling_down" ||
+        connection.quota?.modelCooldownCauses?.[model]?.cause !== "entitlement"
+      )
+        return undefined;
+      if (model === input.session.preferredModelId) refused = true;
+    }
+  }
+  return refused ? input.session.preferredModelId : undefined;
+}
+
 /** Explain a wait using the same scoped world that produced the decision. */
 export function projectSubscriptionCoreWait(
   input: PlacementInput,
   decision: Extract<PlacementDecision, { kind: "wait" }>,
   provider: SubscriptionCoreProvider,
 ): SubscriptionCoreWaitPresentation {
-  const presentation = provider.projectWait?.(input, decision) ?? {
+  const planRefusedModelId = provider.projectWait ? undefined : planRefusedModel(input);
+  const presentation: SubscriptionCoreWaitPresentation = provider.projectWait?.(
+    input,
+    decision,
+  ) ?? {
     reason: decision.reason,
     earliestResetAt: decision.earliestResetAt === null ? null : new Date(decision.earliestResetAt),
+    ...(planRefusedModelId ? { planRefusedModelId } : {}),
   };
   if (presentation.waitAccount || !isPinnedAccountWaitReason(presentation.reason))
     return presentation;

@@ -32,6 +32,7 @@ import {
   subscriptionCoreCapacityFailure,
   subscriptionCoreCapacityWaitPayload,
   subscriptionCoreLeaseBusyFailure,
+  subscriptionCorePlanBlockedFailure,
 } from "./codex-core-errors";
 import type { CoreSubscriptionTurnLease } from "./credential-leases";
 import type { RunAgentTurnResult } from "../types";
@@ -420,6 +421,9 @@ export async function parkCoreSubscriptionTurn(
   waits: CoreWaitBinding,
   displayName: string,
 ): Promise<CapacityPhaseOutcome> {
+  // No reset gives these accounts the model, so waiting would never end well.
+  if (wait.planRefusedModelId)
+    throw subscriptionCorePlanBlockedFailure(wait.planRefusedModelId, displayName);
   return await parkProviderCapacityTurn(
     deps,
     wait,

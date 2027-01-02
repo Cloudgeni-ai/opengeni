@@ -238,6 +238,25 @@ export function codexUsageLimitFailurePayload(
 }
 
 /**
+ * Claude's answer when the signed-in account's plan does not include the
+ * requested model: HTTP 404 `not_found_error` with the message `model: <id>`.
+ * Another missing resource (a file, a container) has another message.
+ */
+export function isClaudeModelNotFound(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current instanceof Error; depth++) {
+    if (current instanceof AnthropicRequestError)
+      return (
+        current.subscription &&
+        current.status === 404 &&
+        current.detail?.startsWith("not_found_error: model:") === true
+      );
+    current = current.cause;
+  }
+  return false;
+}
+
+/**
  * Claude's classification of a failed model request as a shared provider
  * outcome (the adapter's `classifyError`, Claude track C1b), for a request
  * of the Claude subscription transport only: a reconnect-required refresh or
@@ -245,7 +264,9 @@ export function codexUsageLimitFailurePayload(
  * forced refresh); 429 is `rate_limited` for the turn's model `modelId`, with
  * the provider's retry time (null: the adapter's fallback applies); 529 or
  * `overloaded_error` is `overloaded`, which never moves the turn to another
- * account. A generic HTTP 403 from the subscription transport is `forbidden`.
+ * account. A 404 that names the model is `entitlement_missing`: the account's
+ * plan does not include it. A generic HTTP 403 from the subscription transport
+ * is `forbidden`.
  * Explicit model suspensions, stream permission errors, safety refusals, and
  * API-key errors do not quarantine or rotate a subscription account.
  */
@@ -273,6 +294,8 @@ export function classifyClaudeProviderError(
         };
       if (current.status === 529 || current.errorType === "overloaded_error")
         return { kind: "overloaded" };
+      if (modelId !== undefined && isClaudeModelNotFound(current))
+        return { kind: "entitlement_missing", modelId };
       return null;
     }
     current = current.cause;

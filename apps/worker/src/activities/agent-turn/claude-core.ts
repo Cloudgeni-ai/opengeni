@@ -491,8 +491,8 @@ export function claudeCoreRequestOutcomeUnknown(
 /**
  * Claude's in-turn failover and refusal settlement on the core (C1b) for a
  * turn of `productModelId`: a 401 after the turn's one forced refresh is a
- * sign-in quarantine, a 429 cools that model of the connection, and a
- * generic HTTP 403 quarantines the connection until reconnect.
+ * sign-in quarantine, a 429 or a 404 for the model cools that model of the
+ * connection, and a generic HTTP 403 quarantines the connection until reconnect.
  * These re-place the same turn within the shared bound. A 529 (overload)
  * does not move the turn to another account.
  * A 429 without the accepted model is not settled (null): it never widens

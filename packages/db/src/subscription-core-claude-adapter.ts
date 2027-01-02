@@ -67,7 +67,7 @@ export const SUBSCRIPTION_CORE_CLAUDE_SETUP_TOKEN_FORMAT = "claude_setup_token_v
 export const SUBSCRIPTION_CORE_CLAUDE_REFRESH_WINDOW_MS = 60 * 1000;
 /** An OAuth credential always records its expiry; this bounds one that somehow does not. */
 export const SUBSCRIPTION_CORE_CLAUDE_REFRESH_FALLBACK_MS = 60 * 60 * 1000;
-/** Claude has no plan entitlements; kept equal to the other providers. */
+/** How long an account rests for a model Claude says its plan does not include. */
 export const SUBSCRIPTION_CORE_CLAUDE_ENTITLEMENT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 /**
  * The prompt-cache lifetime Opengeni sends on Claude requests (`cacheTtl:

@@ -8,7 +8,10 @@ import {
 } from "@opengeni/runtime";
 import { XaiSubscriptionStreamIdleTimeoutError } from "@opengeni/xai-subscription";
 import * as parentWake from "../src/activities/parent-wake";
-import { classifyClaudeProviderError } from "../src/activities/agent-turn/errors/codex-credentials";
+import {
+  classifyClaudeProviderError,
+  isClaudeModelNotFound,
+} from "../src/activities/agent-turn/errors/codex-credentials";
 import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import {
   claudeResponseInspector,
@@ -106,6 +109,30 @@ describe("Claude provider-error classification", () => {
       retryAfterMs: null,
       modelId: MODEL,
     });
+  });
+
+  test("a 404 for the model means the account's plan does not include it", () => {
+    const notFound = (message: string, subscription = true) =>
+      new AnthropicRequestError(
+        "Synthetic provider failure",
+        404,
+        "anthropic_http_error",
+        { type: "not_found_error", message },
+        new Headers(),
+        { subscription },
+      );
+    const refusal = new Error("Wrapped", { cause: notFound("model: claude-opus-5-6") });
+    expect(classifyClaudeProviderError(refusal, MODEL)).toEqual({
+      kind: "entitlement_missing",
+      modelId: MODEL,
+    });
+    expect(isClaudeModelNotFound(refusal)).toBe(true);
+    // Another missing resource, an API key and a turn without an accepted model.
+    for (const error of [notFound("File not found: file_1"), notFound("model: x", false)]) {
+      expect(classifyClaudeProviderError(error, MODEL)).toBeNull();
+      expect(isClaudeModelNotFound(error)).toBe(false);
+    }
+    expect(classifyClaudeProviderError(refusal)).toBeNull();
   });
 
   test("529 and overloaded_error are overload, never an account refusal", () => {
@@ -371,6 +398,31 @@ describe("Claude refusal settlement on the core", () => {
       labels: { provider: "claude", outcome: "core_failover" },
     });
     expectNoLegacyClaudeSettlement(recovery);
+  });
+
+  test("an account without the turn's model rests for that model and the same turn re-places", async () => {
+    const runtime = coreRuntime({ refusals: 1 });
+    const recovery = recoveringRecovery();
+    const error = new AnthropicRequestError(
+      "Synthetic provider failure",
+      404,
+      "anthropic_http_error",
+      { type: "not_found_error", message: "model: claude-opus-5-6" },
+      new Headers(),
+      { subscription: true },
+    );
+    const { deps, settle } = failureDeps(error, core());
+    expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "recovering" });
+    expect(runtime.apply.mock.calls[0]![3]).toMatchObject({
+      kind: "settle",
+      receipt: { kind: "entitlement_missing" },
+      health: { kind: "model_cooldown", modelId: MODEL, cause: "entitlement" },
+    });
+    expect(recovery.mock.calls[0]![2]).toMatchObject({
+      reason: "claude_credential_failover",
+      detail: { failureKind: "entitlement_missing" },
+    });
+    expect(settle).not.toHaveBeenCalled();
   });
 
   test("a 401 the transport could not renew is a sign-in quarantine and re-places the turn", async () => {

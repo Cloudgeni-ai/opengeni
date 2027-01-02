@@ -318,16 +318,20 @@ export function subscriptionCoreAccountRefusedFailure(
  * every later placement until a person changes the model or accounts, so it
  * carries no recovery hint: its `recovery: "user_message"` pauses a goal.
  */
-export function subscriptionCoreCodexPlanBlockedFailure(
+export function subscriptionCorePlanBlockedFailure(
   modelId: string,
+  displayName: string = DEFAULT_DISPLAY_NAME,
 ): SubscriptionCoreCodexTurnError {
-  return new SubscriptionCoreCodexTurnError({
-    error: `None of the Codex subscriptions available to this turn can run ${productLabelForModelId(modelId)}. Choose another model or connect a subscription whose plan includes it.`,
-    code: "subscription_account_refused",
-    retryable: false,
-    refusal: "entitlement",
-    model: modelId,
-  });
+  return new SubscriptionCoreCodexTurnError(
+    {
+      error: `None of the ${displayName} subscriptions available to this turn can run ${productLabelForModelId(modelId)}. Choose another model or connect a subscription whose plan includes it.`,
+      code: "subscription_account_refused",
+      retryable: false,
+      refusal: "entitlement",
+      model: modelId,
+    },
+    displayName,
+  );
 }
 
 /** A Codex consumer that has not moved to the core yet (PR 2) must not read legacy tables. */

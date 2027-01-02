@@ -7,7 +7,7 @@ import {
 import { CompactionProviderResponseError } from "@opengeni/runtime";
 import { findCodexCreditPolicyError } from "../codex-credit-policy";
 import { causeChain } from "./causes";
-import { classifyClaudeProviderError } from "./codex-credentials";
+import { classifyClaudeProviderError, isClaudeModelNotFound } from "./codex-credentials";
 import { agentRunFailurePayload } from "./failure-payload";
 import {
   classifyAntigravityProviderError,
@@ -58,7 +58,8 @@ export function shouldRecoverCompactionProviderFailure(error: unknown): boolean 
   if (
     claudeRefusal?.kind === "unauthorized" ||
     claudeRefusal?.kind === "rate_limited" ||
-    claudeRefusal?.kind === "forbidden"
+    claudeRefusal?.kind === "forbidden" ||
+    isClaudeModelNotFound(error)
   )
     return true;
   // Codex may reject an opaque artifact it minted itself on the compaction
