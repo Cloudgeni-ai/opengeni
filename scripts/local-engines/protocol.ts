@@ -162,13 +162,15 @@ export const digest = (value: unknown) =>
 export class Conflict extends Error {}
 /** The engine itself failed. The host's history still holds, so the same request may be sent again. */
 export class Failed extends Conflict {}
+/** `model`: the account's plan does not include the model. */
+type RefusalReason = "limit" | "busy" | "sign_in" | "overloaded" | "model";
 /** The provider refused the account itself: a used-up plan, too many requests at
- * once, or a sign-in that ended. */
+ * once, a sign-in that ended, or a plan without the model. */
 export class Refused extends Conflict {
-  readonly reason: "limit" | "busy" | "sign_in" | "overloaded";
+  readonly reason: RefusalReason;
   /** When the limit ends, when the provider said so. */
   readonly until: number | undefined;
-  constructor(reason: "limit" | "busy" | "sign_in" | "overloaded", until?: number) {
+  constructor(reason: RefusalReason, until?: number) {
     super(
       reason === "sign_in"
         ? "This account needs a new sign-in."
@@ -176,7 +178,9 @@ export class Refused extends Conflict {
           ? "This account has reached its usage limit."
           : reason === "busy"
             ? "This account is being used too often."
-            : "The provider is overloaded.",
+            : reason === "model"
+              ? "This account's plan does not include the model."
+              : "The provider is overloaded.",
     );
     this.reason = reason;
     this.until = until;

@@ -8,6 +8,7 @@ import {
   failoverCandidateModels,
   isPinnedAccountWaitReason,
   modelPermitted,
+  servableAgainAt,
   type PlacementDecision,
   type PlacementInput,
   type WaitReason,
@@ -48,15 +49,23 @@ function pinnedWaitAccount(input: PlacementInput): SubscriptionWaitAccount | und
 }
 
 /**
- * The session's model, when every account the turn may use was refused it, and
- * any other model it may fall back to, because its plan does not include it.
- * An account that is also out of usage or signed out proves nothing.
+ * What accounts whose plan lacks a model mean for a wait, or null when there
+ * are none. `refusedModelId` is the session's model when every account the turn
+ * may use was refused it, and any other model it may fall back to, for that
+ * reason alone; an account that is also out of usage or signed out proves
+ * nothing. `earliestResetAt` leaves those rests out: their end gives no account
+ * the model.
  */
-function planRefusedModel(input: PlacementInput): string | undefined {
+function planRefusals(
+  input: PlacementInput,
+): { refusedModelId: string | null; earliestResetAt: number | null } | null {
   const binding = input.session.binding;
   const pinned = binding?.choice === "explicit" ? binding.connectionId : null;
   const models = failoverCandidateModels(input).filter((model) => modelPermitted(input, model));
-  let refused = false;
+  let found = false;
+  let preferredRefused = false;
+  let onlyPlans = true;
+  let earliestResetAt: number | null = null;
   for (const connection of input.connections) {
     if (pinned ? pinned !== connection.id : !automaticallyUsable(input, connection)) continue;
     for (const model of models) {
@@ -67,15 +76,25 @@ function planRefusedModel(input: PlacementInput): string | undefined {
       )
         continue;
       if (
-        reasons.length !== 1 ||
-        reasons[0] !== "model_cooling_down" ||
-        connection.quota?.modelCooldownCauses?.[model]?.cause !== "entitlement"
-      )
-        return undefined;
-      if (model === input.session.preferredModelId) refused = true;
+        reasons.includes("model_cooling_down") &&
+        connection.quota?.modelCooldownCauses?.[model]?.cause === "entitlement"
+      ) {
+        found = true;
+        if (reasons.length > 1) onlyPlans = false;
+        else if (model === input.session.preferredModelId) preferredRefused = true;
+        continue;
+      }
+      onlyPlans = false;
+      const at = servableAgainAt(input, connection, model);
+      if (typeof at === "number" && (earliestResetAt === null || at < earliestResetAt))
+        earliestResetAt = at;
     }
   }
-  return refused ? input.session.preferredModelId : undefined;
+  if (!found) return null;
+  return {
+    refusedModelId: onlyPlans && preferredRefused ? input.session.preferredModelId : null,
+    earliestResetAt,
+  };
 }
 
 /** Explain a wait using the same scoped world that produced the decision. */
@@ -84,14 +103,15 @@ export function projectSubscriptionCoreWait(
   decision: Extract<PlacementDecision, { kind: "wait" }>,
   provider: SubscriptionCoreProvider,
 ): SubscriptionCoreWaitPresentation {
-  const planRefusedModelId = provider.projectWait ? undefined : planRefusedModel(input);
+  const refusals = provider.projectWait ? null : planRefusals(input);
+  const resetAt = refusals ? refusals.earliestResetAt : decision.earliestResetAt;
   const presentation: SubscriptionCoreWaitPresentation = provider.projectWait?.(
     input,
     decision,
   ) ?? {
     reason: decision.reason,
-    earliestResetAt: decision.earliestResetAt === null ? null : new Date(decision.earliestResetAt),
-    ...(planRefusedModelId ? { planRefusedModelId } : {}),
+    earliestResetAt: resetAt === null ? null : new Date(resetAt),
+    ...(refusals?.refusedModelId ? { planRefusedModelId: refusals.refusedModelId } : {}),
   };
   if (presentation.waitAccount || !isPinnedAccountWaitReason(presentation.reason))
     return presentation;

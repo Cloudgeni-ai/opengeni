@@ -49,6 +49,7 @@ export {
   CLAUDE_CONNECTION_KINDS,
   type ClaudeConnectionKind,
   type ClaudeNativeModelProfile,
+  claudeModelLabel,
   claudeNativeModelProfile,
 } from "./claude-models";
 export {
