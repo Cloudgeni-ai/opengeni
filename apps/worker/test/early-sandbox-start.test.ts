@@ -11,7 +11,7 @@ const METRIC = "opengeni_sandbox_early_start_misses_total";
 async function observe(
   run: (
     join: (operation: Promise<string>, signal?: AbortSignal) => Promise<string>,
-    calls: { ready: string[]; retryable: number },
+    calls: { ready: string[]; retryable: number; disposed: string[] },
   ) => Promise<void>,
   spoil?: (observability: ReturnType<typeof createObservability>) => void,
 ) {
@@ -28,13 +28,13 @@ async function observe(
   const unhandled: unknown[] = [];
   const onUnhandled = (error: unknown) => void unhandled.push(error);
   process.on("unhandledRejection", onUnhandled);
-  const calls = { ready: [] as string[], retryable: 0 };
+  const calls = { ready: [] as string[], retryable: 0, disposed: [] as string[] };
   try {
     await run(
       (operation, signal = new AbortController().signal) =>
         joinEarlySandboxStart(operation, {
           signal,
-          disposeLateResult: () => undefined,
+          disposeLateResult: (box) => void calls.disposed.push(box),
           onRetryable: () => {
             calls.retryable += 1;
           },
@@ -87,7 +87,7 @@ test("a failed background start warns and counts once, even when the turn joins 
     correlationId: expect.stringMatching(/^turn_[0-9a-f]{32}$/),
   });
   expect(seen.text + seen.series.join("")).not.toContain("raw-");
-  expect(seen.calls).toEqual({ ready: [], retryable: 0 });
+  expect(seen.calls).toEqual({ ready: [], retryable: 0, disposed: [] });
 });
 
 test("a provider transport fault logs a fixed code, never the provider's diagnostic", async () => {
@@ -145,7 +145,11 @@ test("a failure just before the turn ends is still reported as a failure", async
       Promise.reject(new SandboxProvisionStageError("resume", new Error("x"))),
       turn.signal,
     );
-    await joined.catch(() => turn.abort());
+    // The failure has settled, but is not reported yet, when the turn ends.
+    await Promise.resolve();
+    await Promise.resolve();
+    turn.abort();
+    await joined.catch(() => {});
   });
   expect(seen.logged[0]).toMatchObject({ level: "warn", failureCode: "resume_failed" });
 });
@@ -171,7 +175,34 @@ test("a box that starts reports nothing", async () => {
   const seen = await observe(async (join) => {
     expect(await join(Promise.resolve("box"))).toBe("box");
   });
-  expect(seen).toMatchObject({ series: [], logged: [], calls: { ready: ["box"], retryable: 0 } });
+  expect(seen).toMatchObject({ series: [], logged: [] });
+  expect(seen.calls).toEqual({ ready: ["box"], retryable: 0, disposed: [] });
+});
+
+test("a box that arrives after the turn ended is disposed of once and never used", async () => {
+  const seen = await observe(async (join) => {
+    const turn = new AbortController();
+    const start = Promise.withResolvers<string>();
+    const joined = join(start.promise, turn.signal);
+    turn.abort();
+    await joined.catch(() => {});
+    start.resolve("late box");
+  });
+  expect(seen.calls).toEqual({ ready: [], retryable: 0, disposed: ["late box"] });
+  expect(seen.series).toHaveLength(1);
+  expect(seen.series[0]).toContain('reason="cancelled"');
+});
+
+test("a box that is ready in the instant the turn ends is not put to use", async () => {
+  const seen = await observe(async (join) => {
+    const turn = new AbortController();
+    const joined = join(Promise.resolve("box"), turn.signal);
+    await Promise.resolve();
+    await Promise.resolve();
+    turn.abort();
+    await joined.catch(() => {});
+  });
+  expect(seen.calls.ready).toEqual([]);
 });
 
 test("a broken metrics registry or logger never reaches the turn", async () => {
