@@ -202,9 +202,9 @@ A child session reports its lifecycle to its parent through typed notices, each
 produced inside the child's own lifecycle transaction as one dedupe-keyed
 `session_system_update_outbox` row (the worker delivers it; the reaper retries a
 committed row after a crash) under the child-lifecycle lock prefix (control
-FOR SHARE, workspace FOR KEY SHARE, UUID-ordered child + parent sessions FOR NO
-KEY UPDATE, exact turn/attempt), never as a direct insert into the parent's
-rows:
+FOR SHARE, workspace FOR KEY SHARE, UUID-ordered child FOR NO KEY UPDATE and
+parent FOR KEY SHARE, exact turn/attempt; the parent FOR NO KEY UPDATE only when
+its status decides the route), never as a direct insert into the parent's rows:
 
 | Kind | Class | Produced by | Dedupe |
 | --- | --- | --- | --- |

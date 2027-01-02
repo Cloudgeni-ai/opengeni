@@ -762,7 +762,7 @@ async function recoverSessionOwner(
       const locks = await lockChildLifecycleOutboxWriteRowsTx(
         tx as unknown as Database,
         workspaceId,
-        { sessionId: input.sessionId, attemptId: input.attemptId },
+        { sessionId: input.sessionId, attemptId: input.attemptId, parentLock: "identity" },
       );
       const session = locks.session;
       const effectiveControl = await evaluateSessionControl(

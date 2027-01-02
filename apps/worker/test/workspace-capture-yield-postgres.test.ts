@@ -710,15 +710,17 @@ async function leaveUnknownWrite(turn: Turn, holderId = `turn:${turn.attemptId}`
   });
 }
 
-function notifyServices(): NotifyServices {
+/** Failures the services report; without `failures` a reported one fails the test. */
+function notifyServices(failures?: string[]): NotifyServices {
   return {
     db: app.db,
     bus: { publish: async () => undefined } as unknown as EventBus,
     settings: testSettings(),
     observability: {
       info: () => undefined,
-      error: (_message: string, detail: unknown) => {
-        throw new Error(`notify failed: ${JSON.stringify(detail)}`);
+      error: (message: string, detail: unknown) => {
+        if (!failures) throw new Error(`notify failed: ${JSON.stringify(detail)}`);
+        failures.push(message);
       },
     } as unknown as NotifyServices["observability"],
     wakeSessionWorkflow: null,
@@ -1612,7 +1614,8 @@ describe("the turn-end work does not hold back the next turn", () => {
     const parent = await runningTurn();
     const child = await runningTurn({ parent });
     await completeTurn(child);
-    const svc = notifyServices();
+    const failures: string[] = [];
+    const svc = notifyServices(failures);
     let failed = false;
     svc.bus.publish = async () => {
       failed = true;
@@ -1620,6 +1623,7 @@ describe("the turn-end work does not hold back the next turn", () => {
     };
     const episodeKey = await reportChildResultAtTurnEnd(svc, child);
     expect(failed).toBe(true);
+    expect(failures).toHaveLength(1);
     expect(episodeKey).not.toBeNull();
     const [edit] = await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
       { type: "session.title_set", payload: { title: "Updated" } },
@@ -1656,16 +1660,20 @@ describe("the turn-end work does not hold back the next turn", () => {
     expect(await childResultsFor(parent, child)).toBe(1);
   });
 
-  test("failed early parent insertion rolls back the report until workflow settlement", async () => {
+  test("a result the parent could not take yet stays owed, and the workflow delivers it once", async () => {
     const parent = await runningTurn();
     const child = await runningTurn({ parent });
     await completeTurn(child);
+    const failures: string[] = [];
     await fixture.admin`alter table session_system_updates add constraint test_no_delivery check (kind <> 'child_terminal_result') not valid`;
     try {
-      await expect(reportChildResultAtTurnEnd(notifyServices(), child)).rejects.toThrow();
+      // The child settled in its own commit, so its turn end goes on.
+      expect(await reportChildResultAtTurnEnd(notifyServices(failures), child)).not.toBeNull();
+      expect(failures).toHaveLength(1);
       expect(
-        await fixture.admin`select id from session_system_update_outbox where source_session_id=${child.sessionId}`,
-      ).toHaveLength(0);
+        await fixture.admin`select status from session_system_update_outbox where source_session_id=${child.sessionId}`,
+      ).toMatchObject([{ status: "pending" }]);
+      expect(await childResultsFor(parent, child)).toBe(0);
     } finally {
       await fixture.admin`alter table session_system_updates drop constraint test_no_delivery`;
     }
@@ -1673,7 +1681,11 @@ describe("the turn-end work does not hold back the next turn", () => {
       { type: "workspace.revision.captured", payload: { revision: 1 } },
     ]);
     await markChildIdle(child);
+    await markChildIdle(child);
     expect(await childResultsFor(parent, child)).toBe(1);
+    expect(
+      await fixture.admin`select id from session_system_update_outbox where source_session_id=${child.sessionId} and status <> 'delivered'`,
+    ).toHaveLength(0);
   });
 
   test("an old reaper with a pending claim before a late snapshot cannot deliver twice", async () => {
@@ -1876,21 +1888,19 @@ describe("the turn-end work does not hold back the next turn", () => {
     }
   });
 
-  test("a failed early report leaves the superseded wait to the workflow", async () => {
+  test("a report the parent could not take yet still finishes the superseded wait", async () => {
     const parent = await runningTurn();
-    const { child, waitTurnId } = await childWokenByCommand({ parent });
+    const { child } = await childWokenByCommand({ parent });
+    const failures: string[] = [];
     await fixture.admin`alter table session_system_updates add constraint test_no_delivery check (kind <> 'child_terminal_result') not valid`;
     try {
-      await expect(reportChildResultAtTurnEnd(notifyServices(), child)).rejects.toThrow();
+      expect(await reportChildResultAtTurnEnd(notifyServices(failures), child)).not.toBeNull();
+      expect(failures).toHaveLength(1);
     } finally {
       await fixture.admin`alter table session_system_updates drop constraint test_no_delivery`;
     }
-    expect(await waitFinishedEvents(child)).toEqual([]);
-    expect(await peekSessionWork(app.db, child.workspaceId, child.sessionId)).toMatchObject({
-      kind: "input-wait",
-      disposition: "superseded",
-      waitTurnId,
-    });
+    expect(await waitFinishedEvents(child)).toHaveLength(1);
+    expect(await reportsEverSent(parent, child)).toBe(0);
     await workflowAfterTurn(child);
     expect(await reportsEverSent(parent, child)).toBe(1);
     expect(await waitFinishedEvents(child)).toHaveLength(1);

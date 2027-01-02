@@ -481,6 +481,7 @@ export async function armSubscriptionCoreCapacityWait(
           sessionId: input.sessionId,
           turnId: input.turnId,
           attemptId: input.attemptId,
+          parentLock: "identity",
         });
         const session = locks.session;
         const turn = locks.turns[0];

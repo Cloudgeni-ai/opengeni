@@ -1516,9 +1516,12 @@ export async function recordSessionGoalProgressWithEvent(
   );
   return await withWorkspaceSessionActivityRls(db, workspaceId, async (scopedDb) =>
     withSessionActivitySavepoint(scopedDb, async (tx) => {
-      // Child-lifecycle prefix: the parent session is locked with the child so
+      // Child-lifecycle prefix: the parent session is held with the child so
       // the child_progress notice can be enqueued in this same commit.
-      const locks = await lockChildLifecycleOutboxWriteRowsTx(tx, workspaceId, { sessionId });
+      const locks = await lockChildLifecycleOutboxWriteRowsTx(tx, workspaceId, {
+        sessionId,
+        parentLock: "identity",
+      });
       const session = locks.session;
       if (!locks.control || !locks.workspace || !session) {
         throw new Error(`Session not found: ${sessionId}`);

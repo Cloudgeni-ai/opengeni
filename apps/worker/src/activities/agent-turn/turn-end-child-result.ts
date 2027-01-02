@@ -8,7 +8,11 @@ import {
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 
-import { notifyParentOfChildIdle, type NotifyServices } from "../parent-wake";
+import {
+  completeChildIdleOutbox,
+  deliverChildIdleOutbox,
+  type NotifyServices,
+} from "../parent-wake";
 
 /**
  * A child whose turn ended with nothing left to do reports its result to its
@@ -39,44 +43,46 @@ export async function reportChildResultAtTurnEnd(
   if (peek.kind !== "idle") return null;
   const goal = await getSessionGoal(db, input.workspaceId, input.sessionId);
   if (goal?.status === "active") return null;
-  // Old reapers acknowledge by row id alone. Never expose a pending row
-  // whose key could change underneath them. Both sessions are locked by
-  // settlement; commit the parent input and wake under those same locks.
-  // If that fails, the workflow reports after capture using the final key.
-  const effects: Array<() => Promise<void>> = [];
-  const settled = await db.transaction(async (tx) => {
+  // Two commits, because many children of one chat end at about the same time
+  // and the chat itself goes on. The first settles this child and writes its
+  // complete result, and holds only the parent's identity; the second is short
+  // and hands the result over under the parent's own lock. Between them the
+  // pending row is the obligation: nothing moves the key of a pending row (only
+  // `advanceChildIdleEpisodeTx` and `moveChildIdleResultToCurrentEpisode` move
+  // keys, and only of delivered rows), its key is unique among the parent's
+  // updates, and the workflow's own idle settlement and the reaper deliver it
+  // if this worker does not.
+  const { settled, outbox } = await db.transaction(async (tx) => {
     const scoped = tx as unknown as Database;
     const result = await settleSessionIdleWithParentOutbox(
       scoped,
       input.workspaceId,
       input.sessionId,
     );
-    if (result.action === "settled" && result.notifyParent) {
-      await notifyParentOfChildIdle(
-        { ...svc, db: scoped },
-        input.workspaceId,
-        input.sessionId,
-        result.episodeKey,
-        (publish) => effects.push(publish),
-      );
-    }
-    return result;
+    return {
+      settled: result,
+      outbox:
+        result.action === "settled" && result.notifyParent
+          ? await completeChildIdleOutbox(
+              scoped,
+              input.workspaceId,
+              input.sessionId,
+              result.episodeKey,
+            )
+          : null,
+    };
   });
-  // The obligation and wake already committed. A live notification failure
-  // must not discard the key the finalizer reconciles for older controls.
+  if (outbox) await deliverChildIdleOutbox(svc, outbox);
+  // The result is committed. A live notification failure must not discard the
+  // key the finalizer reconciles for older controls.
   if (settled.events.length > 0) {
-    effects.push(async () => {
+    try {
       await publishDurableSessionEvents(
         svc.bus,
         input.workspaceId,
         input.sessionId,
         settled.events,
       );
-    });
-  }
-  for (const publish of effects) {
-    try {
-      await publish();
     } catch (error) {
       svc.observability.info("turn-end child result committed; live notification failed", {
         "opengeni.session_id": input.sessionId,

@@ -76,11 +76,26 @@ import { sessionInputWaitStateTx } from "./input-wait-state";
  * the control/workspace prefix. They must then lock child and parent together,
  * UUID ordered, before exact turn/attempt rows or an outbox FK insert. This is
  * a staged use of the one canonical event-write helper, not a second lock order.
+ *
+ * `parentLock` says what the transaction needs of the parent:
+ *
+ * - `identity`: it writes the child and the outbox row, nothing of the parent,
+ *   and decides nothing from the parent's current state. The parent is held
+ *   FOR KEY SHARE, so many children of one chat settle side by side and the
+ *   chat itself goes on. The later delivery takes the parent's own write lock.
+ * - `write`: it writes the parent, or routes by the parent's status
+ *   (`childRequiresActionRouteTx` without a recorded target), which must then
+ *   not change before commit. Everyone else using the parent waits.
  */
 export async function lockChildLifecycleOutboxWriteRowsTx(
   tx: Database,
   workspaceId: string,
-  input: { sessionId: string; turnId?: string; attemptId?: string },
+  input: {
+    sessionId: string;
+    turnId?: string;
+    attemptId?: string;
+    parentLock: "identity" | "write";
+  },
 ) {
   const prefix = await lockSessionEventWriteRows(tx, {
     workspaceId,
@@ -99,11 +114,18 @@ export async function lockChildLifecycleOutboxWriteRowsTx(
     .limit(1);
   if (!preview) throw new Error(`Session not found: ${input.sessionId}`);
 
+  const holdsIdentity = input.parentLock === "identity";
   const sessionLocks = await lockSessionEventWriteRows(tx, {
     workspaceId,
     controlLock: "already_locked",
     workspaceLock: "already_locked",
-    sessionIds: [input.sessionId, ...(preview.parentSessionId ? [preview.parentSessionId] : [])],
+    sessionIds: [
+      input.sessionId,
+      ...(preview.parentSessionId && !holdsIdentity ? [preview.parentSessionId] : []),
+    ],
+    ...(preview.parentSessionId && holdsIdentity
+      ? { identitySessionId: preview.parentSessionId }
+      : {}),
   });
   const session = sessionLocks.sessions.find((row) => row.id === input.sessionId);
   if (!session) throw new Error(`Session not found: ${input.sessionId}`);
@@ -114,6 +136,7 @@ export async function lockChildLifecycleOutboxWriteRowsTx(
   }
   if (
     session.parentSessionId &&
+    sessionLocks.identitySession?.id !== session.parentSessionId &&
     !sessionLocks.sessions.some((row) => row.id === session.parentSessionId)
   ) {
     throw new SessionControlInvariantError(
@@ -197,7 +220,7 @@ export async function settleSessionIdleWithParentOutbox(
       const locks = await lockChildLifecycleOutboxWriteRowsTx(
         tx as unknown as Database,
         workspaceId,
-        { sessionId },
+        { sessionId, parentLock: "identity" },
       );
       let session = locks.session;
       const effectiveControl = await evaluateSessionControl(
@@ -779,7 +802,8 @@ type ChildLifecycleNoticeInput = {
 /**
  * The one child -> parent outbox writer. The caller must already hold the
  * child-lifecycle lock prefix (control FOR SHARE -> workspace FOR KEY SHARE ->
- * UUID-ordered child + parent sessions FOR NO KEY UPDATE -> exact turn/attempt)
+ * UUID-ordered child FOR NO KEY UPDATE + parent FOR KEY SHARE, or FOR NO KEY
+ * UPDATE when its status decides the route -> exact turn/attempt)
  * or, for the generic-prefix human-input/approval producers, the UUID-ordered
  * child + parent session rows. The insert is dedupe-keyed and idempotent; a
  * session without a parent produces nothing. Returns whether a row was added.
@@ -917,7 +941,7 @@ async function enqueueFailedChildOutboxTx(
 /**
  * Child-lifecycle notice producers below. Every one of them is gated by the
  * process-global rollout flag, takes the child-lifecycle lock prefix (the
- * parent session row is locked with the child), and only inserts the durable
+ * parent session row is held with the child), and only inserts the durable
  * outbox row; the worker delivers it to the parent.
  */
 export async function enqueueChildRequiresActionOutboxTx(

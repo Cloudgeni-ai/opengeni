@@ -3717,8 +3717,12 @@ directly (`child_paused`), when a long capacity wait is armed
 records goal progress (`child_progress`); the resolution, pause and progress
 notices are `deferred` (pending row + event, no wake, delivered with the next
 claim). Each producer takes the child-lifecycle lock
-prefix (the parent session row is locked with the child) and the worker delivers
-the row right after the producing commit; the reaper covers crashes. See
+prefix and the worker delivers the row right after the producing commit; the
+reaper covers crashes. In that prefix the parent session is only held FOR KEY
+SHARE, so it cannot be deleted while the row that names it is written and its
+own work and its other children go on. A producer that reads the parent's status
+to choose who hears of a question, or writes the parent's timeline, takes the
+parent's write lock with the child's instead. See
 [`durable-agent-inputs.md`](durable-agent-inputs.md).
 
 Normal idle completion performs goal evaluation, a final durable peek, and the
@@ -3736,8 +3740,15 @@ A child may report idle before its turn-end workspace review, as soon as its own
 processes have ended: its credential renewals and cleanup wait on the sandbox,
 which may not answer, and must not hold the result. A child whose own workspace
 write is still open then reports after that cleanup instead. The early report
-commits with the parent input and durable wake; live notifications run after
-commit. A failed insert leaves the workflow to report after review. Pending
+takes two commits. The first settles the child, with any wait its turn
+superseded, and writes its complete result as a pending outbox row. The second
+takes the parent's write lock and commits the parent input, its durable wake and
+the row's delivery together; live notifications run after it. When the second
+fails, the pending row stays owed: the workflow delivers it after review, or the
+reaper does. Children of one parent often finish together, so their deliveries
+wait for each other before they ask for the parent's row, in memory within a
+worker and on a transaction advisory lock between workers. The parent's own
+calls and Pause then wait for one delivery at most. Pending
 keys stay fixed for older reapers that acknowledge by row ID. Capture advances
 the delivered outbox key in the same commit as the revision, so a worker restart
 cannot split those writes. A moved row's lineage keeps the key the parent
