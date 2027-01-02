@@ -9,7 +9,8 @@ import {
 import type { ReactNode } from "react";
 
 import { CreatorMonogram } from "../creator-monogram";
-import { ModelMark, modelDisplayName } from "../model-identity";
+import { modelDisplayName } from "../model-identity";
+import { ModelPlanMark } from "../model-plan-mark";
 import {
   formatAbsoluteTime,
   formatExactTime,
@@ -157,7 +158,9 @@ export function SessionRowHoverDetails({
       {hasActivity ? (
         <div data-session-hover-activity className="grid min-w-0 gap-1.5">
           {facts.model ? (
-            <FactRow icon={<ModelMark model={facts.model.id} className="size-3.5 text-og-fg" />}>
+            <FactRow
+              icon={<ModelPlanMark modelId={facts.model.id} className="size-3.5 text-og-fg" />}
+            >
               <span className="font-medium text-og-fg">{modelDisplayName(facts.model.id)}</span>
               {facts.model.effort ? (
                 <span className="text-og-fg-muted"> · {facts.model.effort}</span>

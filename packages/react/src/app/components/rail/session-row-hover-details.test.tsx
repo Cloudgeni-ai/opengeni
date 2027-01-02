@@ -121,7 +121,7 @@ describe("SessionRowHoverDetails", () => {
     expect(host.querySelector("[data-slot=status-badge]")?.textContent).toBe("Working");
     expect(text).toContain("GPT-6 Astra");
     expect(text).toContain("Max reasoning");
-    expect(host.querySelector("[data-model-vendor=openai]")).not.toBeNull();
+    expect(host.querySelector("[data-testid=billing-class-icon-codex_subscription]")).toBeTruthy();
     expect(text).toContain("5 sub-agents · 1 needs you · 1 unread failure · 2 running · 1 paused");
     expect(text).toContain("2 background commands running");
     // Historical failures that were already reviewed and zero states stay out.
@@ -131,6 +131,18 @@ describe("SessionRowHoverDetails", () => {
     expect(text).toContain("Updated 4\u00a0min ago");
     expect(text).toContain(
       `Created ${formatAbsoluteTime(minutesAgo(180), { now: NOW }).replace("Today", "today")}`,
+    );
+  });
+
+  test("the icon is the subscription's, as in the chat's header, else the model maker's", () => {
+    const icon = (model: string) =>
+      render(entry({ status: "running", model })).querySelector(
+        "[data-session-hover-activity] [data-testid], [data-session-hover-activity] [data-model-vendor]",
+      );
+    for (const model of ["cursor/gpt-6.3-astra", "cursor/claude-opus-5-6"])
+      expect(icon(model)?.getAttribute("aria-label")).toBe("Cursor");
+    expect(icon("openrouter/anthropic/claude-opus-5-6")?.getAttribute("data-model-vendor")).toBe(
+      "anthropic",
     );
   });
 
