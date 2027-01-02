@@ -206,6 +206,88 @@ describe("an answered approval", () => {
     expect(said({ messageBy: "person", decision: "approve" })).toBe("You approved “Send email”.");
   });
 
+  describe("two requests that read the same", () => {
+    const leave = (id: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      name: "answer_leave",
+      display: { title: "Answer leave request" },
+      rawItem: { callId: id },
+      ...extra,
+    });
+    const answer = (sequence: number, approvalId: string, decision: string, who?: unknown) =>
+      event(
+        sequence,
+        "user.approvalDecision",
+        { approvalId, decision, ...(who === undefined ? {} : { shownFacts: who }) },
+        null as unknown as string,
+      );
+    const who = (value: string) => [
+      { label: "Type", value: "Holiday" },
+      { label: "Who", value },
+    ];
+    const read = (events: Parameters<typeof buildTimeline>[1]) =>
+      noticeDisplayText(englishText, notice(buildTimeline(englishText, events)));
+    const told =
+      "You approved “Answer leave request” (Who: Anna Berg).\nYou declined “Answer leave request” (Who: Bo Dahl).";
+
+    test("are told apart by what each card showed", () => {
+      expect(
+        read([
+          ...asking([leave("call-1"), leave("call-2")]),
+          answer(4, "call-2", "reject", who("Bo Dahl")),
+          answer(5, "call-1", "approve", who("Anna Berg")),
+        ]),
+      ).toBe(told);
+    });
+
+    test("are told apart when they were asked at different times", () => {
+      const first = [{ label: "Who", value: "Anna Berg" }];
+      expect(read([...asking([leave("call-1")]), answer(4, "call-1", "approve", first)])).toBe(
+        "You approved “Answer leave request” (Who: Anna Berg).",
+      );
+    });
+
+    test("still are when the worker asks again after the answers", () => {
+      const again = [leave("call-1"), leave("call-2")];
+      const items = buildTimeline(englishText, [
+        ...asking(again),
+        answer(4, "call-1", "approve", who("Anna Berg")),
+        answer(5, "call-2", "reject", who("Bo Dahl")),
+        event(6, "session.requiresAction", { approvals: again }),
+      ]);
+      const notices = items.filter(
+        (item): item is NoticeItem => item.kind === "notice" && item.approval === true,
+      );
+      expect(notices.map((item) => noticeDisplayText(englishText, item))).toEqual(
+        notices.map(() => told),
+      );
+    });
+
+    test("keep the facts the server read before those the card showed", () => {
+      const read1 = { targetFacts: [{ label: "Request", value: "A" }] };
+      const read2 = { targetFacts: [{ label: "Request", value: "B" }] };
+      expect(
+        read([
+          ...asking([leave("call-1", read1), leave("call-2", read2)]),
+          answer(4, "call-1", "approve", who("Anna Berg")),
+          answer(5, "call-2", "reject", who("Bo Dahl")),
+        ]),
+      ).toBe(
+        "You approved “Answer leave request” (Request: A).\nYou declined “Answer leave request” (Request: B).",
+      );
+    });
+
+    test("read as before without facts, or with malformed ones", () => {
+      expect(
+        read([
+          ...asking([leave("call-1"), leave("call-2")]),
+          answer(4, "call-1", "approve"),
+          answer(5, "call-2", "reject", [{ label: "Who" }, "Bo", null]),
+        ]),
+      ).toBe("You approved “Answer leave request”.\nYou declined “Answer leave request”.");
+    });
+  });
+
   test("waits for every action of the request before reading as answered", () => {
     const deploy = { id: "call-2", name: "deploy", rawItem: { callId: "call-2" } };
     const partial = buildTimeline(englishText, [

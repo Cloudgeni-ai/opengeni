@@ -1690,6 +1690,15 @@ await client.cancelSession(workspaceId, sessionId, {
 await client.sendApprovalDecision(workspaceId, sessionId, { approvalId, decision: "approve" });
 ```
 
+If your app words its own approval cards, send the few facts the card showed as
+`shownFacts: [{ label: "Who", value: "Anna Berg" }]`. Put the most
+telling one first. The chat's history names it beside the answer, or the one
+that tells two alike answers apart: "You approved “Answer leave request” (Who:
+Anna Berg)." They are display text from your app, kept as
+they were when the person answered: Opengeni doesn't check them or give them to
+the model, and facts it recorded itself come first. Everyone who can read the
+chat can read them, so leave out what only the person answering may see.
+
 ## Retry a failed session without changing its intent
 
 Try again is separate from Pause/Resume and `sendMessage`. Retain the request

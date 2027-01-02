@@ -301,6 +301,8 @@ export class SessionEventsApi extends SessionControlApi {
       elicitationRound?: number;
       /** The person's own version of an action whose review has `editable`; only with `approve`. */
       edits?: ToolReviewEdits;
+      /** Short facts the card showed, so history can tell alike answers apart. */
+      shownFacts?: Array<{ label: string; value: string }>;
       clientEventId?: string;
     },
   ): Promise<SessionEvent> {

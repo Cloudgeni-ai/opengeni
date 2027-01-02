@@ -248,6 +248,9 @@ export async function acceptSessionApprovalDecision(
       ...(typeof requestedPayload.message === "string"
         ? { message: requestedPayload.message }
         : {}),
+      ...(requestedPayload.shownFacts !== undefined
+        ? { shownFacts: requestedPayload.shownFacts }
+        : {}),
       ...(edits ? { edits } : {}),
       ...(input.respondedByKind ? { respondedByKind: input.respondedByKind } : {}),
       ...(input.decidedBySignedInPerson !== undefined

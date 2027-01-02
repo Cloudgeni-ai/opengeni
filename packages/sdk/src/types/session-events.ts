@@ -450,6 +450,13 @@ export type UserApprovalDecisionEventInput = {
      * that review's `actionDigest`; only with `approve`. Exactly it runs.
      */
     edits?: ToolReviewEdits | undefined;
+    /**
+     * Up to 12 short facts the card showed ("Who: Anna Berg"; label 64 and
+     * value 256 characters), the most telling first: history names it beside
+     * the answer, or the one that tells two alike answers apart.
+     * Everyone who can read the chat can read them.
+     */
+    shownFacts?: Array<{ label: string; value: string }> | undefined;
     /** Server-owned header rotation applied atomically when the response is accepted. */
     mcpCredentialUpdates?: SessionMcpCredentialUpdateInput[] | undefined;
   };

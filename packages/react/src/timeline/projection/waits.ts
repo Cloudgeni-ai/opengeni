@@ -141,7 +141,7 @@ export function onRequiresAction(
   for (const action of approvalActions) {
     const known = decidedAlready(action.id);
     if (known) {
-      Object.assign(action, known);
+      applyAnswer(action, known);
       continue;
     }
     // A wait that had already ended is a separate ask, not this one again.
@@ -191,7 +191,12 @@ export function onApprovalDecision(
     decision === "reject" && payload.messageBy === "person"
       ? stringValue(payload.message)?.trim()
       : undefined;
-  const answer = { decision, ...(declinedSaying ? { declinedSaying } : {}) } as const;
+  const facts = factsOf(payload.shownFacts);
+  const answer = {
+    decision,
+    ...(declinedSaying ? { declinedSaying } : {}),
+    ...(facts.length > 0 ? { facts } : {}),
+  } as const;
   const round = typeof payload.elicitationRound === "number" ? payload.elicitationRound : undefined;
   let key = approvalKey(turnId ?? timeline.presentationTurnId, approvalId, round);
   if (!timeline.approvalWaitsByKey.has(key) && (turnId === null || round === undefined)) {
@@ -233,7 +238,7 @@ export function onApprovalDecision(
   timeline.approvalWaitsByKey.delete(key);
   for (const open of waits) {
     const action = open.notice.approvalActions?.find((each) => each.id === approvalId);
-    if (action) Object.assign(action, answer);
+    if (action) applyAnswer(action, answer);
     if (open.notice.approvalActions?.every((each) => each.decision !== undefined)) {
       resolveAnsweredApprovalWait(timeline, event, open.notice, turnId ?? open.turnId);
     }
@@ -324,6 +329,27 @@ function approvalCallIds(payload: Record<string, unknown>): string[] {
   return ids;
 }
 
+/** Recorded facts about an action, bounded and without empty ones. */
+function factsOf(value: unknown): Array<{ label: string; value: string }> {
+  return (Array.isArray(value) ? value : [])
+    .slice(0, 12)
+    .map((fact) => ({
+      label: stringValue(asRecord(fact).label).trim(),
+      value: stringValue(asRecord(fact).value).trim(),
+    }))
+    .filter((fact) => fact.label && fact.value);
+}
+
+type ApprovalAction = NonNullable<NoticeItem["approvalActions"]>[number];
+
+/** Record the answer; what the card showed never replaces facts the server read. */
+function applyAnswer(
+  action: ApprovalAction,
+  { facts: shown, ...answer }: Pick<ApprovalAction, "decision" | "declinedSaying" | "facts">,
+): void {
+  Object.assign(action, answer, !action.facts && shown ? { facts: shown, factsShown: true } : {});
+}
+
 /** The actions an approval request asks about, with their display titles when given. */
 function approvalActionsOf(
   payload: Record<string, unknown>,
@@ -342,13 +368,7 @@ function approvalActionsOf(
     const title = stringValue(display.title).trim();
     const toolName = stringValue(display.toolName).trim();
     // Beside the display, which stays the strict shape every client parses.
-    const facts = (Array.isArray(record.targetFacts) ? record.targetFacts : [])
-      .slice(0, 12)
-      .map((fact) => ({
-        label: stringValue(asRecord(fact).label).trim(),
-        value: stringValue(asRecord(fact).value).trim(),
-      }))
-      .filter((fact) => fact.label && fact.value);
+    const facts = factsOf(record.targetFacts);
     actions.push({
       id,
       title: title || null,

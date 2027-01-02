@@ -15,6 +15,11 @@ export type ApprovalDecisionOptions = {
   throwOnError?: boolean | undefined;
   /** The person's own version of an email they approve (`ToolActionReview.editable`). */
   edits?: ToolReviewEdits | undefined;
+  /**
+   * Short facts your own card showed ("Who: Anna Berg"), so the chat's history
+   * can tell answers with the same title apart. Everyone in the chat can read them.
+   */
+  shownFacts?: Array<{ label: string; value: string }> | undefined;
 };
 
 export type UseSessionControlResult = {
@@ -135,6 +140,9 @@ export function useSessionControl(
             ...(message !== undefined ? { message } : {}),
             ...(answer !== undefined ? answer : {}),
             ...(decisionOptions.edits ? { edits: decisionOptions.edits } : {}),
+            ...(decisionOptions.shownFacts?.length
+              ? { shownFacts: decisionOptions.shownFacts }
+              : {}),
             clientEventId,
           });
         } catch (cause) {
