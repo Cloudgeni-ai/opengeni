@@ -81,6 +81,30 @@ function optionText(label: string, emoji: string | undefined): string {
     : `${chars.slice(0, OPTION_TEXT_MAX_CHARS - 1).join("")}…`;
 }
 
+/** Every workspace in one menu, for a person who can use more than fit as buttons. */
+export function slackRouteWorkspaceMenu(
+  options: readonly Pick<SlackRouteChoiceCardOption, "id" | "candidateLabel">[],
+) {
+  return {
+    type: "static_select" as const,
+    action_id: SELECT_ACTION_ID,
+    placeholder: { type: "plain_text" as const, text: "Choose a workspace" },
+    option_groups: [
+      {
+        label: { type: "plain_text" as const, text: "Workspaces" },
+        options: options.map((option) => ({
+          text: {
+            type: "plain_text" as const,
+            text: optionText(option.candidateLabel, undefined),
+            emoji: true,
+          },
+          value: option.id,
+        })),
+      },
+    ],
+  };
+}
+
 /**
  * The card: the question, then one menu (Agents, then Workspaces; an empty
  * group is left out) with "Not now" beside it, then where to change the
