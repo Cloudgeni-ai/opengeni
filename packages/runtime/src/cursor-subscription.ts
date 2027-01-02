@@ -37,6 +37,7 @@ const REFUSALS: Record<CursorAccountRefusal, { status: number; message: string }
   sign_in: { status: 401, message: new CursorSubscriptionReloginRequired().message },
 };
 const MARKER = "x-opengeni-cursor-refusal";
+const TOO_LONG_CODE = "context_length_exceeded";
 
 /** The account refusal this transport marked, or null for any other error. */
 export function cursorAccountRefusal(error: unknown): CursorAccountRefusal | null {
@@ -55,12 +56,18 @@ export function cursorAccountRefusal(error: unknown): CursorAccountRefusal | nul
 /** The service's own refusal. Its text stays private; only a known reason passes. */
 async function refusal(response: Response): Promise<Response> {
   let code: unknown;
-  if (response.status === 401 || response.status === 429) {
+  if (response.status === 400 || response.status === 401 || response.status === 429) {
     const body = (await response.json().catch(() => null)) as {
       error?: { code?: unknown };
     } | null;
     code = body?.error?.code;
   } else await response.body?.cancel().catch(() => undefined);
+  // Not the account's fault: the host shortens the conversation and asks again.
+  if (response.status === 400 && code === TOO_LONG_CODE)
+    return Response.json(
+      { error: { message: "This chat is longer than the model's context window.", code } },
+      { status: 400 },
+    );
   const known =
     typeof code === "string" && Object.hasOwn(REFUSALS, code)
       ? (code as CursorAccountRefusal)

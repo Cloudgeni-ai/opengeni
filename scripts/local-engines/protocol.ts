@@ -188,6 +188,12 @@ export class Refused extends Conflict {
 }
 // The engine stopped a turn on request and kept its conversation. `recorded`
 // says whether that conversation includes the message the turn answered.
+/** The conversation does not fit the model's context. The host shortens it. */
+export class TooLong extends Conflict {
+  constructor() {
+    super("This conversation is longer than the model's context window.");
+  }
+}
 export class Interrupted extends Error {
   readonly recorded: boolean;
   constructor(recorded: boolean) {
