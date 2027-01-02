@@ -119,6 +119,14 @@ use config::{StoredConnection, StoredCredentials};
 use enrollment::{EnrollmentOffer, EnrollmentRequest, InstallIdentity};
 use supervisor::{Supervisor, SupervisorLink};
 
+/// The static Linux builds' allocator. The one in zig's C library, which they are
+/// linked with, never gives a block of up to 32 kB back to the system, and one
+/// thread rarely finds what another freed. Under steady work that grew the agent
+/// without end, although it held almost nothing.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 /// The default control-plane API base URL when neither `--api-url` nor
 /// `$OPENGENI_API_URL` is set.
 pub(crate) const DEFAULT_API_URL: &str = "https://app.opengeni.ai";

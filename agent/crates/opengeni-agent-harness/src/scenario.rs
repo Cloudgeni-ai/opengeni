@@ -701,8 +701,9 @@ impl Harness {
 
     // ---- scenario 7: soak ----------------------------------------------------
 
-    /// 1 agent, `soak_secs` of moderate seeded mixed load; asserts RSS drift <20%
-    /// and FD count flat (±4) between an early and a late sample.
+    /// 1 agent, `soak_secs` of moderate seeded mixed load; asserts that memory
+    /// grows slower than [`SOAK_MAX_GROWTH`] and that the FD count stays flat (±4),
+    /// between the third minute and the last one.
     pub async fn soak(&self, soak_secs: u64) -> Report {
         let subject = self.primary().rpc_subject();
         let work = self.primary().work_dir().to_string_lossy().into_owned();
@@ -712,30 +713,28 @@ impl Harness {
         let mut rng = rand::rngs::StdRng::seed_from_u64(self.seed);
 
         let deadline = start + Duration::from_secs(soak_secs);
-        // A moderate rate: ~5 ops/sec (one op every ~200ms).
+        // Several at once, so memory moves between the agent's threads as it does
+        // under real work.
         while Instant::now() < deadline {
-            let op = seeded_soak_op(&mut rng, &work);
-            let o = self
-                .driver
-                .execute(&subject, op, Duration::from_secs(10))
-                .await;
-            agg.record(&o);
+            let ops: Vec<Op> = (0..SOAK_CONCURRENCY)
+                .map(|_| seeded_soak_op(&mut rng, &work))
+                .collect();
+            let outcomes = join_all(
+                ops.into_iter()
+                    .map(|op| self.driver.execute(&subject, op, Duration::from_secs(10))),
+            )
+            .await;
+            agg.record_all(&outcomes);
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
 
         let resources = sampler.finish();
-        // Compare an early sample (~120s) against a late one (~end).
-        let early = resources
-            .iter()
-            .find(|r| r.t_ms >= 120_000)
-            .or_else(|| resources.first());
-        let late = resources.last();
-        let (rss_drift_pct, fd_delta) = resource_drift(early, late);
+        let (growth, fd_delta) = soak_drift(&resources);
         let verdicts = self.assertable(vec![
             Verdict {
-                check: "agent RSS drift < 20% over the soak".to_string(),
-                pass: rss_drift_pct < 20.0,
-                detail: format!("rss drift {rss_drift_pct:.1}%"),
+                check: format!("agent memory grows less than {SOAK_MAX_GROWTH} MiB per minute"),
+                pass: growth < SOAK_MAX_GROWTH,
+                detail: format!("{growth:.2} MiB per minute"),
             },
             Verdict {
                 check: "agent fd count flat (±4) over the soak".to_string(),
@@ -745,7 +744,7 @@ impl Harness {
         ]);
         self.finish(
             "soak",
-            json!({"soak_secs": soak_secs, "rate_ops_per_sec": 5}),
+            json!({"soak_secs": soak_secs, "concurrency": SOAK_CONCURRENCY}),
             agg,
             resources,
             verdicts,
@@ -859,21 +858,40 @@ fn count_failed_ops(outcomes: &[OpOutcome]) -> usize {
         .count()
 }
 
-/// RSS drift percentage and absolute fd delta between an early and a late
-/// resource sample. The casts are safe for realistic RSS/fd magnitudes (well
-/// under 2^52 bytes and 2^63 fds).
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_wrap)]
-fn resource_drift(
-    early: Option<&crate::report::ResourceSample>,
-    late: Option<&crate::report::ResourceSample>,
-) -> (f64, i64) {
-    match (early, late) {
-        (Some(e), Some(l)) if e.rss_bytes > 0 => (
-            ((l.rss_bytes as f64 - e.rss_bytes as f64) / e.rss_bytes as f64) * 100.0,
-            (l.fds as i64 - e.fds as i64).abs(),
-        ),
-        _ => (0.0, 0),
+/// Memory growth in MiB per minute and the change in open files, from the third
+/// minute of a soak to its last. Medians, since one sample can land on a command
+/// with much output. A rate, so the limit holds for a soak of any length.
+#[allow(clippy::cast_precision_loss)]
+fn soak_drift(samples: &[crate::report::ResourceSample]) -> (f64, u64) {
+    const MINUTE_MS: u64 = 60_000;
+    fn median(values: impl Iterator<Item = u64>) -> u64 {
+        let mut values: Vec<u64> = values.collect();
+        values.sort_unstable();
+        values.get(values.len() / 2).copied().unwrap_or(0)
     }
+    let end = samples.last().map_or(0, |s| s.t_ms);
+    // A soak too short to warm up is measured from its start.
+    let from = if end >= 4 * MINUTE_MS {
+        2 * MINUTE_MS
+    } else {
+        0
+    };
+    let until = end.saturating_sub(MINUTE_MS);
+    let minutes = until.saturating_sub(from) as f64 / MINUTE_MS as f64;
+    if minutes <= 0.0 {
+        return (0.0, 0);
+    }
+    let early = || {
+        samples
+            .iter()
+            .filter(|s| (from..from + MINUTE_MS).contains(&s.t_ms))
+    };
+    let late = || samples.iter().filter(|s| s.t_ms >= until);
+    let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+    let growth =
+        mib(median(late().map(|s| s.rss_bytes))) - mib(median(early().map(|s| s.rss_bytes)));
+    let fds = median(late().map(|s| s.fds)).abs_diff(median(early().map(|s| s.fds)));
+    (growth / minutes, fds)
 }
 
 /// Whether a process whose command line contains `needle` is alive.
@@ -937,8 +955,15 @@ fn class_str(class: &OpClass) -> String {
     }
 }
 
+/// How many operations the soak keeps running at once.
+const SOAK_CONCURRENCY: usize = 16;
+
+/// The most an agent's memory may grow in a soak, in MiB per minute. Measured at
+/// about 3 with the allocator zig links in and 0.7 with jemalloc.
+const SOAK_MAX_GROWTH: f64 = 1.5;
+
 /// Picks one op for the soak mix from the seeded rng (weighted toward cheap ops,
-/// with the occasional small exec).
+/// with the occasional exec, some with up to 200 kB of output).
 fn seeded_soak_op(rng: &mut rand::rngs::StdRng, work: &str) -> Op {
     use rand::Rng as _;
     match rng.gen_range(0..10) {
@@ -949,6 +974,41 @@ fn seeded_soak_op(rng: &mut rand::rngs::StdRng, work: &str) -> Op {
         6..=7 => Op::FsList {
             path: work.to_string(),
         },
-        _ => Op::ExecEcho,
+        8 => Op::ExecEcho,
+        _ => Op::ExecGen {
+            bytes: rng.gen_range(1..200_000),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{soak_drift, SOAK_MAX_GROWTH};
+    use crate::report::ResourceSample;
+
+    fn soak(minutes: u64, mib_per_minute: u64) -> Vec<ResourceSample> {
+        (0..=minutes * 30)
+            .map(|i| ResourceSample {
+                t_ms: i * 2_000,
+                // Every tenth sample lands on a command with much output.
+                rss_bytes: (30 << 20)
+                    + (mib_per_minute << 20) * i / 30
+                    + if i % 10 == 0 { 20 << 20 } else { 0 },
+                fds: if i % 10 == 0 { 40 } else { 20 },
+                threads: 1,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_soak_reports_the_same_growth_whatever_its_length() {
+        for minutes in [10, 45] {
+            let (growth, fds) = soak_drift(&soak(minutes, 3));
+            assert!((growth - 3.0).abs() < 0.1, "{growth}");
+            assert!(growth > SOAK_MAX_GROWTH);
+            assert_eq!(fds, 0);
+            assert!(soak_drift(&soak(minutes, 0)).0.abs() < f64::EPSILON);
+        }
+        assert!(soak_drift(&[]).0.abs() < f64::EPSILON);
     }
 }

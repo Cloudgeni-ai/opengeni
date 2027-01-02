@@ -1952,7 +1952,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "opengeni-agent"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -1984,6 +1984,7 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "thiserror 2.0.20",
+ "tikv-jemallocator",
  "tokio",
  "tokio-tungstenite",
  "tracing",
@@ -2003,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-files-ffi"
-version = "0.1.186"
+version = "0.1.187"
 
 [[package]]
 name = "opengeni-agent-harness"
@@ -2028,7 +2029,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-linux-ffi"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "libc",
  "signal-hook-registry",
@@ -2037,7 +2038,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-macos-ffi"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "accessibility-sys",
  "block2",
@@ -2056,7 +2057,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-pipewire-ffi"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "libc",
  "thiserror 2.0.20",
@@ -2064,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-platform"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2100,7 +2101,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-proto"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "prost",
  "prost-build",
@@ -2109,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-stream"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2127,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-tls"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "rustls",
  "rustls-native-certs",
@@ -2138,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-update"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "blake3",
  "hex",
@@ -2159,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-windows-ffi"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "thiserror 2.0.20",
  "uds_windows",
@@ -2168,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-computer-native"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "arboard",
  "async-lock",
@@ -2201,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-relay"
-version = "0.1.186"
+version = "0.1.187"
 dependencies = [
  "async-trait",
  "axum",
@@ -3291,6 +3292,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "tikv-jemalloc-sys"
+version = "0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0252802f9e9ec5523cf1d5c0c961757c30782f53f96f5828c874690ec93f1a05"
+dependencies = [
+ "cc",
+ "libc",
+]
+
+[[package]]
+name = "tikv-jemallocator"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "380809168633d1a59f03cb1f0a11bffc0223cfb5ae827cb8f0e8379a62238bb0"
+dependencies = [
+ "libc",
+ "tikv-jemalloc-sys",
 ]
 
 [[package]]

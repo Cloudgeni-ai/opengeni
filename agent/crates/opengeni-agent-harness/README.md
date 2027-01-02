@@ -76,7 +76,7 @@ code is 0 iff every verdict passed** (unless `--no-assert`).
 | `long` | `sleep 45` @ 30s deadline, `sleep 5` @ 30s | the 30s exec wall is a **typed** `timed_out`; a shorter exec succeeds; heartbeats keep 5s cadence throughout |
 | `chaos-nats` | server restart + SIGSTOP freeze under an in-flight exec | reconnect convergence < 15s; the in-flight op is killed by the reconnect; heartbeats resume after a freeze |
 | `chaos-agent` | agent SIGKILL + clean SIGTERM under an in-flight exec | a hard crash leaves no orphaned compute; restart heartbeats < 15s; clean stop reaps the child (and *should* emit GoingOffline) |
-| `soak` | 10 min moderate seeded load | RSS drift < 20%, fd count flat (±4) |
+| `soak` | 10 min seeded load, 16 operations at once | memory grows < 1.5 MiB per minute after warm-up, fd count flat (±4) |
 
 ## Output contract
 

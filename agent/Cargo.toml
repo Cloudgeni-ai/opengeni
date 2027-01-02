@@ -24,7 +24,7 @@ members = [
 # we lean on clippy::pedantic at the workspace level and silence only the few
 # lints that fight generated code or add no value here.
 [workspace.package]
-version = "0.1.186"
+version = "0.1.187"
 edition = "2021"
 rust-version = "1.82"
 license = "Apache-2.0"
@@ -32,6 +32,8 @@ repository = "https://github.com/Cloudgeni-ai/opengeni"
 authors = ["Opengeni"]
 
 [workspace.dependencies]
+# The allocator of the static Linux builds; `opengeni-agent/src/main.rs` says why.
+tikv-jemallocator = { version = "0.8", default-features = false }
 # Wire protocol — generated from agent/proto/opengeni_agent.proto.
 prost = "0.13"
 prost-build = "0.13"

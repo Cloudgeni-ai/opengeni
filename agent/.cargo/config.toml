@@ -8,3 +8,8 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# ARM Linux kernels use pages of 4, 16 or 64 kB. jemalloc refuses to start on
+# larger pages than it was built for, and a cross build would assume 4 kB.
+[env]
+AARCH64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_LG_PAGE = "16"
