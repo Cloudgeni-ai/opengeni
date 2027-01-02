@@ -2,7 +2,7 @@
 
 This service runs a provider's own agent software behind Opengeni's chat. It has three uses:
 
-- **Connected Cursor accounts.** Opengeni keeps the accounts, chooses one per chat and sends its key with each request. See [Cursor subscription](../../docs/model-providers.md#cursor-subscription-experimental-disabled-by-default). `docker/local-engines.Dockerfile` and the chart's `localEngines` deploy it. `LOCAL_CHAT_HOST`, `LOCAL_CHAT_PORT` and `LOCAL_CHAT_ROOT` set the address and the folder for open chats.
+- **Connected Cursor accounts.** Opengeni keeps the accounts, chooses one per chat and sends its key with each request. See [Cursor subscription](../../docs/model-providers.md#cursor-subscription-experimental-disabled-by-default). `docker/local-engines.Dockerfile` and the chart's `localEngines` deploy it. `LOCAL_CHAT_HOST`, `LOCAL_CHAT_PORT` and `LOCAL_CHAT_ROOT` set the address and the folder for open chats. `LOCAL_CHAT_PROCESSES` (the chart's `localEngines.processes`, 1 by default) shares the chats among several processes in the same container. One process uses at most about one processor core, which makes many busy chats wait for each other. A chat always stays with the same process, and a process that ends is started again without stopping the others. Changing the number ends open chats' processes, and Opengeni's history rebuilds them.
 - **Claude Code on connected Claude accounts.** Opengeni sends Claude's own Messages requests here with the leased account's token. See [Claude Code engine](../../docs/model-providers.md#claude-code-engine-experimental-disabled-by-default).
 - **A local trial**, described below, where you configure the accounts on the service itself.
 
