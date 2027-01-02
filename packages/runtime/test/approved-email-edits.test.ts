@@ -335,6 +335,7 @@ describe("a saved draft the person edited before it is sent", () => {
       bodyLosesFormatting: true,
     });
     const raw = written[0]!.raw;
+    expect(written[0]!.threadId).toBe("thread-1");
     const bodyOf = (bytes: Buffer) => bytes.subarray(bytes.indexOf("\r\n\r\n"));
     expect(bodyOf(raw)).toEqual(bodyOf(draft));
     const sent = await PostalMime.parse(raw);

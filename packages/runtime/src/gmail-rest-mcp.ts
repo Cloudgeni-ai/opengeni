@@ -243,10 +243,12 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       const reply = toolName === "send_draft" ? null : await this.readReply(args, messageTool);
       const raw =
         toolName === "send_draft"
-          ? await this.readDraftRaw(
-              requiredId(args.draftId, "draftId"),
-              readOnly ? "get_draft" : toolName,
-            )
+          ? (
+              await this.readDraft(
+                requiredId(args.draftId, "draftId"),
+                readOnly ? "get_draft" : toolName,
+              )
+            ).raw
           : await this.composeMime(args, reply, messageTool);
       if (toolName === "send_draft") assertContentHash(raw, args.expectedContentSha256);
       return await this.emailFacts(raw, reply);
@@ -256,7 +258,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       // never stops its deletion from being asked.
       try {
         const draft = requiredId(args.draftId, "draftId");
-        return await this.emailFacts(await this.readDraftRaw(draft, "get_draft"), null);
+        return await this.emailFacts((await this.readDraft(draft, "get_draft")).raw, null);
       } catch (error) {
         if (reviewReadRefused(error)) throw error;
         return {};
@@ -918,16 +920,18 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
   /**
    * Sends an existing draft exactly as stored; the draft's own content is the
    * review surface. With `approved`, sends that same draft with the parts the
-   * person changed.
+   * person changed. The bytes go along, so what is sent is what was reviewed.
+   * Gmail then takes the message as new and needs the draft's thread named too,
+   * or the mailbox files a sent reply as a conversation of its own.
    */
   private async sendDraft(
     args: Record<string, unknown>,
     approved?: ApprovedEmail,
   ): Promise<unknown> {
     const draftId = requiredId(args.draftId, "draftId");
-    const stored = await this.readDraftRaw(draftId, "send_draft");
-    assertContentHash(stored, args.expectedContentSha256);
-    const raw = approved ? await editedDraftMime(stored, approved.values) : stored;
+    const stored = await this.readDraft(draftId, "send_draft");
+    assertContentHash(stored.raw, args.expectedContentSha256);
+    const raw = approved ? await editedDraftMime(stored.raw, approved.values) : stored.raw;
     await this.validateRawSender(raw, "send_draft");
     const sent = await this.request<{ id?: string; threadId?: string }>(
       "send_draft",
@@ -935,7 +939,13 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id: draftId, message: { raw: raw.toString("base64url") } }),
+        body: JSON.stringify({
+          id: draftId,
+          message: {
+            raw: raw.toString("base64url"),
+            ...(stored.threadId ? { threadId: stored.threadId } : {}),
+          },
+        }),
       },
       false,
     );
@@ -1112,7 +1122,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     if (tool === "update_draft") {
       const id = requiredId(args.draftId, "draftId");
       if (args.expectedContentSha256 !== undefined)
-        assertContentHash(await this.readDraftRaw(id, tool, signal), args.expectedContentSha256);
+        assertContentHash((await this.readDraft(id, tool, signal)).raw, args.expectedContentSha256);
       const reply = await this.readReply(args, tool, signal);
       const mime = await this.composeMime(args, reply, tool);
       const draft = await this.request<{ id?: string; message?: GmailMessage }>(
@@ -1456,7 +1466,11 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     }
   }
 
-  private async readDraftRaw(id: string, tool: string, signal?: AbortSignal): Promise<Buffer> {
+  private async readDraft(
+    id: string,
+    tool: string,
+    signal?: AbortSignal,
+  ): Promise<{ raw: Buffer; threadId: string | undefined }> {
     const url = new URL(`${GMAIL_REST_API_BASE}/drafts/${encodeURIComponent(id)}`);
     url.searchParams.set("format", "raw");
     const draft = await this.request<{ message?: GmailMessage }>(
@@ -1466,9 +1480,12 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       true,
       GMAIL_BINARY_RESPONSE_MAX_BYTES,
     );
-    return decodeBinary(
-      requiredString(draft.message?.raw, "provider draft raw", GMAIL_BINARY_RESPONSE_MAX_BYTES),
-    );
+    return {
+      raw: decodeBinary(
+        requiredString(draft.message?.raw, "provider draft raw", GMAIL_BINARY_RESPONSE_MAX_BYTES),
+      ),
+      threadId: draft.message?.threadId,
+    };
   }
 
   private async readReply(
