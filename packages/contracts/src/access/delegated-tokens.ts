@@ -282,6 +282,46 @@ async function signedDelegatedAccessTokenPayload(
   if (!constantTimeEqual(signature, expected)) {
     return null;
   }
+  return claimsOfSignedPayload(prefix, encodedPayload);
+}
+
+/**
+ * Claims already read from a payload, by prefix and exact encoded text.
+ *
+ * An agent sends one token, a few kB of tool names, with every request of its
+ * turn, and a request checks it more than once. What the text says never
+ * changes, so it is read once. Who may use it is decided on every check: the
+ * signature before this is consulted, the expiry after it. A payload gets in
+ * only once its signature has verified.
+ */
+const signedClaims = new Map<string, DelegatedAccessTokenPayload>();
+const SIGNED_CLAIMS_MAX = 512;
+
+function claimsOfSignedPayload(
+  prefix: string,
+  encodedPayload: string,
+): DelegatedAccessTokenPayload | null {
+  const text = `${prefix}${encodedPayload}`;
+  let claims = signedClaims.get(text);
+  if (!claims) {
+    const read = readSignedClaims(prefix, encodedPayload);
+    if (!read) return null;
+    claims = read;
+    if (signedClaims.size >= SIGNED_CLAIMS_MAX) {
+      signedClaims.delete(signedClaims.keys().next().value!);
+    }
+  } else {
+    signedClaims.delete(text);
+  }
+  signedClaims.set(text, claims);
+  // Callers build grants from the claims and may change them.
+  return structuredClone(claims);
+}
+
+function readSignedClaims(
+  prefix: string,
+  encodedPayload: string,
+): DelegatedAccessTokenPayload | null {
   let decoded: unknown;
   try {
     decoded = JSON.parse(base64UrlDecode(encodedPayload));
