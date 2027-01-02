@@ -17,6 +17,7 @@ import type { Observability } from "@opengeni/observability";
 import { githubPersonalFeed } from "./github-personal-source";
 import { gmailFeed } from "./gmail-source";
 import type { McpEventsFetch } from "./mcp-event-source-client";
+import { slackPersonalFeed } from "./slack-personal-source";
 import { EventSourceBlockedError, eventStatusReason } from "./status-reason";
 import { BLOCKED_RETRY_MIN_MS, blockedRetryAt, postTriggerNotices } from "./trigger-notices";
 import { workspaceFeed } from "./workspace-source";
@@ -25,7 +26,9 @@ import { errorMessage } from "@opengeni/contracts/values";
 /**
  * Reads the sources whose events Opengeni takes from the app's own change
  * history (Gmail), by reading GitHub with a person's own connection ("GitHub
- * (your connection)"), or from its own database ("This workspace"). One step reads one source's feed as the source's owner,
+ * (your connection)"), or from its own database ("This workspace"). Slack sends
+ * a person's direct messages by itself, so the feed of "Slack (your DMs)" only
+ * checks that their connection works. One step reads one source's feed as the source's owner,
  * records what changed since its cursor and advances the cursor, while a
  * runnable automation listens to the source. A feed nothing listens to
  * forgets its cursor and idles; triggers and source changes wake it.
@@ -87,6 +90,7 @@ const FEED_ADAPTERS: Partial<Record<EventSourceRecord["kind"], EventSourceFeedAd
   gmail: gmailFeed,
   workspace: workspaceFeed,
   github_personal: githubPersonalFeed,
+  slack_personal: slackPersonalFeed,
 };
 
 const LEASE_MS = 5 * 60_000;

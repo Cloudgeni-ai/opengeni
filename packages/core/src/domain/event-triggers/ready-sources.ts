@@ -17,20 +17,28 @@ import {
 } from "./gmail-source";
 import {
   mcpServerDisplayName,
-  ownerConnectionBindings,
+  ownerConnectionAccounts,
   ownerMcpServers,
   withMcpEventSourceClient,
   type EventSourceOwner,
   type McpEventSourceClientDeps,
 } from "./mcp-event-source-client";
 import { serverOffersMcpEvents } from "./mcp-events-protocol";
+import {
+  createSlackPersonalEventSource,
+  isSlackPersonalServer,
+  slackPersonalAccounts,
+  slackPersonalSourceKey,
+  slackPersonalSourceName,
+} from "./slack-personal-source";
 import { addMcpEventSource, eventTriggersEnabled } from "./sources";
 import { createWorkspaceEventSource, WORKSPACE_EVENT_SOURCE_NAME } from "./workspace-source";
 
 /**
  * Sources that need no setting up. A person signed in to an MCP server that
- * offers events, a Gmail account they connected and "This workspace" are each
- * usable at once: they are listed by key until used, and the person's own
+ * offers events, a Gmail account they connected, the direct messages of a
+ * Slack account they connected and "This workspace" are each usable at once:
+ * they are listed by key until used, and the person's own
  * source is added the first time a trigger or a read names the key. Whether a
  * server offers events is learned by connecting to it as the person, and
  * remembered for a while so listing stays quick.
@@ -96,8 +104,8 @@ function ownSources(sources: EventSourceRecord[], subjectId: string): EventSourc
 
 /**
  * The sources `ownerSubjectId` can use without setting them up and doesn't
- * have yet: MCP servers by name, then Gmail accounts, then This workspace. A
- * workspace-level caller owns none.
+ * have yet: MCP servers by name, then Gmail accounts, then Slack accounts,
+ * then This workspace. A workspace-level caller owns none.
  */
 export async function listReadyEventSources(
   deps: McpEventSourceClientDeps,
@@ -127,7 +135,13 @@ export async function listReadyEventSources(
       server.connectionRef?.authoritySource !== "host" &&
       !own.some((source) => source.kind === "mcp" && source.mcpServerId === server.id),
   );
-  const bindings = await ownerConnectionBindings(deps, owner, [...gmailServers, ...eventServers]);
+  // Slack sends direct messages only to a deployment whose app's events reach it.
+  const slackServers = deps.settings.slackSigningSecret
+    ? servers.filter(isSlackPersonalServer)
+    : [];
+  const { bindings, connections } = await ownerConnectionAccounts(deps, owner, [
+    ...new Set([...gmailServers, ...eventServers, ...slackServers]),
+  ]);
   const signedIn = (server: McpServerConfig) =>
     !server.connectionRef ||
     bindings.some(
@@ -168,6 +182,26 @@ export async function listReadyEventSources(
       // Named as its source will be once added.
       name: `Gmail (${accountIdentity(binding)})`,
     }));
+  const slackAccounts = slackPersonalAccounts(
+    input.workspaceId,
+    slackServers.length > 0 ? bindings : [],
+    connections,
+  );
+  const slack: ReadyEventSource[] = slackAccounts
+    .filter(
+      (account) =>
+        account.canRead &&
+        !own.some(
+          (source) =>
+            source.kind === "slack_personal" &&
+            source.externalKey === slackPersonalSourceKey(account),
+        ),
+    )
+    .map((account) => ({
+      key: readyEventSourceKey({ kind: "slack_personal", connectionId: account.connectionId }),
+      kind: "slack_personal" as const,
+      name: slackPersonalSourceName(account, slackAccounts),
+    }));
   const workspace: ReadyEventSource[] = own.some((source) => source.kind === "workspace")
     ? []
     : [
@@ -177,7 +211,7 @@ export async function listReadyEventSources(
           name: WORKSPACE_EVENT_SOURCE_NAME,
         },
       ];
-  return [...mcp, ...gmail, ...workspace];
+  return [...mcp, ...gmail, ...slack, ...workspace];
 }
 
 /**
@@ -212,7 +246,9 @@ export async function addReadyEventSource(
       ? source.kind === "mcp" && source.mcpServerId === request.serverId
       : request.kind === "gmail"
         ? source.kind === "gmail" && source.connectionId === request.connectionId
-        : source.kind === "workspace",
+        : request.kind === "slack_personal"
+          ? source.kind === "slack_personal" && source.connectionId === request.connectionId
+          : source.kind === "workspace",
   );
   if (existing) return existing;
   const adding = {
@@ -226,6 +262,9 @@ export async function addReadyEventSource(
     return await addMcpEventSource({ ...adding, serverId: request.serverId });
   if (request.kind === "gmail") {
     return await createGmailEventSource({ ...adding, connectionId: request.connectionId });
+  }
+  if (request.kind === "slack_personal") {
+    return await createSlackPersonalEventSource({ ...adding, connectionId: request.connectionId });
   }
   return await createWorkspaceEventSource(adding);
 }

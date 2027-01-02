@@ -76,6 +76,23 @@ export const OPENGENI_SLACK_BOT_EVENTS = [
   "reaction_added",
 ] as const;
 
+/**
+ * Events Slack sends for the people who connected their own account, for the
+ * "Slack (your DMs)" event source. They reach the same address as the bot's
+ * events and cover the same kinds of conversation, so intake decides for each
+ * message whose conversation it is.
+ */
+export const OPENGENI_SLACK_USER_EVENTS = ["message.im", "message.mpim"] as const;
+
+/** What a person's Slack connection must allow for the "Slack (your DMs)" event source. */
+export const OPENGENI_SLACK_DIRECT_MESSAGE_EVENT_SCOPES = [
+  "im:history",
+  "im:read",
+  "mpim:history",
+  "mpim:read",
+  "users:read",
+] as const;
+
 /** User grants required by the reviewed Slack API MCP tools. */
 export const OPENGENI_SLACK_MCP_USER_SCOPES = OPENGENI_SLACK_REST_USER_SCOPES;
 
@@ -182,6 +199,7 @@ export function buildOpenGeniSlackBotManifest(
     settings: {
       event_subscriptions: {
         bot_events: [...OPENGENI_SLACK_BOT_EVENTS],
+        user_events: [...OPENGENI_SLACK_USER_EVENTS],
         request_url: `${baseUrl}/v1/integrations/slack/events`,
       },
       interactivity: {

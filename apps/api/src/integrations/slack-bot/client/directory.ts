@@ -40,6 +40,29 @@ export class SlackBotDirectory extends SlackBotTransport {
   }
 
   /**
+   * Whether the bot itself is in a conversation. Slack shows a direct
+   * conversation only to who is in it, and leaves `is_member` out for some, so
+   * seeing one is the proof. Throws when Slack doesn't say.
+   */
+  async takesPartInConversation(channelId: string): Promise<boolean> {
+    const headers = await this.headersFor("channel_history.read");
+    try {
+      const payload = await this.call(headers, "conversations.info", { channel: channelId });
+      const channel = slackRecord(payload.channel);
+      if (!channel) throw new SlackBotProviderError("invalid_response");
+      return channel.is_member !== false;
+    } catch (error) {
+      if (
+        error instanceof SlackBotProviderError &&
+        (error.code === "channel_not_found" || error.code === "not_in_channel")
+      ) {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Replace one Slack user's private App Home view. `views.publish` is a
    * naturally convergent replace operation: Slack event retries may safely
    * repeat the exact bounded view without creating duplicate provider state.

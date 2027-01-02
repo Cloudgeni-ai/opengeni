@@ -11,6 +11,7 @@ import {
   githubEventTypeCatalog,
   gmailEventTypeCatalog,
   slackEventTypeCatalog,
+  slackPersonalEventTypeCatalog,
   webhookEventTypeCatalog,
   workspaceEventTypeCatalog,
 } from "../src/domain/event-triggers";
@@ -19,6 +20,7 @@ const CATALOGS: Record<EventTypeFamily, string[]> = {
   workspace: workspaceEventTypeCatalog().map((entry) => entry.type),
   github: githubEventTypeCatalog([], null).map((entry) => entry.type),
   slack: slackEventTypeCatalog().map((entry) => entry.type),
+  slack_personal: slackPersonalEventTypeCatalog().map((entry) => entry.type),
   gmail: gmailEventTypeCatalog().map((entry) => entry.type),
   linear: webhookEventTypeCatalog({ adapter: "linear", format: null }, []).map((e) => e.type),
   sentry: webhookEventTypeCatalog({ adapter: "sentry", format: null }, []).map((e) => e.type),

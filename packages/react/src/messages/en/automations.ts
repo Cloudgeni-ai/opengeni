@@ -330,6 +330,9 @@ export const automationsMessages = {
     "New and changed issues and alerts. You paste a webhook URL into Sentry once.",
   "automations.source.slack.description":
     "Mentions, messages and reactions in channels the {product} bot is in.",
+  "automations.source.slackPersonal.description":
+    "Direct messages between you and other people. Only you can see these events, and the people you write with aren't told.",
+  "automations.source.slackPersonal.name": "Slack (your DMs)",
   "automations.source.status.blocked": "Needs attention",
   "automations.source.status.off": "Off",
   "automations.source.tailscale.description":

@@ -36,7 +36,8 @@ export type EventSourceChoice =
   | "gmail"
   | "mcp"
   | "workspace"
-  | "github_personal";
+  | "github_personal"
+  | "slack_personal";
 
 export interface EventSourceChoiceMeta {
   choice: EventSourceChoice;
@@ -59,6 +60,12 @@ const CHOICE_FACTS: readonly EventSourceChoiceFacts[] = [
   { choice: "workspace", providerDomain: null, setup: "automatic", audience: "personal" },
   { choice: "github", providerDomain: "github.com", setup: "automatic", audience: "workspace" },
   { choice: "slack", providerDomain: "slack.com", setup: "automatic", audience: "workspace" },
+  {
+    choice: "slack_personal",
+    providerDomain: "slack.com",
+    setup: "automatic",
+    audience: "personal",
+  },
   { choice: "gmail", providerDomain: "mail.google.com", setup: "automatic", audience: "personal" },
   { choice: "linear", providerDomain: "linear.app", setup: "paste", audience: "choice" },
   { choice: "sentry", providerDomain: "sentry.io", setup: "paste", audience: "choice" },
@@ -123,6 +130,8 @@ export function eventSourceChoiceName(t: OpenGeniText, choice: EventSourceChoice
       return t("automations.source.workspace.name");
     case "github_personal":
       return t("automations.source.githubPersonal.name");
+    case "slack_personal":
+      return t("automations.source.slackPersonal.name");
     default:
       return String(choice);
   }
@@ -152,6 +161,8 @@ function choiceDescription(t: OpenGeniText, choice: EventSourceChoice): string {
       return t("automations.source.workspace.description");
     case "github_personal":
       return t("automations.source.githubPersonal.description");
+    case "slack_personal":
+      return t("automations.source.slackPersonal.description");
     default:
       return "";
   }
@@ -553,9 +564,9 @@ export function createEventSourceRequest(
       ...(name ? { name } : {}),
     };
   }
-  if (input.choice === "gmail") {
+  if (input.choice === "gmail" || input.choice === "slack_personal") {
     return {
-      kind: "gmail",
+      kind: input.choice,
       ...(input.connectionId ? { connectionId: input.connectionId } : {}),
       ...(name ? { name } : {}),
     };

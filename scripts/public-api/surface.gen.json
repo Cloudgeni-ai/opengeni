@@ -20259,7 +20259,7 @@
         "input"
       ],
       "shape": {
-        "$": "union=[\"1\",\"kind=github_personal\",\"kind=gmail\",\"kind=mcp\",\"kind=webhook\",\"kind=workspace\"]",
+        "$": "union=[\"1\",\"kind=github_personal\",\"kind=gmail\",\"kind=mcp\",\"kind=slack_personal\",\"kind=webhook\",\"kind=workspace\"]",
         "$|kind=webhook": "object",
         "$|kind=webhook.adapter": "ref(WebhookEventAdapter)!",
         "$|kind=webhook.format": "ref(WebhookFormat)?",
@@ -20278,6 +20278,10 @@
         "$|kind=gmail.connectionId": "string?",
         "$|kind=gmail.kind": "const!=[\"\\\"gmail\\\"\"]",
         "$|kind=gmail.name": "string?",
+        "$|kind=slack_personal": "object",
+        "$|kind=slack_personal.connectionId": "string?",
+        "$|kind=slack_personal.kind": "const!=[\"\\\"slack_personal\\\"\"]",
+        "$|kind=slack_personal.name": "string?",
         "$|kind=mcp": "object",
         "$|kind=mcp.connectionId": "string?",
         "$|kind=mcp.kind": "const!=[\"\\\"mcp\\\"\"]",
@@ -22335,7 +22339,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"github\\\"\",\"\\\"github_personal\\\"\",\"\\\"gmail\\\"\",\"\\\"mcp\\\"\",\"\\\"slack\\\"\",\"\\\"webhook\\\"\",\"\\\"workspace\\\"\"]"
+        "$": "enum=[\"\\\"github\\\"\",\"\\\"github_personal\\\"\",\"\\\"gmail\\\"\",\"\\\"mcp\\\"\",\"\\\"slack\\\"\",\"\\\"slack_personal\\\"\",\"\\\"webhook\\\"\",\"\\\"workspace\\\"\"]"
       }
     },
     "EventSourceMcpBinding": {
@@ -31160,7 +31164,7 @@
       "shape": {
         "$": "object",
         "$.key": "string!",
-        "$.kind": "enum!=[\"\\\"gmail\\\"\",\"\\\"mcp\\\"\",\"\\\"workspace\\\"\"]",
+        "$.kind": "enum!=[\"\\\"gmail\\\"\",\"\\\"mcp\\\"\",\"\\\"slack_personal\\\"\",\"\\\"workspace\\\"\"]",
         "$.name": "string!"
       }
     },

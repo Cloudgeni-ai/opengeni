@@ -13,10 +13,10 @@ after its instructions.
 
 1. `event_sources_list` lists the sources you can use, and under `readyToAdd`
    the ones that need no setup: MCP servers the user is signed in to that offer
-   events, their Gmail, and This workspace for meetings and app data changes
-   (`app.record.added` and the like). A `readyToAdd` id works
-   wherever a source id does; the user's source is added the first time it is
-   used. If the app the user means is in neither list and it sends webhooks,
+   events, their Gmail, their Slack direct messages with other people, and This
+   workspace for meetings and app data changes (`app.record.added` and the
+   like). A `readyToAdd` id works wherever a source id does; the user's source
+   is added the first time it is used. If the app the user means is in neither list and it sends webhooks,
    add it yourself with `event_sources_create_webhook` (below). A person adds
    GitHub and Slack sources in Automations. Do not build a workaround such as
    polling on a schedule unless they ask for one.

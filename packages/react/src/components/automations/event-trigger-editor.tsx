@@ -510,7 +510,7 @@ export function EventTypePicker({
   state: EventTypesState | undefined;
   /** The source's name, which the reasons a type can't be picked mention. */
   sourceName?: string | undefined;
-  /** The source, whose kind names its types; This workspace and Gmail send only the types listed. */
+  /** The source, whose kind names its types; This workspace, Gmail and Slack (your DMs) send only the types listed. */
   source?: EventTypeNameSource | undefined;
   /** Only one type (MCP triggers); picking replaces it. */
   single?: boolean | undefined;
@@ -522,7 +522,8 @@ export function EventTypePicker({
   const t = useOpenGeniText();
   const [query, setQuery] = useState("");
   const descriptors = state?.status === "ready" ? state.eventTypes : NO_EVENT_TYPES;
-  const closed = source?.kind === "workspace" || source?.kind === "gmail";
+  const closed =
+    source?.kind === "workspace" || source?.kind === "gmail" || source?.kind === "slack_personal";
   // Where types have no plain names (MCP, hand-written webhooks), the raw type tells them apart.
   const showsRawType = eventTypeFamily(source) === null;
   const options = useMemo(() => {

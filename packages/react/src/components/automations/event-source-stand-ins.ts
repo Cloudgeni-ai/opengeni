@@ -1,7 +1,8 @@
 /**
  * Sources a person can pick before they have them: the ones the server lists
  * as ready (MCP servers they are signed in to that offer events, their Gmail
- * accounts and this workspace's own events), and the host's own MCP servers.
+ * accounts, their Slack direct messages and this workspace's own events), and
+ * the host's own MCP servers.
  * None needs setting up, so each stands in for the person's own source until
  * it is used, and that source is added the first time its events are read or
  * an automation is saved on it.

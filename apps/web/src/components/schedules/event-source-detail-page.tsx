@@ -563,7 +563,9 @@ function Connection({ source }: { source: EventSource }) {
           ? "Through the Opengeni Slack bot, for the channels it is in. Invite it to a channel to hear from it."
           : source.kind === "gmail"
             ? "Through its owner's Gmail connection. Opengeni checks the mailbox for new mail."
-            : "Through its owner's sign-in to the MCP server, using the server's own events."}
+            : source.kind === "slack_personal"
+              ? "Through its owner's Slack connection. Only messages that start an automation are kept, and never messages with the Opengeni bot."
+              : "Through its owner's sign-in to the MCP server, using the server's own events."}
     </p>
   );
 }

@@ -10,6 +10,7 @@ import {
 } from "@opengeni/db";
 import { SlackBotProviderError } from "../slack-bot/api";
 import { createOpenGeniSlackBotInteractionClient } from "../slack-bot/create-client";
+import { RememberedAnswers } from "./remembered-answer";
 import { SLACK_INTERACTION_BOT_SUBJECT_ID } from "./text";
 
 /** Slack resends a callback it gets no answer to within three seconds. */
@@ -20,8 +21,11 @@ const KEPT_FOR_MS = 10 * 60_000;
 const REFUSAL_KEPT_FOR_MS = 60_000;
 const MAX_KEPT = 2_000;
 
-type Kept = { type: Promise<SlackChannelType | null>; until: number };
-const kept = new Map<string, Kept>();
+const channelTypes = new RememberedAnswers<SlackChannelType | null>({
+  keptForMs: (type) => (type === null ? REFUSAL_KEPT_FOR_MS : KEPT_FOR_MS),
+  max: MAX_KEPT,
+  timedOut: () => new SlackChannelTypeUnavailableError(),
+});
 
 const PASSING_SLACK_CODES = new Set([
   "fatal_error",
@@ -78,32 +82,9 @@ export async function slackChannelType(
   installation: SlackInstallationRoute,
   channelId: string,
 ): Promise<SlackChannelType | null> {
-  const key = `${installation.connectionId}:${channelId}`;
-  let entry = kept.get(key);
-  if (!entry || entry.until <= Date.now()) {
-    const type = askSlack(deps, installation, channelId);
-    const asked: Kept = { type, until: Date.now() + KEPT_FOR_MS };
-    const forget = () => {
-      if (kept.get(key) === asked) kept.delete(key);
-    };
-    // A failure isn't kept, so the next try asks again.
-    type.then((answer) => {
-      if (answer === null) asked.until = Date.now() + REFUSAL_KEPT_FOR_MS;
-    }, forget);
-    kept.delete(key);
-    kept.set(key, asked);
-    if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value!);
-    entry = asked;
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      entry.type,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new SlackChannelTypeUnavailableError()), LOOKUP_WAIT_MS);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
+  return await channelTypes.get(
+    `${installation.connectionId}:${channelId}`,
+    () => askSlack(deps, installation, channelId),
+    LOOKUP_WAIT_MS,
+  );
 }

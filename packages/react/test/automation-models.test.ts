@@ -447,6 +447,7 @@ describe("event sources", () => {
     ).toBe("linear");
     expect(eventSourceChoiceOf({ kind: "webhook", adapter: "standard" })).toBe("webhook");
     expect(eventSourceChoiceOf({ kind: "gmail", adapter: null })).toBe("gmail");
+    expect(eventSourceChoiceOf({ kind: "slack_personal", adapter: null })).toBe("slack_personal");
     expect(eventSourceKindLabel(t, { kind: "webhook", adapter: "sentry" })).toBe("Sentry webhook");
     expect(eventSourceKindLabel(t, tailscale)).toBe("Tailscale webhook");
     expect(eventSourceKindLabel(t, { kind: "webhook", adapter: "standard" })).toBe("Webhook");
@@ -735,6 +736,14 @@ describe("event sources", () => {
     ).toEqual({
       kind: "gmail",
     });
+    expect(
+      createEventSourceRequest(t, {
+        choice: "slack_personal",
+        name: "",
+        visibility: "private",
+        connectionId: "conn-2",
+      }),
+    ).toEqual({ kind: "slack_personal", connectionId: "conn-2" });
     expect(
       createEventSourceRequest(t, { choice: "github", name: "Repos", visibility: "workspace" }),
     ).toEqual({ kind: "github", name: "Repos" });

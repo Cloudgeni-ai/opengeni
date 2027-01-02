@@ -69,6 +69,7 @@ A scheduled task can also run when something happens: give it `events`, and each
 | `{ kind: "webhook", adapter: "custom", format }` | Any other app's webhooks, read as `format` describes: how they are signed, where the event type is, and whether one delivery holds several events. Linear, Sentry, Tailscale and Azure Monitor have presets. |
 | `{ kind: "github" }`, `{ kind: "slack" }`        | The deployment's GitHub App or Slack bot, set up automatically. The Slack bot can be installed in the workspace or shared with it by the organization.                                                       |
 | `{ kind: "gmail" }`                              | A person's Gmail connection, read while an automation listens.                                                                                                                                               |
+| `{ kind: "slack_personal" }`                     | A person's Slack direct messages with other people, through their own Slack connection. Only they can see these events.                                                                                      |
 
 Event triggers are on when `clientConfig.eventTriggers.enabled` is true (`OPENGENI_EVENT_TRIGGERS_ENABLED` on the deployment).
 

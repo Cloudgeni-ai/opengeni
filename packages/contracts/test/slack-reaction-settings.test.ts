@@ -13,6 +13,7 @@ import {
   hasOpenGeniSlackReactionScope,
   OPENGENI_MANAGED_PUBLIC_BASE_URL,
   OPENGENI_SLACK_BOT_EVENTS,
+  OPENGENI_SLACK_DIRECT_MESSAGE_EVENT_SCOPES,
   OPENGENI_SLACK_BOT_REQUESTED_SCOPES,
   openGeniSlackBotRequestedScopes,
   OPENGENI_SLACK_BOT_REQUIRED_SCOPES,
@@ -121,6 +122,14 @@ describe("Slack reaction summon workspace settings", () => {
         .oauth_config.scopes.bot,
     ).toEqual(openGeniSlackBotRequestedScopes("full"));
     expect(managed.settings.event_subscriptions.bot_events).toEqual([...OPENGENI_SLACK_BOT_EVENTS]);
+    // People's own direct messages, which their connected account must allow.
+    expect(managed.settings.event_subscriptions.user_events).toEqual([
+      "message.im",
+      "message.mpim",
+    ]);
+    for (const scope of OPENGENI_SLACK_DIRECT_MESSAGE_EVENT_SCOPES) {
+      expect(managed.oauth_config.scopes.user).toContain(scope);
+    }
     expect(managed.settings.event_subscriptions.request_url).toBe(
       "https://app.opengeni.ai/v1/integrations/slack/events",
     );

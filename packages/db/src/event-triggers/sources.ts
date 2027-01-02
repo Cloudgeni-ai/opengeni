@@ -11,6 +11,7 @@ import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { createHash, createHmac } from "node:crypto";
 import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
+import { automationsListenTo } from "../event-trigger-listening";
 import { type EventStatusReason, statusReasonFields, storedStatusReason } from "./status";
 
 // Migration 0929. Event sources deliver into a workspace; each raw delivery is
@@ -151,8 +152,10 @@ export type CreateEventSourceInput = {
   mcpServerId?: string | null;
   mcpServerUrl?: string | null;
   connectionId?: string | null;
-  /** A GitHub source's routes are keyed with this (see githubInstallationRouteKey). */
+  /** A GitHub or "Slack (your DMs)" source's routes are keyed with this. */
   routeSecret?: Uint8Array | null;
+  /** The Slack team a "Slack (your DMs)" source is routed by. */
+  slackTeamId?: string | null;
   /**
    * A webhook only: a create with the same key by the same creator returns
    * the source it made (`created: false`) while that source isn't disabled;
@@ -275,7 +278,14 @@ export async function createEventSource(
                   )
                 : input.kind === "workspace" || input.kind === "github_personal"
                   ? eq(schema.eventSources.ownerSubjectId, input.ownerSubjectId ?? "")
-                  : eq(schema.eventSources.externalKey, input.externalKey ?? ""),
+                  : and(
+                      eq(schema.eventSources.externalKey, input.externalKey ?? ""),
+                      // Each person has their own source, also for a Slack
+                      // account two people connected.
+                      ...(input.kind === "slack_personal"
+                        ? [eq(schema.eventSources.ownerSubjectId, input.ownerSubjectId ?? "")]
+                        : []),
+                    ),
             ),
           )
           .limit(1);
@@ -287,7 +297,8 @@ export async function createEventSource(
       }
       // A generic webhook's URL names its own route, and a GitHub source is
       // routed by its workspace's installations. Slack callbacks arrive
-      // already resolved to their workspace, Gmail and "This workspace" are
+      // already resolved to their workspace (a person's direct messages aren't:
+      // their source is routed by its Slack team), Gmail and "This workspace" are
       // read rather than delivered, and an MCP subscription adds its webhook
       // route when it subscribes, so those get none here.
       let routeId: string | null = null;
@@ -304,6 +315,17 @@ export async function createEventSource(
           })
           .returning({ routeId: schema.eventIngressRoutes.routeId });
         routeId = route?.routeId ?? null;
+      } else if (input.kind === "slack_personal") {
+        if (!input.routeSecret || !input.slackTeamId) {
+          throw new Error("a slack_personal source needs its Slack team and a route secret");
+        }
+        await tx.insert(schema.eventIngressRoutes).values({
+          accountId: inserted.accountId,
+          workspaceId: inserted.workspaceId,
+          sourceId: inserted.id,
+          kind: "slack",
+          externalKey: slackPersonalTeamRouteKey(input.routeSecret, input.slackTeamId),
+        });
       }
       if (eventSourceKindHasFeed(input.kind)) {
         await tx.insert(schema.eventSourceFeeds).values({
@@ -320,10 +342,117 @@ export async function createEventSource(
 /**
  * Sources whose events Opengeni reads from the app's change history instead
  * of receiving them: each has a feed (migration 0935) the feed pump reads.
- * "This workspace" reads Opengeni's own recording events the same way.
+ * "This workspace" reads Opengeni's own recording events the same way. Slack
+ * sends a person's direct messages by itself; their source's feed only checks
+ * that the person's connection still works, so its automations show as
+ * blocked when it doesn't.
  */
 export function eventSourceKindHasFeed(kind: EventSourceKind): boolean {
-  return kind === "gmail" || kind === "workspace" || kind === "github_personal";
+  return (
+    kind === "gmail" ||
+    kind === "workspace" ||
+    kind === "github_personal" ||
+    kind === "slack_personal"
+  );
+}
+
+/**
+ * The route key of the "Slack (your DMs)" sources of one Slack team, keyed
+ * like a GitHub installation's (see githubInstallationRouteKey). A route is
+ * only a candidate: intake proves that the source's owner takes part in the
+ * conversation before anything is stored.
+ */
+export function slackPersonalTeamRouteKey(routeSecret: Uint8Array, teamId: string): string {
+  return createHmac("sha256", routeSecret)
+    .update(`slack direct messages of team ${teamId}`)
+    .digest("hex");
+}
+
+/** A "Slack (your DMs)" source a runnable automation listens to. */
+export type ListeningSlackPersonalSource = {
+  id: string;
+  accountId: string;
+  workspaceId: string;
+  ownerSubjectId: string;
+  externalKey: string;
+  connectionId: string | null;
+};
+
+/**
+ * The active "Slack (your DMs)" sources of these Slack teams that a runnable
+ * automation listens to, in every workspace.
+ */
+export async function listListeningSlackPersonalSources(
+  db: Database,
+  routeSecret: Uint8Array,
+  teamIds: readonly string[],
+): Promise<ListeningSlackPersonalSource[]> {
+  if (teamIds.length === 0) return [];
+  const routes = await db
+    .select({
+      workspaceId: schema.eventIngressRoutes.workspaceId,
+      sourceId: schema.eventIngressRoutes.sourceId,
+    })
+    .from(schema.eventIngressRoutes)
+    .where(
+      and(
+        eq(schema.eventIngressRoutes.kind, "slack"),
+        inArray(
+          schema.eventIngressRoutes.externalKey,
+          teamIds.map((teamId) => slackPersonalTeamRouteKey(routeSecret, teamId)),
+        ),
+      ),
+    );
+  const byWorkspace = new Map<string, string[]>();
+  for (const route of routes) {
+    byWorkspace.set(route.workspaceId, [
+      ...(byWorkspace.get(route.workspaceId) ?? []),
+      route.sourceId,
+    ]);
+  }
+  const found = await Promise.all(
+    [...byWorkspace].map(([workspaceId, sourceIds]) =>
+      withWorkspaceRls(db, workspaceId, async (scoped) =>
+        scoped
+          .select({
+            id: schema.eventSources.id,
+            accountId: schema.eventSources.accountId,
+            workspaceId: schema.eventSources.workspaceId,
+            ownerSubjectId: schema.eventSources.ownerSubjectId,
+            externalKey: schema.eventSources.externalKey,
+            connectionId: schema.eventSources.connectionId,
+          })
+          .from(schema.eventSources)
+          .where(
+            and(
+              eq(schema.eventSources.workspaceId, workspaceId),
+              inArray(schema.eventSources.id, sourceIds),
+              eq(schema.eventSources.kind, "slack_personal"),
+              eq(schema.eventSources.status, "active"),
+              automationsListenTo(workspaceId, sql`${schema.eventSources.id}`),
+            ),
+          ),
+      ),
+    ),
+  );
+  return found
+    .flat()
+    .flatMap((source) =>
+      source.ownerSubjectId && source.externalKey
+        ? [{ ...source, ownerSubjectId: source.ownerSubjectId, externalKey: source.externalKey }]
+        : [],
+    );
+}
+
+/** Have the feed pump look at one source now. */
+export async function wakeEventSourceFeed(
+  db: Database,
+  workspaceId: string,
+  sourceId: string,
+): Promise<void> {
+  await withWorkspaceRls(db, workspaceId, (scoped) =>
+    wakeEventSourceFeeds(scoped, workspaceId, [sourceId]),
+  );
 }
 
 /**

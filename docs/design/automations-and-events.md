@@ -26,7 +26,8 @@ an agent reliably, without a second execution engine beside scheduled tasks.
     Sentry, any other app whose webhook format the source describes, or any
     sender that signs with Standard Webhooks);
   - an **app** Opengeni already connects to and receives events from directly
-    (GitHub through the platform GitHub App, Slack through the Slack app), or
+    (GitHub through the platform GitHub App, Slack through the Slack app, also a
+    person's own Slack direct messages), or
     reads changes from (Gmail, through the owner's Gmail connection);
   - an **MCP connection** whose server offers the events extension;
   - **this workspace** itself: things that happen in Opengeni, such as a
@@ -34,7 +35,8 @@ an agent reliably, without a second execution engine beside scheduled tasks.
     usage limit being reached.
 
   Sources a person can only own themselves (an MCP server they are signed in
-  to that offers events, a Gmail account they connected, this workspace) need
+  to that offers events, a Gmail account or the direct messages of a Slack
+  account they connected, this workspace) need
   no setting up: they are offered by key and added the first time they are
   used. See [Ready sources](#ready-sources).
 - **Event.** One normalized occurrence: source, type, time, subject, actor,
@@ -574,6 +576,52 @@ first use; `POST /event-sources {kind: "github_personal"}` does too.
   off and block after an hour, like other feeds. Its deliveries can't be
   replayed.
 
+### Slack (your DMs)
+
+The direct messages between one person and other people in Slack, for that
+person's own automations: a source of kind `slack_personal` (migrations `2327`
+to `2330`). It never carries a conversation the Opengeni bot is in, so what
+Opengeni writes to a person can't start their automations.
+
+- **One source per person and Slack account, private to them.** It is keyed by
+  Slack team and Slack user, uses their own Slack connection and can't be
+  shared. It is a [ready source](#ready-sources) when that connection has
+  `im:history`, `im:read`, `mpim:history`, `mpim:read` and `users:read`.
+- **Slack pushes the messages** to the address the bot's events use, because
+  the app subscribes to `message.im` and `message.mpim` for users. Polling was
+  rejected: Slack can limit `conversations.history` to one call a minute, and a
+  person has many conversations. The events route first settles whether the
+  conversation is the bot's
+  ([slack-bot.md](../slack-bot.md#peoples-own-direct-messages-for-automations)).
+- **Candidates, then proof.** A source has an ingress route by a keyed hash of
+  its Slack team, which only finds candidates. Before anything is stored, the
+  owner's part in that exact conversation is proven: they wrote the message,
+  Slack's callback names them, or `conversations.info` shows it to their own
+  token. In a one-to-one both people can have the source, and each gets their
+  own event.
+- **Types**: `message.received` (someone else wrote) and `message.sent` (the
+  owner wrote). Data: the conversation's id and type (`direct` or `group`), the
+  writer's id and name, text, `in_thread`, `ts` and `thread_ts`, the number of
+  files and, for a sent direct message, whom it went to. Edits, deletions,
+  notices, notes to oneself and messages with apps or Slackbot give no event.
+- **Own events.** A message written through this deployment's Slack app, by
+  either person's agent, counts as Opengeni's own, so two automations that
+  answer each other don't keep each other going unless a trigger asks for own
+  events.
+- **Stored only when used.** A message is recorded for an owner only when one
+  of their runnable automations fires on it: its type, conditions and own-event
+  choice all match. Otherwise nothing about it is stored or logged. The
+  delivery keeps the fields above, not Slack's envelope, and can be replayed.
+- **Once per message.** The dedupe key is the conversation and `ts`, so Slack's
+  retries and a second callback for the same message add nothing. When Slack
+  or the database doesn't answer in time, the callback gets 503 and Slack sends
+  it again; an owner whose event is stored already gets no second one.
+- **Failures.** Its feed reads no messages: every 15 minutes it checks the
+  owner's sign-in (`auth.test`) and granted access. A lost connection, a
+  missing permission or another Slack account blocks the triggers with a plain
+  reason, and the first good check, or the next message, unblocks them.
+  Messages written in the meantime are not fetched afterwards.
+
 ### This workspace
 
 Things that happen in Opengeni itself are events too: meeting recordings
@@ -776,6 +824,8 @@ name:
   through the embedding app are left out, as they are for MCP sources.
 - `gmail:<connectionId>` for each Gmail account they connected, named
   "Gmail (address)" as its source will be.
+- `slack-dms:<connectionId>` for the direct messages of each Slack account they
+  connected with access to them, named "Slack (your DMs)".
 - `workspace` for this workspace's own events.
 
 A workspace API key owns no sources, so it gets an empty list. Anywhere a

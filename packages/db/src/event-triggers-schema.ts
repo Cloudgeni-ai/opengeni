@@ -70,10 +70,12 @@ export const eventSources = pgTable(
 );
 
 /**
- * Credential-free routing from a webhook URL (its random route id) or a GitHub
- * App installation to a source. No tenant RLS: intake finds the workspace
- * here. So it holds no provider identity: a GitHub route's external key is a
- * keyed hash of the installation (githubInstallationRouteKey).
+ * Credential-free routing from a webhook URL (its random route id), a GitHub
+ * App installation or a Slack team (for "Slack (your DMs)") to a source. No
+ * tenant RLS: intake finds the workspace here. So it holds no provider
+ * identity: a GitHub route's external key is a keyed hash of the installation
+ * (githubInstallationRouteKey), a Slack one's of the team
+ * (slackPersonalTeamRouteKey).
  */
 export const eventIngressRoutes = pgTable(
   "event_ingress_routes",
