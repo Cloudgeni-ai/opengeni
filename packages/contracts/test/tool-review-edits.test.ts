@@ -275,6 +275,20 @@ test("a decision carries edits only in their exact shape", () => {
   expect(event({ fields: {} })).toBe(false);
 });
 
+test("a decision carries what its card showed, as a few short facts", () => {
+  const event = (shownFacts: unknown) =>
+    ClientSessionEvent.safeParse({
+      type: "user.approvalDecision",
+      payload: { approvalId: "call-1", decision: "approve", shownFacts },
+    });
+  const fact = { label: "Who", value: "Anna Berg" };
+  expect(event([fact]).data).toMatchObject({ payload: { shownFacts: [fact] } });
+  expect(event(Array(13).fill(fact)).success).toBe(false);
+  expect(event([{ ...fact, value: "x".repeat(257) }]).success).toBe(false);
+  expect(event([{ ...fact, value: " " }]).success).toBe(false);
+  expect(event([{ ...fact, id: "42" }]).success).toBe(false);
+});
+
 describe("a person's version of the draft on a decision card", () => {
   const draft = { to: "Ida", subject: "Offer", text: "Hi Ida,\nsix months?" };
   const check = (over: Partial<typeof draft>) =>

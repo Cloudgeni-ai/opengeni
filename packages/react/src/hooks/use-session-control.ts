@@ -15,7 +15,28 @@ export type ApprovalDecisionOptions = {
   throwOnError?: boolean | undefined;
   /** The person's own version of an email they approve (`ToolActionReview.editable`). */
   edits?: ToolReviewEdits | undefined;
+  /**
+   * Short facts your own card showed ("Who: Anna Berg"), the ones that
+   * identify the request first: the chat's history names three of them beside
+   * the answer. At most 12 are kept, with labels cut at 64 and values at 256
+   * characters. Everyone in the chat can read them.
+   */
+  shownFacts?: Array<{ label: string; value: string }> | undefined;
 };
+
+/** Display text must never stop an answer, so it is cut to what the API accepts. */
+function sendableFacts(facts: ApprovalDecisionOptions["shownFacts"]) {
+  const cut = (text: string, max: number) => {
+    const trimmed = text.trim();
+    return trimmed.length <= max
+      ? trimmed
+      : `${trimmed.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…`;
+  };
+  return (facts ?? [])
+    .map(({ label, value }) => ({ label: cut(label, 64), value: cut(value, 256) }))
+    .filter((fact) => fact.label && fact.value)
+    .slice(0, 12);
+}
 
 export type UseSessionControlResult = {
   pause: (reason?: string) => Promise<SessionControlResponse | null>;
@@ -126,6 +147,7 @@ export function useSessionControl(
         };
       }
       const clientEventId = pendingApproval.current.clientEventId;
+      const shownFacts = sendableFacts(decisionOptions.shownFacts);
       let refusal: { cause: unknown } | null = null;
       const accepted = await runApproval(async () => {
         try {
@@ -135,6 +157,7 @@ export function useSessionControl(
             ...(message !== undefined ? { message } : {}),
             ...(answer !== undefined ? answer : {}),
             ...(decisionOptions.edits ? { edits: decisionOptions.edits } : {}),
+            ...(shownFacts.length > 0 ? { shownFacts } : {}),
             clientEventId,
           });
         } catch (cause) {

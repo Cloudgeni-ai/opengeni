@@ -279,6 +279,8 @@ export async function decideConnectorActionWait(
     subjectId: string;
     decision: "approve" | "reject";
     message?: string;
+    /** What the card showed, kept with the decision for the chat's history. */
+    shownFacts?: unknown;
     edits?: ToolReviewEdits;
     respondedByKind?: ChildRequiresActionRespondedByKind;
     decidedBySignedInPerson?: boolean;
@@ -433,6 +435,7 @@ export async function decideConnectorActionWait(
                     ...(said && byPerson && input.saidBySignedInPerson
                       ? { messageBy: "person" }
                       : {}),
+                    ...(input.shownFacts !== undefined ? { shownFacts: input.shownFacts } : {}),
                     ...(editsDigest ? { editsDigest } : {}),
                   },
                   clientEventId: input.clientEventId ?? null,

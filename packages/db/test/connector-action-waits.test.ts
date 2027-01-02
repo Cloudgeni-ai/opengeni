@@ -219,13 +219,23 @@ async function askedToSend(
     }))!;
   const decide = async (
     decision: "approve" | "reject",
-    extra: { subjectId?: string; fields?: ToolReviewEditedFields; message?: string } = {},
+    extra: {
+      subjectId?: string;
+      fields?: ToolReviewEditedFields;
+      message?: string;
+      shownFacts?: Array<{ label: string; value: string }>;
+    } = {},
   ) =>
     await acceptSessionApprovalDecision(client.db, {
       ...scope,
       sessionId: session.id,
       subjectId: extra.subjectId ?? alice,
-      payload: { approvalId, decision, ...(extra.message ? { message: extra.message } : {}) },
+      payload: {
+        approvalId,
+        decision,
+        ...(extra.message ? { message: extra.message } : {}),
+        ...(extra.shownFacts ? { shownFacts: extra.shownFacts } : {}),
+      },
       ...(extra.fields
         ? { edits: { actionDigest: (await review()).actionDigest, fields: extra.fields } }
         : {}),
@@ -356,9 +366,15 @@ test("the person's own words reach the agent when they decline", async () => {
   const chat = await askedToSend();
   await chat.wait();
   await chat.endTurn(chat.asking);
-  const declined = await chat.decide("reject", { message: "Ask Bo first." });
+  const shownFacts = [{ label: "To", value: "Anna Berg" }];
+  const declined = await chat.decide("reject", { message: "Ask Bo first.", shownFacts });
   if (declined.action !== "accepted") throw new Error(declined.message);
-  expect(declined.event.payload).toMatchObject({ messageBy: "person", message: "Ask Bo first." });
+  // What the card showed stays with the decision; the agent isn't told.
+  expect(declined.event.payload).toMatchObject({
+    messageBy: "person",
+    message: "Ask Bo first.",
+    shownFacts,
+  });
   expect(await chat.updates()).toMatchObject([{ state: "declined", detail: "Ask Bo first." }]);
   const next = await chat.claim();
   expect(await listApprovedConnectorActionWaits(client.db, next)).toEqual({ ready: [], lost: [] });

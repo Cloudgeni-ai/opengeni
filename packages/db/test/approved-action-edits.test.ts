@@ -556,7 +556,11 @@ test("what a signed-in person writes when they decline is marked as theirs, only
     decision: "reject",
     message,
   });
-  expect(await decline(cards, silent, {}, { message: "  " })).not.toHaveProperty("messageBy");
+  // What the card showed is kept with the decision, in its turn too.
+  const shownFacts = [{ label: "To", value: "Anna Berg" }];
+  const unsaid = await decline(cards, silent, {}, { message: "  ", shownFacts });
+  expect(unsaid).not.toHaveProperty("messageBy");
+  expect(unsaid).toMatchObject({ shownFacts });
   expect(await decline(cards, parent, { respondedByKind: "agent_attempt" })).not.toHaveProperty(
     "messageBy",
   );

@@ -324,6 +324,19 @@ function approvalDecision(payload: JsonRecord): JsonRecord | null {
   if (!isText(payload.approvalId) || !isClosed(APPROVAL_DECISIONS, payload.decision)) return null;
   const projected: JsonRecord = { approvalId: payload.approvalId, decision: payload.decision };
   if (typeof payload.message === "string") projected.message = payload.message;
+  // What the embedding app's own card showed, in the bounds it was accepted with.
+  const shown = (Array.isArray(payload.shownFacts) ? payload.shownFacts : [])
+    .slice(0, 12)
+    .flatMap((fact) =>
+      isRecord(fact) &&
+      isText(fact.label) &&
+      fact.label.length <= 64 &&
+      isText(fact.value) &&
+      fact.value.length <= 256
+        ? [{ label: fact.label, value: fact.value }]
+        : [],
+    );
+  if (shown.length > 0) projected.shownFacts = shown;
   return projected;
 }
 

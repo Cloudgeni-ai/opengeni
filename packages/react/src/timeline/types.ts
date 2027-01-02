@@ -489,9 +489,12 @@ export type NoticeItem = {
     toolName?: string;
     /**
      * Server-read facts about what it changes (the approval's `targetFacts`), in card
-     * order; history uses them only to tell two alike lines apart.
+     * order; history uses them only to tell two alike lines apart. Without any,
+     * the facts the card showed (the decision's `shownFacts`).
      */
     facts?: Array<{ label: string; value: string }>;
+    /** `facts` are what the app's card showed: history names the first three. */
+    factsShown?: true;
     /** automatic_reject: Opengeni declined it, not the person. */
     decision?: "approve" | "reject" | "automatic_reject";
     /** What the person wrote when they declined it, where the decision says it is theirs. */

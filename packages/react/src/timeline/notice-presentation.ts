@@ -71,7 +71,8 @@ function tellingFact(action: ApprovalAction, alike: ApprovalAction[]): string | 
  * approved “Remove the Gmail connection for anna@example.com”." Actions it
  * asked about without a recorded answer are left out; with none answered it
  * reads "Not answered.". Two that would read the same get the first fact that
- * tells them apart: "(Added: 2 Oct 2026, 10:12 UTC)".
+ * tells them apart: "(Added: 2 Oct 2026, 10:12 UTC)". One whose decision says
+ * what the app's card showed names the first three facts.
  */
 export function noticeDisplayText(
   t: OpenGeniText,
@@ -107,7 +108,16 @@ export function noticeDisplayText(
     }));
     const line = ({ action, title }: (typeof titled)[number]) => {
       const alike = titled.filter((other) => other.title === title).map((other) => other.action);
-      const detail = alike.length > 1 ? tellingFact(action, alike) : undefined;
+      // Alike requests asked at different times have a line each, so what the
+      // app's card showed is named even when nothing here reads the same.
+      const detail = action.factsShown
+        ? action.facts
+            ?.slice(0, 3)
+            .map((fact) => `${fact.label}: ${fact.value}`)
+            .join(" · ")
+        : alike.length > 1
+          ? tellingFact(action, alike)
+          : undefined;
       if (detail)
         return action.decision === "approve"
           ? t("timeline.noticePresentation.youApprovedTitleWithDetail", { title, detail })

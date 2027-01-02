@@ -125,7 +125,10 @@ export class TimelineBuild {
   // then, and no new decision will be recorded.
   readonly approvalDecisions = new Map<
     string,
-    Pick<NonNullable<NoticeItem["approvalActions"]>[number], "decision" | "declinedSaying">
+    Pick<
+      NonNullable<NoticeItem["approvalActions"]>[number],
+      "decision" | "declinedSaying" | "facts"
+    >
   >();
   // Each turn's latest approval wait, for a decision that names none of its
   // actions, with the one approval id an older request may carry instead.
