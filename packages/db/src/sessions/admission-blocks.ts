@@ -116,7 +116,8 @@ export async function blockSessionWorkBeforeAttemptClaim(
         const locks = await lockChildLifecycleOutboxWriteRowsTx(
           tx as unknown as Database,
           workspaceId,
-          { sessionId: input.sessionId },
+          // The parent's status decides which ancestor hears of the block.
+          { sessionId: input.sessionId, parentLock: "write" },
         );
         const { session } = locks;
         if (

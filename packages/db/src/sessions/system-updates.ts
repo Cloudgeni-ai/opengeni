@@ -176,6 +176,15 @@ export async function addSessionSystemUpdateWithSourceMutation<
   ) => Promise<void>,
   options: {
     /**
+     * Child results come in bursts, and each needs the parent's row. They wait
+     * for their turn here, before this transaction holds or asks for anything
+     * else, so at most one of them stands in the queue for that row. The
+     * parent's own calls and Pause then wait behind one delivery, not behind
+     * every child that finished before them. The row still orders all writers;
+     * this only decides where deliveries wait for it.
+     */
+    queueWithOtherDeliveries?: boolean;
+    /**
      * Admit only when the already-locked session has no work in progress:
      * idle, or failed (its last turn ended and it accepts new turns).
      */
@@ -214,6 +223,11 @@ export async function addSessionSystemUpdateWithSourceMutation<
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) =>
       await scopedDb.transaction(async (tx) => {
+        if (options.queueWithOtherDeliveries) {
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtextextended(${`session-child-deliveries:${input.sessionId}`}, 0))`,
+          );
+        }
         const locks = await lockSessionEventWriteRows(tx as unknown as Database, {
           workspaceId: input.workspaceId,
           controlLock: "share",

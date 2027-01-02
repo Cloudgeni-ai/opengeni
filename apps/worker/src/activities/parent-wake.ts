@@ -56,66 +56,90 @@ export type ReconcileAutomaticSessionTitleFanoutOverrides = Partial<{
 }>;
 
 /**
- * Enrich and deliver the durable idle-boundary row committed by
+ * Complete the durable idle-boundary row written by
  * settleSessionIdleWithParentOutbox. Idle has no single owning turn, so its
- * stable episode identity is the newest non-status event sequence.
+ * stable episode identity is the newest non-status event sequence. Returns the
+ * row that is still to be delivered, or null when there is none. It writes only
+ * the row, so the caller can run it in the settlement's own transaction.
  */
+export async function completeChildIdleOutbox(
+  db: Database,
+  workspaceId: string,
+  childSessionId: string,
+  episodeKey: string,
+): Promise<SessionSystemUpdateOutboxDelivery | null> {
+  const child = await getSession(db, workspaceId, childSessionId);
+  if (!child || !child.parentSessionId) return null;
+  const committed = await getSessionSystemUpdateOutboxByDedupeKey(db, {
+    accountId: child.accountId,
+    workspaceId,
+    dedupeKey: `child-completion:${childSessionId}:${episodeKey}`,
+  });
+  if (!committed) throw new Error("Committed idle child-result outbox disappeared");
+  if (committed.status === "delivered") return null;
+  // The settlement found that the child's last input was refused: its notice
+  // is final as committed, never rewritten into a finished child's result.
+  if (committed.payload.type === "child_terminal_result" && committed.payload.status === "failed") {
+    return committed;
+  }
+  const goal = await getSessionGoal(db, workspaceId, childSessionId);
+  // The idle settlement committed this row with the child's frozen final
+  // answer. This adds the goal facts; the upsert keeps the frozen content.
+  const payload = childCompletionPayload(child, goal);
+  const outbox = await getOrCreateSessionSystemUpdateOutbox(db, {
+    // Lifecycle settlement owns the complete accepted authority. Enrichment
+    // changes only goal facts, never reconstructs or drops frozen lineage.
+    ...committed,
+    kind: "child_terminal_result",
+    classification: goal?.status === "paused" ? "action_required" : "success",
+    summary: childCompletionSummary(child, goal, "idle"),
+    payload,
+  });
+  return outbox.status === "delivered" ? null : outbox;
+}
+
+/**
+ * Hand a completed, committed child result to the parent. This is the only step
+ * that takes the parent's write lock, in its own transaction.
+ */
+export async function deliverChildIdleOutbox(
+  svc: NotifyServices,
+  outbox: SessionSystemUpdateOutboxDelivery,
+): Promise<void> {
+  try {
+    await deliverParentSystemUpdateOutbox(svc, outbox);
+  } catch (error) {
+    reportIdleDeliveryFailure(svc, outbox.sourceSessionId, error);
+  }
+}
+
+/** A durable pending outbox row survives this boundary. The workflow's own idle
+ * settlement and the global worker reaper retry it. */
+function reportIdleDeliveryFailure(
+  svc: NotifyServices,
+  childSessionId: string,
+  error: unknown,
+): void {
+  svc.observability.error("Failed to wake parent session on worker idle boundary", {
+    childSessionId,
+    error,
+  });
+}
+
+/** Complete and deliver the row of an idle settlement that already committed. */
 export async function notifyParentOfChildIdle(
   svc: NotifyServices,
   workspaceId: string,
   childSessionId: string,
   episodeKey: string,
-  afterCommit?: (effect: () => Promise<void>) => void,
 ): Promise<void> {
+  let outbox: SessionSystemUpdateOutboxDelivery | null;
   try {
-    const child = await getSession(svc.db, workspaceId, childSessionId);
-    if (!child || !child.parentSessionId) {
-      return;
-    }
-    const clientEventId = `child-completion:${childSessionId}:${episodeKey}`;
-    const committed = await getSessionSystemUpdateOutboxByDedupeKey(svc.db, {
-      accountId: child.accountId,
-      workspaceId,
-      dedupeKey: clientEventId,
-    });
-    if (!committed) throw new Error("Committed idle child-result outbox disappeared");
-    if (committed.status === "delivered") return;
-    // The settlement found that the child's last input was refused: its notice
-    // is final as committed, never rewritten into a finished child's result.
-    if (
-      committed.payload.type === "child_terminal_result" &&
-      committed.payload.status === "failed"
-    ) {
-      return await deliverParentSystemUpdateOutbox(svc, committed, afterCommit);
-    }
-    const goal = await getSessionGoal(svc.db, workspaceId, childSessionId);
-    // The idle settlement committed this row with the child's frozen final
-    // answer. This adds the goal facts; the upsert keeps the frozen content.
-    const payload = childCompletionPayload(child, goal);
-    const outbox = await getOrCreateSessionSystemUpdateOutbox(svc.db, {
-      // Lifecycle settlement owns the complete accepted authority. Enrichment
-      // changes only goal facts, never reconstructs or drops frozen lineage.
-      ...committed,
-      kind: "child_terminal_result",
-      classification: goal?.status === "paused" ? "action_required" : "success",
-      summary: childCompletionSummary(child, goal, "idle"),
-      payload,
-    });
-    if (outbox.status === "delivered") {
-      return;
-    }
-    await deliverParentSystemUpdateOutbox(svc, outbox, afterCommit);
+    outbox = await completeChildIdleOutbox(svc.db, workspaceId, childSessionId, episodeKey);
   } catch (error) {
-    // An early report must roll back with a failed parent insert. Only the
-    // ordinary workflow path has an independently committed pending row.
-    if (afterCommit) throw error;
-    // A durable pending outbox row survives this boundary. The global worker
-    // reaper retries it; child terminal settlement never depends on this turn.
-    svc.observability.error("Failed to wake parent session on worker idle boundary", {
-      childSessionId,
-      error,
-    });
+    return reportIdleDeliveryFailure(svc, childSessionId, error);
   }
+  if (outbox) await deliverChildIdleOutbox(svc, outbox);
 }
 
 /**
@@ -201,65 +225,89 @@ export async function deliverChildRequiresActionToParent(
   );
 }
 
+/** The last delivery to each parent that this process has started or queued. */
+const deliveriesByParent = new Map<string, Promise<void>>();
+
+/**
+ * Deliveries to one parent run one at a time anyway: each needs the parent's
+ * row. Here they wait for it in memory instead of each on a database connection
+ * that the worker's other chats need (`queueWithOtherDeliveries` does the same
+ * between processes). Never call it inside a transaction: the delivery ahead
+ * may need a row that the transaction holds.
+ */
+async function inTurnForParent<T>(parentSessionId: string, deliver: () => Promise<T>): Promise<T> {
+  const ahead = deliveriesByParent.get(parentSessionId) ?? Promise.resolve();
+  const delivery = ahead.then(deliver);
+  const settled = delivery.then(
+    () => undefined,
+    () => undefined,
+  );
+  deliveriesByParent.set(parentSessionId, settled);
+  try {
+    return await delivery;
+  } finally {
+    if (deliveriesByParent.get(parentSessionId) === settled) {
+      deliveriesByParent.delete(parentSessionId);
+    }
+  }
+}
+
 async function deliverParentSystemUpdateOutbox(
   svc: NotifyServices,
   outbox: SessionSystemUpdateOutboxDelivery,
-  afterCommit?: (effect: () => Promise<void>) => void,
 ): Promise<void> {
   try {
-    const result = await addSessionSystemUpdateWithSourceMutation(
-      svc.db,
-      {
-        accountId: outbox.accountId,
-        workspaceId: outbox.workspaceId,
-        sessionId: outbox.targetSessionId,
-        ...sessionSystemUpdateOutboxKindPayload(outbox),
-        classification: outbox.classification,
-        sourceId: outbox.sourceId,
-        dedupeKey: outbox.dedupeKey,
-        summary: outbox.summary,
-        lineage: outbox.lineage,
-        personalConnectionDelegations: outbox.personalConnectionDelegations,
-        mcpAccountBindings: outbox.mcpAccountBindings,
-        xaiProviderAccountAuthoritySnapshot: outbox.xaiProviderAccountAuthoritySnapshot,
-        claudeProviderAccountAuthoritySnapshot: outbox.claudeProviderAccountAuthoritySnapshot,
-        subscriptionAuthority: outbox.subscriptionAuthority,
-      },
-      async (tx) => {
-        await markSessionSystemUpdateOutboxDeliveredInTransaction(tx, outbox);
-      },
+    const result = await inTurnForParent(outbox.targetSessionId, () =>
+      addSessionSystemUpdateWithSourceMutation(
+        svc.db,
+        {
+          accountId: outbox.accountId,
+          workspaceId: outbox.workspaceId,
+          sessionId: outbox.targetSessionId,
+          ...sessionSystemUpdateOutboxKindPayload(outbox),
+          classification: outbox.classification,
+          sourceId: outbox.sourceId,
+          dedupeKey: outbox.dedupeKey,
+          summary: outbox.summary,
+          lineage: outbox.lineage,
+          personalConnectionDelegations: outbox.personalConnectionDelegations,
+          mcpAccountBindings: outbox.mcpAccountBindings,
+          xaiProviderAccountAuthoritySnapshot: outbox.xaiProviderAccountAuthoritySnapshot,
+          claudeProviderAccountAuthoritySnapshot: outbox.claudeProviderAccountAuthoritySnapshot,
+          subscriptionAuthority: outbox.subscriptionAuthority,
+        },
+        async (tx) => {
+          await markSessionSystemUpdateOutboxDeliveredInTransaction(tx, outbox);
+        },
+        { queueWithOtherDeliveries: true },
+      ),
     );
     if (result.reason === "session_cancelled") {
       return;
     }
-    const publish = async () => {
-      if (result.added && result.events.length > 0) {
-        await svc.bus.publish(outbox.workspaceId, outbox.targetSessionId, result.events);
+    if (result.added && result.events.length > 0) {
+      await svc.bus.publish(outbox.workspaceId, outbox.targetSessionId, result.events);
+    }
+    if (result.shouldWake && svc.wakeSessionWorkflow) {
+      if (result.workflowWakeRevision === null) {
+        throw new Error("Runnable system update has no workflow wake revision");
       }
-      if (result.shouldWake && svc.wakeSessionWorkflow) {
-        if (result.workflowWakeRevision === null) {
-          throw new Error("Runnable system update has no workflow wake revision");
-        }
-        await svc.wakeSessionWorkflow({
-          accountId: outbox.accountId,
-          workspaceId: outbox.workspaceId,
-          sessionId: outbox.targetSessionId,
-          workflowId: result.temporalWorkflowId ?? `session-${outbox.targetSessionId}`,
-          wakeRevision: result.workflowWakeRevision,
-        });
-      }
-      svc.observability.info("Delivered child lifecycle notice to parent session", {
-        childSessionId: outbox.sourceSessionId,
-        parentSessionId: outbox.targetSessionId,
-        kind: outbox.kind,
-        dedupeKey: outbox.dedupeKey,
-        woke: result.shouldWake,
+      await svc.wakeSessionWorkflow({
+        accountId: outbox.accountId,
+        workspaceId: outbox.workspaceId,
+        sessionId: outbox.targetSessionId,
+        workflowId: result.temporalWorkflowId ?? `session-${outbox.targetSessionId}`,
+        wakeRevision: result.workflowWakeRevision,
       });
-    };
-    if (afterCommit) afterCommit(publish);
-    else await publish();
+    }
+    svc.observability.info("Delivered child lifecycle notice to parent session", {
+      childSessionId: outbox.sourceSessionId,
+      parentSessionId: outbox.targetSessionId,
+      kind: outbox.kind,
+      dedupeKey: outbox.dedupeKey,
+      woke: result.shouldWake,
+    });
   } catch (error) {
-    if (afterCommit) throw error;
     await markSessionSystemUpdateOutboxFailed(svc.db, outbox, errorMessage(error)).catch(
       () => undefined,
     );

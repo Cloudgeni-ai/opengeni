@@ -344,3 +344,68 @@ test("the sequence of a locked session comes only from its cursor", async () => 
   );
   expect(admission.sessions[0]).not.toHaveProperty("lastSequence");
 });
+
+test.each(["identity", "write"] as const)(
+  "an identity hold keeps the sessions' UUID order (%s first)",
+  async (first) => {
+    const { workspaceId, sessionIds } = await fixture();
+    const [owner] = await shared.admin<{ account_id: string }[]>`
+      select account_id from sessions where id = ${sessionIds[0]!}`;
+    const other = await createSession(client.db, {
+      accountId: owner!.account_id,
+      workspaceId,
+      initialMessage: "lock pipeline",
+      metadata: {},
+      resources: [],
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const [lower, higher] = [sessionIds[0]!, other.id].sort() as [string, string];
+    const [identitySessionId, written] = first === "identity" ? [lower, higher] : [higher, lower];
+    const held = gate();
+    const release = gate();
+    const holder = shared.admin.begin(async (tx) => {
+      await tx`select id from sessions where id = ${lower} for update`;
+      held.release();
+      await release.promise;
+    });
+    await held.promise;
+    const started = gate();
+    let pid = 0;
+    const pending = withWorkspaceRls(client.db, workspaceId, async (tx) => {
+      const rows = await tx.execute(sql`select pg_backend_pid() as pid`);
+      pid = Number(rows[0].pid);
+      started.release();
+      const locks = await lockSessionEventWriteRows(tx, {
+        workspaceId,
+        controlLock: "none",
+        sessionIds: [written],
+        identitySessionId,
+      });
+      // Another writer of the session that is only held goes on; deleting it waits.
+      await observer`select id from sessions where id = ${identitySessionId} for no key update nowait`;
+      await expect(
+        observer`select id from sessions where id = ${identitySessionId} for update nowait`.execute(),
+      ).rejects.toMatchObject({ code: "55P03" });
+      return locks;
+    });
+    try {
+      await started.promise;
+      await waitForLock(pid);
+      // It waits for the lower id and holds nothing of the higher one yet.
+      await observer`select id from sessions where id = ${higher} for update nowait`;
+      release.release();
+      await holder;
+      const locks = await pending;
+      expect(locks.sessions.map((session) => session.id)).toEqual([written]);
+      expect(locks.cursors.map((cursor) => cursor.sessionId)).toEqual([written]);
+      expect(locks.identitySession).toEqual({ id: identitySessionId });
+    } finally {
+      release.release();
+      await holder;
+      await pending.catch(() => {});
+    }
+  },
+);

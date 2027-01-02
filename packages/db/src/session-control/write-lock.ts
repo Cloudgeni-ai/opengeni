@@ -34,6 +34,15 @@ export type SessionEventWriteLockInput = {
    */
   sessionLock?: "no_key_update" | "key_share" | "share";
   sessionIds?: string[];
+  /**
+   * One more session, held FOR KEY SHARE in the same UUID order and without its
+   * event cursor: the parent that a child's transaction writes a notice for. It
+   * cannot be deleted or change its key until commit, which is what the
+   * notice's foreign key needs, while its own writers and other children go on.
+   * It fences nothing else, so a transaction that reads the parent's state to
+   * decide something, or writes to it, names it in `sessionIds` instead.
+   */
+  identitySessionId?: string;
   turnIds?: string[];
   attemptIds?: string[];
 };
@@ -85,6 +94,8 @@ export type SessionEventWriteLocks = {
   control: WorkspaceControlRow | null;
   workspace: typeof schema.workspaces.$inferSelect | null;
   sessions: Array<SequencedSessionRow>;
+  /** Set only for `identitySessionId`: null when that session does not exist. */
+  identitySession?: { id: string } | null;
   cursors: Array<
     Pick<typeof schema.sessionEventCursors.$inferSelect, keyof typeof writeCursorColumns>
   >;
@@ -176,6 +187,7 @@ export type SessionEventWriteFenceLocks = {
   sessions: Array<
     SequencedSessionRow<Pick<typeof schema.sessions.$inferSelect, keyof typeof eventSessionColumns>>
   >;
+  identitySession?: { id: string } | null;
   cursors: SessionEventWriteLocks["cursors"];
   turns: Array<Pick<typeof schema.sessionTurns.$inferSelect, keyof typeof eventTurnColumns>>;
   attempts: Array<
@@ -199,7 +211,8 @@ export type SessionEventWriteAdmissionLocks = Omit<SessionEventWriteFenceLocks, 
  *   workspace-control advisory lock + workspace_inference_controls row
  *     (when control-aware; see `lockWorkspaceInferenceControl`)
  *     -> actual workspaces row FOR KEY SHARE
- *     -> session rows FOR NO KEY UPDATE (semantic) or KEY SHARE (raw), UUID ordered
+ *     -> session rows FOR NO KEY UPDATE (semantic) or KEY SHARE (raw, or a
+ *        child's parent held by `identitySessionId`), UUID ordered
  *     -> session event cursor rows FOR UPDATE, UUID ordered
  *     -> exact turn rows FOR UPDATE, UUID ordered
  *     -> exact attempt rows FOR UPDATE, UUID ordered
@@ -263,7 +276,12 @@ export async function lockSessionEventWriteRows(
   await lockSiteRuntimeAdmission(
     db,
     input.workspaceId,
-    locksControl ? undefined : (input.sessionIds ?? []),
+    locksControl
+      ? undefined
+      : [
+          ...(input.sessionIds ?? []),
+          ...(input.identitySessionId ? [input.identitySessionId] : []),
+        ],
   );
 
   const eventOnly = input.rowProjection === "event";
@@ -272,6 +290,12 @@ export async function lockSessionEventWriteRows(
   const turnIds = [...new Set(input.turnIds ?? [])].sort();
   const attemptIds = [...new Set(input.attemptIds ?? [])].sort();
   const sessionLock = input.sessionLock ?? "no_key_update";
+  const identityId = input.identitySessionId;
+  if (identityId && (sessionIds.length !== 1 || sessionIds[0] === identityId)) {
+    throw new SessionControlInvariantError(
+      "An identity hold belongs to the write lock of exactly one other session",
+    );
+  }
   const turnAttemptLock = sessionLock === "share" ? "share" : "update";
   const probe = input.pendingInterruptionProbe;
   const lockSessions = () =>
@@ -313,7 +337,19 @@ export async function lockSessionEventWriteRows(
             .limit(1),
         )
       : [];
+  const lockIdentity = (id: string) =>
+    sent(
+      db
+        .select({ id: schema.sessions.id })
+        .from(schema.sessions)
+        .where(and(eq(schema.sessions.workspaceId, input.workspaceId), eq(schema.sessions.id, id)))
+        .for("key share"),
+    );
+  const identityFirst = identityId !== undefined && identityId < sessionIds[0]!;
+  const lockingIdentityFirst = identityFirst ? lockIdentity(identityId) : null;
   const lockingSessions = sessionIds.length > 0 ? sent(lockSessions()) : [];
+  const lockingIdentity =
+    lockingIdentityFirst ?? (identityId !== undefined ? lockIdentity(identityId) : null);
   // A read-only admission allocates no sequence, so it neither locks nor
   // reads the cursor. FOR SHARE on the session, turn and attempt is what it
   // needs: none of them can change until it commits, while other
@@ -398,7 +434,10 @@ export async function lockSessionEventWriteRows(
 
   const control = await lockingControl;
   const workspace = (await lockingWorkspace)[0] ?? null;
+  const identity = identityFirst ? await lockingIdentity : null;
   const lockedSessions = await lockingSessions;
+  const identityRow = (identity ?? (await lockingIdentity))?.[0] ?? null;
+  const identitySession = identityId !== undefined ? { identitySession: identityRow } : {};
   const lockedCursors = await lockingCursors;
   const sessions = (await rereadingSessions) ?? lockedSessions;
   const turns = await lockingTurns;
@@ -447,6 +486,7 @@ export async function lockSessionEventWriteRows(
     control,
     workspace,
     sessions: canonicalSessions,
+    ...identitySession,
     cursors,
     turns,
     attempts,

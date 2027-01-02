@@ -337,10 +337,14 @@ export async function getOrCreateSessionSystemUpdateOutbox(
     const locks = await lockSessionEventWriteRows(scopedDb, {
       workspaceId: input.workspaceId,
       controlLock: "none",
-      sessionIds: [input.sourceSessionId, input.targetSessionId],
+      // The child's row serializes writers of this notice. Nothing of the
+      // target is read or written here, so only its identity is held.
+      sessionIds: [input.sourceSessionId],
+      ...(input.targetSessionId !== input.sourceSessionId
+        ? { identitySessionId: input.targetSessionId }
+        : {}),
     });
-    const expectedSessionIds = new Set([input.sourceSessionId, input.targetSessionId]);
-    if (locks.sessions.length !== expectedSessionIds.size) {
+    if (locks.sessions.length !== 1 || locks.identitySession === null) {
       throw new SessionControlInvariantError(
         "System-update outbox source and target sessions must exist in the same workspace",
       );

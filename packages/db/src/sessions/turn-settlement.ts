@@ -401,7 +401,7 @@ export async function applySessionTurnSettlement(
     phase.attempts += 1;
     phase.lockRequestedAt = phase.lockedAt = phase.writeStartedAt = phase.bodyReturnedAt = null;
     // A terminal settlement cancels the turn's still-pending human-input rows.
-    // Their parent resolution notices need the parent locked with the child,
+    // Their parent resolution notices need the parent held with the child,
     // so peek (unlocked) for such rows first; they are created only by this
     // same turn's earlier requires_action settlement, which the session lock
     // serialized before this attempt.
@@ -434,6 +434,9 @@ export async function applySessionTurnSettlement(
               sessionId: input.sessionId,
               turnId: input.turnId,
               attemptId: input.attemptId,
+              // A new question is routed, and held for the agent, by the
+              // parent's status. A failure or a resolution follows a fixed route.
+              parentLock: input.turnStatus === "requires_action" ? "write" : "identity",
             })
           : await lockSessionEventWriteRows(tx as unknown as Database, {
               workspaceId,

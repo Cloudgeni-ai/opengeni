@@ -158,6 +158,8 @@ export async function recordRetiredChildNotice(
           {
             sessionId: input.sessionId,
             turnId: input.turnId,
+            // The receipt goes straight into the parent's timeline.
+            parentLock: "write",
           },
         );
         const child = locks.session;
@@ -391,7 +393,7 @@ export async function settleSessionWorkBeforeAttemptClaim(
         const baseLocks = await lockChildLifecycleOutboxWriteRowsTx(
           tx as unknown as Database,
           workspaceId,
-          { sessionId: input.sessionId },
+          { sessionId: input.sessionId, parentLock: "identity" },
         );
         const session = baseLocks.session;
         if (session.accountId !== input.accountId) {
