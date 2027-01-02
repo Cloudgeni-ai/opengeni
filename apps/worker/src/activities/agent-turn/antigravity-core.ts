@@ -234,6 +234,7 @@ export const ANTIGRAVITY_CORE_REFUSAL: CoreRefusalBinding = {
   lease: (deps) => deps.leases.antigravity,
   isSourceDisconnected: ANTIGRAVITY_CORE_TURN_PROVIDER.isSourceDisconnected,
   failover: {
+    provider,
     displayName,
     lease: (deps) => deps.leases.antigravity,
     countRefusals: (db, identity) =>

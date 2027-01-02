@@ -187,6 +187,7 @@ export const CURSOR_CORE_REFUSAL: CoreRefusalBinding = {
   lease: (deps) => deps.leases.cursor,
   isSourceDisconnected: CURSOR_CORE_TURN_PROVIDER.isSourceDisconnected,
   failover: {
+    provider,
     displayName,
     lease: (deps) => deps.leases.cursor,
     countRefusals: (db, identity) =>

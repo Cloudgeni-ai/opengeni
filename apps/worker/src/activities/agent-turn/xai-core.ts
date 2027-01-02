@@ -248,6 +248,7 @@ export const XAI_CORE_REFUSAL: CoreRefusalBinding = {
   lease: (deps) => deps.leases.xai,
   isSourceDisconnected: XAI_CORE_TURN_PROVIDER.isSourceDisconnected,
   failover: {
+    provider: XAI,
     displayName: DISPLAY_NAME,
     lease: (deps) => deps.leases.xai,
     countRefusals: (db, identity) =>

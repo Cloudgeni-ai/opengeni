@@ -525,6 +525,7 @@ export function claudeCoreRefusal(productModelId: string | undefined): CoreRefus
     lease: (deps) => deps.leases.claude,
     isSourceDisconnected: CLAUDE_CORE_TURN_PROVIDER.isSourceDisconnected,
     failover: {
+      provider: CLAUDE,
       displayName: DISPLAY_NAME,
       lease: (deps) => deps.leases.claude,
       countRefusals: (db, identity) =>

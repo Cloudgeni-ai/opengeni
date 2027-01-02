@@ -17,6 +17,7 @@ import {
   completeSubscriptionCoreCodexResetRedemption,
   countSubscriptionCoreCodexTurnRefusals,
   settleSubscriptionTurnCapacityRefusal,
+  SUBSCRIPTION_CORE_CODEX,
   createDb,
   createSession,
   ensureManagedAccessForUser,
@@ -2530,6 +2531,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     const settle = async (connectionId: string) =>
       await settleSubscriptionTurnCapacityRefusal(
         client!.db,
+        SUBSCRIPTION_CORE_CODEX,
         turn.identity,
         connectionId,
         undefined,
