@@ -141,8 +141,57 @@ try {
     if (directory) assert.deepEqual(sent, ["What is a viola?"]);
     else assert.match(String(sent[0]), /^Name this chat\.[\s\S]*What is a viola\?$/u);
   }
-  assert.deepEqual(cursorModel("composer-2.5").params, [{ id: "fast", value: "false" }]);
-  assert.deepEqual(cursorModel("composer-9"), { id: "composer-9" });
+  const choice = (id: string, ...values: string[]) => ({
+    id,
+    values: values.map((value) => ({ value })),
+  });
+  const listed = [
+    { id: "composer-2.5", displayName: "", parameters: [choice("fast", "false", "true")] },
+    { id: "composer-9", displayName: "" },
+    {
+      id: "gpt-6.3-astra",
+      displayName: "",
+      parameters: [
+        choice("context", "1m", "272k"),
+        choice("reasoning", "low", "high", "max"),
+        choice("fast", "false", "true"),
+      ],
+      variants: [
+        {
+          displayName: "",
+          isDefault: true,
+          params: [
+            { id: "context", value: "1m" },
+            { id: "reasoning", value: "high" },
+            { id: "fast", value: "true" },
+          ],
+        },
+      ],
+    },
+  ];
+  assert.deepEqual(cursorModel("composer-2.5", listed, "high").params, [
+    { id: "fast", value: "false" },
+  ]);
+  assert.deepEqual(cursorModel("composer-9", listed), { id: "composer-9" });
+  // The smallest context, standard speed and the chat's own thinking level.
+  for (const [asked, used] of [
+    ["low", "low"],
+    [undefined, "high"],
+    ["unknown", "high"],
+  ])
+    assert.deepEqual(cursorModel("gpt-6.3-astra", listed, asked).params, [
+      { id: "context", value: "272k" },
+      { id: "reasoning", value: used },
+      { id: "fast", value: "false" },
+    ]);
+  assert.throws(() => cursorModel("claude-opus-5-6", listed), /doesn't list/u);
+  // Cursor never picks a variant because its list was incomplete.
+  const bare = ["composer-2.5", "gpt-6.3-astra"].map((id) => ({ id, displayName: "" }));
+  assert.deepEqual(cursorModel("composer-2.5", bare).params, [{ id: "fast", value: "false" }]);
+  assert.throws(() => cursorModel("gpt-6.3-astra", bare), /without settings/u);
+  const noDefault = [{ ...listed[2]!, variants: [] }];
+  assert.throws(() => cursorModel("gpt-6.3-astra", noDefault), /without a value/u);
+  assert.ok(cursorModel("gpt-6.3-astra", noDefault, "low").params);
   const unavailable = cursorFactory(root, "fixture", "test", async () => {
     throw new Error("Custom system prompt is not enabled for this account.");
   })("Host rules");

@@ -19,6 +19,7 @@ import {
   disconnectSubscriptionCoreConnection,
   encryptEnvironmentValue,
   readCursorAccounts,
+  refreshCursorModels,
   refreshCursorUsage,
   renameSubscriptionCoreConnection,
   setSubscriptionCoreAllocator,
@@ -130,6 +131,20 @@ export function registerCursorRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get(`${path}/accounts`, async (c) => {
     requireEnabled(deps);
     const scope = await owner(c, deps, c.req.param("workspaceId"), "manage");
+    const key = environmentsEncryptionKeyBytes(deps.settings);
+    if (key) {
+      const wakes = await refreshCursorModels(
+        deps.db,
+        deps.settings,
+        {
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          subjectId: scope.subjectId,
+        },
+        { encryptionKey: key },
+      ).catch(() => []);
+      for (const wake of wakes) await deliverPoolCoreWake(deps, core, wake);
+    }
     // Best effort: the accounts are listed also when Cursor's usage can't be read.
     await refreshCursorUsage(
       deps.db,
@@ -168,10 +183,14 @@ export function registerCursorRoutes(app: Hono, deps: ApiRouteDeps): void {
         allocatorVersion: Number(row.allocator_version),
         allocatorUpdatedAt: new Date(row.updated_at).toISOString(),
         usage: row.usage,
-        models: newestCursorModelsFirst(row.allowed_model_ids ?? []).map((id) => ({
-          id,
-          label: humanizeModelSlug(id.slice(CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX.length)),
-        })),
+        models: newestCursorModelsFirst(row.allowed_model_ids ?? []).map((id) => {
+          const until = row.modelCooldowns[id] ?? 0;
+          return {
+            id,
+            label: humanizeModelSlug(id.slice(CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX.length)),
+            ...(until > Date.now() ? { limitedUntil: new Date(until).toISOString() } : {}),
+          };
+        }),
       }),
     );
     c.header("Cache-Control", "no-store");

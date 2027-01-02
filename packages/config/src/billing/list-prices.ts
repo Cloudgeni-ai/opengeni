@@ -422,13 +422,21 @@ function reviewedProviderModelPricing(
       // The engine service always asks for the standard variant; Cursor's own
       // default is a faster one at another price (scripts/local-engines/cursor.ts).
       // Reviewed 2026-12-31 against https://cursor.com/docs/models.
-      return upstream === "composer-2.5"
-        ? normalizeModelPricingSchedule({
-            inputMicrosPerMillionTokens: 500_000,
-            cachedInputMicrosPerMillionTokens: 200_000,
-            outputMicrosPerMillionTokens: 2_500_000,
-          })
-        : undefined;
+      if (upstream === "composer-2.5")
+        return normalizeModelPricingSchedule({
+          inputMicrosPerMillionTokens: 500_000,
+          cachedInputMicrosPerMillionTokens: 200_000,
+          outputMicrosPerMillionTokens: 2_500_000,
+        });
+      // Other makers' models count against the plan at the maker's own price.
+      // Measured 2027-01-01: Cursor's per-run cost equals the list price for
+      // GPT-6.3 Astra and Claude Opus 5.6.
+      if (upstream.startsWith("gpt-") || upstream.startsWith("grok-")) priceId = upstream;
+      else if (claudeModelIsDefined(settings, upstream)) {
+        priceId = upstream;
+        nativeClaude = true;
+      }
+      break;
     case "antigravity-subscription":
       // Each Gemini family is one model whose levels are reasoning efforts;
       // the API bills every level at the family's rate. Only reviewed

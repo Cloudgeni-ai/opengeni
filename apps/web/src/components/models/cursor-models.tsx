@@ -104,13 +104,20 @@ export function cursorUsageWindows(account: CursorAccount, now: number = Date.no
   );
 }
 
-/** Cursor says only that an account is out, sometimes with the time it is back. */
-export function cursorUsageText(account: CursorAccount, now: number = Date.now()): string | null {
-  const limit = subscriptionLimit([], account.usage?.exhaustedUntil ?? null, now);
+/** Cursor says only that an allowance is out, sometimes with the time it is back. */
+function limitText(until: string | null, now: number): string | null {
+  const limit = subscriptionLimit([], until, now);
   if (!limit.reached) return null;
   return limit.until === null
     ? "Limit reached"
     : `Limit reached until ${inSentence(formatAbsoluteTime(limit.until, { now }))}`;
+}
+
+/** An account is out when it rests itself or each of its models does. */
+export function cursorUsageText(account: CursorAccount, now: number = Date.now()): string | null {
+  const resting = account.models.flatMap((model) => model.limitedUntil ?? []);
+  const first = resting.length === account.models.length ? resting.sort()[0] : undefined;
+  return limitText(account.usage?.exhaustedUntil ?? null, now) ?? limitText(first ?? null, now);
 }
 
 function statusOf(account: CursorAccount) {
@@ -212,8 +219,7 @@ export function CursorAccountPage({
               <p className="m-0 text-sm leading-5">What's left is unknown right now.</p>
             )}
             <p className="m-0 mt-3 text-sm leading-5 text-fg-muted">
-              This is for Cursor's own models. When an account runs out, automatic choice uses
-              another of your Cursor accounts.
+              When an account runs out, automatic choice uses another of your Cursor accounts.
             </p>
             {account.expiresAt ? (
               <p className="m-0 mt-3 text-sm leading-5 text-fg-muted">
@@ -227,11 +233,16 @@ export function CursorAccountPage({
         account.models.length ? (
           <DetailSection
             title="Models"
-            description="Cursor's own models, which your plan includes. Others can cost extra, so they aren't offered."
+            description="Your Cursor plan pays for these. If you allow additional usage in Cursor, they can also cost extra."
           >
             <SettingRowGroup className="-my-3">
               {account.models.map((model) => (
-                <SettingRow key={model.id} label={model.label} control={null} />
+                <SettingRow
+                  key={model.id}
+                  label={model.label}
+                  description={limitText(model.limitedUntil ?? null, Date.now()) ?? undefined}
+                  control={null}
+                />
               ))}
             </SettingRowGroup>
           </DetailSection>

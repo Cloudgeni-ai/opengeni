@@ -24,7 +24,7 @@ export class CursorReloginRequired extends Error {
   }
 }
 
-/** The models the account itself listed at sign-in. Nothing else grants one. */
+/** The models the account itself listed. Nothing else grants one. */
 export function cursorVerifiedModelIds(state: Record<string, unknown>): string[] {
   if (!Array.isArray(state.modelIds)) return [];
   return [
@@ -95,8 +95,8 @@ async function fetchCursorUsage(
 }
 
 /**
- * What is used of the month's allowance for Cursor's own models, the only ones
- * offered here. The address also reports a separate allowance for other models.
+ * What is used of the month's two allowances: one for Cursor's own models and
+ * Grok, one for other makers' models.
  * The status stays unknown on purpose: an undocumented number never decides
  * whether an account is used. Cursor's own refusal does.
  */
@@ -106,21 +106,25 @@ export function decodeCursorUsage(input: {
   refreshGeneration: number;
 }): SubscriptionQuota | null {
   const { planUsage, billingCycleEnd } = (input.response ?? {}) as {
-    planUsage?: { autoPercentUsed?: unknown } | null;
+    planUsage?: { autoPercentUsed?: unknown; apiPercentUsed?: unknown } | null;
     billingCycleEnd?: unknown;
   };
-  const usedPercent = planUsage?.autoPercentUsed;
-  if (typeof usedPercent !== "number" || !Number.isFinite(usedPercent) || usedPercent < 0)
-    return null;
+  const percent = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+  const own = percent(planUsage?.autoPercentUsed);
+  if (own === null) return null;
+  const others = percent(planUsage?.apiPercentUsed);
   const end = typeof billingCycleEnd === "string" ? Number(billingCycleEnd) : NaN;
+  const window = (id: string, usedPercent: number) => ({
+    id,
+    usedPercent,
+    resetsAt: Number.isSafeInteger(end) && end > 0 ? end : null,
+    status: "unknown" as const,
+  });
   return {
     windows: [
-      {
-        id: CURSOR_MONTH_WINDOW_ID,
-        usedPercent,
-        resetsAt: Number.isSafeInteger(end) && end > 0 ? end : null,
-        status: "unknown",
-      },
+      window(CURSOR_MONTH_WINDOW_ID, own),
+      ...(others === null ? [] : [window("month_other_models", others)]),
     ],
     modelCooldowns: {},
     exhaustedUntil: null,

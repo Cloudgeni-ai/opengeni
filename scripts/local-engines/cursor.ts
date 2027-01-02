@@ -1,6 +1,7 @@
 import type {
   SDKAgent,
   AgentOptions,
+  ModelListItem,
   Run,
   SDKUserMessage,
   TokenUsage,
@@ -20,6 +21,7 @@ import {
   type Usage,
   digest,
 } from "./protocol.ts";
+import { LIST_TIMEOUT_MS, within } from "./cursor-login.ts";
 
 export function cursorMessage(prompt: Payload): string | SDKUserMessage {
   if (typeof prompt === "string") return prompt;
@@ -81,13 +83,36 @@ export function cursorRefusal(error: unknown, now = Date.now()): Refused | undef
   }
   return undefined;
 }
-type Create = (options: AgentOptions, resume?: string) => Promise<Handle>;
+type Create = (options: AgentOptions, resume?: string, effort?: string) => Promise<Handle>;
 type InstructionMode = "system" | "project";
 // How long a cancelled run may take to settle before the agent is given up.
 const SETTLE_MS = 5_000;
-const start: Create = async (options, resume) => {
+const LIST_MS = 60 * 60_000;
+const lists = new Map<string, { at: number; models: Promise<ModelListItem[]> }>();
+/** The account's models with the settings each takes. */
+async function listed(apiKey: string): Promise<ModelListItem[]> {
+  const id = digest([apiKey]);
+  for (const [key, { at }] of lists) if (Date.now() - at > LIST_MS) lists.delete(key);
+  const known = lists.get(id);
+  if (known) return await known.models;
+  const { Cursor } = await import("@cursor/sdk");
+  const models = within(LIST_TIMEOUT_MS, Cursor.models.list({ apiKey }));
+  lists.set(id, { at: Date.now(), models });
+  models.catch(() => lists.delete(id));
+  return await models;
+}
+const start: Create = async (options, resume, effort) => {
   const { Agent } = await import("@cursor/sdk");
-  return resume ? Agent.resume(resume, options) : Agent.create(options);
+  const { id } = options.model!;
+  let models = await listed(options.apiKey!);
+  if (!models.some((model) => model.id === id)) {
+    // The account may have got the model after its list was read.
+    lists.delete(digest([options.apiKey!]));
+    models = await listed(options.apiKey!);
+  }
+  const model = cursorModel(id, models, effort);
+  const chosen = { ...options, model };
+  return resume ? Agent.resume(resume, chosen) : Agent.create(chosen);
 };
 async function open(
   create: Create,
@@ -98,6 +123,7 @@ async function open(
   invoke: Invoke,
   mode: InstructionMode,
   resume?: string,
+  effort?: string,
 ) {
   const { JsonlLocalAgentStore, tempFs } = await import("@cursor/sdk");
   // Opt-in project instructions keep the vendor system prompt. Never silently
@@ -110,7 +136,7 @@ async function open(
   return create(
     {
       apiKey,
-      model: cursorModel(model),
+      model: { id: model },
       tools: ["mcp"],
       ...(mode === "system" && system ? { systemPrompt: system } : {}),
       local: {
@@ -139,15 +165,44 @@ async function open(
       },
     },
     resume,
+    effort,
   );
 }
 
-/** Cursor's own default is the fast variant, at six times the price. Opengeni
- * asks for the standard one, so the variant and its list price are known. */
-export function cursorModel(id: string) {
-  return /^composer-2(?:\.5)?$/u.test(id)
-    ? { id, params: [{ id: "fast", value: "false" }] }
-    : { id };
+const tokens = (size: string) => {
+  const [, count, unit] = /^(\d+)([km])$/u.exec(size) ?? [];
+  return count ? Number(count) * (unit === "m" ? 1_000_000 : 1_000) : Infinity;
+};
+/** Cursor's own default can be a fast variant at several times the price, or a
+ * long context that costs more. Opengeni asks for the standard speed and the
+ * smallest context, so the variant and its list price are known. */
+export function cursorModel(id: string, models: ModelListItem[], effort?: string) {
+  const model = models.find((candidate) => candidate.id === id);
+  // Without its settings, Cursor would pick the variant.
+  if (!model) throw new Error("This Cursor account doesn't list the model");
+  const usual = model.variants?.find((variant) => variant.isDefault)?.params ?? [];
+  const params = (model.parameters ?? []).flatMap(({ id: name, values }) => {
+    const offered = values.map(({ value }) => value);
+    const normal = usual.find((param) => param.id === name)?.value;
+    const value =
+      name === "fast"
+        ? "false"
+        : name === "context"
+          ? offered.toSorted((left, right) => tokens(left) - tokens(right))[0]
+          : /^(?:reasoning|effort|reasoning_effort)$/u.test(name) &&
+              effort &&
+              offered.includes(effort)
+            ? effort
+            : normal;
+    // A setting left out is Cursor's to choose, and so is its price.
+    if (value === undefined) throw new Error("This Cursor model has a setting without a value");
+    return [{ id: name, value }];
+  });
+  if (params.length) return { id, params };
+  // Composer 2 has a fast variant also when the list leaves its settings out.
+  if (/^composer-2(?:\.5)?$/u.test(id)) return { id, params: [{ id: "fast", value: "false" }] };
+  if (!id.startsWith("composer-")) throw new Error("This Cursor model was listed without settings");
+  return { id };
 }
 
 /** Project rules rank below the message itself. A one-off request, such as a
@@ -163,6 +218,7 @@ export function cursorFactory(
   apiKey: string,
   create = start,
   mode: InstructionMode = "system",
+  effort?: string,
 ): Factory {
   if (!apiKey.trim()) throw new Error("A specific Cursor account is required");
   return Object.assign(
@@ -192,6 +248,7 @@ export function cursorFactory(
               },
               mode,
               saved,
+              effort,
             );
             if (closed) {
               agent.close();
@@ -299,6 +356,7 @@ export function cursorFactory(
         },
       } satisfies import("./protocol.ts").Engine;
     },
-    { identity: digest(["cursor", apiKey, model, mode]) },
+    // Another thinking level continues the same conversation in a new agent.
+    { identity: digest(["cursor", apiKey, model, mode]), run: effort ?? "" },
   );
 }

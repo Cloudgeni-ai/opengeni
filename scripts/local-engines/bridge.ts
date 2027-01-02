@@ -34,7 +34,7 @@ import {
 } from "./protocol.ts";
 import { messagesRequest, messagesResponse } from "./messages.ts";
 import type { ClaudeAccount } from "./claude.ts";
-import { cursorLogins, INCLUDED_CURSOR_MODEL } from "./cursor-login.ts";
+import { cursorLogins, cursorModels, OFFERED_CURSOR_MODEL } from "./cursor-login.ts";
 
 function counts(usage: Usage | undefined) {
   return usage
@@ -215,10 +215,11 @@ export function bridge(
   idleMs: number = IDLE_MS,
   logins = cursorLogins(),
   /** Runs a Cursor model on the account whose key the request carries. */
-  cursor?: (apiKey: string, model: string) => Factory,
+  cursor?: (apiKey: string, model: string, effort?: string) => Factory,
   /** Runs a Claude model on the account whose bearer the request carries. */
   claude?: (model: string, account: ClaudeAccount) => Factory,
   waitingMs: number = WAITING_MS,
+  listModels = cursorModels,
 ) {
   if (!/^[\da-f]{64}$/u.test(key) || (!models.size && !cursor && !claude))
     throw new Error("Set a random 32-byte hex key and at least one model");
@@ -244,6 +245,14 @@ export function bridge(
       );
     const login = /^\/v1\/cursor\/logins\/([\da-f-]{36})\/take$/u.exec(req.url ?? "");
     if (login && req.method === "POST") return json(200, logins.take(login[1]!));
+    if (req.url === "/v1/cursor/models" && req.method === "POST") {
+      const account = req.headers["x-cursor-key"];
+      if (typeof account !== "string" || !account) return res.writeHead(422).end();
+      return await listModels(account).then(
+        (offered) => json(200, { models: offered }),
+        () => json(502, { error: { message: "Cursor's models could not be listed." } }),
+      );
+    }
     if ((!native && req.url !== "/v1/chat/completions") || req.method !== "POST")
       return res.writeHead(404).end();
     const controller = new AbortController();
@@ -269,8 +278,8 @@ export function bridge(
         return json(401, { type: "error", error: { type: "authentication_error" } });
       const factory = parsed
         ? claude!(request.model, { token: token!, account: parsed.account, effort: parsed.effort })
-        : typeof account === "string" && account && INCLUDED_CURSOR_MODEL.test(request.model)
-          ? cursor?.(account, request.model)
+        : typeof account === "string" && account && OFFERED_CURSOR_MODEL.test(request.model)
+          ? cursor?.(account, request.model, request.reasoning_effort)
           : models.get(request.model);
       if (!factory) throw new Conflict();
       if (parsed) answer = messagesResponse(res, request, factory.limits ?? (() => ({})));

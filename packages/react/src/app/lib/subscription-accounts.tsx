@@ -163,7 +163,12 @@ const ADAPTERS: Record<string, SubscriptionAdapter> = {
   cursor: {
     planBrand: "Cursor",
     planName: words,
-    windows: { ...SHARED_WINDOWS, month: { label: "Month", order: 30 } },
+    windows: {
+      ...SHARED_WINDOWS,
+      month: { label: "Month", order: 30 },
+      // Other makers' models (GPT, Claude) have an allowance of their own.
+      month_other_models: { label: "Other models", order: 31, scoped: true },
+    },
   },
 };
 

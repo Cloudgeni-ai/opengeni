@@ -950,6 +950,34 @@ describe("Personal Cursor accounts", () => {
     }
   });
 
+  test("a spent allowance is said on its models, and on the account once every model is out", async () => {
+    context.accessContext = person;
+    context.clientConfig.cursorSubscriptionEnabled = true;
+    const limitedUntil = new Date(Date.now() + 3_600_000).toISOString();
+    const opus = { id: "cursor/claude-opus-5-6", label: "Claude Opus 5.6", limitedUntil };
+    client.listCursorAccounts.mockResolvedValue(
+      list([
+        cursorAccount({ models: [opus, { id: "cursor/composer-2.5", label: "Composer 2.5" }] }),
+        cursorAccount({ id: "cursor-2", email: "second@example.test", models: [opus] }),
+      ]),
+    );
+    const view = await render();
+    try {
+      const first = rowsNamed(view.container, "first@example.test")[0]!;
+      expect(first.textContent).not.toContain("Limit reached");
+      expect(rowsNamed(view.container, "second@example.test")[0]!.textContent).toContain(
+        "Limit reached until",
+      );
+      await act(async () => first.querySelector<HTMLElement>("[data-row-action]")!.click());
+      expect(view.container.textContent!.split("Limit reached until")).toHaveLength(2);
+    } finally {
+      client.listCursorAccounts.mockImplementation(async () => list([]));
+      context.accessContext = null;
+      delete context.clientConfig.cursorSubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+
   test("signing in opens Cursor's page and says so when it was the wrong account", async () => {
     const originalOpen = window.open;
     const opened: string[] = [];

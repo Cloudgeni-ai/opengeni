@@ -21,6 +21,7 @@ import {
   type DbClient,
 } from "../src";
 import { designateSubscriptionCoreCodexApps } from "../src/subscription-core-codex-apps";
+import { keepingStoredLimits } from "../src/subscription-core-cursor";
 import { subscriptionCoreProvider } from "../src/subscription-core-providers";
 import { withSubscriptionCoreAccessScope } from "../src/subscription-core/access";
 import {
@@ -95,6 +96,10 @@ const cases: Array<{ asks: string; name?: string; run: (db: Database) => Promise
     asks: "subscription-core-codex-apps.ts#withAppsAdministration",
     run: (db) =>
       designateSubscriptionCoreCodexApps(db, { ...caller, connectionId, expectedVersion: 0 }),
+  },
+  {
+    asks: "subscription-core-cursor.ts#keepingStoredLimits",
+    run: (db) => keepingStoredLimits(db, caller, connectionId, async () => ({ kind: "kept" })),
   },
   {
     asks: "subscription-core/access.ts#withSubscriptionCoreAccessScope",

@@ -26,6 +26,8 @@ let calls = 0;
 let answer: unknown = { status: "pending" };
 let usage: (key: string) => Response = () => new Response(null, { status: 503 });
 let usageReads = 0;
+const listed = new Map<string, string[]>();
+let modelReads = 0;
 const cursorUsageFetch = Object.assign(
   async (input: string | URL | Request, init?: RequestInit) => {
     usageReads++;
@@ -40,6 +42,11 @@ const service = Bun.serve({
   fetch(request) {
     calls++;
     expect(request.headers.get("authorization")).toBe(`Bearer ${serviceKey}`);
+    if (new URL(request.url).pathname.endsWith("/cursor/models")) {
+      modelReads++;
+      const models = listed.get(request.headers.get("x-cursor-key")!);
+      return models ? Response.json({ models }) : new Response(null, { status: 502 });
+    }
     return new URL(request.url).pathname.endsWith("/take")
       ? Response.json(answer)
       : Response.json({ id: crypto.randomUUID(), url: "https://cursor.example.test/login" });
@@ -201,7 +208,10 @@ describe.skipIf(!realDb)("Cursor sign-in on the restricted PostgreSQL role", () 
       Object.fromEntries((await list()).map((entry) => [entry.email, entry.usage]));
     const read = await used();
     expect(read["first@example.test"]).toMatchObject({
-      windows: [{ id: "month", usedPercent: 34.5, resetsAt: "2100-01-01T00:00:00.000Z" }],
+      windows: [
+        { id: "month", usedPercent: 34.5, resetsAt: "2100-01-01T00:00:00.000Z" },
+        { id: "month_other_models", usedPercent: 80, resetsAt: "2100-01-01T00:00:00.000Z" },
+      ],
       exhaustedUntil: null,
     });
     expect(read["second@example.test"]).toBeNull();
@@ -210,6 +220,56 @@ describe.skipIf(!realDb)("Cursor sign-in on the restricted PostgreSQL role", () 
     expect((await used())["first@example.test"]).toEqual(read["first@example.test"]);
     expect(usageReads - before).toBe(0);
     clock.mockRestore();
+  });
+
+  test("a model Cursor adds to an account appears without another sign-in", async () => {
+    const before = await list();
+    const byEmail = (rows: typeof before, name: string) =>
+      rows.find((entry) => entry.email === `${name}@example.test`)!;
+    const clock = spyOn(Date, "now");
+    try {
+      clock.mockReturnValue(new Date().getTime() + 61 * 60_000);
+      listed.set("key-of-first", ["composer-2.5", "gpt-6.3-astra", "claude-opus-5-6"]);
+      // A spent allowance still rests its model after the list changed.
+      const until = Date.now() + 10 * 86_400_000;
+      const rested = await shared!.admin`update subscription_connection_quota set
+          quota = jsonb_set(quota, '{modelCooldowns}', ${shared!.admin.json({ "cursor/composer-2.5": until })}::jsonb)
+        where connection_id = ${byEmail(before, "first").id}::uuid returning connection_id`;
+      expect(rested).toHaveLength(1);
+      // An empty answer never takes the models away.
+      listed.set("key-of-second", []);
+      const after = await list();
+      const first = byEmail(after, "first");
+      expect(first.models.map((model: { id: string }) => model.id)).toEqual([
+        "cursor/gpt-6.3-astra",
+        "cursor/claude-opus-5-6",
+        "cursor/composer-2.5",
+      ]);
+      expect(first).toMatchObject({
+        id: byEmail(before, "first").id,
+        label: byEmail(before, "first").label,
+        status: "active",
+        signedInAt: byEmail(before, "first").signedInAt,
+        expiresAt: byEmail(before, "first").expiresAt,
+        allocatorEnabled: byEmail(before, "first").allocatorEnabled,
+      });
+      expect(
+        Object.fromEntries(
+          first.models.map((model: Record<string, string>) => [model.id, model.limitedUntil]),
+        ),
+      ).toEqual({
+        "cursor/gpt-6.3-astra": undefined,
+        "cursor/claude-opus-5-6": undefined,
+        "cursor/composer-2.5": new Date(until).toISOString(),
+      });
+      expect(byEmail(after, "second").models).toEqual(byEmail(before, "second").models);
+      // Not asked again within the hour.
+      const reads = modelReads;
+      await list();
+      expect(modelReads).toBe(reads);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("a failed, empty or different sign-in changes nothing", async () => {

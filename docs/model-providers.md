@@ -3648,8 +3648,8 @@ Disconnect in Models before disabling if the stored connection should be removed
 
 ## Cursor subscription (experimental, disabled by default)
 
-A person can run chats on Cursor's own Composer models with one or more of their
-own Cursor accounts. Cursor's software runs the model; Opengeni keeps the chat,
+A person can run chats on Composer, GPT-6.3 Astra, Claude Opus 5.6 and Grok 5 with one
+or more of their own Cursor accounts. Cursor's software runs the model; Opengeni keeps the chat,
 the tools, approvals and goals. Nothing runs in Cursor's cloud.
 
 Set the same configuration for the API and worker of a managed deployment:
@@ -3671,12 +3671,17 @@ The owner signs in on Cursor's page from Models. Cursor makes a personal key tha
 they can revoke in Cursor's settings. Opengeni encrypts and stores it; the engine
 service stores no account and gets the leased account's key with each request.
 
-- Only Composer models are offered. Other makers' models through Cursor can bill
-  beyond the plan.
+- Only the models above are offered, and only those the account lists. The list is
+  read at sign-in, and again at most once an hour when the owner opens Models.
+- A plan has one monthly allowance for Cursor's own models and Grok, and one for
+  other makers' models. When an allowance is used up, Cursor bills more only if
+  the account allows additional usage. Opengeni can't see or change that setting.
+- Every model runs at standard speed with its smallest context. Except for
+  Composer, the chat's thinking level is passed on.
 - Accounts are personal. A chat moves between its owner's Cursor accounts, never
   to someone else's account or to another provider.
-- A used-up plan rests the account, until the reset time when Cursor gives one. A
-  short rate limit rests it briefly. An ended sign-in asks the owner to sign in
+- A used-up allowance rests the refused model on that account, until the reset time
+  when Cursor gives one. A short rate limit rests the whole account briefly. An ended sign-in asks the owner to sign in
   again. An error without one of these reasons leaves the account alone.
 - Cursor reports no remaining allowance through its SDK. Models shows what is left
   of the month from an address Cursor does not document, or "Unknown" when that

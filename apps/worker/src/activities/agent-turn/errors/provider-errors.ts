@@ -321,8 +321,13 @@ export function classifyAntigravityProviderError(error: unknown): ProviderErrorO
 }
 
 /** Only the account's own refusal counts: a tool can return the same status,
- * and so can the service that runs Cursor. */
-export function classifyCursorProviderError(error: unknown): ProviderErrorOutcome | null {
+ * and so can the service that runs Cursor. A plan has one allowance for
+ * Cursor's own models and one for other makers', so a spent one rests only the
+ * model that was refused. */
+export function classifyCursorProviderError(
+  error: unknown,
+  modelId?: string,
+): ProviderErrorOutcome | null {
   for (const cause of causeChain(error)) {
     if (cause instanceof ToolCallError) return null;
     if (cause instanceof CursorReloginRequired) return { kind: "unauthorized" };
@@ -335,6 +340,7 @@ export function classifyCursorProviderError(error: unknown): ProviderErrorOutcom
       return {
         kind: "exhausted",
         resetAt: retryAfterMs === null ? null : Date.now() + retryAfterMs,
+        ...(modelId ? { modelId } : {}),
       };
     case "busy":
       return { kind: "rate_limited", retryAfterMs };

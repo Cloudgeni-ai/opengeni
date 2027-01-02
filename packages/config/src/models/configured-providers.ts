@@ -1,6 +1,7 @@
 import {
   CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX,
   CURSOR_SUBSCRIPTION_PROVIDER_ID,
+  cursorModelTakesEffort,
   isCursorSubscriptionModelId,
   newestCursorModelsFirst,
 } from "./cursor-subscription-ids";
@@ -403,18 +404,24 @@ export function withCursorSubscriptionCatalogProvider(
       baseUrl: settings.localEnginesUrl,
       models: ids.map((id) => {
         const upstreamModelId = id.slice(CURSOR_SUBSCRIPTION_MODEL_ID_PREFIX.length);
+        const leveled = cursorModelTakesEffort(id);
+        const capabilities = legacyModelCapabilities(settings, {
+          reasoningEffort: leveled,
+          hostedWebSearch: false,
+          vision: true,
+        });
+        if (leveled) {
+          // The levels Cursor lists for these models, and its default.
+          capabilities.reasoning.efforts = ["low", "medium", "high", "xhigh"];
+          capabilities.reasoning.defaultEffort = "high";
+        }
         return {
           id,
           upstreamModelId,
           label: humanizeModelSlug(upstreamModelId),
-          // Cursor chooses how much its models think.
-          reasoningEffort: false,
+          reasoningEffort: leveled,
           hostedWebSearch: false,
-          capabilities: legacyModelCapabilities(settings, {
-            reasoningEffort: false,
-            hostedWebSearch: false,
-            vision: true,
-          }),
+          capabilities,
           // Cursor's software adds its own instructions and summarizes by
           // itself, so stay well below the model's window.
           contextWindowTokens: CURSOR_CONTEXT_TOKENS,
