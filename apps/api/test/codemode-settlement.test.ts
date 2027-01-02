@@ -2,14 +2,20 @@ import { describe, expect, test } from "bun:test";
 import type { CodemodeOperation } from "@opengeni/contracts";
 import {
   awaitCodemodeSettlement,
+  codemodeOperationMayHaveSettled,
   codemodeSettlementWake,
   isCodemodeSettlementEvent,
 } from "../src/codemode";
 
 const OPERATION_ID = "00000000-0000-4000-8000-0000000000a1";
 
-function operation(state: CodemodeOperation["state"]): CodemodeOperation {
-  return { operationId: OPERATION_ID, state } as CodemodeOperation;
+const TURN_ID = "00000000-0000-4000-8000-0000000000b1";
+
+function operation(
+  state: CodemodeOperation["state"],
+  executionStartedAt: string | null = null,
+): CodemodeOperation {
+  return { operationId: OPERATION_ID, state, executionStartedAt } as CodemodeOperation;
 }
 
 describe("Codemode submission settlement", () => {
@@ -52,6 +58,7 @@ describe("Codemode submission settlement", () => {
       wake,
       budgetMs: 5_000,
       fallbackReadMs: 2_000,
+      executingReadMs: 2_000,
     });
     expect(result.state).toBe("completed");
     expect(reads).toBe(1);
@@ -78,6 +85,7 @@ describe("Codemode submission settlement", () => {
       wake,
       budgetMs: 5_000,
       fallbackReadMs: 10,
+      executingReadMs: 10,
     });
     expect(result.state).toBe("failed");
     expect(reads).toBe(3);
@@ -90,6 +98,7 @@ describe("Codemode submission settlement", () => {
       wake: codemodeSettlementWake(),
       budgetMs: 30,
       fallbackReadMs: 10,
+      executingReadMs: 10,
     });
     expect(result.state).toBe("running");
   });
@@ -107,6 +116,7 @@ describe("Codemode submission settlement", () => {
         wake: codemodeSettlementWake(),
         budgetMs: 5_000,
         fallbackReadMs: 10,
+        executingReadMs: 10,
       });
       expect(result.state).toBe(state);
     }
@@ -121,6 +131,7 @@ describe("Codemode submission settlement", () => {
       wake: codemodeSettlementWake(),
       budgetMs: 5_000,
       fallbackReadMs: 2_000,
+      executingReadMs: 2_000,
       signal: controller.signal,
     });
     expect(aborted.state).toBe("running");
@@ -139,7 +150,84 @@ describe("Codemode submission settlement", () => {
       wake: codemodeSettlementWake(),
       budgetMs: 5_000,
       fallbackReadMs: 5,
+      executingReadMs: 5,
     });
     expect(result.state).toBe("completed");
+  });
+
+  test("the end of the call's own turn is news of the call", () => {
+    for (const type of [
+      "turn.cancelled",
+      "turn.completed",
+      "turn.failed",
+      "turn.superseded",
+      "turn.recovery.requested",
+    ]) {
+      expect(
+        codemodeOperationMayHaveSettled({ type, turnId: TURN_ID }, OPERATION_ID, TURN_ID),
+      ).toBe(true);
+      expect(
+        codemodeOperationMayHaveSettled({ type, turnId: "another" }, OPERATION_ID, TURN_ID),
+      ).toBe(false);
+    }
+    expect(
+      codemodeOperationMayHaveSettled(
+        { type: "turn.started", turnId: TURN_ID },
+        OPERATION_ID,
+        TURN_ID,
+      ),
+    ).toBe(false);
+    expect(
+      codemodeOperationMayHaveSettled(
+        { type: "agent.toolCall.output", payload: { id: OPERATION_ID }, turnId: TURN_ID },
+        OPERATION_ID,
+        TURN_ID,
+      ),
+    ).toBe(true);
+  });
+
+  test("reads often only until the call executes, and wakes at once after that", async () => {
+    const wake = codemodeSettlementWake();
+    let reads = 0;
+    let settled = false;
+    const started = performance.now();
+    setTimeout(() => {
+      settled = true;
+      wake.notify();
+    }, 300);
+    const result = await awaitCodemodeSettlement({
+      operation: operation("queued"),
+      read: async () => {
+        reads += 1;
+        if (settled) return operation("completed", "2026-01-01T00:00:00.000Z");
+        // Prepared for two reads, then executing.
+        return reads < 3 ? operation("running") : operation("running", "2026-01-01T00:00:00.000Z");
+      },
+      wake,
+      budgetMs: 10_000,
+      fallbackReadMs: 10,
+      executingReadMs: 5_000,
+    });
+    expect(result.state).toBe("completed");
+    expect(reads).toBe(4);
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
+  test("a call waiting for approval is found at the short cadence", async () => {
+    let reads = 0;
+    const started = performance.now();
+    const result = await awaitCodemodeSettlement({
+      operation: operation("queued"),
+      read: async () => {
+        reads += 1;
+        return operation(reads < 5 ? "running" : "waiting_for_approval");
+      },
+      wake: codemodeSettlementWake(),
+      budgetMs: 10_000,
+      fallbackReadMs: 10,
+      executingReadMs: 5_000,
+    });
+    expect(result.state).toBe("waiting_for_approval");
+    expect(performance.now() - started).toBeLessThan(3_000);
   });
 });

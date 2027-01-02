@@ -399,11 +399,19 @@ export async function submitAndDispatchCodemodeCall(
     const wake = codemodeSettlementWake();
     const unsubscribe = await deps.bus
       .subscribe(authority.workspaceId, authority.sessionId, (events) => {
-        if (events.some((event) => isCodemodeSettlementEvent(event, operation.operationId))) {
+        if (
+          events.some((event) =>
+            codemodeOperationMayHaveSettled(event, operation.operationId, operation.turnId),
+          )
+        ) {
           wake.notify();
         }
       })
       .catch(() => null);
+    // Events may have been lost while the live connection was away.
+    const unsubscribeRecovery = deps.bus.sessionEventDurableFanout.subscribeRecovery(() =>
+      wake.notify(),
+    );
     try {
       try {
         const reply = await deps.bus.request(
@@ -419,23 +427,22 @@ export async function submitAndDispatchCodemodeCall(
       } catch {
         dispatch = "unavailable";
       }
-      operation = await refreshAdmittedCodemodeOperation(operation, readOperation);
-      // An executing call usually settles within moments. Return its result in
-      // this response so clients need no polling round; a longer call returns
-      // still running and is read as before.
-      if (
-        unsubscribe &&
-        !terminal(operation) &&
-        (dispatch === "accepted" || dispatch === "already_running")
-      ) {
+      if (unsubscribe && (dispatch === "accepted" || dispatch === "already_running")) {
+        // An executing call usually settles within moments. Return its result in
+        // this response so clients need no polling round; a longer call returns
+        // still running and is read as before. The worker has just said that it
+        // runs, so nothing is read before there is news of it.
         operation = await awaitCodemodeSettlement({
           operation,
           read: readOperation,
           wake,
           budgetMs: CODEMODE_SUBMIT_SETTLE_WAIT_MS,
           fallbackReadMs: CODEMODE_SETTLE_FALLBACK_READ_MS,
+          executingReadMs: CODEMODE_SETTLE_EXECUTING_READ_MS,
           ...(signal ? { signal } : {}),
         });
+      } else {
+        operation = await refreshAdmittedCodemodeOperation(operation, readOperation);
       }
       if (terminal(operation)) dispatch = "terminal";
       else if (operation.state === "running" && dispatch === "unavailable") {
@@ -443,6 +450,7 @@ export async function submitAndDispatchCodemodeCall(
       }
     } finally {
       unsubscribe?.();
+      unsubscribeRecovery();
     }
   }
   return CodemodeCallSubmission.parse({ operation, dispatch });
@@ -453,8 +461,35 @@ export async function submitAndDispatchCodemodeCall(
  * tool calls finish well within it; a longer call returns still running.
  */
 export const CODEMODE_SUBMIT_SETTLE_WAIT_MS = 8_000;
-/** Safety-net read cadence if the live settlement event is missed. */
+/**
+ * Read cadence until the call starts executing. A call that fails before that,
+ * or that has to wait for an approval, settles without a live event.
+ */
 export const CODEMODE_SETTLE_FALLBACK_READ_MS = 400;
+/**
+ * Safety-net cadence once the call executes. From there every outcome is
+ * committed with an event that wakes the wait, so this only covers an event
+ * the publisher could not send.
+ */
+export const CODEMODE_SETTLE_EXECUTING_READ_MS = 2_000;
+
+/** The end of a turn settles its open calls without an event for each call. */
+const TURN_ENDING_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "turn.cancelled",
+  "turn.completed",
+  "turn.failed",
+  "turn.superseded",
+  "turn.recovery.requested",
+]);
+
+export function codemodeOperationMayHaveSettled(
+  event: { type: string; payload?: unknown; turnId?: string | null | undefined },
+  operationId: string,
+  turnId: string,
+): boolean {
+  if (TURN_ENDING_EVENT_TYPES.has(event.type)) return !event.turnId || event.turnId === turnId;
+  return isCodemodeSettlementEvent(event, operationId);
+}
 
 export function isCodemodeSettlementEvent(
   event: { type: string; payload?: unknown },
@@ -512,7 +547,10 @@ export async function awaitCodemodeSettlement(input: {
   read: () => Promise<CodemodeOperation | null>;
   wake: CodemodeSettlementWake;
   budgetMs: number;
+  /** Between reads until the call executes. */
   fallbackReadMs: number;
+  /** Between reads while it executes. */
+  executingReadMs: number;
   signal?: AbortSignal;
   now?: () => number;
 }): Promise<CodemodeOperation> {
@@ -522,7 +560,8 @@ export async function awaitCodemodeSettlement(input: {
   while (operation.state === "queued" || operation.state === "running") {
     const remaining = deadline - now();
     if (remaining <= 0 || input.signal?.aborted) break;
-    await input.wake.wait(Math.min(input.fallbackReadMs, remaining), input.signal);
+    const readMs = operation.executionStartedAt ? input.executingReadMs : input.fallbackReadMs;
+    await input.wake.wait(Math.min(readMs, remaining), input.signal);
     if (input.signal?.aborted) break;
     operation = (await input.read().catch(() => null)) ?? operation;
   }
