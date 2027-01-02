@@ -472,6 +472,8 @@ export async function listNamedSubjectSlackRoutableWorkspaces(
 
   return [...candidates.values()].sort(
     (left, right) =>
+      // By name as people read it: "lumen" belongs before "Vatra".
+      compareCodeUnits(left.label.toLowerCase(), right.label.toLowerCase()) ||
       compareCodeUnits(left.label, right.label) ||
       compareCodeUnits(left.workspaceId, right.workspaceId),
   );

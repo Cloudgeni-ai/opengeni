@@ -10,6 +10,7 @@ import {
   legacySlackRouteChoiceWithAgentsBlocks,
   postSlackRouteChoiceWithAgentsCard,
   slackRouteChoiceWithAgentsBlocks,
+  slackRouteWorkspaceMenu,
   type SlackRouteChoiceCardOption,
 } from "../src/integrations/slack-route-choice-card";
 
@@ -66,6 +67,23 @@ function menuGroups(blocks: SlackMessageBlock[]) {
     ? menu.option_groups.map((group) => [group.label.text, group.options.map((o) => o.text.text)])
     : null;
 }
+
+describe("Slack workspace menu", () => {
+  test("offers every workspace, and a full card stays within Slack's size", () => {
+    const options = Array.from({ length: 100 }, (_, index) =>
+      workspace(crypto.randomUUID(), `${index} ${"n".repeat(68)}`),
+    );
+    const menu = slackRouteWorkspaceMenu(options);
+    expect(menu.option_groups[0]!.options.map((entry) => entry.value)).toEqual(
+      options.map((entry) => entry.id),
+    );
+    const agents = Array.from({ length: 50 }, (_, index) =>
+      agent(crypto.randomUUID(), `${index} ${"a".repeat(68)}`),
+    );
+    const blocks = slackRouteChoiceWithAgentsBlocks({ ...base, options: [...agents, ...options] });
+    expect(Buffer.byteLength(JSON.stringify(blocks), "utf8")).toBeLessThan(32 * 1024);
+  });
+});
 
 describe("Slack route picker with agents", () => {
   test("offers one menu with an Agents group and a Workspaces group, and Not now beside it", () => {

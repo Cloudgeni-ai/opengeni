@@ -190,7 +190,8 @@ describe("listNamedSubjectSlackRoutableWorkspaces", () => {
     // Asserting only `labels === labels.sort()` is vacuous on a shrunken or
     // empty result, so pin the expected set too.
     expect(labels.length).toBeGreaterThanOrEqual(2);
-    expect(labels).toEqual([...labels].sort());
+    const byName = labels.map((label) => label.toLowerCase());
+    expect(byName).toEqual([...byName].sort());
     expect(new Set(labels).size).toBe(labels.length);
   });
 
