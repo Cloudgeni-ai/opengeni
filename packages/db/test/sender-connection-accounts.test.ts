@@ -1,7 +1,11 @@
-import type { ScheduledTaskRunAcceptedExecution } from "@opengeni/contracts";
+import type {
+  McpPersonalConnectionDelegation,
+  ScheduledTaskRunAcceptedExecution,
+} from "@opengeni/contracts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
+import { seedSenderConnections } from "./sender-connection-fixture";
 import { updateScheduledTaskForApi } from "@opengeni/core";
 import {
   createDb,
@@ -724,3 +728,76 @@ test("owner inventory works without private conversation activation and isolates
     await sql.unsafe(`drop role "${executionOwner}"`);
   }
 });
+
+test("a message saved before its account's address changed is accepted with the address it has now", async () => {
+  if (!shared) return;
+  const sql = shared.admin;
+  const [account] =
+    await sql`insert into managed_accounts (name) values ('moved address') returning id`;
+  const [workspace] =
+    await sql`insert into workspaces (account_id,name) values (${account!.id},'moved address') returning id`;
+  const scope = { accountId: account!.id as string, workspaceId: workspace!.id as string };
+  await sql`insert into workspace_inference_controls (account_id,workspace_id) values (${scope.accountId},${scope.workspaceId})`;
+  const alice = `user:${crypto.randomUUID()}`;
+  const selection: McpPersonalConnectionDelegation = {
+    serverId: "messages",
+    connectionId: crypto.randomUUID(),
+    ownerSubjectId: alice,
+    providerDomain: "old.example.test",
+    kind: "oauth2",
+  };
+  await seedSenderConnections(sql, scope, [selection]);
+  const session = await createSession(client.db, {
+    ...scope,
+    subjectId: alice,
+    createdBy: { kind: "subject", subjectId: alice },
+    initialMessage: "moved address",
+    resources: [],
+    tools: [],
+    metadata: {},
+    model: "test-model",
+    reasoningEffort: "low",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  const submit = (personalConnectionDelegations: McpPersonalConnectionDelegation[]) =>
+    withWorkspaceSubjectSessionActivityRls(client.db, scope.workspaceId, alice, (tx) =>
+      submitHumanPromptInTransaction(tx, {
+        ...scope,
+        sessionId: session.id,
+        subjectId: alice,
+        actor: { type: "human", subjectId: alice },
+        operationKey: crypto.randomUUID(),
+        delivery: "send",
+        text: "Saved before the address changed",
+        resources: [],
+        model: "test-model",
+        reasoningEffort: "low",
+        reasoningEffortFallback: "low",
+        source: "user",
+        personalConnectionDelegations,
+      }),
+    );
+  const captured = (turnId: string) =>
+    sql`select connection_id, provider_domain, canonical_snapshot ->> 'providerDomain' as saved
+      from turn_connection_authority_snapshots where turn_id = ${turnId}`.then((rows) => [...rows]);
+  await sql`update connections set provider_domain = 'new.example.test' where id = ${selection.connectionId}`;
+  const moved = await submit([selection]);
+  expect(await captured(moved.turnId)).toEqual([
+    {
+      connection_id: selection.connectionId,
+      provider_domain: "new.example.test",
+      saved: "new.example.test",
+    },
+  ]);
+  // The same account under another kind, or someone else's, is still refused.
+  await expect(submit([{ ...selection, kind: "api_key" }])).rejects.toBeTruthy();
+  const bob = `user:${crypto.randomUUID()}`;
+  const other = { ...selection, connectionId: crypto.randomUUID(), ownerSubjectId: bob };
+  await seedSenderConnections(sql, scope, [other]);
+  await expect(submit([other])).rejects.toBeTruthy();
+  // Signed out after the move: accepted without authority, as before it.
+  await sql`update connections set status = 'needs_reauth' where id = ${selection.connectionId}`;
+  const lapsed = await submit([selection]);
+  expect(await captured(lapsed.turnId)).toEqual([]);
+}, 120_000);
