@@ -4841,6 +4841,11 @@ export function describeSubscriptionCoreConformance<Credential>(
       expect(await connectionRow(first.connectionId)).toMatchObject({ status: "active" });
       await admin()`update subscription_connections set allocator_enabled = false
         where id = ${other}::uuid`;
+      // No account left has the model, and no reset gives it to one.
+      expect(await placeChecked(await runningTurn(org, { model: m0 }))).toMatchObject({
+        kind: "wait",
+        planRefusedModelId: m0.productModelId,
+      });
       const sibling = await runningTurn(org, { model: m1 });
       expect(await placeChecked(sibling)).toMatchObject({
         kind: "run",

@@ -314,6 +314,38 @@ describe("Claude capacity on the shared core", () => {
     expect(deps.leases.claude.held).toBe(false);
   });
 
+  test("a turn whose every Claude account lacks the model fails with that reason, never waits", async () => {
+    scopedDb();
+    spy(db, "readSubscriptionCoreTurnIdentity").mockResolvedValue(identity);
+    spy(db, "readSubscriptionCoreTurnModel").mockResolvedValue({
+      productModelId: PRODUCT_MODEL,
+      reasoningLevel: "medium",
+    });
+    const wait = {
+      kind: "wait",
+      reason: "no_eligible_capacity",
+      earliestResetAt: new Date(Date.now() + 86_400_000),
+      healthRetryAt: null,
+      explicitConnectionId: null,
+      planRefusedModelId: PRODUCT_MODEL,
+    } as const;
+    coreTurns(wait as unknown as db.SubscriptionCorePlacement, wait);
+    const arm = spy(db, "armSubscriptionCoreCapacityWait");
+    const error = await selectClaudeTurnCapacity(capacityDeps()).catch(
+      (failure: unknown) => failure,
+    );
+    expect(error).toMatchObject({
+      payload: {
+        code: "subscription_account_refused",
+        refusal: "entitlement",
+        model: PRODUCT_MODEL,
+        retryable: false,
+        error: expect.stringContaining("None of the Claude subscriptions"),
+      },
+    });
+    expect(arm).not.toHaveBeenCalled();
+  });
+
   test("a core wait for compaction defers with its request preserved, never parks", async () => {
     scopedDb();
     spy(db, "readSubscriptionCoreTurnIdentity").mockResolvedValue(identity);
