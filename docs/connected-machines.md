@@ -1217,6 +1217,8 @@ reloads systemd, which applies the new restart policy without restarting the
 agent. The default operation leaf has no
 memory maximum or throttle. Each leaf sets `memory.oom.group=1`, so a memcg OOM terminates
 the complete operation instead of leaving sibling descendants with partial state.
+The agent sets it once the command has started, because a process that hasn't yet
+started its program still shares the agent's memory and would take the agent with it.
 Before user code executes, the agent creates the operation leaf, applies any
 explicit policy, opens the leaf, and creates each direct process inside it
 (`clone3` with `CLONE_INTO_CGROUP`). Where the kernel cannot do that, and for a

@@ -200,7 +200,10 @@ impl ExecProcessGroup {
         // Both children started inside the leaf or not at all, so there is
         // nothing to place or repair here.
         #[cfg(target_os = "linux")]
-        let op_cgroup = prepared_op.map(crate::cgroup::PreparedOpCgroup::into_handle);
+        let op_cgroup = match (cgroups, prepared_op) {
+            (Some(cgroups), Some(prepared)) => Some(cgroups.finish_start(prepared)?),
+            _ => None,
+        };
         #[cfg(not(target_os = "linux"))]
         let op_cgroup = if let Some(cg) = cgroups {
             let pids: Vec<u32> = [group.anchor.id(), group.child.id()]

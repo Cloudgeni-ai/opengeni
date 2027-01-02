@@ -524,6 +524,7 @@ impl OpCgroups {
             applied,
         };
         self.configure_op_cgroup(dir, applied)?;
+        self.kill_as_one_on_oom(dir)?;
         Ok(handle)
     }
 
@@ -586,21 +587,45 @@ impl OpCgroups {
         Ok(dir)
     }
 
+    /// Gives the operation to its owner once every direct process has started in
+    /// the leaf.
+    ///
+    /// # Errors
+    ///
+    /// The leaf could not be made one unit for the OOM killer; it is then killed.
     #[cfg(target_os = "linux")]
-    fn configure_op_cgroup(&self, dir: &Path, config: OpCgroupConfig) -> std::io::Result<()> {
-        // If this leaf is selected by a memcg OOM, kill the complete operation
-        // instead of leaving sibling descendants running with partial state.
-        if let Err(error) = std::fs::write(dir.join("memory.oom.group"), "1") {
+    pub(crate) fn finish_start(
+        &self,
+        prepared: PreparedOpCgroup,
+    ) -> std::io::Result<OpCgroupHandle> {
+        let handle = prepared.handle;
+        if let Some(dir) = &handle.dir {
+            self.kill_as_one_on_oom(dir)?;
+        }
+        Ok(handle)
+    }
+
+    /// If this leaf is selected by a memcg OOM, the kernel kills the complete
+    /// operation instead of leaving sibling descendants running with partial
+    /// state.
+    ///
+    /// Only for a leaf whose processes have all started. Until a new process
+    /// runs its program it shares the agent's memory, and a group kill ends every
+    /// process that shares memory with the group: the agent too. A single
+    /// out-of-memory kill passes over such a process.
+    #[cfg(target_os = "linux")]
+    fn kill_as_one_on_oom(&self, dir: &Path) -> std::io::Result<()> {
+        std::fs::write(dir.join("memory.oom.group"), "1").map_err(|error| {
             self.note_admission_failure(format_args!(
                 "cannot set memory.oom.group on {}: {error}",
                 dir.display()
             ));
-            return Err(contextual_io_error(
-                "set the operation cgroup OOM ownership boundary",
-                &error,
-            ));
-        }
+            contextual_io_error("set the operation cgroup OOM ownership boundary", &error)
+        })
+    }
 
+    #[cfg(target_os = "linux")]
+    fn configure_op_cgroup(&self, dir: &Path, config: OpCgroupConfig) -> std::io::Result<()> {
         // Optional per-op caps (default: unset). Explicit policy is fail-closed:
         // silently continuing would turn an operator's ceiling into unlimited work.
         if let Some(max) = config.memory_max {
@@ -802,11 +827,6 @@ pub(crate) struct PreparedOpCgroup {
 
 #[cfg(target_os = "linux")]
 impl PreparedOpCgroup {
-    /// The teardown owner, once every direct process started in the leaf.
-    pub(crate) fn into_handle(self) -> OpCgroupHandle {
-        self.handle
-    }
-
     /// Kernel-owned recursive death switch used by the exec anchor when the
     /// runner process disappears without running Rust destructors.
     pub(crate) fn kill_file_path(&self) -> Option<PathBuf> {

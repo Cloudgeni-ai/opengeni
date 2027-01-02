@@ -174,6 +174,58 @@ mod linux {
             .starts_with("op-")));
     }
 
+    /// A new process shares this process's memory until it runs its program. When
+    /// it runs out of memory before that, only the command may fail.
+    #[tokio::test]
+    async fn a_command_out_of_memory_while_starting_never_ends_its_supervisor() {
+        let Some(service_dir) = delegated_and_isolated() else {
+            eprintln!(
+                "SKIP: starting out of memory requires a dedicated delegated supervisor subgroup"
+            );
+            return;
+        };
+        let cgroups =
+            establish_oom_isolation(OpCgroupConfig::default(), &[]).expect("owned cgroup");
+        let platform = NativePlatform::with_root(std::env::temp_dir()).with_oom_isolation(cgroups);
+        let large = vec!["x".repeat(100_000); 18];
+        for (memory_max, arguments) in [
+            (4 << 10, &[][..]),
+            (64 << 10, &[]),
+            (256 << 10, &[]),
+            (512 << 10, &[]),
+            (1 << 20, &large),
+            (2 << 20, &large),
+        ] {
+            let mut command = vec!["/bin/sh".to_string(), "-c".into(), "exit 0".into()];
+            command.extend_from_slice(arguments);
+            let request = ExecRequest {
+                command,
+                ..Default::default()
+            };
+            let policy = OperationResourcePolicy {
+                memory_max_bytes: Some(memory_max),
+                ..Default::default()
+            };
+            for _ in 0..50 {
+                // Reaching the next round is the assertion: the command may
+                // start, fail to start or be killed.
+                if let Ok(mut started) = platform.spawn_exec_with_policy(&request, Some(&policy)) {
+                    let _ = started.wait().await;
+                }
+            }
+        }
+        wait_for_operation_leaves(&service_dir, &[]).await;
+        let response = platform
+            .exec(&ExecRequest {
+                command: vec!["echo alive".into()],
+                shell: true,
+                ..Default::default()
+            })
+            .await
+            .expect("the supervisor still starts commands");
+        assert_eq!(&response.stdout[..], b"alive\n");
+    }
+
     /// Run this test alone under systemd-run as described above. The predecessor
     /// checks exclusive ownership before creating fixtures; the successor must
     /// accept the supervisor helper that legitimately survives process-image exec.
