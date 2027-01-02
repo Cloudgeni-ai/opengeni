@@ -9,6 +9,7 @@ import {
 } from "@opengeni/react/app/components/models/models-ui";
 import {
   SubscriptionUsageCell,
+  SubscriptionUsageWindows,
   subscriptionUsageReadings,
 } from "@opengeni/react/app/components/models/subscription-usage";
 import { canConnectCursor } from "@opengeni/react/app/lib/permissions";
@@ -20,12 +21,18 @@ import {
 import {
   subscriptionLimit,
   subscriptionWindows,
+  type SubscriptionWindow,
 } from "@opengeni/react/app/lib/subscription-accounts";
 import { apiErrorAdvice, userFacingError } from "@opengeni/react/ui/api-error";
 import { Button } from "@opengeni/react/ui/button";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
-import { formatAbsoluteTime, inSentence, RelativeTime } from "@opengeni/react/ui/relative-time";
+import {
+  formatAbsoluteTime,
+  formatShortTime,
+  inSentence,
+  RelativeTime,
+} from "@opengeni/react/ui/relative-time";
 import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
@@ -34,6 +41,8 @@ import {
   SubscriptionAccountPage,
   type SubscriptionAccountPlaces,
 } from "./subscription-account-detail";
+import { AccountGroupRows, FOLD_OFF_AFTER, groupEntry, groupFacts } from "./account-fold";
+import { ProviderGroupHeading } from "./subscription-usage-pool";
 import { SubscriptionAccountRow } from "./subscription-account-ui";
 import {
   subscriptionAccountName,
@@ -87,7 +96,17 @@ export function useCursorAccounts(workspaceId: string, canManageConnections: boo
     canManage: enabled,
     enabled,
   });
-  return { ...pool, loading: pool.loading || own.loading, enabled, client, workspaceId };
+  // Kept here so the list is as you left it when you come back from an account.
+  const [showAll, setShowAll] = useState(false);
+  return {
+    ...pool,
+    loading: pool.loading || own.loading,
+    enabled,
+    client,
+    workspaceId,
+    showAll,
+    setShowAll,
+  };
 }
 
 type Accounts = ReturnType<typeof useCursorAccounts>;
@@ -120,16 +139,120 @@ export function cursorUsageText(account: CursorAccount, now: number = Date.now()
   return limitText(account.usage?.exhaustedUntil ?? null, now) ?? limitText(first ?? null, now);
 }
 
+/** When the allowance that ends at `reset` began: Cursor's allowances are monthly. */
+function monthBefore(reset: number): number {
+  const start = new Date(reset);
+  const day = start.getUTCDate();
+  start.setUTCDate(1);
+  start.setUTCMonth(start.getUTCMonth() - 1);
+  const days = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate();
+  return start.setUTCDate(Math.min(day, days));
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+
+/** What is left across the accounts that take work, and how long it lasts at this month's pace. */
+export function cursorOverview(accounts: readonly CursorAccount[], now: number = Date.now()) {
+  const on = accounts.filter((account) => statusOf(account) === "connected");
+  const totals = new Map<string, { window: SubscriptionWindow; left: number[]; perMs: number }>();
+  const resets: number[] = [];
+  let unread = 0;
+  for (const account of on) {
+    const windows = cursorUsageWindows(account, now);
+    if (windows.length === 0) unread += 1;
+    // An account Cursor refuses has nothing to give, whatever its last reading said.
+    const out = cursorUsageText(account, now) !== null;
+    for (const window of windows) {
+      const total = totals.get(window.id) ?? { window, left: [], perMs: 0 };
+      total.left.push(out ? 0 : window.leftPercent!);
+      if (window.resetsAt !== null) {
+        resets.push(window.resetsAt);
+        // The first day says too little about a month.
+        const elapsed = Math.max(DAY_MS, now - monthBefore(window.resetsAt));
+        total.perMs += (100 - window.leftPercent!) / elapsed;
+      }
+      totals.set(window.id, total);
+    }
+  }
+  const reset = resets.length ? Math.min(...resets) : null;
+  const windows = [...totals.values()].map(({ window, left, perMs }) => {
+    const sum = left.reduce((all, each) => all + each, 0);
+    return {
+      ...window,
+      leftPercent: sum / left.length,
+      resetsAt: null,
+      limitReached: sum === 0,
+      nearLimit: false,
+      runsOutAt: sum === 0 ? now : perMs > 0 ? now + sum / perMs : null,
+    };
+  });
+  return { on: on.length, unread, reset, windows };
+}
+
+/** The overview's sentences: how long it lasts, what is missing, and how work is shared out. */
+export function cursorOverviewNotes(
+  { on, unread, reset, windows }: ReturnType<typeof cursorOverview>,
+  now: number = Date.now(),
+): string[] {
+  const time = (at: number) => inSentence(formatShortTime(at, { now }));
+  const notes =
+    reset === null
+      ? []
+      : windows.flatMap((window) =>
+          window.limitReached
+            ? [`${window.label}: nothing left. The next reset is ${time(reset)}.`]
+            : window.runsOutAt !== null && window.runsOutAt < reset
+              ? [
+                  `${window.label}: at this pace it runs out ${time(window.runsOutAt)}, before the next reset ${time(reset)}.`,
+                ]
+              : [],
+        );
+  if (reset !== null && notes.length === 0)
+    notes.push(`At this pace it lasts past the next reset, ${time(reset)}.`);
+  if (unread > 0 && windows.length > 0)
+    notes.push(
+      `Leaves out ${unread} ${unread === 1 ? "account" : "accounts"} with no current reading.`,
+    );
+  if (on > 1)
+    notes.push(
+      "New chats are spread across your accounts. When one runs out, its chats move to another.",
+    );
+  return notes;
+}
+
 function statusOf(account: CursorAccount) {
   if (account.status !== "active") return "needs_reconnect";
   return account.allocatorEnabled ? "connected" : "disabled";
 }
 
+/** Both allowances; a narrow list has one line, so there the one with the least left. */
+function CursorUsageCell({
+  windows,
+  checkedAt,
+}: {
+  windows: readonly SubscriptionWindow[];
+  checkedAt: string | null | undefined;
+}) {
+  const shown = windows.map((window) => ({ ...window, resetsAt: null }));
+  const least = [...shown].sort((left, right) => left.leftPercent! - right.leftPercent!);
+  return (
+    <>
+      <span className="@max-[639px]/list:hidden">
+        <SubscriptionUsageCell windows={shown} fallback="Unknown" checkedAt={checkedAt} />
+      </span>
+      <span className="@min-[640px]/list:hidden">
+        <SubscriptionUsageCell windows={least.slice(0, 1)} fallback="Unknown" />
+      </span>
+    </>
+  );
+}
+
+/** Cursor in the list of providers: its heading with what is left, and the accounts. */
 export function CursorAccountRows({
   pool,
   onOpen,
 }: {
-  pool: Accounts;
+  pool: Pick<Accounts, "accounts" | "loadError" | "refresh" | "showAll" | "setShowAll">;
   onOpen: (id: string) => void;
 }) {
   if (pool.loadError)
@@ -144,16 +267,21 @@ export function CursorAccountRows({
         </ErrorMessage>
       </li>
     );
-  return pool.accounts.map((account) => {
+  const entries = pool.accounts.map((account) => {
     const status = statusOf(account);
     const limited = cursorUsageText(account);
-    return (
+    const windows = status === "connected" && !limited ? cursorUsageWindows(account) : [];
+    // Both allowances reset together, so the row says when once.
+    const reset = windows.find((window) => window.resetsAt !== null)?.resetsAt ?? null;
+    return groupEntry(
+      account.id,
+      account,
       <SubscriptionAccountRow
         key={account.id}
         provider="cursor"
         title={subscriptionAccountName(account)}
         email={account.email}
-        meta={["Only you", CURSOR_NAME]}
+        meta={["Only you", reset === null ? null : `Resets ${inSentence(formatShortTime(reset))}`]}
         cells={{
           usage:
             status === "needs_reconnect" ? null : status === "disabled" ? (
@@ -161,20 +289,43 @@ export function CursorAccountRows({
             ) : limited ? (
               <span className="text-xs leading-4.5 text-fg-muted">{limited}</span>
             ) : (
-              <SubscriptionUsageCell
-                windows={cursorUsageWindows(account)}
-                fallback="Unknown"
-                checkedAt={account.usage?.observedAt}
-              />
+              <CursorUsageCell windows={windows} checkedAt={account.usage?.observedAt} />
             ),
         }}
         indicator={
           status === "needs_reconnect" ? { kind: "attention", label: "Sign in again" } : "open"
         }
         onOpen={() => onOpen(account.id)}
-      />
+      />,
     );
   });
+  const overview = cursorOverview(pool.accounts);
+  return (
+    <>
+      <ProviderGroupHeading
+        title={CURSOR_NAME}
+        facts={groupFacts(entries)}
+        usage={
+          overview.windows.length ? (
+            <SubscriptionUsageWindows
+              windows={overview.windows}
+              layout="stack"
+              align="end"
+              className="text-xs leading-4.5"
+            />
+          ) : null
+        }
+        notes={cursorOverviewNotes(overview)}
+      />
+      <AccountGroupRows
+        title={CURSOR_NAME}
+        entries={entries}
+        foldOn={entries.length > FOLD_OFF_AFTER}
+        showOff={pool.showAll}
+        onShowOff={pool.setShowAll}
+      />
+    </>
+  );
 }
 
 export function CursorAccountPage({

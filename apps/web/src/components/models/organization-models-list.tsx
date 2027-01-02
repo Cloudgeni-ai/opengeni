@@ -1,6 +1,6 @@
 import { possessive } from "./possessive";
 import type { ChatClient } from "@opengeni/sdk";
-import { AccountGroupRows, groupEntry, type GroupEntry } from "./account-fold";
+import { AccountGroupRows, groupEntry, groupFacts, type GroupEntry } from "./account-fold";
 import { OrganizationElevenLabsVoiceConnection } from "./elevenlabs-voice-connection";
 import { OrganizationRealtimeVoiceSettingsRows } from "./realtime-voice-settings";
 import {
@@ -835,12 +835,7 @@ export function OrganizationModelsList({
               administrator && !orgGrok.unavailable ? orgGrok.loadError : null,
               () => orgGrok.refresh(),
             )}
-            {personalCursorRows ? (
-              <>
-                <AccountGroupHeading>Cursor</AccountGroupHeading>
-                {personalCursorRows}
-              </>
-            ) : null}
+            {personalCursorRows}
             {personalGoogleRows ? (
               <>
                 <AccountGroupHeading>Google Antigravity (Gemini)</AccountGroupHeading>
@@ -1112,21 +1107,6 @@ function cachedCodexUsage(account: CodexAccount): ReactNode {
 }
 
 type AccountGroupId = "codex" | "claude" | "supergrok";
-
-/** "12 accounts", "9 on", "1 needs reconnecting". */
-function groupFacts(entries: readonly GroupEntry[]): (string | null)[] {
-  const on = entries.filter((entry) => entry.on).length;
-  const attention = entries.filter((entry) => entry.attention).length;
-  return [
-    entries.length === 1 ? "1 account" : `${entries.length} accounts`,
-    entries.length > 1 && on !== entries.length ? `${on} on` : null,
-    attention === 0
-      ? null
-      : attention === 1
-        ? "1 needs reconnecting"
-        : `${attention} need reconnecting`,
-  ];
-}
 
 /**
  * For a workspace admin who can't read the organization's accounts: the ones

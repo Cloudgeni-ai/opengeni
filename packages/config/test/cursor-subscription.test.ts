@@ -130,7 +130,7 @@ test("a list of user ids limits who may use Cursor accounts", () => {
   expect(cursorSubscriptionEnabledFor(off, "user:one")).toBe(false);
 });
 
-test("lists the newest Cursor model first, under its product name", () => {
+test("lists the newest Cursor model first, under its product name and Cursor's", () => {
   const settings = withCursorSubscriptionCatalogProvider(getSettings(env), [
     "cursor/composer-2",
     "cursor/composer-2.5-fast",
@@ -140,5 +140,10 @@ test("lists the newest Cursor model first, under its product name", () => {
   const labels = configuredModels(settings)
     .filter((model) => model.id.startsWith("cursor/"))
     .map((model) => model.label);
-  expect(labels).toEqual(["Composer 10", "Composer 2.5", "Composer 2.5 Fast", "Composer 2"]);
+  expect(labels).toEqual([
+    "Composer 10 · Cursor",
+    "Composer 2.5 · Cursor",
+    "Composer 2.5 Fast · Cursor",
+    "Composer 2 · Cursor",
+  ]);
 });
