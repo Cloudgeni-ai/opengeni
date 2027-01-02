@@ -149,6 +149,8 @@ export function billingClassForMissingSelection(modelId: string): PickerBillingC
   if (modelId.startsWith("workspace-gateway/")) return "byok";
   if (modelId.startsWith("workspace-openrouter/")) return "byok";
   if (modelId.startsWith("workspace-opper/")) return "byok";
+  if (/^workspace-(?:openai|azure-openai|compatible)-[^/]+\//u.test(modelId)) return "byok";
+  if (/^organization-(?:gateway|openrouter|opper)\//u.test(modelId)) return "organization_byok";
   // A deployment OpenRouter or Opper ID does not encode its workspace-facing cost.
   // Missing rows therefore use the credits-safe rail instead of falsely
   // claiming that an unknown former selection was externally funded.

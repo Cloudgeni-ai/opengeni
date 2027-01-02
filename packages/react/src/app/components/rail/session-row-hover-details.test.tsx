@@ -135,15 +135,29 @@ describe("SessionRowHoverDetails", () => {
   });
 
   test("the icon is the subscription's, as in the chat's header, else the model maker's", () => {
-    const icon = (model: string) =>
-      render(entry({ status: "running", model })).querySelector(
-        "[data-session-hover-activity] [data-testid], [data-session-hover-activity] [data-model-vendor]",
+    const icon = (model: string) => {
+      const row = render(entry({ status: "running", model })).querySelector(
+        "[data-session-hover-activity]",
       );
+      return row?.querySelector("[data-testid]") ?? row?.querySelector("[data-model-vendor]");
+    };
     for (const model of ["cursor/gpt-6.3-astra", "cursor/claude-opus-5-6"])
-      expect(icon(model)?.getAttribute("aria-label")).toBe("Cursor");
+      expect(icon(model)?.getAttribute("data-testid")).toBe(
+        "billing-class-icon-cursor_subscription",
+      );
     expect(icon("openrouter/anthropic/claude-opus-5-6")?.getAttribute("data-model-vendor")).toBe(
       "anthropic",
     );
+    // A maker without a logo of its own: the key that pays, never Opengeni.
+    for (const [model, billingClass] of [
+      ["workspace-openai-1a2b/deepseek-v4", "byok"],
+      ["workspace-azure-openai-1a2b/deepseek-v4", "byok"],
+      ["workspace-compatible-1a2b/deepseek-v4", "byok"],
+      ["organization-gateway/deepseek/deepseek-v4", "organization_byok"],
+      ["organization-openrouter/deepseek/deepseek-v4", "organization_byok"],
+      ["organization-opper/deepseek/deepseek-v4", "organization_byok"],
+    ] as const)
+      expect(icon(model)?.getAttribute("data-testid")).toBe(`billing-class-icon-${billingClass}`);
   });
 
   test("a session that needs you says for how long", () => {

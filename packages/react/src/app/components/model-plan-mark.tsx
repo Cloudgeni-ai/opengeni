@@ -19,7 +19,8 @@ export function ModelPlanMark({
   logoUrl?: string | undefined;
   className?: string | undefined;
 }) {
-  const plan = <BillingClassMark billingClass={billingClass} className={className} />;
+  // The model's name stands beside it, so screen readers skip the mark.
+  const plan = <BillingClassMark billingClass={billingClass} className={className} aria-label="" />;
   return billingClass.endsWith("_subscription") ? (
     plan
   ) : (
