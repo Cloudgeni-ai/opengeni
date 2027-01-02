@@ -90,6 +90,7 @@ import type {
   ProviderTurnState,
   TurnControlState,
 } from "./turn-context";
+import { settleAnsweredWithNextSubscriptionRequest } from "./subscription-core-placed";
 import { subscriptionCoreTurnOf } from "./turn-context";
 
 export type RemoteCompactionPrefix = {
@@ -435,6 +436,10 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
           : {}),
         maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
         ...(cancellationSignal ? { signal: cancellationSignal } : {}),
+        // Each answer is only input to the next request: history is unchanged
+        // until the finished summary replaces it, so a lost attempt starts the
+        // whole checkpoint again and has nothing to replay.
+        onAnswer: () => settleAnsweredWithNextSubscriptionRequest(providerTurn),
         onUsage: (usage) => recordCompactionUsage(usage, route),
         ...(systemInstructions ? { systemInstructions } : {}),
         ...(promptCacheKey ? { promptCacheKey } : {}),

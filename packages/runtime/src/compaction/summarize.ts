@@ -39,6 +39,13 @@ type SummarizeForCompactionBaseOptions = {
   promptCacheKey?: string;
   systemInstructions?: string;
   signal?: AbortSignal;
+  /**
+   * The provider answered a checkpoint request. One checkpoint can take more
+   * than one: a question asked again with tools disabled, or a long transcript
+   * read in parts. No answer enters history before the last one, so this is
+   * where the caller learns that the next request may follow.
+   */
+  onAnswer?: () => void;
   onUsage?: (usage: ModelResponseUsage) => void | Promise<void>;
 };
 
@@ -112,6 +119,7 @@ export async function summarizeForCompaction(
       routeModel: options.routeModel,
       maxOutputTokens: maxTokens,
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.onAnswer ? { onAnswer: options.onAnswer } : {}),
       ...(options.onUsage ? { onUsage: options.onUsage } : {}),
     });
   }
@@ -137,6 +145,7 @@ export async function summarizeForCompaction(
       );
     };
     const completion = await withCompactionOutputCapRetry(provider, requestCompletion);
+    options.onAnswer?.();
     const usage = modelResponseUsageFromResponse(completion);
     if (usage) {
       await options.onUsage?.(usage);
@@ -216,6 +225,7 @@ export async function summarizeForCompaction(
       };
   const dispatch = async (send: () => Promise<unknown>): Promise<unknown> => {
     const result = await sendCompactionRequest(send);
+    options.onAnswer?.();
     const usage = modelResponseUsageFromResponse(result);
     if (usage) {
       await options.onUsage?.(usage);
@@ -315,6 +325,7 @@ async function summarizeOnPreparedChatPrefix(
     routeModel: Model;
     maxOutputTokens: number;
     signal?: AbortSignal;
+    onAnswer?: () => void;
     onUsage?: (usage: ModelResponseUsage) => void | Promise<void>;
   },
 ): Promise<string> {
@@ -330,6 +341,7 @@ async function summarizeOnPreparedChatPrefix(
       if (!done) throw new IncompleteModelResponseError();
       return done;
     });
+    options.onAnswer?.();
     const usage = modelResponseUsageFromResponse(response);
     if (usage) await options.onUsage?.(usage);
     return response;
