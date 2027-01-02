@@ -40,6 +40,7 @@ import {
 } from "@opengeni/contracts/console-sign-in";
 import { withAdminStepUp } from "./lib/admin-step-up";
 import { browserAccountBridgeBlockersSnapshot } from "@opengeni/react/app/lib/browser-account-bridge";
+import { decideDeploymentUpdate, type DeploymentUpdate } from "./lib/deployment-update";
 import {
   decideVoiceDeployment,
   voiceRelaunchUrl,
@@ -1482,6 +1483,9 @@ export async function fetchClientConfig(
 /** Check the deployment without changing the mounted app's auth or configuration. */
 export async function checkDeploymentRevision(signal: AbortSignal): Promise<void> {
   const config = await request<ClientConfig>("/v1/config/client", { signal });
+  signal.throwIfAborted();
+  // Only a reload waits for quiet: one stalled read must not hold the notice back.
+  updateDeploymentNotice(config);
   await waitForManagedActorForegroundIdle(signal);
   signal.throwIfAborted();
   reloadIfStaleApiContract(config);
@@ -1571,7 +1575,12 @@ export function showApiUpdateNotice(willReload: boolean): void {
     const reload = document.createElement("button");
     reload.type = "button";
     reload.textContent = "Reload";
-    reload.addEventListener("click", () => window.location.reload());
+    reload.addEventListener("click", () => {
+      // Counts as this tab's one reload for that build, like an automatic one.
+      if (noticedDeploymentRevision)
+        shouldReloadForDeploymentRevision({ deploymentRevision: noticedDeploymentRevision });
+      window.location.reload();
+    });
     notice.replaceChildren(message, reload);
   }
   if (!existing) {
@@ -1611,8 +1620,13 @@ function automaticReloadBlocked(): boolean {
     navigator.onLine === false ||
     managedActorForegroundRequestCount > 0 ||
     [...managedActorRequests].some((pendingRequest) => pendingRequest.mutation) ||
-    browserAccountBridgeBlockersSnapshot().some(({ inspect }) => inspect() !== null)
+    hasUnfinishedWork()
   );
+}
+
+/** An unsent message, an unsettled upload or an unfinished save in this tab. */
+function hasUnfinishedWork(): boolean {
+  return browserAccountBridgeBlockersSnapshot().some(({ inspect }) => inspect() !== null);
 }
 
 /** Whether live voice may start on this bundle, must reload first, or should prompt. */
@@ -1641,7 +1655,7 @@ function voiceReloadBlocked(): boolean {
     typeof window === "undefined" ||
     navigator.onLine === false ||
     [...managedActorRequests].some((pendingRequest) => pendingRequest.mutation) ||
-    browserAccountBridgeBlockersSnapshot().some(({ inspect }) => inspect() !== null)
+    hasUnfinishedWork()
   );
 }
 
@@ -1665,10 +1679,39 @@ export function voiceRealtimeClient<
   });
 }
 
-function reloadIfStaleDeployment(config: ClientConfig): void {
-  if (automaticReloadBlocked()) return;
-  if (!shouldReloadForDeploymentRevision(config)) {
-    return;
+/** The server build the notice on screen is about, when a newer build put it there. */
+let noticedDeploymentRevision: string | null = null;
+
+/** Shows or removes the notice for a newer build, and says what this tab should do. */
+function updateDeploymentNotice(config: ClientConfig): DeploymentUpdate {
+  if (typeof window === "undefined" || typeof sessionStorage === "undefined") return "none";
+  const server = config.deploymentRevision ?? "";
+  const update = decideDeploymentUpdate(
+    { bundle: bundleDeploymentRevision, server },
+    {
+      alreadyReloaded:
+        sessionStorage.getItem(`${deploymentReloadStoragePrefix}${server}`) ===
+        bundleDeploymentRevision,
+      reloadBlocked: automaticReloadBlocked(),
+      unfinishedWork: hasUnfinishedWork(),
+    },
+  );
+  if (update === "prompt") {
+    noticedDeploymentRevision = server;
+    showApiUpdateNotice(false);
+  } else if (
+    // While a release rolls out, an old server can answer a new page.
+    noticedDeploymentRevision !== null &&
+    server === bundleDeploymentRevision &&
+    config.apiContractRevision === OPENGENI_API_CONTRACT_REVISION
+  ) {
+    noticedDeploymentRevision = null;
+    document.getElementById("opengeni-api-update-notice")?.remove();
   }
-  window.location.reload();
+  return update;
+}
+
+function reloadIfStaleDeployment(config: ClientConfig): void {
+  if (updateDeploymentNotice(config) !== "reload") return;
+  if (shouldReloadForDeploymentRevision(config)) window.location.reload();
 }

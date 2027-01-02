@@ -950,6 +950,38 @@ describe("Personal Cursor accounts", () => {
     }
   });
 
+  test("many accounts fold under one heading; one that needs you stays in view", async () => {
+    context.accessContext = person;
+    context.clientConfig.cursorSubscriptionEnabled = true;
+    client.listCursorAccounts.mockResolvedValue(
+      list(
+        Array.from({ length: 6 }, (_, index) =>
+          cursorAccount({
+            id: `cursor-${index}`,
+            email: `account${index}@example.test`,
+            ...(index === 3 ? { status: "needs_relogin" } : {}),
+          }),
+        ),
+      ),
+    );
+    const view = await render();
+    try {
+      expect(view.container.textContent).toContain("6 accounts · 5 on · 1 needs reconnecting");
+      expect(rowsNamed(view.container, "account3@example.test")).toHaveLength(1);
+      expect(rowsNamed(view.container, "account0@example.test")).toHaveLength(0);
+      const show = [...view.container.querySelectorAll("button")].find(
+        (each) => each.textContent === "Show 5 accounts",
+      )!;
+      await act(async () => show.click());
+      expect(rowsNamed(view.container, "account0@example.test")).toHaveLength(1);
+    } finally {
+      client.listCursorAccounts.mockImplementation(async () => list([]));
+      context.accessContext = null;
+      delete context.clientConfig.cursorSubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+
   test("a spent allowance is said on its models, and on the account once every model is out", async () => {
     context.accessContext = person;
     context.clientConfig.cursorSubscriptionEnabled = true;

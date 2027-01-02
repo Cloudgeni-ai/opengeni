@@ -2991,6 +2991,80 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     ).toHaveLength(0);
   });
 
+  test("someone with many workspaces can pick any of them, not only the first five", async () => {
+    if (!available) return;
+    const value = await fixture({ slackWorkspaceRouting: true, routedWorkspaceName: "zeta" });
+    const routed = value.routed!;
+    for (const name of ["Alpha", "Beta", "Delta", "Epsilon", "Gamma", "Iota"]) {
+      const created = await createWorkspace(client.db, { accountId: value.owner.accountId, name });
+      await grantWorkspaceAccess(client.db, {
+        accountId: value.owner.accountId,
+        workspaceId: created.id,
+        subjectId: value.owner.subjectId,
+        permissions: ["sessions:create", "sessions:read", "sessions:control"],
+      });
+    }
+    const event = {
+      teamId: value.teamId,
+      eventId: `E_MANY_${crypto.randomUUID()}`,
+      event: {
+        type: "app_mention",
+        user: value.ownerSlackUserId,
+        channel: "C_MANY_WORKSPACES",
+        ts: "1700000710.0001",
+        text: "check the last one",
+      },
+    };
+    expect((await postEvent(value.app, event)).status).toBe(200);
+    await drainAll(value.deps);
+    const card = value.slack.posts.at(-1)!;
+    type Menu = {
+      type: string;
+      option_groups: Array<{ options: Array<{ text: { text: string }; value: string }> }>;
+    };
+    const menu = (card.blocks as Array<{ type: string; elements?: Menu[] }>)
+      .flatMap((block) => (block.type === "actions" ? (block.elements ?? []) : []))
+      .find((element) => element.type === "static_select")!;
+    const options = menu.option_groups[0]!.options;
+    expect(options.map((option) => option.text.text)).toEqual([
+      "Alpha",
+      "Beta",
+      "Delta",
+      "Epsilon",
+      "Gamma",
+      "Iota",
+      "Slack interactions",
+      "zeta",
+    ]);
+    const click = await value.app.request(
+      signedRequest(
+        "/v1/integrations/slack/interactions",
+        new URLSearchParams({
+          payload: JSON.stringify({
+            type: "block_actions",
+            team: { id: value.teamId },
+            user: { id: value.ownerSlackUserId },
+            channel: { id: card.channel },
+            message: { ts: card.timestamp },
+            actions: [
+              {
+                type: "static_select",
+                action_id: "opengeni.route.select",
+                action_ts: "1760000000.000010",
+                selected_option: { value: options.at(-1)!.value },
+              },
+            ],
+          }),
+        }).toString(),
+        "application/x-www-form-urlencoded",
+      ),
+    );
+    expect(click.status).toBe(200);
+    await drainAll(value.deps);
+    const [started] = await interactions(routed.workspaceId);
+    expect(started?.session_id).toBeTruthy();
+  });
+
   test("a second click on a settled picker cannot start a second session", async () => {
     if (!available) return;
     const value = await fixture({

@@ -1,6 +1,8 @@
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import type { ChatClient } from "@opengeni/sdk";
 import type { SubscriptionUsagePool } from "@opengeni/sdk";
+import type { ReactNode } from "react";
+import { cn } from "@opengeni/react/app/lib/utils";
 import { RelativeTime, formatShortTime, useMinuteNow } from "@opengeni/react/ui/relative-time";
 import { UsageMeter, UsageReadout } from "@opengeni/react/ui/usage-meter";
 import { useSharedQuery } from "@opengeni/react/app/lib/shared-query";
@@ -195,12 +197,18 @@ export function ProviderGroupHeading({
   title,
   facts,
   pool,
+  usage,
+  notes,
 }: {
   title: string;
   /** "12 accounts", "9 on", "1 needs reconnecting"; null while unknown. */
   facts: readonly (string | null)[] | null;
   /** The pooled limits, when this provider reports them. */
   pool?: { pool: SubscriptionUsagePool | null; loading: boolean } | undefined;
+  /** What is left, for a provider whose limits aren't pooled by the server. */
+  usage?: ReactNode;
+  /** Sentences under the facts. */
+  notes?: readonly string[] | undefined;
 }) {
   const minuteNow = useMinuteNow();
   const weekly = pool?.pool?.windows.find((item) => item.id === "weekly") ?? null;
@@ -219,7 +227,12 @@ export function ProviderGroupHeading({
         ];
   return (
     <li className="col-span-full list-none px-3 pt-6 pb-3 first:pt-2">
-      <div className="flex min-h-10 items-start justify-between gap-4">
+      <div
+        className={cn(
+          "flex min-h-10 items-start justify-between gap-4",
+          usage && "max-sm:flex-wrap",
+        )}
+      >
         <div className="min-w-0">
           <h3 className="m-0 text-sm font-semibold text-fg">{title}</h3>
           <p className="m-0 mt-0.5 min-h-4 text-xs leading-4 text-fg-muted">
@@ -242,7 +255,13 @@ export function ProviderGroupHeading({
               <span className="block h-3 w-32 rounded bg-surface-3 motion-safe:animate-pulse sm:hidden" />
             </p>
           ) : null}
+          {notes?.map((note) => (
+            <p key={note} className="m-0 mt-0.5 text-xs leading-4 text-fg-subtle">
+              {note}
+            </p>
+          ))}
         </div>
+        {usage ? <div className="shrink-0">{usage}</div> : null}
         {pool && (pool.loading || shown) ? (
           <UsageReadout
             className="shrink-0 pt-0.5"

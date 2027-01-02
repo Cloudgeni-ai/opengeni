@@ -418,7 +418,8 @@ export function withCursorSubscriptionCatalogProvider(
         return {
           id,
           upstreamModelId,
-          label: humanizeModelSlug(upstreamModelId),
+          // The same models also run on other plans, so the name says whose software this is.
+          label: `${humanizeModelSlug(upstreamModelId)} · Cursor`,
           reasoningEffort: leveled,
           hostedWebSearch: false,
           capabilities,

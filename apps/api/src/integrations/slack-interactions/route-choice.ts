@@ -35,6 +35,7 @@ import {
 import {
   postSlackRouteChoiceWithAgentsCard,
   slackRouteChoiceQuestion,
+  slackRouteWorkspaceMenu,
 } from "../slack-route-choice-card";
 import {
   type SlackRouteResolution,
@@ -335,8 +336,12 @@ export async function routedWorkspaceLabelFor(
 /** How long a first-use picker stays answerable. */
 const SLACK_ROUTE_PROMPT_TTL_MS = 24 * 60 * 60 * 1000;
 
-/** Buttons a card can carry before it stops being readable. */
+/** Buttons a card can carry before it stops being readable; more become a menu. */
 const MAX_SLACK_ROUTE_PROMPT_BUTTONS = 5;
+
+/** What one card offers at most: Slack's limit for a menu group, and room for the whole card. */
+const MAX_SLACK_ROUTE_PROMPT_WORKSPACES = 100;
+const MAX_SLACK_ROUTE_PROMPT_AGENTS = 50;
 
 /**
  * Ask, once, where this conversation should work.
@@ -370,7 +375,7 @@ export async function askSlackRouteChoice(
     );
     return;
   }
-  const offered = candidates.slice(0, MAX_SLACK_ROUTE_PROMPT_BUTTONS);
+  const offered = candidates.slice(0, MAX_SLACK_ROUTE_PROMPT_WORKSPACES);
   // Slack renders a button label as plain text and the stored snapshot caps it
   // at 128 bytes, so bound it once here: the button, the stored row and every
   // outcome card then agree, and the full name still shows in Opengeni.
@@ -416,12 +421,17 @@ export async function askSlackRouteChoice(
       type: "actions",
       block_id: "opengeni-route-choice",
       elements: [
-        ...opened.prompt.options.map((option) => ({
-          type: "button" as const,
-          action_id: "opengeni.route.select",
-          value: option.id,
-          text: { type: "plain_text" as const, text: option.candidateLabel },
-        })),
+        // Buttons while they stay readable, one menu beyond that. An earlier
+        // release never stored more options than fit as buttons, so a card it
+        // already posted keeps its exact bytes.
+        ...(opened.prompt.options.length <= MAX_SLACK_ROUTE_PROMPT_BUTTONS
+          ? opened.prompt.options.map((option) => ({
+              type: "button" as const,
+              action_id: "opengeni.route.select",
+              value: option.id,
+              text: { type: "plain_text" as const, text: option.candidateLabel },
+            }))
+          : [slackRouteWorkspaceMenu(opened.prompt.options)]),
         {
           type: "button" as const,
           action_id: "opengeni.route.cancel",
@@ -469,14 +479,14 @@ async function askSlackRouteChoiceWithAgents(
   agentRecords: readonly SlackAgentRecord[],
 ): Promise<void> {
   const offered: SlackRoutableWorkspace[] = [
-    ...agents.slice(0, MAX_SLACK_ROUTE_PROMPT_BUTTONS).map((agent) => ({
+    ...agents.slice(0, MAX_SLACK_ROUTE_PROMPT_AGENTS).map((agent) => ({
       accountId: agent.targetAccountId,
       workspaceId: agent.targetWorkspaceId,
       label: boundedSlackRouteLabel(agent.name),
       personal: false,
       slackAgentId: agent.id,
     })),
-    ...candidates.slice(0, MAX_SLACK_ROUTE_PROMPT_BUTTONS).map((candidate) => ({
+    ...candidates.slice(0, MAX_SLACK_ROUTE_PROMPT_WORKSPACES).map((candidate) => ({
       ...candidate,
       label: boundedSlackRouteLabel(candidate.label),
     })),

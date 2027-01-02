@@ -564,6 +564,20 @@ describe("model-policy", () => {
   });
 
   test("uses per-model reasoning efforts and coerces invalid selections", () => {
+    // A subscription only a newer server knows is never shown as Codex.
+    const newcomer = {
+      ...catalogModel({
+        id: "newcomer/model",
+        label: "Newcomer",
+        cost: "subscription",
+        billing: { upstreamPayer: "connected_subscription", metering: "external" },
+      }),
+      source: "newcomer",
+      credentialSource: { kind: "connected_subscription", provider: "newcomer" },
+    } as never;
+    expect(billingClassForModel(newcomer)).toBe("external");
+    expect(payerSummaryForModel(englishText, newcomer)).not.toContain("Codex");
+
     const model = catalogModel({
       id: "gpt-5.6-sol",
       label: "Sol",
