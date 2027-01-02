@@ -1,4 +1,11 @@
 import { sql } from "drizzle-orm";
+import {
+  type RoutineSignature,
+  callerSearchPath,
+  readRoutineSignaturesForCaller,
+  transactionKeepingSearchPath,
+  usingBuiltinNamesOnly,
+} from "../builtin-names";
 import type { Database } from "../database";
 import {
   type RoleRelationshipCatalogRow,
@@ -123,8 +130,8 @@ export function createRuntimeDatabaseCatalogPostureCache(): RuntimeDatabaseCatal
  * of each row's identity and xmin. Roles are read through pg_roles (the
  * application role cannot read pg_authid), so their whole row is hashed.
  * The settings and role that privilege and RLS answers depend on are part of
- * it too; search_path because routine signatures print type names relative
- * to it.
+ * it too; the caller's search_path because routine signatures print type
+ * names relative to it.
  *
  * Temporary relations and their types are left out: the inspection never
  * reads them, and other sessions create them all the time. Rows the
@@ -136,7 +143,7 @@ export function createRuntimeDatabaseCatalogPostureCache(): RuntimeDatabaseCatal
  */
 const RUNTIME_CATALOG_FINGERPRINT = sql.raw(`
   select md5(concat_ws('|',
-    current_user, current_setting('row_security'), current_setting('search_path'),
+    current_user, current_setting('row_security'), ${callerSearchPath},
     (select count(*) || ':' || coalesce(sum(hashint8extended((c.oid::bigint << 32) | c.xmin::text::bigint, 0)), 0)
       from pg_catalog.pg_class c where c.relpersistence <> 't'),
     (select count(*) || ':' || coalesce(sum(hashint8extended((t.oid::bigint << 32) | t.xmin::text::bigint, 0)), 0)
@@ -195,7 +202,8 @@ export async function inspectRuntimeDatabasePosture(
 ): Promise<RuntimeDatabasePosture> {
   const targetSchema = options.targetSchema?.trim() || "public";
 
-  return await db.transaction(
+  return await transactionKeepingSearchPath(
+    db,
     async (tx) => {
       const identityRows = resultRows<
         IdentityRow & {
@@ -206,7 +214,7 @@ export async function inspectRuntimeDatabasePosture(
           retiring_variable_sets_present: boolean;
         }
       >(
-        await tx.execute(sql`
+        await usingBuiltinNamesOnly(tx).execute(sql`
           select
             current_user::text as current_user,
             session_user::text as session_user,
@@ -340,11 +348,11 @@ async function inspectRetiredSubscriptionObjects(
   // schema privilege needed); a routine counts by name, so an unexpected
   // overload is reported too. Byte order, as
   // retiredSubscriptionObjectDescriptions lists them.
-  return resultRows<{ object: string }>(
+  const rows = resultRows<{ object: string; routine_oid: number | null }>(
     await tx.execute(sql`
-      select object from (
+      select object, routine_oid from (
       select 'routine ' || n.nspname || '.' || p.proname || '('
-        || pg_catalog.oidvectortypes(p.proargtypes) || ')' as object
+        || pg_catalog.oidvectortypes(p.proargtypes) || ')' as object, p.oid as routine_oid
       from pg_catalog.pg_proc p
       join pg_catalog.pg_namespace n on n.oid = p.pronamespace
       join jsonb_to_recordset(${JSON.stringify(
@@ -355,7 +363,7 @@ async function inspectRetiredSubscriptionObjects(
       )}::jsonb) as retired(schema_name text, routine_name text)
         on retired.schema_name = n.nspname and retired.routine_name = p.proname
       union all
-      select 'policy ' || c.relname || '.' || pol.polname
+      select 'policy ' || c.relname || '.' || pol.polname, null
       from pg_catalog.pg_policy pol
       join pg_catalog.pg_class c on c.oid = pol.polrelid
       join pg_catalog.pg_namespace n on n.oid = c.relnamespace
@@ -365,7 +373,7 @@ async function inspectRetiredSubscriptionObjects(
         on retired."table" = c.relname and retired.policy = pol.polname
       where n.nspname = ${targetSchema}
       union all
-      select 'trigger ' || c.relname || '.' || t.tgname
+      select 'trigger ' || c.relname || '.' || t.tgname, null
       from pg_catalog.pg_trigger t
       join pg_catalog.pg_class c on c.oid = t.tgrelid
       join pg_catalog.pg_namespace n on n.oid = c.relnamespace
@@ -375,7 +383,7 @@ async function inspectRetiredSubscriptionObjects(
         on retired."table" = c.relname and retired."trigger" = t.tgname
       where n.nspname = ${targetSchema} and not t.tgisinternal
       union all
-      select 'relation ' || n.nspname || '.' || c.relname
+      select 'relation ' || n.nspname || '.' || c.relname, null
       from pg_catalog.pg_class c
       join pg_catalog.pg_namespace n on n.oid = c.relnamespace
       join jsonb_to_recordset(${JSON.stringify(
@@ -387,9 +395,36 @@ async function inspectRetiredSubscriptionObjects(
         on retired.schema_name = n.nspname and retired.relation_name = c.relname
       where c.relkind in ('r', 'p', 'v', 'm', 'f')
       ) retired_objects
-      order by object collate "C"
     `),
-  ).map((row) => row.object);
+  );
+  const signatures = await signaturesNamingOtherTypes(
+    tx,
+    rows.map((row) => ({ oid: row.routine_oid, name: row.object })),
+  );
+  return rows
+    .map((row) => {
+      const routine = row.routine_oid === null ? undefined : signatures.get(row.routine_oid);
+      return routine ? `routine ${routine.schema}.${routine.name}` : row.object;
+    })
+    .sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
+}
+
+/**
+ * The contract names a routine by its signature as the caller's search_path
+ * prints it. Built-in types print the same unless that path puts a type of the
+ * same name before `pg_catalog`, so only signatures with a schema-qualified
+ * type are read again.
+ */
+async function signaturesNamingOtherTypes(
+  tx: Database,
+  routines: ReadonlyArray<{ oid: number | null; name: string }>,
+): Promise<ReadonlyMap<number, RoutineSignature>> {
+  return await readRoutineSignaturesForCaller(
+    tx,
+    routines.flatMap(({ oid, name }) =>
+      oid !== null && name.slice(name.indexOf("(")).includes(".") ? [oid] : [],
+    ),
+  );
 }
 
 async function inspectRuntimeCatalogPosture(
@@ -592,6 +627,7 @@ async function inspectRuntimeCatalogPosture(
     has_dependents: boolean;
     extension_member: boolean;
     configuration: string[] | null;
+    oid: number;
   }>(
     await tx.execute(sql`
       select
@@ -605,7 +641,8 @@ async function inspectRuntimeCatalogPosture(
           or exists(select 1 from pg_trigger t where t.tgfoid = p.oid)) as trigger_callable,
         exists(select 1 from pg_depend d where d.refclassid = 'pg_catalog.pg_proc'::regclass and d.refobjid = p.oid) as has_dependents,
         exists(select 1 from pg_depend d where d.classid = 'pg_catalog.pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e') as extension_member,
-        p.proconfig as configuration
+        p.proconfig as configuration,
+        p.oid
       from pg_proc p
       join pg_namespace n on n.oid = p.pronamespace
       left join lateral (
@@ -619,10 +656,11 @@ async function inspectRuntimeCatalogPosture(
       order by p.proname, pg_catalog.oidvectortypes(p.proargtypes), n.nspname, p.oid
     `),
   );
+  const signatures = await signaturesNamingOtherTypes(tx, routineRows);
   const targetRoutines = routineRows
     .filter((row) => !row.private_schema || targetSchema === "opengeni_private")
     .map((row) => ({
-      name: row.name,
+      name: signatures.get(row.oid)?.name ?? row.name,
       owner: row.owner,
       execute: row.can_execute,
       publicExecute: row.public_execute,
@@ -637,7 +675,7 @@ async function inspectRuntimeCatalogPosture(
   const privateRoutines = routineRows
     .filter((row) => row.private_schema)
     .map((row) => ({
-      name: row.name,
+      name: signatures.get(row.oid)?.name ?? row.name,
       owner: row.owner,
       execute: row.can_execute,
       publicExecute: row.public_execute,
@@ -648,7 +686,7 @@ async function inspectRuntimeCatalogPosture(
       configuration: row.configuration,
     }));
 
-  const subscriptionOwnerRoutines = resultRows<RuntimeRoutinePosture>(
+  const subscriptionRows = resultRows<RuntimeRoutinePosture & { oid: number }>(
     await tx.execute(sql`
       select (p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')')::text as name,
         pg_get_userbyid(p.proowner)::text as owner,
@@ -656,7 +694,7 @@ async function inspectRuntimeCatalogPosture(
           or has_schema_privilege(current_user, n.oid, 'USAGE')
           or has_schema_privilege(current_user, n.oid, 'CREATE')) as execute,
         coalesce(public_acl.public_execute, false) as "publicExecute",
-        p.prosecdef as "securityDefiner", p.proconfig as configuration
+        p.prosecdef as "securityDefiner", p.proconfig as configuration, p.oid
       from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       left join lateral (
         select true as public_execute
@@ -668,6 +706,11 @@ async function inspectRuntimeCatalogPosture(
       order by p.proname, pg_catalog.oidvectortypes(p.proargtypes), p.oid
     `),
   );
+  const subscriptionSignatures = await signaturesNamingOtherTypes(tx, subscriptionRows);
+  const subscriptionOwnerRoutines = subscriptionRows.map(({ oid, ...routine }) => ({
+    ...routine,
+    name: subscriptionSignatures.get(oid)?.name ?? routine.name,
+  }));
   return {
     memberships,
     schemas,

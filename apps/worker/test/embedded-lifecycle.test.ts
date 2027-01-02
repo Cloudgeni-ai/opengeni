@@ -991,6 +991,8 @@ describe("embedded worker lifecycle contract", () => {
             // fresh check per probe always reads them.
             const text = query.queryChunks?.map((chunk) => chunk.value?.join("") ?? "").join("");
             if (text?.includes("as fingerprint")) return [{ fingerprint: "catalogs" }];
+            if (text?.includes("set_config('search_path'")) return [];
+            if (text?.includes("oidvectortypes(p.proargtypes) as arguments")) return [];
             const result = catalogResults[catalogQueries];
             catalogQueries += 1;
             return result;
@@ -1129,7 +1131,9 @@ describe("embedded worker lifecycle contract", () => {
           callback: (tx: { execute: () => Promise<unknown> }) => Promise<unknown>,
         ) =>
           callback({
-            execute: async () => {
+            execute: async (query: { queryChunks?: { value?: string[] }[] }) => {
+              const text = query.queryChunks?.map((chunk) => chunk.value?.join("") ?? "").join("");
+              if (text?.includes("set_config('search_path'")) return [];
               const result = results[index];
               index += 1;
               return result;

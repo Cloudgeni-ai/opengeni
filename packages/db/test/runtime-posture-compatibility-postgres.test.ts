@@ -90,7 +90,7 @@ realTest("readiness inspects both namespaces once without caching posture", asyn
       expect(posture.privateTables.length).toBeGreaterThan(0);
       expect(posture.targetRoutines.length).toBeGreaterThan(0);
       expect(posture.privateRoutines.length).toBeGreaterThan(0);
-      expect(statements).toHaveLength(13);
+      expect(statements).toHaveLength(18);
       expect(
         statements.filter((query) => query.includes("row_security_active(c.oid)")),
       ).toHaveLength(1);
