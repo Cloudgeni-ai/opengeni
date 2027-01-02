@@ -2180,9 +2180,10 @@ Nobody can tell whether such a statement ran, so it is not repeated.
 - **Eviction** (a node drain or upgrade): the replacement starts only when the
   old pod has been told to stop. Until it serves, the old pod keeps serving, new
   connections included, for up to `terminationGracePeriodSeconds` minus 30 s (60 s
-  by default). If scheduling, pulling the images and starting take longer, no
-  pooled transaction can start from then until the replacement serves. Raise the
-  setting, or run two pods.
+  by default). It does so without connected clients too, so a pod that nothing
+  replaces also takes that long to stop. If scheduling, pulling the images and
+  starting take longer, no pooled transaction can start from then until the
+  replacement serves. Raise the setting, or run two pods.
 - **Lost pod or node:** the transactions it carried fail, as when PostgreSQL
   closes a connection. With one pod, no pooled transaction can start until its
   replacement runs.
@@ -2198,7 +2199,9 @@ and the loss of a node. Each has its own pool: up to twice `poolSize` and its
 reserve in normal running, and three times during a rollout. With the default
 `poolSize` of 96 that is 216 and 324 connections instead of 108 and 216. Clients
 spread over the pods by chance, so half the `poolSize` each is only enough when
-the peak is well below it.
+the peak is well below it. A pod counts as ready while its PgBouncer runs, even
+if it can't reach PostgreSQL. New connections can then still go to it, and a
+stopping pod's wait helps only the clients already connected to that pod.
 
 **TLS.** The pooler uses the `sslmode` of `OPENGENI_DATABASE_URL` towards
 PostgreSQL. For `verify-ca` and `verify-full`, name a Secret with the CA in

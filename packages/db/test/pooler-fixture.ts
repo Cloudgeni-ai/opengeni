@@ -206,11 +206,13 @@ export async function startTestPooler(
   };
 }
 
-/** Stands in for the Kubernetes Service: new connections go to the current target. */
+/** Stands in for the Kubernetes Service: new connections go to its targets in turn. */
 export async function startTestService(port: number) {
-  let target = port;
+  let targets = [port];
+  let connections = 0;
   const sockets = new Set<Socket>();
   const server = createServer((client) => {
+    const target = targets[connections++ % targets.length]!;
     const upstream = createConnection({ host: "127.0.0.1", port: target });
     for (const [one, other] of [
       [client, upstream],
@@ -229,8 +231,8 @@ export async function startTestService(port: number) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     port: (server.address() as { port: number }).port,
-    pointTo(next: number) {
-      target = next;
+    pointTo(...next: number[]) {
+      targets = next;
     },
     close: async () => {
       for (const socket of sockets) socket.destroy();
