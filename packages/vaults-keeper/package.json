@@ -34,12 +34,12 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
-    "@keeper-security/secrets-manager-core": "17.6.0",
+    "@keeper-security/secrets-manager-core": "18.1.0",
     "@opengeni/contracts": "workspace:*",
     "@opengeni/vaults": "workspace:*"
   },
   "devDependencies": {
-    "tsup": "^8.5.0",
+    "tsup": "^9.0.0",
     "typescript": "7.1.2"
   },
   "engines": {
