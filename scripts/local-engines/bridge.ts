@@ -263,6 +263,7 @@ export function bridge(
     let id: string | undefined;
     let state: string | undefined;
     let answer: ReturnType<typeof messagesResponse> | undefined;
+    let model = "";
     try {
       let raw = "";
       req.setEncoding("utf8");
@@ -272,6 +273,7 @@ export function bridge(
         ? messagesRequest(JSON.parse(raw), typeof session === "string" ? session : undefined)
         : undefined;
       const request = parsed?.request ?? requestSchema.parse(JSON.parse(raw));
+      model = request.model;
       const account = req.headers["x-cursor-key"];
       const token = /^Bearer (sk-ant-oat\S+)$/u.exec(req.headers.authorization ?? "")?.[1];
       if (parsed && !token)
@@ -393,19 +395,24 @@ export function bridge(
             ? [401, "authentication_error"]
             : reason === "overloaded"
               ? [529, "overloaded_error"]
-              : reason
-                ? [429, "rate_limit_error"]
-                : conflict
-                  ? [422, "invalid_request_error"]
-                  : [502, "api_error"];
+              : reason === "model"
+                ? [404, "not_found_error"]
+                : reason
+                  ? [429, "rate_limit_error"]
+                  : conflict
+                    ? [422, "invalid_request_error"]
+                    : [502, "api_error"];
         const until = error instanceof Refused ? error.until : undefined;
         const wait = until && Math.max(1, Math.ceil((until - Date.now()) / 1000));
         answer.fail(
           Number(status),
           String(type),
-          conflict && error.message
-            ? error.message
-            : "Claude Code could not complete this request.",
+          // Claude's own words, which the host reads as this account's refusal.
+          reason === "model"
+            ? `model: ${model}`
+            : conflict && error.message
+              ? error.message
+              : "Claude Code could not complete this request.",
           wait ? { "Retry-After": String(wait) } : {},
         );
         return;

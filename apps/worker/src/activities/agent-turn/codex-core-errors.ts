@@ -9,7 +9,7 @@ import type {
   SubscriptionWaitAccount,
 } from "@opengeni/contracts/subscription-capacity-wait";
 import type { WaitReason } from "@opengeni/subscriptions";
-import { productLabelForModelId } from "@opengeni/config";
+import { claudeModelLabel, productLabelForModelId } from "@opengeni/config";
 
 /**
  * The reasons a wait records are the published list clients word. Placement's
@@ -322,9 +322,12 @@ export function subscriptionCorePlanBlockedFailure(
   modelId: string,
   displayName: string = DEFAULT_DISPLAY_NAME,
 ): SubscriptionCoreCodexTurnError {
+  const label = productLabelForModelId(
+    claudeModelLabel(modelId.slice(modelId.lastIndexOf("/") + 1)),
+  );
   return new SubscriptionCoreCodexTurnError(
     {
-      error: `None of the ${displayName} subscriptions available to this turn can run ${productLabelForModelId(modelId)}. Choose another model or connect a subscription whose plan includes it.`,
+      error: `None of the ${displayName} subscriptions available to this turn can run ${label}. Choose another model or connect a subscription whose plan includes it.`,
       code: "subscription_account_refused",
       retryable: false,
       refusal: "entitlement",

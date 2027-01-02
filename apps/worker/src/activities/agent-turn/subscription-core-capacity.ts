@@ -29,6 +29,7 @@ import {
 } from "../../observability-metrics/turn-startup";
 import type { CapacityPhaseDeps, CapacityPhaseOutcome } from "./codex-capacity";
 import {
+  subscriptionCoreAccountRefusedFailure,
   subscriptionCoreCapacityFailure,
   subscriptionCoreCapacityWaitPayload,
   subscriptionCoreLeaseBusyFailure,
@@ -422,8 +423,11 @@ export async function parkCoreSubscriptionTurn(
   displayName: string,
 ): Promise<CapacityPhaseOutcome> {
   // No reset gives these accounts the model, so waiting would never end well.
+  // A chat on an account the person chose says so: another one may have it.
   if (wait.planRefusedModelId)
-    throw subscriptionCorePlanBlockedFailure(wait.planRefusedModelId, displayName);
+    throw wait.explicitConnectionId
+      ? subscriptionCoreAccountRefusedFailure("entitlement", displayName, "user")
+      : subscriptionCorePlanBlockedFailure(wait.planRefusedModelId, displayName);
   return await parkProviderCapacityTurn(
     deps,
     wait,

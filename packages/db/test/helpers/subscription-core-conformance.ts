@@ -6424,6 +6424,33 @@ export function describeSubscriptionCoreConformance<Credential>(
         expect((await arm(turn)).action).toBe("waiting");
       });
 
+      test("SUB-FAIL-11: accounts without the model never use up the turn's failover bound", async () => {
+        const org = await organization();
+        for (let index = 0; index < 6; index++)
+          await sharedConnection(org, `lacks-${crypto.randomUUID()}`);
+        const turn = await runningTurn(org);
+        const now = Date.now();
+        const refuse = async () => {
+          const placed = await placeChecked(turn, new Date(now));
+          if (placed.kind !== "run") throw new Error("expected a run");
+          await callUpstream(turn, placed.connectionId, [{ kind: "model_unavailable" }], now);
+          expect(await settleCapacity(turn, placed.connectionId, now)).toMatchObject({
+            heldBack: true,
+          });
+        };
+        for (let index = 0; index < 5; index++) await refuse();
+        expect(await runtime().countSubscriptionCoreTurnRefusals(db(), turn.identity)).toBe(0);
+        // The last account is only out of usage: its reset counts, not the day
+        // the others rest.
+        const last = await placeChecked(turn, new Date(now));
+        if (last.kind !== "run") throw new Error("expected a run");
+        const resetsAt = now + 72 * 3_600_000;
+        await callUpstream(turn, last.connectionId, [{ kind: "budget_exhausted", resetsAt }], now);
+        const wait = await placeChecked(turn, new Date(now));
+        expect(wait).toMatchObject({ kind: "wait", earliestResetAt: new Date(resetsAt) });
+        expect(wait).not.toHaveProperty("planRefusedModelId");
+      });
+
       test("SUB-FAIL-11: personal accounts running out one after another never use up the turn's failover bound", async () => {
         const org = await organization();
         const connections: string[] = [];

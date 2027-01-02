@@ -15,6 +15,7 @@ import {
   withClaudeUsageObserver,
 } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
+import { classifyClaudeProviderError } from "../../apps/worker/src/activities/agent-turn/errors/codex-credentials";
 import { bridge } from "./bridge.ts";
 import { applicable, claudeFactory, limitHeaders } from "./claude.ts";
 import { messagesRequest } from "./messages.ts";
@@ -45,6 +46,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   life("started");
   const usage = { input_tokens: 3, cache_read_input_tokens: 90, cache_creation_input_tokens: 7,
     cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 7 }, output_tokens: 5 };
+  if (text.includes("lacks")) {
+    say({ type: "assistant", error: "model_not_found", message: { content: [] } });
+    say({ type: "result", subtype: "success", is_error: true, result: "private detail", usage });
+    return life("completed");
+  }
   if (text.includes("refuse")) {
     say({ type: "rate_limit_event", rate_limit_info: { status: "rejected",
       resetsAt: Math.floor(Date.now() / 1000) + 3600, rateLimitType: "five_hour", utilization: 1 } });
@@ -189,6 +195,12 @@ test("a leased Claude account runs Claude Code through Opengeni's own Claude pat
     const refused = await ask("refuse", "sk-ant-oat01-renewed", "high").catch((e: unknown) => e);
     expect(refused).toMatchObject({ status: 429 });
     expect(String(refused)).not.toContain("private detail");
+    // A plan without the model reads as Claude's own answer, so the host moves on.
+    const lacks = await ask("lacks", "sk-ant-oat01-renewed", "high").catch((e: unknown) => e);
+    expect(classifyClaudeProviderError(lacks, model)).toEqual({
+      kind: "entitlement_missing",
+      modelId: model,
+    });
   } finally {
     app.close();
     rmSync(root, { recursive: true, force: true });

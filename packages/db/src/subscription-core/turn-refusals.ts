@@ -8,13 +8,23 @@
  *   written (its event sequence, 0 for none). The two counts below belong to
  *   that point: once the model answers again, both start afresh.
  * - `counted`: the refusals that use up the failover bound.
- * - `capacityRefusals`: those that said the account was out of capacity. Each
- *   is counted at first, and excused once the account is known to be held back.
+ * - `capacityRefusals`: those that said the account was out of capacity or
+ *   lacks the model. Each is counted at first, and excused once the account is
+ *   known to be held back.
  */
 import { sql, type SQL } from "drizzle-orm";
 
-/** The kinds that mean "this account is out of capacity", in every provider's vocabulary. */
-const CAPACITY_REFUSAL_KINDS = ["rate_limited", "exhausted", "rate_limit", "quota"] as const;
+/**
+ * The kinds that mean "this account cannot serve the model now", in every
+ * provider's vocabulary: it is out of capacity, or its plan lacks the model.
+ */
+const CAPACITY_REFUSAL_KINDS = [
+  "rate_limited",
+  "exhausted",
+  "rate_limit",
+  "quota",
+  "entitlement_missing",
+] as const;
 
 export function isSubscriptionCapacityRefusal(kind: string): boolean {
   return (CAPACITY_REFUSAL_KINDS as readonly string[]).includes(kind);

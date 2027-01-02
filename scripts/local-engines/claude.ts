@@ -334,6 +334,7 @@ export function claudeFactory(
             active.refusal = new Refused("sign_in");
           else if (raw.error === "rate_limit" || raw.error === "billing_error")
             active.refusal = new Refused(rejected ? "limit" : "busy", until || undefined);
+          else if (raw.error === "model_not_found") active.refusal = new Refused("model");
           else if (raw.error === "overloaded") active.refusal = new Refused("overloaded");
           return;
         }
