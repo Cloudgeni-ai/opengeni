@@ -23,6 +23,22 @@ const MIB = 1024 * 1024;
 export const TURN_WORKER_MAX_CONCURRENT_TURNS = 16;
 export const TURN_WORKER_HARD_MEMORY_BYTES_PER_TURN = 100 * MIB;
 export const TURN_WORKER_NATIVE_HEADROOM_BYTES = 512 * MIB;
+/**
+ * Polls a turn worker keeps open at Temporal. Each open poll holds a turn slot
+ * for up to a minute although nothing runs in it, and a process that runs the
+ * Postgres engine too shares its slots with it: with the SDK's default of 10,
+ * most free slots were out of that engine's reach. Two fill a burst as fast,
+ * because a poll that got a turn is replaced at once.
+ *
+ * `maxConcurrentActivityTaskPolls` would read better, but the SDK ignores it.
+ */
+export const TURN_WORKER_MAX_ACTIVITY_POLLS = 2;
+const turnWorkerPolls = {
+  activityTaskPollerBehavior: {
+    type: "simple-maximum",
+    maximum: TURN_WORKER_MAX_ACTIVITY_POLLS,
+  },
+} as const;
 
 export type TurnWorkerConcurrencySettings = Pick<
   Settings,
@@ -34,7 +50,7 @@ export type TurnWorkerConcurrencySettings = Pick<
 
 export type TurnWorkerConcurrencyOptions = Pick<
   WorkerOptions,
-  "maxConcurrentActivityTaskExecutions" | "tuner"
+  "activityTaskPollerBehavior" | "maxConcurrentActivityTaskExecutions" | "tuner"
 >;
 
 /**
@@ -48,11 +64,13 @@ export function turnWorkerConcurrencyOptions(
 ): TurnWorkerConcurrencyOptions {
   if (settings.turnWorkerConcurrencyMode === "fixed") {
     return {
+      ...turnWorkerPolls,
       maxConcurrentActivityTaskExecutions: settings.turnWorkerMaxConcurrentTurns,
     };
   }
 
   return {
+    ...turnWorkerPolls,
     tuner: {
       tunerOptions: {
         targetCpuUsage: settings.turnWorkerTargetCpuUsage,
@@ -96,7 +114,7 @@ export function createTurnWorkerConcurrencyPlan(
     maximumTurns: settings.turnWorkerMaxConcurrentTurns,
   });
   return {
-    options: { tuner: fixed.tuner },
+    options: { ...turnWorkerPolls, tuner: fixed.tuner },
     admission: fixed.admission,
   };
 }
