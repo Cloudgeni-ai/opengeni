@@ -58,3 +58,14 @@ test("runs one locked-down pod that only the API and every worker can reach", as
   expect(callers.length).toBeGreaterThan(1);
   for (const component of callers) expect(allowed).toContain(component);
 });
+
+test("shares the chats among as many processes as the installation asks for", async () => {
+  const processes = async (...args: string[]) =>
+    ours(await render(...pinned, ...args))
+      .find((entry) => entry.kind === "Deployment")
+      .spec.template.spec.containers[0].env.find(
+        (entry: { name: string }) => entry.name === "LOCAL_CHAT_PROCESSES",
+      ).value;
+  expect(await processes()).toBe("1");
+  expect(await processes("--set", "localEngines.processes=6")).toBe("6");
+});

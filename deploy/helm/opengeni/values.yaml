@@ -2371,6 +2371,9 @@ localEngines:
     tag: ""
     digest: ""
     pullPolicy: IfNotPresent
+  # How many processes share the chats in the pod. One process can use one
+  # processor core; each more needs about 200 MiB before its chats.
+  processes: 1
   # Scratch space for open chats, lost with the pod.
   storage: 2Gi
   resources:

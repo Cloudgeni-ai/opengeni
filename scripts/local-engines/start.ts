@@ -4,6 +4,7 @@ import { z } from "zod";
 import { bridge } from "./bridge.ts";
 import { leasedClaude, signedInClaude } from "./claude.ts";
 import { cursorFactory } from "./cursor.ts";
+import { pool } from "./pool.ts";
 import type { Factory } from "./protocol.ts";
 import { comparisonPrice } from "./prices.ts";
 
@@ -29,9 +30,16 @@ const choices = z
   .parse(JSON.parse(process.env.LOCAL_CHAT_MODELS ?? "[]"));
 const root = resolve(process.env.LOCAL_CHAT_ROOT ?? ".agent/local-engines");
 mkdirSync(root, { recursive: true, mode: 0o700 });
+const processes = z.coerce
+  .number()
+  .int()
+  .min(1)
+  .parse(process.env.LOCAL_CHAT_PROCESSES ?? 1);
+if (new Set(choices.map(({ id }) => id)).size < choices.length)
+  throw new Error("Use a different id per account and model");
 const factories = new Map<string, Factory>();
-for (const choice of choices) {
-  if (factories.has(choice.id)) throw new Error("Use a different id per account and model");
+// With several processes, each of them signs in and this one only passes on.
+for (const choice of processes > 1 ? [] : choices) {
   factories.set(
     choice.id,
     choice.engine === "claude"
@@ -47,15 +55,18 @@ for (const choice of choices) {
 }
 // Opengeni keeps the accounts and sends the chosen one with each request. Most
 // accounts cannot replace Cursor's own instructions, so ours are project rules.
-const app = bridge(
-  process.env.LOCAL_CHAT_KEY ?? "",
-  factories,
-  root,
-  undefined,
-  undefined,
-  (apiKey, model, effort) => cursorFactory(root, model, apiKey, undefined, "project", effort),
-  (model, account) => leasedClaude(root, model, account),
-);
+const app =
+  processes > 1
+    ? pool(process.env.LOCAL_CHAT_KEY ?? "", root, processes, process.argv[1]!)
+    : bridge(
+        process.env.LOCAL_CHAT_KEY ?? "",
+        factories,
+        root,
+        undefined,
+        undefined,
+        (apiKey, model, effort) => cursorFactory(root, model, apiKey, undefined, "project", effort),
+        (model, account) => leasedClaude(root, model, account),
+      );
 const baseUrl = await app.listen(
   Number(process.env.LOCAL_CHAT_PORT ?? 4021),
   process.env.LOCAL_CHAT_HOST,
@@ -101,4 +112,9 @@ console.log(
     },
   ]),
 );
+// Started by the pool, which needs the port and must not be outlived.
+if (process.send) {
+  process.send(new URL(baseUrl).port);
+  process.once("disconnect", () => process.exit(0));
+}
 for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => app.close());
