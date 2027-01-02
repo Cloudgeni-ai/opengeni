@@ -25,7 +25,12 @@ function forwarded({ headers }: IncomingMessage) {
   return rest;
 }
 
-type Member = { child?: ChildProcess; port: Promise<number>; active: number };
+type Member = {
+  child?: ChildProcess;
+  port: Promise<number>;
+  ready: boolean;
+  active: number;
+};
 
 /** Runs the same service in several processes and passes each chat to its own.
  * One process can use one processor core, which many busy chats fill. */
@@ -54,12 +59,16 @@ export function pool(
     });
     member.child = child;
     member.port = new Promise<number>((resolve, reject) => {
-      child.once("message", (port) => resolve(Number(port)));
+      child.once("message", (port) => {
+        member.ready = true;
+        resolve(Number(port));
+      });
       child.once("error", reject);
       child.once("exit", () => reject(new Error("A local engine process ended")));
     });
     member.port.catch(() => {});
     child.once("exit", (code, signal) => {
+      member.ready = false;
       if (closed) return;
       console.error(`Local engine process ${index} ended (${signal ?? code}). Starting it again.`);
       setTimeout(() => {
@@ -68,14 +77,27 @@ export function pool(
     });
   };
   const members = Array.from({ length: count }, (_, index) => {
-    const member: Member = { port: Promise.reject(new Error("Not started")), active: 0 };
+    const member: Member = {
+      port: Promise.reject(new Error("Not started")),
+      ready: false,
+      active: 0,
+    };
     member.port.catch(() => {});
     start(index, member);
     return member;
   });
   const choose = (chat: string | undefined) =>
     chat === undefined
-      ? members.reduce((least, member) => (member.active < least.active ? member : least))
+      ? // One that ended has nothing to do either, but can't answer yet.
+        members.reduce((best, member) =>
+          member.ready === best.ready
+            ? member.active < best.active
+              ? member
+              : best
+            : member.ready
+              ? member
+              : best,
+        )
       : members[createHash("sha256").update(chat).digest().readUInt32BE(0) % count]!;
   const wanted = Buffer.from(key);
   const allowed = (req: IncomingMessage) =>
@@ -167,7 +189,11 @@ export function pool(
     },
     close() {
       closed = true;
-      for (const { child } of members) child?.kill("SIGTERM");
+      for (const { child } of members) {
+        child?.kill("SIGTERM");
+        // An open channel would keep both sides running.
+        if (child?.connected) child.disconnect();
+      }
       server.close();
       server.closeAllConnections();
     },
