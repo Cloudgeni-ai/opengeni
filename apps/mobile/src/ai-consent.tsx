@@ -21,6 +21,7 @@ import {
   type AiConsentSnapshot,
 } from "@/ai-consent-gate";
 import { AppThemeProvider } from "@/theme";
+import { useUntilShown } from "@/until-shown";
 
 /*
  * The account's AI-provider permission (see ai-consent-gate.ts): one gate per
@@ -169,9 +170,13 @@ export function AiConsentScreen({ children }: { children: ReactNode }) {
 
 function AiConsentQuestion({ gate }: { gate: AiConsentGate }) {
   const { prompt } = useAiConsentSnapshot(gate);
+  // Opened as another sheet closes (a tapped notification), iOS may refuse it once.
+  const { key, onShow } = useUntilShown(prompt !== null);
   return (
     <Modal
+      key={key}
       visible={prompt !== null}
+      onShow={onShow}
       animationType="slide"
       presentationStyle="pageSheet"
       // Swiping the sheet away is Not now.
