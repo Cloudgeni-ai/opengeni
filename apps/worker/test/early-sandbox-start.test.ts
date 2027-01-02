@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { SandboxLeaseSupersededError } from "@opengeni/db";
+import { SandboxLeaseSupersededError, SandboxOrganizationBoxLimitError } from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import { joinEarlySandboxStart } from "../src/activities/agent-turn/early-sandbox-start";
@@ -105,6 +105,25 @@ test("a provider transport fault logs a fixed code, never the provider's diagnos
   });
   expect(seen.text + seen.series.join("")).not.toMatch(/ETIMEDOUT|raw-/);
 });
+
+test.each([
+  ["closed", "sandbox_compute_unavailable", "unknown"],
+  ["fleet_busy", "sandbox_capacity_unpaid_busy", "unknown"],
+  ["card_required", "sandbox_card_required", "card_required"],
+] as const)(
+  "a plan refusal (%s) is named in the log, not in the labels",
+  async (why, code, reason) => {
+    const refusal = new SandboxOrganizationBoxLimitError("raw-workspace", "raw-group", 0, why);
+    const seen = await observe(async (join) => {
+      await join(Promise.reject(new Error("raw-wrapper", { cause: refusal }))).catch(() => {});
+    });
+    expect(seen.logged).toHaveLength(1);
+    expect(seen.logged[0]).toMatchObject({ level: "warn", reason, failureCode: code });
+    expect(seen.series).toHaveLength(1);
+    expect(seen.series[0]).toContain(`reason="${reason}"`);
+    expect(seen.text + seen.series.join("")).not.toContain("raw-");
+  },
+);
 
 test("a start cancelled with its turn is counted as cancelled and logs nothing", async () => {
   const seen = await observe(async (join) => {

@@ -3,6 +3,7 @@ import {
   recordSandboxEarlyStartMiss,
   type SandboxEarlyStartMiss,
 } from "../../observability-metrics/sandbox-provision";
+import { findSandboxOrganizationBoxLimitError } from "./errors/sandbox-failures";
 import {
   classifySandboxLogicalProvisionFailure,
   isLazySandboxProvisionRetryable,
@@ -15,11 +16,15 @@ import {
 function earlyStartMiss(backend: string, error: unknown): SandboxEarlyStartMiss {
   if (turnOperationCancellationFailure(error)) return { reason: "cancelled" };
   const failure = classifySandboxLogicalProvisionFailure(backend, error);
+  // A plan's refusal keeps its general metric category; the log names it.
+  const refusal = findSandboxOrganizationBoxLimitError(error);
   return {
     reason: failure.category,
     stage: failure.stage,
     // A transport fault's code is the provider's own diagnostic: unbounded.
-    code: failure.category === "provider_transport" ? "provider_transport_fault" : failure.code,
+    code:
+      refusal?.code ??
+      (failure.category === "provider_transport" ? "provider_transport_fault" : failure.code),
     expected: failure.expected,
   };
 }
