@@ -285,7 +285,10 @@ export const EVENT_SUMMARY_MAX_LENGTH = 500;
 export const EVENT_SUBJECT_MAX_LENGTH = 300;
 /** Serialized UTF-8 bytes of an event's stored `data`; larger data is cut. */
 export const EVENT_DATA_MAX_BYTES = 64 * 1024;
-/** Raw request bodies above this size are refused before verification. */
+/**
+ * Webhook bodies above this size are refused before verification, except from
+ * the deployment's GitHub App, and never kept as they came.
+ */
 export const EVENT_DELIVERY_BODY_MAX_BYTES = 1024 * 1024;
 export const EVENT_TRIGGERS_PER_AUTOMATION_MAX = 16;
 export const EVENT_TRIGGER_TYPES_MAX = 32;

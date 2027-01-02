@@ -15,6 +15,7 @@ import {
   UpdateEventSourceRequest,
 } from "@opengeni/contracts";
 import {
+  acceptGitHubWebhook,
   callerHasLimitedCredential,
   createEventSourceForViewer,
   deleteEventSourceForViewer,
@@ -25,7 +26,7 @@ import {
   listEventSourceTypes,
   listReadyEventSources,
   receiveEventWebhook,
-  receiveGitHubWebhook,
+  recordGitHubWebhook,
   replayEventDelivery,
   requireAccessGrant,
   requireEventSource,
@@ -38,6 +39,7 @@ import {
   withSlackSourceSharing,
   changedSourceWithTriggerHealth,
   withTriggerHealth,
+  type AcceptedGitHubWebhook,
   type ApiRouteDeps,
   type EventSourceViewer,
   type VerifiedGitHubDelivery,
@@ -49,6 +51,7 @@ import { z } from "zod";
 import { githubAppWebhookPort } from "../github-access";
 import { handleVerifiedGitHubAppDelivery } from "../github-installation-sync";
 import { integrationBaseUrl } from "../integrations/oauth-client/state";
+import { createGitHubWebhookBodyReader } from "../http/github-webhook-body";
 import { parseRequestBody, parseRequestJson, readBoundedRawBody } from "../http/request-body";
 import { requireAiProcessingConsent } from "./ai-processing-consent";
 
@@ -59,6 +62,10 @@ import { requireAiProcessingConsent } from "./ai-processing-consent";
  */
 export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db } = deps;
+  const githubWebhookBody = createGitHubWebhookBodyReader({
+    acceptLarge: Boolean(deps.settings.githubWebhookSecret?.trim()),
+    observability: deps.observability,
+  });
   const baseUrl = (c: Context): string =>
     integrationBaseUrl(inboundWebhookBaseUrl(deps.settings), c.req.url);
 
@@ -317,17 +324,26 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
   // delivery also goes to the GitHub source of every workspace bound to its
   // installation and repository.
   app.post(GITHUB_WEBHOOK_PATH, async (c) => {
-    const body = await readBoundedRawBody(
-      c.req.raw,
-      EVENT_DELIVERY_BODY_MAX_BYTES,
-      "webhook payload is too large",
+    const { headers } = c.req.raw;
+    // The body is let go once accepted: a large one isn't held while recording.
+    const accepted = await githubWebhookBody.read(c.req.raw, (body) =>
+      acceptGitHubWebhook({ settings: deps.settings, headers, body, onVerified: true }),
     );
     const onVerified = async (delivery: VerifiedGitHubDelivery) =>
       await handleVerifiedGitHubAppDelivery(deps, delivery);
-    const headers = c.req.raw.headers;
-    const result = deps.githubWebhookIntake
-      ? await deps.githubWebhookIntake.receive({ db, headers, body, onVerified })
-      : await receiveGitHubWebhook({ db, settings: deps.settings, headers, body, onVerified });
+    const record = async ({ webhook }: { webhook: AcceptedGitHubWebhook }) =>
+      deps.githubWebhookIntake
+        ? await deps.githubWebhookIntake.receive({ db, webhook, onVerified })
+        : {
+            outcome: "received" as const,
+            deliveries: await recordGitHubWebhook({
+              db,
+              settings: deps.settings,
+              webhook,
+              onVerified,
+            }),
+          };
+    const result = accepted.outcome === "accepted" ? await record(accepted) : accepted;
     switch (result.outcome) {
       case "not_found":
         return c.json({ error: "not found" }, 404);

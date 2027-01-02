@@ -475,6 +475,16 @@ export function readGitHubDelivery(input: {
   receivedAt: Date;
   ownLogins: ReadonlySet<string>;
 }): WebhookAdapterReading {
+  return readGitHubPayload({ ...input, payload: () => parseGitHubPayload(input.body) });
+}
+
+/** `readGitHubDelivery` over a payload, asked for only when the event is one that is read. */
+export function readGitHubPayload(input: {
+  headers: Headers;
+  payload: () => Json;
+  receivedAt: Date;
+  ownLogins: ReadonlySet<string>;
+}): WebhookAdapterReading {
   const event = input.headers.get("x-github-event")?.trim() ?? "";
   if (!/^[a-z_]{1,64}$/u.test(event)) {
     throw new WebhookBodyError("The delivery has no X-GitHub-Event header");
@@ -483,7 +493,7 @@ export function readGitHubDelivery(input: {
   if (GITHUB_INSTALLATION_EVENTS.has(event)) {
     return { kind: "ignored", reason: "A change to the GitHub App's installation" };
   }
-  const payload = parseGitHubPayload(input.body);
+  const payload = input.payload();
   const rawAction = text(payload.action);
   const action = rawAction && /^[a-z_]{1,64}$/u.test(rawAction) ? rawAction : null;
   const type = action ? `${event}.${action}` : event;

@@ -533,6 +533,53 @@ export async function recordGitHubWebhookRedelivery(
 }
 
 /**
+ * Settle up to `limit` deliveries whose latest attempt the receiver refused
+ * as too large (413), while this pass still holds its claim, and return them.
+ */
+export async function settleTooLargeGitHubWebhookDeliveries(
+  db: Database,
+  appId: string,
+  generation: number,
+  limit: number,
+): Promise<GitHubWebhookExpiredDelivery[]> {
+  const settle = (details: boolean) =>
+    rawRows<{
+      guid: string;
+      first_at: Date | string;
+      event: string | null;
+      installation_id: string | null;
+      repository_id: string | null;
+    }>(
+      db,
+      sql`update github_webhook_redelivery_states
+      set settled = true, updated_at = now()
+      where app_id = ${appId}
+        and guid in (select state.guid from github_webhook_redelivery_states state
+          where state.app_id = ${appId} and not state.settled
+            and not state.awaiting_first_attempt and state.latest_status = 413
+          order by state.latest_at limit ${Math.max(0, Math.floor(limit))})
+        and exists (select 1 from github_webhook_reconciliations reconciliation
+          where reconciliation.app_id = ${appId}
+            and reconciliation.claim_generation = ${generation}
+            and reconciliation.lease_until is not null)
+      returning guid, first_at, ${sql.raw(
+        details
+          ? "event, installation_id::text as installation_id, repository_id::text as repository_id"
+          : "null::text as event, null::text as installation_id, null::text as repository_id",
+      )}`,
+    );
+  const rows = await withDetailsColumns(db, settle);
+  const id = (value: string | null) => (value === null ? null : githubId(Number(value)));
+  return rows.map((row) => ({
+    guid: row.guid,
+    event: githubEvent(row.event),
+    firstAt: timestamp(row.first_at)!,
+    installationId: id(row.installation_id),
+    repositoryId: id(row.repository_id),
+  }));
+}
+
+/**
  * The unsettled deliveries GitHub still keeps, other than those awaiting
  * their first attempt: how many, and when the oldest one's first attempt was.
  */
@@ -684,7 +731,7 @@ export async function finishGitHubWebhookReconciliation(
 /** Expired deliveries a finished pass names, at most. */
 const EXPIRED_SAMPLE = 20;
 
-/** A delivery GitHub stopped keeping before Opengeni got it through. */
+/** A delivery given up in bulk: GitHub stopped keeping it, or it is too large. */
 export type GitHubWebhookExpiredDelivery = {
   guid: string;
   event: string | null;

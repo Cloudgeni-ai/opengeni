@@ -7,6 +7,7 @@ import {
   listDueGitHubWebhookRedeliveries,
   recordGitHubWebhookRedelivery,
   saveGitHubWebhookScanPage,
+  settleTooLargeGitHubWebhookDeliveries,
   summarizeUnsettledGitHubWebhookDeliveries,
   type Database,
   type GitHubWebhookDueRedelivery,
@@ -45,8 +46,9 @@ import { inboundWebhookBaseUrl } from "./webhook-url";
  * outage is caught up steadily without tripping GitHub's limits.
  *
  * A delivery is given up when GitHub keeps refusing to redeliver it, when
- * GitHub no longer finds it (404 or 410) near the end of the three days, or
- * when GitHub stops keeping it before a redelivery got through. Before one
+ * GitHub no longer finds it (404 or 410) near the end of the three days, when
+ * its redelivery was refused as too large (413), or when GitHub stops keeping
+ * it before a redelivery got through. Before one
  * is given up, the workspaces it was meant for are checked: when every one
  * recorded it already (`deliveryRecorded`), it is settled quietly. Otherwise
  * the give-up is counted (GIVEN_UP_COUNTER, by reason) and logged with the
@@ -68,6 +70,8 @@ const SCAN_BUDGET_MS = 2 * 60_000;
 /** How long a pass runs before it stops asking for redeliveries; well inside the lease. */
 const PASS_BUDGET_MS = 4 * 60_000;
 const MAX_REDELIVERIES_PER_PASS = 40;
+/** Deliveries refused as too large that a pass gives up; more wait for the next one. */
+const MAX_TOO_LARGE_PER_PASS = 40;
 /** Failed redelivery requests (no answer, 5xx) after which a pass stops asking. */
 const MAX_REDELIVERY_FAILURES_PER_PASS = 3;
 /**
@@ -94,9 +98,15 @@ export const GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER =
 /**
  * Why a delivery was given up: GitHub kept refusing to redeliver it, didn't
  * find it near the end of the three days, stopped keeping it before a
- * redelivery got through, or the port can't name its attempt.
+ * redelivery got through, the port can't name its attempt, or its redelivery
+ * was larger than the receiver takes (413).
  */
-export type GitHubWebhookGiveUpReason = "refused" | "gone" | "expired" | "attempt_id_unusable";
+export type GitHubWebhookGiveUpReason =
+  | "refused"
+  | "gone"
+  | "expired"
+  | "attempt_id_unusable"
+  | "too_large";
 
 const GIVE_UP_MESSAGES: Record<GitHubWebhookGiveUpReason, string> = {
   refused: "GitHub keeps refusing to redeliver a webhook delivery; giving it up",
@@ -105,6 +115,7 @@ const GIVE_UP_MESSAGES: Record<GitHubWebhookGiveUpReason, string> = {
     "GitHub stopped keeping a webhook delivery before a redelivery got through; giving it up",
   attempt_id_unusable:
     "This GitHub port redelivers by number and can't name a webhook delivery attempt past 2^53; giving it up",
+  too_large: "A redelivered webhook delivery was refused as too large; giving it up",
 };
 
 export type GitHubWebhookAttempt = {
@@ -416,6 +427,8 @@ export async function reconcileGitHubWebhookDeliveries(
     }
 
     step = "database";
+    // Only once every page is read: an older one may show it succeeded.
+    if (caughtUp) await giveUpTooLarge(deps, claim.generation);
     const unsettled = await summarizeUnsettledGitHubWebhookDeliveries(
       db,
       appId,
@@ -535,6 +548,27 @@ async function reportExpired(
     "GitHub stopped keeping more webhook deliveries before a redelivery got through; giving them up",
     { op: "github_webhook_redelivery", reason: "expired", suppressedCount: unnamed },
   );
+}
+
+/**
+ * Give up the deliveries whose latest attempt the receiver refused as too
+ * large: this release would refuse another one the same way. An older
+ * replica still takes only 1 MiB, so one it refused while a rolling update
+ * lasts is given up too, as it always was, but counted.
+ */
+async function giveUpTooLarge(
+  deps: GitHubWebhookReconcilerDeps,
+  generation: number,
+): Promise<void> {
+  const settled = await settleTooLargeGitHubWebhookDeliveries(
+    deps.db,
+    deps.github.appId,
+    generation,
+    MAX_TOO_LARGE_PER_PASS,
+  );
+  for (const delivery of settled) {
+    if (!(await recordedEverywhere(deps, delivery))) reportGivenUp(deps, delivery, "too_large");
+  }
 }
 
 /** Whether Opengeni recorded the delivery everywhere it was meant to go; false when that can't be told. */
