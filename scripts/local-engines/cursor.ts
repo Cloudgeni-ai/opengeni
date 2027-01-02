@@ -14,6 +14,7 @@ import {
   Conflict,
   Interrupted,
   Refused,
+  TooLong,
   interfaceTools,
   type Factory,
   type Invoke,
@@ -55,8 +56,9 @@ function usageOf(
     ...(u.reasoningTokens === undefined ? {} : { reasoning: u.reasoningTokens }),
   };
 }
-/** Cursor's own typed refusals. Anything else says nothing about the account. */
-export function cursorRefusal(error: unknown, now = Date.now()): Refused | undefined {
+/** Cursor's own typed refusals of the account or of the conversation's length.
+ * Anything else says nothing about either. */
+export function cursorRefusal(error: unknown, now = Date.now()): Refused | TooLong | undefined {
   for (let e = error, depth = 0; e instanceof Error && depth < 6; e = e.cause, depth++) {
     const { name, code, protoErrorCode, status, retryAfterMs, rateLimit } = e as Error & {
       code?: unknown;
@@ -72,6 +74,7 @@ export function cursorRefusal(error: unknown, now = Date.now()): Refused | undef
       /\b(?:AUTH_TOKEN_(?:EXPIRED|NOT_FOUND)|NOT_LOGGED_IN|UNAUTHENTICATED)\b/u.test(codes)
     )
       return new Refused("sign_in");
+    if (/\bCONVERSATION_TOO_LONG\b/u.test(codes)) return new TooLong();
     const spent = /USAGE_LIMIT/u.test(codes);
     if (spent || name === "RateLimitError" || status === 429 || /RATE_LIMIT/u.test(codes)) {
       const reset = rateLimit?.reset === undefined ? undefined : rateLimit.reset * 1000;

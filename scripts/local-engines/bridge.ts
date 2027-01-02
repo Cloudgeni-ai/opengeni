@@ -18,6 +18,7 @@ import {
   Conflict,
   Failed,
   Refused,
+  TooLong,
   ModelRequests,
   Session,
   callOf,
@@ -411,7 +412,7 @@ export function bridge(
                 : reason
                   ? [429, "rate_limit_error"]
                   : conflict
-                    ? [422, "invalid_request_error"]
+                    ? [error instanceof TooLong ? 400 : 422, "invalid_request_error"]
                     : [502, "api_error"];
         const until = error instanceof Refused ? error.until : undefined;
         const wait = until && Math.max(1, Math.ceil((until - Date.now()) / 1000));
@@ -440,6 +441,14 @@ export function bridge(
             ...(wait ? { "Retry-After": String(wait) } : {}),
           })
           .end(JSON.stringify({ error: { message: error.message, code: error.reason } }));
+        return;
+      }
+      if (error instanceof TooLong) {
+        res
+          .writeHead(400, { "Content-Type": "application/json" })
+          .end(
+            JSON.stringify({ error: { message: error.message, code: "context_length_exceeded" } }),
+          );
         return;
       }
       const message = failed

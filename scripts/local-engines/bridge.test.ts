@@ -1034,6 +1034,14 @@ test("a chat's own Cursor account runs through the real client and the real serv
       expect(String(refused)).not.toContain("private detail");
     }
     expect(used).toHaveLength(5);
+    // Too long is the conversation's fault, and the host shortens it.
+    failure = new Error("outer", {
+      cause: Object.assign(new Error("private detail"), { code: "CONVERSATION_TOO_LONG" }),
+    });
+    const long = await ask("first").catch((caught: unknown) => caught);
+    expect(long).toMatchObject({ status: 400, code: "context_length_exceeded" });
+    expect(cursorAccountRefusal(long)).toBeFalsy();
+    expect(String(long)).not.toContain("private detail");
   } finally {
     app.close();
   }
