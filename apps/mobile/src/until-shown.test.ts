@@ -14,12 +14,12 @@ const { useUntilShown } = await import("./until-shown");
 beforeEach(() => void jest.useFakeTimers());
 afterEach(() => void jest.useRealTimers());
 
-const render = (open: boolean) =>
-  renderHook(({ open }: { open: boolean }) => useUntilShown(open), { open });
+const render = () =>
+  renderHook(({ open }: { open: boolean }) => useUntilShown(open), { open: true });
 const wait = (ms: number) => React.act(async () => void jest.advanceTimersByTime(ms));
 
 test("a modal the phone never showed is mounted again until it is", async () => {
-  const hook = await render(true);
+  const hook = await render();
   const first = hook.result.current.key;
   await wait(1_000);
   const second = hook.result.current.key;
@@ -34,7 +34,7 @@ test("a modal the phone never showed is mounted again until it is", async () => 
 });
 
 test("a modal shown in time is never mounted again while it is open", async () => {
-  const hook = await render(true);
+  const hook = await render();
   const first = hook.result.current.key;
   await wait(600);
   await React.act(async () => hook.result.current.onShow());
@@ -44,7 +44,7 @@ test("a modal shown in time is never mounted again while it is open", async () =
 });
 
 test("nothing is mounted again while closed, and the next opening is watched anew", async () => {
-  const hook = await render(true);
+  const hook = await render();
   await React.act(async () => hook.result.current.onShow());
   await hook.rerender({ open: false });
   const closed = hook.result.current.key;
