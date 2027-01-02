@@ -165,9 +165,9 @@ const ADAPTERS: Record<string, SubscriptionAdapter> = {
     planName: words,
     windows: {
       ...SHARED_WINDOWS,
-      month: { label: "Month", order: 30 },
-      // Other makers' models (GPT, Claude) have an allowance of their own.
-      month_other_models: { label: "Other models", order: 31, scoped: true },
+      // Two monthly allowances, named for the models that draw on them.
+      month: { label: "Composer and Grok", order: 30 },
+      month_other_models: { label: "GPT and Claude", order: 31, scoped: true },
     },
   },
 };

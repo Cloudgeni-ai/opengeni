@@ -9,6 +9,7 @@ import { ListRow, RowList } from "@opengeni/react/ui/list-row";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { Select } from "@opengeni/react/ui/select";
 import { useState } from "react";
+import { CursorPreview } from "./cursor-accounts";
 import { ExhaustedClaudePreview } from "./claude-exhausted";
 
 export const POOL_PREVIEW_NOW = Date.parse("2026-10-20T09:30:00Z");
@@ -101,6 +102,7 @@ export function PooledLimitsPreview() {
     | "workspace"
     | "empty"
     | "claude-exhausted"
+    | "cursor"
     | "claude-mixed"
   >("normal");
   const scope = scenario === "workspace" || scenario === "empty" ? "workspace" : "organization";
@@ -132,6 +134,7 @@ export function PooledLimitsPreview() {
           <option value="workspace">Workspace · shared and own accounts</option>
           <option value="empty">Workspace · no available accounts</option>
           <option value="claude-exhausted">Claude · all accounts at a binding limit</option>
+          <option value="cursor">Cursor · many accounts</option>
           <option value="claude-mixed">Claude · mixed availability</option>
         </Select>
       </div>
@@ -139,7 +142,9 @@ export function PooledLimitsPreview() {
         <Section
           title={scope === "organization" ? "Organization · Models" : "Design workspace · Models"}
         >
-          {scenario.startsWith("claude-") ? (
+          {scenario === "cursor" ? (
+            <CursorPreview />
+          ) : scenario.startsWith("claude-") ? (
             <ExhaustedClaudePreview mixed={scenario === "claude-mixed"} />
           ) : (
             <RowList label="Model providers" flush>

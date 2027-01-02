@@ -118,7 +118,7 @@ export function SubscriptionRotationSettingRows({
 export function AccountGroupHeading({ children }: { children: string }) {
   return (
     <li className="col-span-full list-none px-3 pt-5 pb-1 first:pt-2">
-      <h3 className="m-0 text-xs font-medium tracking-wide text-fg-muted uppercase">{children}</h3>
+      <h3 className="m-0 text-sm font-semibold text-fg">{children}</h3>
     </li>
   );
 }
