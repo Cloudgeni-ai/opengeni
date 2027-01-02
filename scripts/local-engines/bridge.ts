@@ -188,7 +188,7 @@ type Slot = {
 // An idle chat gives its process back. The engine resumes the same saved
 // conversation on the next message, so this costs start-up time only. Short,
 // because many one-answer chats a minute would otherwise fill the memory.
-const IDLE_MS = 60_000;
+const IDLE_MS = 10_000;
 // A chat waiting for a tool or an approval keeps its process longer. After this
 // the host's history rebuilds it when the result comes.
 const WAITING_MS = 60 * 60_000;
