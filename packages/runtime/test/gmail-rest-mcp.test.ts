@@ -579,7 +579,9 @@ describe("Gmail REST MCP adapter", () => {
     const gmail = server({
       fetchImpl: async (input, init) => {
         if (new URL(input.toString()).searchParams.get("format") === "raw")
-          return Response.json({ message: { raw: reviewedRaw.toString("base64url") } });
+          return Response.json({
+            message: { threadId: "thread-2", raw: reviewedRaw.toString("base64url") },
+          });
         requestUrl = typeof input === "string" ? input : input.toString();
         requestBody = JSON.parse(String(init?.body));
         return Response.json({ id: "sent-2", threadId: "thread-2" });
@@ -592,7 +594,8 @@ describe("Gmail REST MCP adapter", () => {
     expect(requestUrl).toContain("/drafts/send");
     expect(requestBody).toEqual({
       id: "draft-1",
-      message: { raw: reviewedRaw.toString("base64url") },
+      // Without its thread, the mailbox files a sent reply as a new conversation.
+      message: { raw: reviewedRaw.toString("base64url"), threadId: "thread-2" },
     });
     expect(JSON.parse(result.content[0]!.text)).toEqual({ id: "sent-2", threadId: "thread-2" });
   });
