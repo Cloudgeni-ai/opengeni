@@ -29,6 +29,7 @@
  *   function variant offers `then`.
  */
 import type { Tool } from "@openai/agents";
+import { thenCallId } from "./sandbox/op-correlation";
 import { TurnSandboxCommandCancelledError } from "./sandbox/turn-tool-cancellation/types";
 
 type FunctionTool = Extract<Tool<unknown>, { type: "function" }>;
@@ -121,8 +122,10 @@ function thenDetails(details: InvokeDetails, execInput: string): InvokeDetails {
     ...details,
     toolCall: {
       ...toolCall,
-      callId: `${toolCall.callId}:then`,
-      ...("id" in toolCall && typeof toolCall.id === "string" ? { id: `${toolCall.id}:then` } : {}),
+      callId: thenCallId(toolCall.callId),
+      ...("id" in toolCall && typeof toolCall.id === "string"
+        ? { id: thenCallId(toolCall.id) }
+        : {}),
       name: "exec_command",
       arguments: execInput,
     },

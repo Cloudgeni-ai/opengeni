@@ -32,7 +32,7 @@
 // `SelfhostedControlError` in the existing taxonomy so the fault renderer and
 // the op observer behave identically across the transport swap.
 import { ErrorCode, type ExecRequest, OpAck, OpState, type OpStatus } from "@opengeni/agent-proto";
-import { currentOpToolCallId } from "../op-correlation";
+import { currentOpToolCallId, resultCallId } from "../op-correlation";
 import { SelfhostedControlError, agentErrorToControlError } from "./control-rpc";
 import { type OpAcknowledgement, OpConsumer, type SettledOp } from "./op-stream/consumer";
 import { querySelfhostedOp, releaseSelfhostedOpOutput } from "./op-stream/control";
@@ -388,7 +388,8 @@ export class OpStreamExecClient {
   async finalizeSettledOps(toolCallIds?: readonly string[]): Promise<void> {
     const selected = toolCallIds === undefined ? null : new Set(toolCallIds);
     const eligible = this.settled.filter(
-      (op) => selected === null || (op.toolCallId !== null && selected.has(op.toolCallId)),
+      (op) =>
+        selected === null || (op.toolCallId !== null && selected.has(resultCallId(op.toolCallId))),
     );
     await this.queueFinalization(eligible);
   }
