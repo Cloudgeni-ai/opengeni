@@ -22,7 +22,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: temporal-namespace
-          image: temporalio/admin-tools:1.31.0
+          image: temporalio/admin-tools:1.31.7@sha256:83afd6bfb3169aac3ede212906262b4c992ed551aa69f662966b37900853e70e
           imagePullPolicy: IfNotPresent
           command:
             - sh
