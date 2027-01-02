@@ -1038,11 +1038,11 @@ test("a chat's own Cursor account runs through the real client and the real serv
   }
 });
 
-test("only files of chats unused for a day are removed", () => {
+test("only files of chats unused for an hour are removed", () => {
   mkdirSync(".agent", { recursive: true });
   const root = mkdtempSync(resolve(".agent/prune-"));
   try {
-    const old = new Date(Date.now() - 25 * 60 * 60_000);
+    const old = new Date(Date.now() - 61 * 60_000);
     for (const name of ["fresh", "unused", "open"]) mkdirSync(resolve(root, name));
     writeFileSync(resolve(root, "a.sock"), "");
     for (const name of ["unused", "open", "a.sock"]) utimesSync(resolve(root, name), old, old);

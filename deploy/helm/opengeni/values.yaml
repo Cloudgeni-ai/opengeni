@@ -2374,8 +2374,9 @@ localEngines:
   # How many processes share the chats in the pod. One process can use one
   # processor core; each more needs about 200 MiB before its chats.
   processes: 1
-  # Scratch space for open chats, lost with the pod.
-  storage: 2Gi
+  # Files of the chats used in the last hour, lost with the pod. About 500 KiB
+  # a chat; Kubernetes stops the pod, and every open chat, above this size.
+  storage: 10Gi
   resources:
     requests:
       cpu: 100m
