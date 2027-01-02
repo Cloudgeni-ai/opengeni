@@ -1273,6 +1273,20 @@ describe("op-stream exec (fake runner)", () => {
     expect(transport.decodedAcks().filter((ack) => ack.final)).toHaveLength(4);
   });
 
+  test("a recorded patch result releases the command that ran after the patch", async () => {
+    const { runner, session } = buildRig();
+    const { runWithToolCallCorrelation, thenCallId } =
+      await import("../src/sandbox/op-correlation");
+    for (const call of ["call_patch", "call_other"]) {
+      runner.script(`${call}_3a_then:0`, { frames: [{ channel: "stdout", bytes: call }] });
+      await runWithToolCallCorrelation(thenCallId(call), () => session.exec({ cmd: "check" }));
+    }
+
+    await session.finalizeOpStreamOps(["call_patch"]);
+    expect(runner.runs.get("call_patch_3a_then:0")?.finalAcked).toBe(true);
+    expect(runner.runs.get("call_other_3a_then:0")?.finalAcked).toBe(false);
+  });
+
   describe("a command no tool call owns", () => {
     const unownedRig = (opts: { outputReleaseSupported?: boolean } = {}) => {
       const persisted: string[] = [];

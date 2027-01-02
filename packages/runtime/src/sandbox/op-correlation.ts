@@ -129,6 +129,19 @@ export function runWithToolCallCorrelation<T>(
   );
 }
 
+const THEN_CALL_SUFFIX = ":then";
+
+/** The call id of the command an `apply_patch` call runs after its patch. */
+export function thenCallId(patchCallId: string): string {
+  return `${patchCallId}${THEN_CALL_SUFFIX}`;
+}
+
+/** The call whose recorded result carries this call's output: a `then` command
+ *  has no result of its own, its output is part of the patch call's. */
+export function resultCallId(callId: string): string {
+  return callId.endsWith(THEN_CALL_SUFFIX) ? callId.slice(0, -THEN_CALL_SUFFIX.length) : callId;
+}
+
 /** The exact tool whose result owns this async chain's foreground op output. */
 export function currentOpToolCallId(): string | null {
   return storage.getStore()?.sourceCallId ?? null;
