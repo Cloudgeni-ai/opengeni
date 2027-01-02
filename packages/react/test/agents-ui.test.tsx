@@ -3401,7 +3401,8 @@ test("a suggested trigger is set up in place: its source is filled in and no mes
   await flush();
   const request = createdTask(client)!;
   expect(request.name).toBe("Triage: When a GitHub issue opens");
-  expect(request.visibility).toBe("workspace");
+  // Left to the server, which shares it unless a source is only the person's.
+  expect(request).not.toHaveProperty("visibility");
   expect(request.runMode).toBe("new_session_per_run");
   expect(request.schedule).toEqual({ type: "manual" });
   expect(request.agentConfig.agentId).toBe(agent.id);
@@ -3420,6 +3421,28 @@ test("a suggested trigger is set up in place: its source is filled in and no mes
     // A ready-made agent (Triage) is offered only its own suggestions, not PR triggers.
     expect.stringContaining("When a Linear issue is created"),
   ]);
+});
+
+test("a trigger that can't be Only me is shared only when the person says so", async () => {
+  const { client, dialog } = await openAgentTrigger({
+    eventSources: [{ ...GITHUB_SOURCE, visibility: "private" }],
+    suggestion: "When a GitHub issue opens",
+    createTaskError: Object.assign(new Error("refused"), {
+      status: 422,
+      details: { code: "private_event_source_needs_audience" },
+    }),
+  });
+  await act(async () => button(dialog, "Add automation").click());
+  await flush();
+  expect(createdTask(client)).not.toHaveProperty("visibility");
+  expect(dialog.querySelector("[role='alert']")!.textContent).toContain(
+    "everyone in the workspace can see it and its chats",
+  );
+  expect(dialog.textContent).toContain("Visible to the workspace.");
+  client.calls.length = 0;
+  await act(async () => button(dialog, "Share and add").click());
+  await flush();
+  expect(createdTask(client)).toMatchObject({ visibility: "workspace" });
 });
 
 test("a suggestion's GitHub source is added on save once GitHub is connected", async () => {

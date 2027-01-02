@@ -1318,3 +1318,10 @@ export const ListEventTypesResponse = /* @__PURE__ */ defineSchema(() =>
 export type ListEventTypesResponse = z.infer<typeof ListEventTypesResponse>;
 
 export * from "./event-type-names";
+
+/**
+ * `details.code` of the 422 for an automation on an event source only its owner
+ * sees, where that person can't have Only me automations and the request didn't
+ * say who can see it. Sending `visibility: "workspace"` shares it.
+ */
+export const PRIVATE_EVENT_SOURCE_NEEDS_AUDIENCE_CODE = "private_event_source_needs_audience";

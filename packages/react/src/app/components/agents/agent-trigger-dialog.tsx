@@ -76,6 +76,7 @@ import {
   RunsAsField,
   type ScheduledTaskRunAs,
 } from "../../lib/scheduled-task-run-as";
+import { automationNeedsSharing } from "../../../components/automations/automation-sharing";
 import {
   agentTriggerAwaitsSecret,
   agentTriggerCreateRequest,
@@ -338,6 +339,9 @@ function AgentTriggerDialogBody({
   const [chat, setChat] = useState<AgentTriggerChat>(AGENT_TRIGGER_NEW_CHAT);
   const [chatIssue, setChatIssue] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
+  // Refused until shared, for these triggers: the button then says it shares.
+  const [sharing, setSharing] = useState<AutomationDraft["events"] | null>(null);
+  const shares = sharing !== null && sharing === draft.events;
   // Kept closed: a webhook's signing secret, shown once, isn't kept, only its
   // source and URL. Opened again: what went wrong before was reported.
   useEffect(() => {
@@ -643,6 +647,7 @@ function AgentTriggerDialogBody({
     try {
       const saved = {
         ...draft,
+        ...(shares ? { visibility: "workspace" as const } : {}),
         events: await standIns.realEvents(
           agentTriggerRepositoryEvents(
             withSource,
@@ -688,6 +693,7 @@ function AgentTriggerDialogBody({
       onCreated(created, unconfirmed ? { unconfirmed } : undefined);
       return true;
     } catch (caught) {
+      if (automationNeedsSharing(caught)) setSharing(draft.events);
       setError(agentTriggerSaveError(caught, visibility, chosenRunAs));
       return false;
     }
@@ -722,9 +728,13 @@ function AgentTriggerDialogBody({
           : "Add a source"
     : awaitingSecret && pasted
       ? `Save ${pasted.secretName}`
-      : turnsOn
-        ? "Turn on"
-        : "Add automation";
+      : shares
+        ? turnsOn
+          ? "Share and turn on"
+          : "Share and add"
+        : turnsOn
+          ? "Turn on"
+          : "Add automation";
   // The webhooks it listens to: the one made here (with its secret, once),
   // else a chosen webhook's URL (made before, or already there).
   const listensTo = (sourceId: string) =>
@@ -829,7 +839,9 @@ function AgentTriggerDialogBody({
       size="lg"
       title={suggestion ? suggestion.name : "Add automation"}
       description={`${agentTriggerChatWords(agent, chat)}. ${
-        visibility === "private" ? "Only you see it." : "Visible to the workspace."
+        (visibility === "private" || runsAsYouReason !== null) && !shares
+          ? "Only you see it."
+          : "Visible to the workspace."
       }`}
       submitLabel={submitLabel}
       pendingLabel={

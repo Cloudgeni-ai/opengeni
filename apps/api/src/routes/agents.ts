@@ -317,7 +317,9 @@ export function agentSetupTriggerRequest(
   return {
     ...rest,
     runMode: "new_session_per_run",
-    visibility: input.agent.visibility === "private" ? "private" : "workspace",
+    // A shared agent's trigger follows the rule for any new automation: Only me
+    // when it listens to something only this person sees, unless they share it.
+    ...(input.agent.visibility === "private" ? { visibility: "private" } : {}),
     metadata: { ...metadata, agentSetupSessionId: input.sessionId },
     agentConfig: {
       ...agentConfig,

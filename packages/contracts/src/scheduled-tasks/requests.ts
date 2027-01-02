@@ -45,7 +45,10 @@ const CreateAgentScheduledTaskRequest = /* @__PURE__ */ rejectingRemovedFields(
        */
       steersAnyTurn: z.boolean().optional(),
       targetSessionId: z.string().uuid().nullable().optional(),
-      /** Who can see it. Omitted: the organization's default for new schedules. */
+      /**
+       * Who can see it. Omitted: the workspace, or Only me when one of its event
+       * sources is visible only to its owner, such as their mailbox.
+       */
       visibility: SessionVisibility.optional(),
       connectionAuthorities: z.never().optional(),
       /**
@@ -172,7 +175,7 @@ export const CreateSessionScheduledTaskRequest = /* @__PURE__ */ /* @__PURE__ */
       schedule: ScheduledTaskScheduleSpec,
       prompt: ScheduledTaskAgentConfigInput.shape.prompt,
       targetSessionId: primitives.uuid,
-      /** A schedule posting into an Only me chat is always Only me. */
+      /** As on any schedule when omitted; one posting into an Only me chat is always Only me. */
       visibility: SessionVisibility.optional(),
       runMode: z.literal("existing_session").default("existing_session"),
       overlapPolicy: ScheduledTaskOverlapPolicy.default("steer"),

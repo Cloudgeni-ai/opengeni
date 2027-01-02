@@ -22,6 +22,7 @@ import {
   type AutomationDraft,
   type AutomationDraftIssues,
 } from "./automation-model";
+import { automationNeedsSharing } from "./automation-sharing";
 import { AutomationWhenField } from "./automation-when-field";
 import { withTemplateSources } from "./automation-template-model";
 import type { EventSourceChoice } from "./event-source-model";
@@ -83,6 +84,9 @@ export function AutomationForm({
   const [saving, setSaving] = useState(false);
   // An outcome-unknown failure may have saved: its sentence says so, with no "Couldn't save" headline.
   const [failure, setFailure] = useState<{ text: string; outcomeUnknown: boolean } | null>(null);
+  // Refused until shared, for these triggers: the button then says it shares.
+  const [sharing, setSharing] = useState<AutomationDraft["events"] | null>(null);
+  const shares = sharing !== null && sharing === draft.events;
   const derivedName = useMemo(() => deriveAutomationName(draft.instructions), [draft.instructions]);
   const update = (patch: Partial<AutomationDraft>) => {
     setDraft((current) => ({ ...current, ...patch }));
@@ -104,8 +108,12 @@ export function AutomationForm({
     setSaving(true);
     setFailure(null);
     try {
-      await onSubmit(draft);
+      await onSubmit(shares ? { ...draft, visibility: "workspace" } : draft);
     } catch (error) {
+      if (automationNeedsSharing(error)) {
+        setSharing(draft.events);
+        return;
+      }
       setFailure({ text: errorSentence(error), outcomeUnknown: isOutcomeUnknown(error) });
     } finally {
       setSaving(false);
@@ -164,6 +172,11 @@ export function AutomationForm({
           suppressAutofill
         />
       </Field>
+      {shares && !failure ? (
+        <p role="alert" className="m-0 text-sm leading-5 text-og-fg">
+          {t("automations.form.shareNeeded")}
+        </p>
+      ) : null}
       {failure ? (
         <p
           role="alert"
@@ -197,9 +210,11 @@ export function AutomationForm({
             ? editing
               ? t("automations.form.saving")
               : t("automations.form.creating")
-            : editing
-              ? t("automations.form.save")
-              : t("automations.form.create")}
+            : shares
+              ? t("automations.form.share")
+              : editing
+                ? t("automations.form.save")
+                : t("automations.form.create")}
         </Button>
       </div>
     </form>

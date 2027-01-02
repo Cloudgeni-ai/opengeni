@@ -475,6 +475,18 @@ describe("schedule requests", () => {
     expect("visibility" in privateMessage && privateMessage.visibility).toBe("private");
   });
 
+  test("sharing what listens to a source only you see says so to the server", () => {
+    const options = { now: NOW, learningScope: "workspace" as const, sharesPrivateSource: true };
+    const inChat = { runMode: "existing_session" as const, targetSessionId: "chat" };
+    for (const draft of [base(), { ...base(), ...inChat }, { ...base(), ...inChat, agentId: "a" }])
+      expect(createRequestFromDraft(draft, options)).toMatchObject({ visibility: "workspace" });
+    const initial = base();
+    expect(
+      updateRequestFromDraft(task(), initial, initial, { now: NOW, sharesPrivateSource: true })
+        .visibility,
+    ).toBe("workspace");
+  });
+
   test("an edit sends who can see the schedule only when it changed", () => {
     const initial = base();
     const unchanged = updateRequestFromDraft(

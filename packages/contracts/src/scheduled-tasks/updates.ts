@@ -59,7 +59,11 @@ export const UpdateScheduledTaskRequest = /* @__PURE__ */ rejectingRemovedFields
       targetSessionId: z.string().uuid().nullable().optional(),
       /** Vault narrowing for every run. */
       vaultPolicy: VaultPolicy.optional(),
-      /** Change who can see it. Only the owner can, and a schedule posting into an Only me chat stays Only me. */
+      /**
+       * Change who can see it. Only the owner can, and a schedule posting into an
+       * Only me chat stays Only me. Omitted: unchanged, unless the edit adds an
+       * event source only the owner sees; it then becomes Only me.
+       */
       visibility: SessionVisibility.optional(),
       connectionAuthorities: z.never().optional(),
       /**

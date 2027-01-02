@@ -1603,6 +1603,7 @@ function AgentSetupReviewBody({
             if (activated.triggerError)
               throw new Error(
                 `${activated.agentCreated ? `${name} is added, but its trigger isn't on. ` : ""}${agentSetupTriggerErrorText(activated.triggerError)}`,
+                { cause: { details: { code: activated.triggerError.code } } },
               );
             const taskId = activated.setup.triggerTaskId;
             if (!taskId) throw new Error("Its trigger couldn't be added. Add it on its page.");

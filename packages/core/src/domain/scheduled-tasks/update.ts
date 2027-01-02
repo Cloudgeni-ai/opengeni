@@ -20,6 +20,7 @@ import { PERSONAL_GITHUB_CONNECTION_SURFACE_ID } from "@opengeni/contracts/perso
 import {
   type Database,
   type UpdateScheduledTaskInput,
+  getVisibleSessionTenancyVisibility,
   getRig,
   getScheduledTaskClaudeProviderAccountAuthoritySnapshot,
   getScheduledTaskCreatorPolicy,
@@ -38,6 +39,8 @@ import type { ObjectStorageDependency } from "../../dependencies";
 import { SITE_ORIGIN_METADATA_KEY, withSiteOriginMetadata } from "../../site-session-origin";
 import { settingsWithEnabledCapabilityMcpServers } from "../capabilities/runtime-servers";
 import {
+  type ValidatedScheduledTaskEvents,
+  newlyPrivateEventSource,
   rearmScheduledTaskEventsOnResume,
   scheduledTaskFinishedOnce,
   validateScheduleForExistingEvents,
@@ -204,8 +207,10 @@ function ownerlessLabelEditInOnlyMeChat(
 /**
  * The validated update for a schedule edit, including its audience: a schedule
  * that ends up posting into an Only me chat is Only me, one that leaves such a
- * chat stays Only me unless the edit shares it, and only its owner can change
- * who sees it (the update itself is owner-only).
+ * chat stays Only me unless the edit shares it, one that starts listening to a
+ * source only its owner sees becomes Only me unless the edit names who can see
+ * it, and only its owner can change who sees it (the update itself is
+ * owner-only).
  */
 export async function validatedScheduledTaskUpdate(
   input: Parameters<typeof validatedScheduledTaskUpdateWithoutAudience>[0],
@@ -222,7 +227,9 @@ export async function validatedScheduledTaskUpdate(
         : null;
   const [shown = input.existing] = await withScheduledTaskAudience(input.db, [input.existing]);
   if (ownerlessLabelEditInOnlyMeChat(input.existing, shown, input.payload, targetSessionId))
-    return withScheduledTaskEventsUpdate(input, update);
+    return withScheduledTaskEventsUpdate(input, update, null);
+  const events = await validatedScheduledTaskEventsUpdate(input, update);
+  const newPrivateSource = await newlyPrivateEventSource(input.db, input.existing, events);
   const visibility = await resolveScheduledTaskVisibility({
     db: input.db,
     settings: input.settings,
@@ -231,6 +238,7 @@ export async function validatedScheduledTaskUpdate(
     current: shown,
     targetSessionId,
     ownerSubjectId: input.existing.ownerSubjectId,
+    newPrivateSource,
   });
   const current = input.existing.visibility === "private" ? "user_private" : "workspace_shared";
   // The agent each run starts a chat with, checked against the automation as
@@ -329,24 +337,33 @@ export async function validatedScheduledTaskUpdate(
     input.existing,
     withScheduledTaskAccountChoiceAudit(input.grant, input.existing, update),
   );
-  const withEvents = await withScheduledTaskEventsUpdate(input, audited);
-  return visibility === current ? withEvents : { ...withEvents, visibility };
+  const withEvents = await withScheduledTaskEventsUpdate(input, audited, events);
+  if (visibility === current) return withEvents;
+  // An automation that becomes Only me for the private source it now listens
+  // to leaves the chat it shared: its next run starts one only the owner sees.
+  const leavesSharedChat =
+    newPrivateSource !== null &&
+    runMode === "reusable_session" &&
+    targetSessionId !== null &&
+    (await getVisibleSessionTenancyVisibility(
+      input.db,
+      input.existing.workspaceId,
+      targetSessionId,
+    )) !== "user_private";
+  return { ...withEvents, visibility, ...(leavesSharedChat ? { reusableSessionId: null } : {}) };
 }
 
-/**
- * Validate an edit's event triggers with the rest of it and write them in the
- * transaction that commits it. Resuming an automation re-arms its events, and
- * so does turning on a run-once automation that already ran.
- */
-async function withScheduledTaskEventsUpdate(
-  input: Pick<
-    Parameters<typeof validatedScheduledTaskUpdateWithoutAudience>[0],
-    "settings" | "db" | "grant" | "existing" | "payload" | "eventSourceFetch"
-  >,
+type ScheduledTaskEventsUpdateInput = Pick<
+  Parameters<typeof validatedScheduledTaskUpdateWithoutAudience>[0],
+  "settings" | "db" | "grant" | "existing" | "payload" | "eventSourceFetch"
+>;
+
+/** An edit's event triggers, validated with the rest of it; null when it has none. */
+async function validatedScheduledTaskEventsUpdate(
+  input: ScheduledTaskEventsUpdateInput,
   update: UpdateScheduledTaskInput,
-): Promise<UpdateScheduledTaskInput> {
+): Promise<ValidatedScheduledTaskEvents | null> {
   const { existing } = input;
-  const schedule = update.schedule ?? existing.schedule;
   const events = input.payload.events
     ? await validateScheduledTaskEvents({
         settings: input.settings,
@@ -356,7 +373,7 @@ async function withScheduledTaskEventsUpdate(
         ownerSubjectId: existing.ownerSubjectId,
         actorSubjectId: input.grant.subjectId,
         taskId: existing.id,
-        schedule,
+        schedule: update.schedule ?? existing.schedule,
         action: update.action ?? existing.action,
         events: input.payload.events,
         ...(input.eventSourceFetch ? { fetch: input.eventSourceFetch } : {}),
@@ -372,12 +389,26 @@ async function withScheduledTaskEventsUpdate(
       value: input.payload.events,
     });
   }
+  return events;
+}
+
+/**
+ * Write an edit's validated event triggers in the transaction that commits it.
+ * Resuming an automation re-arms its events, and so does turning on a run-once
+ * automation that already ran.
+ */
+async function withScheduledTaskEventsUpdate(
+  input: ScheduledTaskEventsUpdateInput,
+  update: UpdateScheduledTaskInput,
+  events: ValidatedScheduledTaskEvents | null,
+): Promise<UpdateScheduledTaskInput> {
+  const { existing } = input;
   if (!events && update.schedule) {
     await validateScheduleForExistingEvents({
       db: input.db,
       workspaceId: existing.workspaceId,
       taskId: existing.id,
-      schedule,
+      schedule: update.schedule,
     });
   }
   const resumes =

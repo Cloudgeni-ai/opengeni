@@ -213,10 +213,20 @@ async function fixture(options: {
   };
   const owner = await person(memberPermissions);
   const other = await person(memberPermissions);
+  // Only me is on, as in an organization that hasn't turned it off: an
+  // automation on a person's own source is Only me.
+  await shared.admin`insert into session_tenancy_activations (account_id, activation_version, inventory_digest, parity_digest, activated_by)
+    values (${accountId}, 1, ${"1".repeat(64)}, ${"2".repeat(64)}, 'event-sources-test')`;
+  await shared.admin`insert into organization_private_session_settings (account_id, enabled, version, updated_by_membership_id)
+    values (${accountId}, true, 1, null) on conflict (account_id) do update set enabled = true`;
   const sources = `/v1/workspaces/${workspace.id}/event-sources`;
   const tasks = `/v1/workspaces/${workspace.id}/scheduled-tasks`;
   const json = async (response: Response) => (await response.json()) as Record<string, any>;
-  const createAutomation = async (headers: Record<string, string>, events: unknown) =>
+  const createAutomation = async (
+    headers: Record<string, string>,
+    events: unknown,
+    extra: Record<string, unknown> = {},
+  ) =>
     await app.request(tasks, {
       method: "POST",
       headers,
@@ -231,6 +241,7 @@ async function fixture(options: {
           sandboxBackend: "none",
         },
         events,
+        ...extra,
       }),
     });
   const deliver = async (
@@ -4556,20 +4567,28 @@ describe("Gmail event sources", () => {
         await shared.admin`select cursor, gap_pending, failures from event_source_feeds
           where workspace_id = ${f.workspace.id}`
       )[0];
-    const automation = async (sourceId: string) => {
-      const response = await f.createAutomation(f.owner.headers, {
-        triggers: [
-          {
-            sourceId,
-            eventTypes: ["message.received"],
-            conditions: [
-              { field: "data.from_address", op: "contains", value: "@customer.example" },
-            ],
-          },
-        ],
-      });
+    const automation = async (sourceId: string, visibility?: "workspace") => {
+      const response = await f.createAutomation(
+        f.owner.headers,
+        {
+          triggers: [
+            {
+              sourceId,
+              eventTypes: ["message.received"],
+              conditions: [
+                { field: "data.from_address", op: "contains", value: "@customer.example" },
+              ],
+            },
+          ],
+        },
+        visibility ? { visibility } : {},
+      );
       expect(response.status).toBe(201);
-      return await f.json(response);
+      const created = await f.json(response);
+      // Only its owner sees the mailbox, so only they see what listens to it
+      // unless they share it.
+      expect(created.visibility).toBe(visibility ?? "private");
+      return created;
     };
     const queued = async (taskId: string) =>
       Number(
@@ -4803,7 +4822,8 @@ describe("Gmail event sources", () => {
     const f = await gmailFixture();
     await f.connect(f.owner.subjectId);
     const { source } = await f.json(await f.createSource());
-    const automation = await f.automation(source.id);
+    // Shared, so an admin can turn it on again.
+    const automation = await f.automation(source.id, "workspace");
     await f.pump();
     f.gmail.receive("Ada <ada@customer.example>", "While they were here");
     await f.pump();

@@ -209,6 +209,7 @@ export function FormFrame({
   const [internalPending, setInternalPending] = useState(false);
   const [thrown, setThrown] = useState<ReactNode>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLElement>(null);
   usePageFooterAtScrollportEdge(footerRef, variant === "page" && footer !== false);
   // A submit that finishes after the person left the form (a page they
@@ -232,8 +233,13 @@ export function FormFrame({
     [onPendingChange],
   );
 
-  const focusInvalid = () => {
-    requestAnimationFrame(() => firstFormField(bodyRef.current, true)?.focus());
+  /** To the field to fix; else to what went wrong, which a long dialog has below what shows. */
+  const showWhatFailed = () => {
+    requestAnimationFrame(() => {
+      const invalid = firstFormField(bodyRef.current, true);
+      if (invalid) invalid.focus();
+      else if (overlay) errorRef.current?.scrollIntoView?.({ block: "nearest" });
+    });
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -263,7 +269,7 @@ export function FormFrame({
     }
     if (!mountedRef.current) return;
     if (succeeded) onSubmitted?.();
-    else focusInvalid();
+    else showWhatFailed();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
@@ -376,7 +382,7 @@ export function FormFrame({
   ) : null;
 
   const errorBlock = shownError ? (
-    <div role="alert" className="min-w-0">
+    <div ref={errorRef} role="alert" className="min-w-0 scroll-my-5">
       <Notice tone="failed">{shownError}</Notice>
     </div>
   ) : null;

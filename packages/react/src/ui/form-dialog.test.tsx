@@ -271,6 +271,43 @@ test("a thrown error shows inside the form, and the buttons wait while submittin
   expect(submitButton().getAttribute("aria-disabled")).toBeNull();
 });
 
+test("a dialog scrolls to the error a failed submit gives, unless a field needs fixing", async () => {
+  const scrolled: string[] = [];
+  const before = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.textContent ?? "");
+  };
+  const submit = async (name?: string) => {
+    await act(async () =>
+      root.render(
+        <FormFrame
+          title="Add automation"
+          submitLabel="Add"
+          error="Only you can see what it listens to."
+          onSubmit={() => false}
+        >
+          <Field label="Name" error={name}>
+            <TextInput />
+          </Field>
+        </FormFrame>,
+      ),
+    );
+    await act(async () => {
+      submitButton().click();
+      await flush();
+    });
+  };
+  try {
+    await submit();
+    expect(scrolled).toEqual(["Only you can see what it listens to."]);
+    await submit("Name it.");
+    expect(scrolled).toHaveLength(1);
+    expect(document.activeElement).toBe(container.querySelector("input"));
+  } finally {
+    Element.prototype.scrollIntoView = before;
+  }
+});
+
 test("Cmd or Ctrl + Enter submits from a multi-line field", async () => {
   const onSubmit = mock(() => undefined);
   await act(async () =>

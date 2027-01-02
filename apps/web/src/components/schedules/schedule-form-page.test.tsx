@@ -544,6 +544,47 @@ test("who can see an automation is only asked when the organization allows Only 
   await act(async () => root.unmount());
 });
 
+test("an automation on a source only you see starts Only me, or says everyone will see it", async () => {
+  const mailbox = {
+    id: "source-mail",
+    workspaceId,
+    kind: "gmail",
+    name: "My mail",
+    status: "active",
+    visibility: "private",
+  };
+  const extra = client as unknown as Record<string, unknown>;
+  const config = context.clientConfig as Record<string, unknown>;
+  extra.listEventSources = async () => [mailbox];
+  extra.listReadyEventSources = async () => [];
+  extra.listEventSourceTypes = async () => [];
+  config.eventTriggers = { enabled: true };
+  const create = async () =>
+    await render({ kind: "create", agentId: AGENT, returnTo: "agent", eventSourceId: mailbox.id });
+  try {
+    privateAllowed = true;
+    const offered = await create();
+    expect(audienceOption(offered.container, "Only me")!.getAttribute("aria-checked")).toBe("true");
+    await act(async () => offered.root.unmount());
+
+    // Where Only me is off, the form still says who will see it before it is saved.
+    privateAllowed = false;
+    const shared = await create();
+    expect(audienceOption(shared.container, "Workspace")!.getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(shared.container.textContent).toContain(
+      "with what it reads from the source only you can see.",
+    );
+    await act(async () => shared.root.unmount());
+  } finally {
+    delete extra.listEventSources;
+    delete extra.listReadyEventSources;
+    delete extra.listEventSourceTypes;
+    delete config.eventTriggers;
+  }
+});
+
 test("a schedule that posts into an Only me chat stays Only me", async () => {
   privateAllowed = true;
   task = {

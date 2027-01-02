@@ -92,6 +92,9 @@ export const automationsMessages = {
   "automations.form.save": "Save changes",
   "automations.form.saveFailed": "Couldn't save the automation",
   "automations.form.saving": "Saving…",
+  "automations.form.share": "Share and save",
+  "automations.form.shareNeeded":
+    "Only you can see what it listens to, and you can't have Only me automations here. If you share it, everyone in the workspace can see it and its chats.",
   "automations.issue.arguments": "Write the settings as a JSON object.",
   "automations.issue.conditionField": "Name the field to check.",
   "automations.issue.conditionFieldPattern":

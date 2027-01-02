@@ -606,17 +606,20 @@ export function AgentScheduleForm({
         current.visibility === "private" ? current : { ...current, visibility: "private" },
       );
   }, [privateReason]);
-  // A new automation that listens to something only its owner sees (their
-  // meetings, mailbox or MCP connection) starts out Only me; they can still
-  // share it.
+  // An automation that starts listening to something only its owner sees (their
+  // meetings, mailbox or MCP connection) turns Only me; they can still share it.
   const listensPrivately = draft.events.triggers.some(
     (trigger) =>
       formSources?.find((source) => source.id === trigger.sourceId)?.visibility === "private",
   );
+  const startsListeningPrivately = draft.events.triggers.some(
+    (trigger) =>
+      formSources?.find((source) => source.id === trigger.sourceId)?.visibility === "private" &&
+      (creating || !initial.events.triggers.some((known) => known.sourceId === trigger.sourceId)),
+  );
   useEffect(() => {
     if (
-      !creating ||
-      !listensPrivately ||
+      !startsListeningPrivately ||
       canCreatePrivate !== true ||
       audienceChosenRef.current ||
       draft.runAs === "workspace"
@@ -625,10 +628,13 @@ export function AgentScheduleForm({
     setDraft((current) =>
       current.visibility === "private" ? current : { ...current, visibility: "private" },
     );
-  }, [canCreatePrivate, creating, listensPrivately, draft.runAs]);
+  }, [canCreatePrivate, startsListeningPrivately, draft.runAs]);
   const showAudience =
     !personal &&
-    (canCreatePrivate === true || draft.visibility === "private" || privateReason !== null);
+    (canCreatePrivate === true ||
+      draft.visibility === "private" ||
+      privateReason !== null ||
+      listensPrivately);
 
   /* ----- runs as (chosen once, when it is created) */
   const offersRunsAs =
@@ -1059,6 +1065,7 @@ export function AgentScheduleForm({
           .updateScheduledTask(workspaceId, task.id, {
             ...updateRequestFromDraft(task, initial, submitted, {
               now: submitNow,
+              sharesPrivateSource: showAudience && startsListeningPrivately,
               agentLearning: learningChanged
                 ? {
                     scope: scheduledLearningScope(submitted, sessions),
@@ -1094,6 +1101,7 @@ export function AgentScheduleForm({
         createRequestFromDraft(submitted, {
           now: submitNow,
           learningScope: scheduledLearningScope(submitted, sessions),
+          sharesPrivateSource: showAudience && listensPrivately,
         }),
         submitted.runAs,
         (message) => {
@@ -1475,7 +1483,9 @@ export function AgentScheduleForm({
               hint={
                 draft.visibility === "private"
                   ? `${privateReason ? `${privateReason.slice(0, -1)}, so only` : "Only"} you can see this automation and its chats. Admins can see that it exists, what it costs, and pause it.`
-                  : "Everyone in this workspace can see this automation and its chats."
+                  : listensPrivately
+                    ? "Everyone in this workspace can see this automation and its chats, with what it reads from the source only you can see."
+                    : "Everyone in this workspace can see this automation and its chats."
               }
             >
               <FieldSegmented<"workspace" | "private">
