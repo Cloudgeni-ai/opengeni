@@ -43,10 +43,7 @@ const displayName = "Cursor";
 
 /** A missing grant cannot be repaired by selecting a shared account. The core
  * checks the exact owner, generation and live access again under its locks. */
-export function assertCursorAuthority(
-  identity: SubscriptionCoreTurnIdentity,
-  connectionId?: string,
-) {
+export function assertCursorAuthority(identity: SubscriptionCoreTurnIdentity) {
   const grant = subscriptionPersonalAuthorityForProviderV2(identity.acceptedAuthorityV2, "cursor");
   const shared = grant?.sharedSessionChoice;
   if (
@@ -54,8 +51,7 @@ export function assertCursorAuthority(
     !identity.initiatingHumanSubjectId ||
     !grant ||
     (shared
-      ? shared.sessionId !== identity.sessionId ||
-        (connectionId && shared.connectionId !== connectionId)
+      ? shared.sessionId !== identity.sessionId
       : grant.ownerMembershipId !== identity.sessionOwnerMembershipId ||
         identity.sessionOwnerSubjectId !== identity.initiatingHumanSubjectId)
   )
@@ -138,7 +134,7 @@ export function cursorRequestContexts(input: {
   const { db, core, settings, lease, execution, requestIdPrefix } = input;
   if (!core?.personal || !core.productModelId || !settings.cursorSubscriptionEnabled)
     throw subscriptionCoreAccountRefusedFailure("access_lost", displayName, "user");
-  assertCursorAuthority(core.identity, core.connectionId);
+  assertCursorAuthority(core.identity);
   const ref = coreLeaseRef(lease, core, displayName);
   const isLeaseLost = (error: unknown) =>
     error instanceof SubscriptionCoreError && error.code === "subscription_core_lease_lost";

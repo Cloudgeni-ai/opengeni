@@ -48,10 +48,7 @@ const displayName = "Antigravity";
 
 /** A missing grant cannot be repaired by selecting a shared account. The core
  * checks the exact owner, generation and live access again under its locks. */
-export function assertAntigravityAuthority(
-  identity: SubscriptionCoreTurnIdentity,
-  connectionId?: string,
-) {
+export function assertAntigravityAuthority(identity: SubscriptionCoreTurnIdentity) {
   const grant = subscriptionPersonalAuthorityForProviderV2(
     identity.acceptedAuthorityV2,
     "antigravity",
@@ -63,9 +60,7 @@ export function assertAntigravityAuthority(
     (!grant.sharedSessionChoice &&
       (grant.ownerMembershipId !== identity.sessionOwnerMembershipId ||
         identity.sessionOwnerSubjectId !== identity.initiatingHumanSubjectId)) ||
-    (grant.sharedSessionChoice &&
-      (grant.sharedSessionChoice.sessionId !== identity.sessionId ||
-        (connectionId && grant.sharedSessionChoice.connectionId !== connectionId)))
+    (grant.sharedSessionChoice && grant.sharedSessionChoice.sessionId !== identity.sessionId)
   ) {
     throw subscriptionCoreAccountRefusedFailure("access_lost", displayName, "user");
   }
@@ -159,7 +154,7 @@ export function antigravityRequestContexts(input: {
   const { db, core, settings, lease, execution, requestIdPrefix } = input;
   if (!core?.personal || !core.productModelId || !settings.antigravitySubscriptionEnabled)
     throw subscriptionCoreAccountRefusedFailure("access_lost", displayName, "user");
-  assertAntigravityAuthority(core.identity, core.connectionId);
+  assertAntigravityAuthority(core.identity);
   const ref = coreLeaseRef(lease, core, displayName);
   const isLeaseLost = (error: unknown) =>
     error instanceof SubscriptionCoreError && error.code === "subscription_core_lease_lost";

@@ -104,6 +104,24 @@ type SessionPlacementRow = {
 };
 
 /**
+ * The person's own accounts among the rows this transaction may read. Row
+ * security shows a personal account only after the placement gate authorized
+ * it for the exact accepted turn, so these are the account the turn froze and
+ * the others its person turned on in this workspace (D-59).
+ */
+export function ownConnectionIds(
+  connections: PlacementInput["connections"],
+  ownerMembershipId: string,
+): string[] {
+  return connections
+    .filter(
+      ({ ownership }) =>
+        ownership.kind === "personal" && ownership.ownerMembershipId === ownerMembershipId,
+    )
+    .map((connection) => connection.id);
+}
+
+/**
  * Load one provider's placement world and run the caller's placement/lease
  * operation in the same tenant- and session-scoped transaction. Database
  * authorization functions establish access from the exact accepted turn;
@@ -283,7 +301,13 @@ export async function withSubscriptionCoreProviderPlacementWorld<T>(
                   provider: personalAuthority.provider,
                   ownerMembershipId: personalAuthority.ownerMembershipId,
                   ...(personalAuthority.sharedSessionChoice
-                    ? { sharedSessionChoice: personalAuthority.sharedSessionChoice }
+                    ? {
+                        sharedSessionChoice: personalAuthority.sharedSessionChoice,
+                        turnedOnConnectionIds: ownConnectionIds(
+                          connectionRows,
+                          personalAuthority.ownerMembershipId,
+                        ),
+                      }
                     : {}),
                 },
               ]
