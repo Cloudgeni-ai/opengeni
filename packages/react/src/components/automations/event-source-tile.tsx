@@ -89,7 +89,9 @@ export function EventSourceTile({
       name={Glyph ? source.name : eventSourceChoiceName(t, choice)}
       icon={Glyph ? <Glyph /> : github ? <GitHubMark /> : undefined}
       tone={github ? "brand" : undefined}
-      hue={Glyph || github ? undefined : logoTileHue(choice)}
+      hue={
+        Glyph || github ? undefined : logoTileHue(choice === "slack_personal" ? "slack" : choice)
+      }
       className={className}
     />
   );

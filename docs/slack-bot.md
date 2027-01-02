@@ -155,6 +155,9 @@ settings:
       - message.im
       - message.mpim
       - reaction_added
+    user_events:
+      - message.im
+      - message.mpim
     request_url: https://app.opengeni.ai/v1/integrations/slack/events
   interactivity:
     is_enabled: true
@@ -736,12 +739,70 @@ workspace from it stops delivery from the next callback; its source stays,
 reads as blocked with "The Slack bot isn't shared with this workspace anymore"
 (code `connector_removed`, nothing stored), and reads as active and receives
 again if the bot is shared with it again. A failure for one workspace is
-logged and never stops the others or the conversation handling. Direct
-messages are never recorded anywhere. Self-hosted deployments behave the same.
+logged and never stops the others or the conversation handling. This source
+never records direct messages. Self-hosted deployments behave the same.
 
 Each Slack source hears only the channels the bot is in. The events, their types
 and own-event marking are described in
 [Automations and events](design/automations-and-events.md).
+
+### People's own direct messages for automations
+
+A person's own source, **Slack (your DMs)**, carries the direct messages
+between them and other people; it never carries their conversation with the
+bot. See [Slack (your DMs)](design/automations-and-events.md#slack-your-dms).
+Slack sends those messages because the app subscribes to `message.im` and
+`message.mpim` **on behalf of users** (`user_events` in the manifest), for
+everyone who connected their own Slack account.
+
+**An app that already exists** needs one change, after this version is deployed:
+
+1. Open the app at `api.slack.com/apps` → **Event Subscriptions** →
+   **Subscribe to events on behalf of users**.
+2. Add `message.im` and `message.mpim`, and save. Or paste the output of
+   `bun run slack:manifest` under **App Manifest**.
+
+The bot events, the request URL and all scopes stay as they are. Deploy first:
+an older version takes a direct message between two people for one to the bot.
+To turn it off again, remove the two user events before going back to an
+older version.
+
+**Do people have to connect again?** Slack's
+[Events API documentation](https://docs.slack.dev/apis/events-api/) says an
+added event type works at once for existing authorizations whose scopes already
+cover it. `message.im` needs `im:history` and `message.mpim` needs
+`mpim:history`, which Opengeni already asks for when a person connects Slack.
+So someone whose connection has them doesn't have to reconnect. Someone whose
+older connection lacks them, or `im:read`, `mpim:read` or `users:read`, does;
+the page for adding the source tells them. An organization that approves apps
+may have to approve the app again. None of this has been confirmed against a
+live Slack app.
+
+**How a message between people is told from one to the bot.** Both arrive at
+the same address. Slack sends one callback per message, and its
+`authorizations` names one of the installations that can see it, not
+necessarily the bot's. `direct-messages.ts` therefore decides before anything
+else handles the callback:
+
+- `authorizations` names a bot, or the bot wrote it: it is the bot's.
+- In a one-to-one, one person wrote it and `authorizations` names another:
+  the two fill the conversation, so it is between people.
+- Otherwise `conversations.info` is asked with the bot's own token. Slack shows
+  a direct conversation only to who is in it: an answer means the bot is in it,
+  and `channel_not_found` or `not_in_channel` means it is not. Slack documents
+  `channel_not_found` only as an invalid channel. That a bot gets exactly this
+  for other people's conversations is not documented, and not confirmed against
+  a live Slack app. Any other answer decides nothing.
+- No answer within the time Slack allows, or any other error: HTTP 503, and
+  Slack sends the callback again (up to three times). Nothing is guessed,
+  stored or started.
+
+The lookup is skipped when neither the bot nor an automation would act on the
+message. An answer is kept for a day for a one-to-one and for ten minutes for a
+group. While the bot's own sign-in is
+broken, messages that need the lookup answer 503, also those to the bot; Slack
+gives up on a message after its third retry, and turns off an app's event
+subscriptions when more than 95% of its deliveries fail for an hour.
 
 ## Scheduled and interactive bot posting
 

@@ -73,6 +73,7 @@ import {
   verifySlackRequestSignature,
 } from "./events";
 import { slackChannelType } from "./channel-type";
+import { handleSlackDirectMessage } from "./direct-messages";
 import { isSlackInfoCommand, slackInfoCommandResponse, usableSlackAgentsFor } from "./info-command";
 import { linkUrl } from "./links";
 import { boundedString, boundedText, record } from "./text";
@@ -109,6 +110,12 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
     const teamId = boundedString(payload.team_id, 64);
     if (!teamId) throw new HTTPException(400, { message: "invalid Slack event" });
     const installation = await resolveSlackInstallationRoute(deps.db, teamId);
+    // Direct messages between people reach this address too, for those who
+    // connected their own account ("Slack (your DMs)"). They are settled here,
+    // so nothing below ever sees a conversation the bot isn't in.
+    const directMessage = await handleSlackDirectMessage(deps, payload, installation);
+    if (directMessage === "done") return c.json({ ok: true });
+    if (directMessage === "resend") return c.json({ error: "temporarily unavailable" }, 503);
     if (!installation)
       throw new HTTPException(403, {
         message: "Slack installation unavailable",

@@ -319,6 +319,7 @@ export const automationsMessages = {
   "automations.source.gmail.description":
     "New messages in your connected mailbox. Only you can see them.",
   "automations.source.kind.appWebhook": "{app} webhook",
+  "automations.source.kind.slackPersonal": "Direct messages with other people",
   "automations.source.kind.webhook": "Webhook",
   "automations.source.kind.workspace": "Chats, meetings, apps and usage",
   "automations.source.linear.description":
@@ -330,6 +331,9 @@ export const automationsMessages = {
     "New and changed issues and alerts. You paste a webhook URL into Sentry once.",
   "automations.source.slack.description":
     "Mentions, messages and reactions in channels the {product} bot is in.",
+  "automations.source.slackPersonal.description":
+    "Direct messages between you and other people. Only you can see these events, and the people you write with aren't told.",
+  "automations.source.slackPersonal.name": "Slack (your DMs)",
   "automations.source.status.blocked": "Needs attention",
   "automations.source.status.off": "Off",
   "automations.source.tailscale.description":

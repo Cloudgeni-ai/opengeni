@@ -54,6 +54,11 @@ import { createGmailEventSource } from "./gmail-source";
 import { eventMatchesTrigger } from "./matching";
 import { boundEvent, type NormalizedEventInput } from "./normalize";
 import { slackEventTypeCatalog } from "./slack-events";
+import {
+  slackPersonalDeliveryEvents,
+  slackPersonalEventTypeCatalog,
+} from "./slack-personal-events";
+import { createSlackPersonalEventSource } from "./slack-personal-source";
 import { createSlackEventSource } from "./slack-source";
 import { redactableSecret, webhookAdapterFor, withoutSecretHeaders } from "./webhook-adapters";
 import { workspaceDeliveryEvents, workspaceEventTypeCatalog } from "./workspace-events";
@@ -256,6 +261,15 @@ export async function createEventSourceForViewer(
     const source = await createGitHubPersonalEventSource({
       ...input,
       ownerSubjectId: input.viewer.subjectId,
+      name: request.name,
+    });
+    return { source: eventSourceForClient(source, input.baseUrl) };
+  }
+  if (request.kind === "slack_personal") {
+    const source = await createSlackPersonalEventSource({
+      ...input,
+      ownerSubjectId: input.viewer.subjectId,
+      connectionId: request.connectionId,
       name: request.name,
     });
     return { source: eventSourceForClient(source, input.baseUrl) };
@@ -568,17 +582,20 @@ export async function updateEventSourceForViewer(input: {
     (source.kind === "mcp" ||
       source.kind === "gmail" ||
       source.kind === "workspace" ||
-      source.kind === "github_personal")
+      source.kind === "github_personal" ||
+      source.kind === "slack_personal")
   ) {
     throw new HTTPException(422, {
       message:
         source.kind === "gmail"
           ? "A Gmail source reads your own mailbox, so it stays private to you"
-          : source.kind === "github_personal"
-            ? "This source reads with your own GitHub connection, so it stays private to you"
-            : source.kind === "workspace"
-              ? "This source shows what you may see in the workspace, so it stays private to you"
-              : "An MCP source listens with your own sign-in, so it stays private to you",
+          : source.kind === "slack_personal"
+            ? "This source carries your own direct messages, so it stays private to you"
+            : source.kind === "github_personal"
+              ? "This source reads with your own GitHub connection, so it stays private to you"
+              : source.kind === "workspace"
+                ? "This source shows what you may see in the workspace, so it stays private to you"
+                : "An MCP source listens with your own sign-in, so it stays private to you",
     });
   }
   if (
@@ -843,6 +860,7 @@ const REPLAYABLE_SOURCE_KINDS: ReadonlySet<EventSourceRecord["kind"]> = new Set(
   "slack",
   "gmail",
   "workspace",
+  "slack_personal",
 ]);
 
 /** Run a stored delivery through intake again; its events fire again even if seen before. */
@@ -878,13 +896,20 @@ export async function replayEventDelivery(input: {
   }
   const receivedAt = new Date();
   let outcome: DeliveryOutcome;
-  if (source.kind === "mcp" || source.kind === "gmail" || source.kind === "workspace") {
+  if (
+    source.kind === "mcp" ||
+    source.kind === "gmail" ||
+    source.kind === "workspace" ||
+    source.kind === "slack_personal"
+  ) {
     const events =
       source.kind === "mcp"
         ? mcpDeliveryEvents(stored.body, stored.streamKey, receivedAt)
         : (source.kind === "gmail"
             ? gmailDeliveryEvents(stored.body, receivedAt)
-            : workspaceDeliveryEvents(stored.body, source.ownerSubjectId)
+            : source.kind === "slack_personal"
+              ? slackPersonalDeliveryEvents(stored.body, receivedAt)
+              : workspaceDeliveryEvents(stored.body, source.ownerSubjectId)
           ).map((event) => ({
             ...boundEvent(event, receivedAt),
             externalId: null,
@@ -1029,6 +1054,7 @@ export async function listEventSourceTypes(
   }
   if (input.source.kind === "slack") return slackEventTypeCatalog();
   if (input.source.kind === "gmail") return gmailEventTypeCatalog();
+  if (input.source.kind === "slack_personal") return slackPersonalEventTypeCatalog();
   if (input.source.kind === "workspace") return workspaceEventTypeCatalog();
   if (input.source.kind === "github_personal") return githubReadEventTypeCatalog();
   if (input.source.kind === "webhook") {

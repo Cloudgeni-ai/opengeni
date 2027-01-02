@@ -51,8 +51,11 @@ import {
 } from "./schedule-parts";
 import {
   ConnectGitHubFirst,
+  ConnectSlackFirst,
   connectGitHubHref,
+  connectSlackHref,
   useGitHubConnected,
+  useOwnSlackAccounts,
 } from "./event-source-connect-first";
 import {
   SourcePastedWebhookSteps,
@@ -149,6 +152,15 @@ function EventSourceForm({
   const githubConnected = useGitHubConnected(workspaceId, choice === "github");
   // Without GitHub connected, connecting it is the page's one action.
   const needsGitHub = choice === "github" && githubConnected === false;
+  const slackAccounts = useOwnSlackAccounts(workspaceId, choice === "slack_personal");
+  const needsSlack = slackAccounts.needs;
+  const connectLabel = needsGitHub
+    ? "Connect GitHub"
+    : needsSlack === "connect"
+      ? "Connect Slack"
+      : needsSlack === "reconnect"
+        ? "Reconnect Slack"
+        : null;
 
   if (created?.signingSecret) {
     return (
@@ -173,8 +185,8 @@ function EventSourceForm({
     <FormPage
       title={eventSourceAddLabel(t, choice)}
       description={meta.description}
-      submitLabel={needsGitHub ? "Connect GitHub" : eventSourceAddLabel(t, choice)}
-      pendingLabel={needsGitHub ? "Opening…" : "Adding…"}
+      submitLabel={connectLabel ?? eventSourceAddLabel(t, choice)}
+      pendingLabel={connectLabel ? "Opening…" : "Adding…"}
       back={{ label: "Add an event source", onClick: () => go.newSource() }}
       onCancel={go.sources}
       footerStart={
@@ -189,6 +201,10 @@ function EventSourceForm({
           void navigate({ href: connectGitHubHref(workspaceId, search) });
           return false;
         }
+        if (needsSlack) {
+          void navigate({ href: connectSlackHref(workspaceId, search) });
+          return false;
+        }
         const next: typeof errors = {};
         if (name.trim().length > NAME_MAX_LENGTH) {
           next.name = `Keep the name under ${NAME_MAX_LENGTH} characters.`;
@@ -196,6 +212,9 @@ function EventSourceForm({
         if (choice === "mcp" && !serverId) next.server = "Choose the MCP server to listen to.";
         if (choice === "gmail" && gmailAccounts.length > 1 && !connectionId) {
           next.account = "Choose the mailbox to listen to.";
+        }
+        if (choice === "slack_personal" && slackAccounts.ready.length > 1 && !connectionId) {
+          next.account = "Choose the Slack account to listen to.";
         }
         setErrors(next);
         if (Object.keys(next).length > 0) return false;
@@ -222,6 +241,7 @@ function EventSourceForm({
     >
       <FieldStack>
         {needsGitHub ? <ConnectGitHubFirst /> : null}
+        {needsSlack ? <ConnectSlackFirst needs={needsSlack} /> : null}
         {choice === "mcp" ? (
           <Field
             label="MCP server"
@@ -254,6 +274,23 @@ function EventSourceForm({
                 setErrors((current) => ({ ...current, account: undefined }));
               }}
               placeholder="Choose a mailbox"
+              invalid={Boolean(errors.account)}
+            />
+          </Field>
+        ) : null}
+        {choice === "slack_personal" && slackAccounts.ready.length > 1 ? (
+          <Field label="Slack account" error={errors.account}>
+            <SelectMenu
+              options={slackAccounts.ready.map((account) => ({
+                value: account.id,
+                label: connectionAccountLabel(account, "Slack account"),
+              }))}
+              value={connectionId}
+              onValueChange={(value) => {
+                setConnectionId(value);
+                setErrors((current) => ({ ...current, account: undefined }));
+              }}
+              placeholder="Choose an account"
               invalid={Boolean(errors.account)}
             />
           </Field>

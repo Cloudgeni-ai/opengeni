@@ -20,6 +20,9 @@ import { defineSchema } from "./define-schema";
  * `github_personal` is "GitHub (your connection)": merges and releases of the
  * pull requests and repositories its automations name, read with one person's
  * own GitHub connection where the workspace has no GitHub app.
+ * `slack_personal` is "Slack (your DMs)": the direct messages between one
+ * person and other people in Slack, through that person's own connection. It
+ * never carries their conversation with the Opengeni bot.
  */
 export const EVENT_SOURCE_KINDS = [
   "webhook",
@@ -29,6 +32,7 @@ export const EVENT_SOURCE_KINDS = [
   "mcp",
   "workspace",
   "github_personal",
+  "slack_personal",
 ] as const;
 export const EventSourceKind = /* @__PURE__ */ defineSchema(() => z.enum(EVENT_SOURCE_KINDS));
 export type EventSourceKind = z.infer<typeof EventSourceKind>;
@@ -746,6 +750,15 @@ export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
         .strict(),
       z
         .object({
+          /** The caller's own "Slack (your DMs)" source; one per Slack account. */
+          kind: z.literal("slack_personal"),
+          /** The Slack connection; defaults to the caller's only one. */
+          connectionId: Uuid.optional(),
+          name: EventSourceName.optional(),
+        })
+        .strict(),
+      z
+        .object({
           kind: z.literal("mcp"),
           serverId: z.string().min(1).max(256),
           connectionId: Uuid.optional(),
@@ -857,21 +870,24 @@ export type ListEventSourcesResponse = z.infer<typeof ListEventSourcesResponse>;
  * Sources that need no setting up, named by a key until they are used: an
  * MCP server the person is signed in to that offers events
  * (`mcp-server:<serverId>`), a Gmail account they connected
- * (`gmail:<connectionId>`), and "This workspace" (`workspace`). A trigger may
+ * (`gmail:<connectionId>`), the direct messages of a Slack account they
+ * connected (`slack-dms:<connectionId>`), and "This workspace" (`workspace`). A trigger may
  * name one by its key: the person's own source is added the first time it is
  * used, and using the key again finds that same source.
  */
-export const READY_EVENT_SOURCE_KINDS = ["mcp", "gmail", "workspace"] as const;
+export const READY_EVENT_SOURCE_KINDS = ["mcp", "gmail", "slack_personal", "workspace"] as const;
 export type ReadyEventSourceKind = (typeof READY_EVENT_SOURCE_KINDS)[number];
 
 /** What adds a ready source: the matching create request. */
 export type ReadyEventSourceRequest =
   | { kind: "mcp"; serverId: string }
   | { kind: "gmail"; connectionId: string }
+  | { kind: "slack_personal"; connectionId: string }
   | { kind: "workspace" };
 
 const MCP_SERVER_KEY_PREFIX = "mcp-server:";
 const GMAIL_KEY_PREFIX = "gmail:";
+const SLACK_PERSONAL_KEY_PREFIX = "slack-dms:";
 const WORKSPACE_KEY = "workspace";
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const SERVER_ID_MAX_LENGTH = 256;
@@ -879,6 +895,9 @@ const SERVER_ID_MAX_LENGTH = 256;
 export function readyEventSourceKey(request: ReadyEventSourceRequest): string {
   if (request.kind === "mcp") return `${MCP_SERVER_KEY_PREFIX}${request.serverId}`;
   if (request.kind === "gmail") return `${GMAIL_KEY_PREFIX}${request.connectionId}`;
+  if (request.kind === "slack_personal") {
+    return `${SLACK_PERSONAL_KEY_PREFIX}${request.connectionId}`;
+  }
   return WORKSPACE_KEY;
 }
 
@@ -894,6 +913,10 @@ export function readyEventSourceRequest(key: string): ReadyEventSourceRequest | 
   if (key.startsWith(GMAIL_KEY_PREFIX)) {
     const connectionId = key.slice(GMAIL_KEY_PREFIX.length);
     return UUID_PATTERN.test(connectionId) ? { kind: "gmail", connectionId } : null;
+  }
+  if (key.startsWith(SLACK_PERSONAL_KEY_PREFIX)) {
+    const connectionId = key.slice(SLACK_PERSONAL_KEY_PREFIX.length);
+    return UUID_PATTERN.test(connectionId) ? { kind: "slack_personal", connectionId } : null;
   }
   return null;
 }

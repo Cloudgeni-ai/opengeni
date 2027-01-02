@@ -9,6 +9,7 @@ GlobalRegistrator.register({ url: "https://example.test" });
 
 const WORKSPACE_ID = "workspace-1";
 let githubStatus = "unbound";
+let connections: unknown[] = [];
 const navigated: string[] = [];
 const created: unknown[] = [];
 const context = {
@@ -17,6 +18,7 @@ const context = {
   workspaceCapabilityCatalog: [],
   client: {
     getGitHubApp: async () => ({ status: githubStatus }),
+    listConnections: async () => connections,
     createEventSource: async (_workspace: string, request: unknown) => {
       created.push(request);
       return { source: { id: "source-1", name: "GitHub", awaitingSigningSecret: false } };
@@ -141,4 +143,52 @@ test("an app that signs still says to paste back the secret it shows", async () 
   expect(form.textContent).toContain(
     "Next you get a URL to paste into Sentry, then paste back the secret it shows.",
   );
+});
+
+test("Slack (your DMs) says who sees them, and connects or reconnects Slack first", async () => {
+  const slack = (id: string, grantedScopes: string[]) => ({
+    id,
+    providerDomain: "slack.com",
+    kind: "oauth2",
+    subjectId: "user-1",
+    status: "active",
+    grantedScopes,
+    metadata: {},
+  });
+  const press = async (container: HTMLElement, label: string) => {
+    const button = [...container.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent?.trim() === label,
+    )!;
+    await act(async () => {
+      button.click();
+      await flush();
+    });
+  };
+  const again = async () => {
+    await act(async () => root!.unmount());
+    root = null;
+    document.body.innerHTML = "";
+    return await renderKind("slack_personal");
+  };
+
+  connections = [];
+  let form = await renderKind("slack_personal");
+  expect(form.textContent).toContain(
+    "Only you can see these events, and the people you write with aren't told.",
+  );
+  expect(form.textContent).toContain("You haven't connected your Slack account yet.");
+  await press(form, "Connect Slack");
+  expect(navigated).toEqual([`/workspaces/${WORKSPACE_ID}/plugins?open=integration:slack`]);
+
+  connections = [slack("connection-1", ["users:read"])];
+  form = await again();
+  expect(form.textContent).toContain("Your Slack connection can't read your direct messages.");
+  expect(buttons(form)).toContain("Reconnect Slack");
+  expect(created).toEqual([]);
+
+  const all = ["im:history", "im:read", "mpim:history", "mpim:read", "users:read"];
+  connections = [slack("connection-1", all)];
+  form = await again();
+  await press(form, "Add Slack (your DMs)");
+  expect(created).toEqual([{ kind: "slack_personal" }]);
 });

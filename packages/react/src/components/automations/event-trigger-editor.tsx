@@ -25,6 +25,7 @@ import {
   eventSourceAddLabel,
   eventSourceChoiceName,
   eventSourceKindLabel,
+  eventSourceReasonName,
   eventStatusReasonText,
   type EventSourceChoice,
 } from "./event-source-model";
@@ -274,25 +275,25 @@ export function EventTriggerEditor({
     blockRef.current?.querySelector<HTMLElement>("button, input")?.focus();
   }, [autoFocus]);
 
+  /** Why a source sends nothing right now: shown in the menu, and under it once chosen. */
+  const heldReason = (candidate: EventSource) =>
+    candidate.status === "active"
+      ? undefined
+      : (eventStatusReasonText(
+          t,
+          {
+            text: candidate.statusReason,
+            code: candidate.statusReasonCode,
+            detail: candidate.statusReasonDetail,
+          },
+          eventSourceReasonName(t, candidate),
+        ) ?? t("automations.editor.sourceOff"));
   const sourceOptions: SelectOption[] = (sources ?? []).map((candidate) => ({
     value: candidate.id,
     label: candidate.name,
     meta: eventSourceKindLabel(t, candidate),
     leading: <EventSourceTile source={candidate} logo={sourceLogo} size="sm" />,
-    ...(candidate.status === "active"
-      ? {}
-      : {
-          description:
-            eventStatusReasonText(
-              t,
-              {
-                text: candidate.statusReason,
-                code: candidate.statusReasonCode,
-                detail: candidate.statusReasonDetail,
-              },
-              candidate.name,
-            ) ?? t("automations.editor.sourceOff"),
-        }),
+    ...(candidate.status === "active" ? {} : { description: heldReason(candidate) }),
   }));
   const label = t("automations.editor.eventN", { index: index + 1 });
 
@@ -307,6 +308,7 @@ export function EventTriggerEditor({
         <Field
           label={t("automations.editor.from")}
           error={issues?.source}
+          hint={source ? heldReason(source) : undefined}
           className="min-w-0 flex-1"
         >
           <SelectMenu
@@ -421,7 +423,7 @@ export function EventTriggerEditor({
                 })
               }
               state={eventTypes}
-              sourceName={source?.name}
+              sourceName={source ? eventSourceReasonName(t, source) : undefined}
               source={source}
               single={source?.kind === "mcp"}
               grouped={source?.kind === "workspace"}
@@ -510,7 +512,7 @@ export function EventTypePicker({
   state: EventTypesState | undefined;
   /** The source's name, which the reasons a type can't be picked mention. */
   sourceName?: string | undefined;
-  /** The source, whose kind names its types; This workspace and Gmail send only the types listed. */
+  /** The source, whose kind names its types; This workspace, Gmail and Slack (your DMs) send only the types listed. */
   source?: EventTypeNameSource | undefined;
   /** Only one type (MCP triggers); picking replaces it. */
   single?: boolean | undefined;
@@ -522,7 +524,8 @@ export function EventTypePicker({
   const t = useOpenGeniText();
   const [query, setQuery] = useState("");
   const descriptors = state?.status === "ready" ? state.eventTypes : NO_EVENT_TYPES;
-  const closed = source?.kind === "workspace" || source?.kind === "gmail";
+  const closed =
+    source?.kind === "workspace" || source?.kind === "gmail" || source?.kind === "slack_personal";
   // Where types have no plain names (MCP, hand-written webhooks), the raw type tells them apart.
   const showsRawType = eventTypeFamily(source) === null;
   const options = useMemo(() => {

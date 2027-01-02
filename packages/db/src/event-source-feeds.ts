@@ -137,21 +137,33 @@ export async function claimEventSourceFeed(
  * The event types and conditions of the runnable triggers listening to a
  * source (see automationsListenTo), for a feed that reads only what its
  * triggers name: "GitHub (your connection)" polls just the pull requests and
- * repositories they ask about.
+ * repositories they ask about, and "Slack (your DMs)" stores just the messages
+ * one of them fires on.
  */
 export async function listListeningEventTriggers(
   db: Database,
   workspaceId: string,
   sourceId: string,
-): Promise<Array<{ eventTypes: string[]; conditions: unknown[]; createdAt: Date }>> {
+): Promise<
+  Array<{
+    eventTypes: string[];
+    conditions: unknown[];
+    includeOwnEvents: boolean;
+    blocked: boolean;
+    createdAt: Date;
+  }>
+> {
   return await withWorkspaceRls(db, workspaceId, async (scoped) => {
     const rows = await rawRows<{
       event_types: string[];
       conditions: unknown[];
+      include_own_events: boolean;
+      status: string;
       created_at: Date | string;
     }>(
       scoped,
-      sql`select trigger.event_types, trigger.conditions, trigger.created_at
+      sql`select trigger.event_types, trigger.conditions, trigger.include_own_events,
+          trigger.status, trigger.created_at
         from event_triggers trigger
         join scheduled_tasks task
           on task.id = trigger.task_id and task.workspace_id = trigger.workspace_id
@@ -169,6 +181,8 @@ export async function listListeningEventTriggers(
     return rows.map((row) => ({
       eventTypes: Array.isArray(row.event_types) ? row.event_types : [],
       conditions: Array.isArray(row.conditions) ? row.conditions : [],
+      includeOwnEvents: row.include_own_events === true,
+      blocked: row.status === "blocked",
       createdAt: new Date(row.created_at),
     }));
   });

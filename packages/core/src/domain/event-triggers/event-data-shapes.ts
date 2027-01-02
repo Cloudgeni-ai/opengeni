@@ -3,6 +3,7 @@ import { GITHUB_FIELD_KINDS, githubEventTypeCatalog } from "./github-events";
 import { GMAIL_FIELD_KINDS, gmailEventTypeCatalog } from "./gmail-events";
 import { eventTypeMatches } from "./matching";
 import { SLACK_FIELD_KINDS, slackEventTypeCatalog } from "./slack-events";
+import { SLACK_PERSONAL_FIELD_KINDS, slackPersonalEventTypeCatalog } from "./slack-personal-events";
 import { workspaceEventShapes } from "./workspace-events";
 
 /**
@@ -69,6 +70,8 @@ export function eventSourceShapes(kind: EventSourceKind): EventSourceShapes {
       return catalogEventShapes(githubEventTypeCatalog([], null), GITHUB_FIELD_KINDS);
     case "slack":
       return catalogEventShapes(slackEventTypeCatalog(), SLACK_FIELD_KINDS);
+    case "slack_personal":
+      return catalogEventShapes(slackPersonalEventTypeCatalog(), SLACK_PERSONAL_FIELD_KINDS);
     case "gmail":
       return catalogEventShapes(gmailEventTypeCatalog(), GMAIL_FIELD_KINDS);
     default:

@@ -13,6 +13,7 @@ export type EventTypeFamily =
   | "workspace"
   | "github"
   | "slack"
+  | "slack_personal"
   | "gmail"
   | "linear"
   | "sentry"
@@ -74,6 +75,10 @@ export const EVENT_TYPE_NAMES: Readonly<Record<EventTypeFamily, Readonly<Record<
       "reaction.added": "Reaction added",
       "member.joined_channel": "Someone joined a channel",
       "member.left_channel": "Someone left a channel",
+    },
+    slack_personal: {
+      "message.received": "Direct message received",
+      "message.sent": "Direct message sent",
     },
     gmail: {
       "message.received": "Email received",
@@ -184,6 +189,7 @@ export function eventTypeFamily(
   switch (source.kind) {
     case "workspace":
     case "slack":
+    case "slack_personal":
     case "gmail":
       return source.kind;
     case "github":
