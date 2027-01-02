@@ -83,6 +83,10 @@ hostname = { workspace = true }
 nix = { workspace = true }
 signal-hook = { workspace = true }
 
+# The static Linux builds' allocator, in place of the one zig links in.
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+tikv-jemallocator = { workspace = true }
+
 # Windows: Chrome finds the attached-browser bridge through the per-user registry.
 [target.'cfg(windows)'.dependencies]
 opengeni-agent-windows-ffi = { path = "../opengeni-agent-windows-ffi" }

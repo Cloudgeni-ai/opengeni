@@ -119,6 +119,21 @@ pub fn signal_group(pgid: i32, sig: Signal) {
     }
 }
 
+/// The process that does an agent's work. An agent started on its own runs a
+/// second process of the same program that serves the connection, and the first
+/// one only waits for it: sampling the first would never show a leak.
+#[must_use]
+pub fn serving_pid(pid: i32) -> i32 {
+    let program = |pid: i32| std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    let Some(own) = program(pid) else { return pid };
+    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|child| child.parse().ok())
+        .find(|child| program(*child).as_ref() == Some(&own))
+        .unwrap_or(pid)
+}
+
 /// Reads a `/proc/<pid>` resource sample. Returns `None` if the process is gone
 /// or `/proc` is unavailable (non-Linux), so callers degrade to "no sample"
 /// rather than fail.

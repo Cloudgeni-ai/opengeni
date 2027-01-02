@@ -268,7 +268,7 @@ impl ResourceSampler {
             let mut tick = tokio::time::interval(interval);
             loop {
                 tick.tick().await;
-                if let Some(s) = proc::sample_proc(pid) {
+                if let Some(s) = proc::sample_proc(proc::serving_pid(pid)) {
                     let t_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                     task_samples.lock().unwrap().push(ResourceSample {
                         t_ms,
