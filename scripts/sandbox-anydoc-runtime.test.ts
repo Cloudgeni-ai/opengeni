@@ -74,24 +74,14 @@ describe("sandbox AnyDoc runtime", () => {
       `https://github.com/firecrawl/anydoc/blob/${upstreamCommit}/skills/convert-documents-to-markdown/SKILL.md`,
     );
     expect(sources).toContain("Modified by Opengeni");
-    // The reviewed curated artifact is immutable. Current bundled guidance
-    // differs only in this sentence's product spelling and a closing rule on
-    // reading PDFs page by page; both retain the notice.
-    const historicalSentence =
-      "it does not edit the source or replace OpenGeni's durable artifact tools.";
-    const pageRule = [
-      "7. AnyDoc's Markdown does not mark PDF pages. When page numbers matter, get",
-      "   the count with `pdfinfo file.pdf` and one page's text with",
-      "   `pdftotext -layout -f N -l N file.pdf -`.",
-      "",
-    ].join("\n");
-    expect(curated).toContain(historicalSentence);
-    expect(
-      curated.replace(
-        historicalSentence,
-        "it does not edit the source or replace Opengeni's durable artifact tools.",
-      ) + pageRule,
-    ).toBe(skill);
+    // The reviewed curated artifact is immutable; the bundled guidance has moved
+    // on: AnyDoc can put a PDF table's values on the wrong row, so PDFs are read
+    // with pdftotext, and AnyDoc is what recovers text pdftotext misses.
+    expect(curated).toContain("`.pdf`, `.ppt`");
+    expect(skill).not.toContain("`.pdf`");
+    expect(skill).toContain("pdftotext -layout report.pdf /tmp/report.txt");
+    expect(skill).toContain("`pdftotext -layout -f N -l N report.pdf -` gives page N");
+    expect(skill).toContain("If it prints errors, or pages come out empty, try");
     expect(notices).toContain(upstreamCommit);
     expect(notices).toContain("src/bundled_default_skills/document-parsing/LICENSE");
     expect(notices).toContain("- src/curated_skill_library/document-parsing");
