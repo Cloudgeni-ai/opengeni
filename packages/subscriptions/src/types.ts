@@ -293,6 +293,13 @@ export type PersonalAuthority = {
   ownerMembershipId: string;
   /** SQL has verified the accepting human and live owner independently of the chat owner. */
   sharedSessionChoice?: { sessionId: string; connectionId: string };
+  /**
+   * With a `sharedSessionChoice`: every account of this owner and provider that
+   * SQL authorized for this turn now, the chosen one and the others they
+   * turned on for their own turns in this workspace (D-59). Absent means only
+   * the chosen one.
+   */
+  turnedOnConnectionIds?: readonly string[];
 };
 
 /** A re-selection point since the last placement (SUB-STICK-05). */

@@ -483,6 +483,9 @@ connector with a plain reason category: not in this turn's registry
 example a personal sign-in not yet usable in the workspace after a membership
 change), accepted accounts that no longer fit its setup
 (`account_setup_changed`), or a superseded sign-in (`unsupported_sign_in`).
+An account whose address (`provider_domain`) changed after the message was saved
+is such a case: the message still starts, and only that connector is left out
+until the next message a person sends.
 Tool search and tool listing report the same connectors in
 `unavailableSources`, beside connectors that fail to connect or list at run
 time; a setup refused a credential there says why (for example an expired

@@ -3,6 +3,7 @@ import { providerSwitchesFor } from "./settings";
 import type {
   ModelDescriptor,
   ModelId,
+  PersonalAuthority,
   PlacementInput,
   PlacementPerson,
   PlacementWorkspace,
@@ -161,8 +162,7 @@ export function authorizationIneligibility(
     // their private-work eligibility unchanged.
     const ownersOwnWork = authority?.sharedSessionChoice
       ? session.ownerMembershipId !== null &&
-        authority.sharedSessionChoice.sessionId === session.id &&
-        authority.sharedSessionChoice.connectionId === connection.id
+        sharedChoiceCovers(authority, session.id, connection.id)
       : session.ownerMembershipId === owner &&
         (session.visibility === "private" ||
           (workspace.kind === "personal" && workspace.ownerMembershipId === owner));
@@ -181,6 +181,23 @@ export function authorizationIneligibility(
       scope.membershipIds.includes(session.ownerMembershipId));
   if (!inScope) reasons.push("out_of_scope");
   return reasons;
+}
+
+/**
+ * Does a restricted entry for this session serve this account: the one it
+ * names, or another of the owner's accounts turned on here (D-59)?
+ */
+export function sharedChoiceCovers(
+  authority: PersonalAuthority,
+  sessionId: string,
+  connectionId: string,
+): boolean {
+  const choice = authority.sharedSessionChoice;
+  return (
+    choice?.sessionId === sessionId &&
+    (choice.connectionId === connectionId ||
+      authority.turnedOnConnectionIds?.includes(connectionId) === true)
+  );
 }
 
 /** Reasons the connection cannot serve this model, ignoring capacity and cooldowns. */
@@ -286,8 +303,7 @@ export function ownSubscriptionTurnedOn(
     (entry) =>
       entry.provider === connection.provider &&
       entry.ownerMembershipId === owner &&
-      entry.sharedSessionChoice?.sessionId === input.session.id &&
-      entry.sharedSessionChoice.connectionId === connection.id,
+      sharedChoiceCovers(entry, input.session.id, connection.id),
   );
 }
 
